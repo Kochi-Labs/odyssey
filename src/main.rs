@@ -42,9 +42,18 @@ fn main() -> glib::ExitCode {
 
 fn file_order(left: &gio::FileInfo, right: &gio::FileInfo) -> Ordering {
     let is_dir = |info: &gio::FileInfo| info.file_type() == gio::FileType::Directory;
-    is_dir(right)
-        .cmp(&is_dir(left))
-        .then_with(|| left.display_name().cmp(&right.display_name()))
+    is_dir(right).cmp(&is_dir(left)).then_with(|| {
+        // SAFETY: DirectoryList requests standard::display-name. Each FileInfo owns
+        // its NUL-terminated name and stays alive and unmodified throughout this
+        // main-thread comparison. Neither pointer escapes the call.
+        unsafe {
+            glib::ffi::g_strcmp0(
+                gio::ffi::g_file_info_get_display_name(left.as_ptr()),
+                gio::ffi::g_file_info_get_display_name(right.as_ptr()),
+            )
+        }
+        .cmp(&0)
+    })
 }
 
 fn activate_entry(info: &gio::FileInfo, directory: &gtk::DirectoryList, status: &gtk::Label) {
