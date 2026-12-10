@@ -1,7 +1,7 @@
 //! Exercise a release build on a private Wayland desktop and sample its Linux process counters.
 use gtk::{gio, glib, prelude::*};
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     env,
     error::Error,
     ffi::OsString,
@@ -15,16 +15,23 @@ use std::{
 };
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
-const HELP: &str = "Usage: smoke-linux [--files N] [--dolphin] [--max-load-ms N] [--navigation] BINARY\n\nObserve the completed file count on a private Linux desktop and print main-process measurements as JSON.\n\n  BINARY      Path to the Odyssey or Dolphin executable\n  --dolphin   Measure KDE Dolphin (skip Odyssey navigation checks)\n  --files N   Number of visible empty files (default 1000, plus one hidden file)\n  --max-load-ms N  Require launch to observed count in under N milliseconds\n  --navigation  Also measure first populated frames, in-window navigation and post-scroll memory (Odyssey, at least one visible file)\n  -h, --help  Show this help";
+const HELP: &str = "Usage: smoke-linux [--files N] [--dolphin | --nautilus] [--max-load-ms N] [--navigation] BINARY\n\nObserve the completed file count on a private Linux desktop and print main-process measurements as JSON.\n\n  BINARY      Path to the file manager executable\n  --dolphin   Measure KDE Dolphin (skip Odyssey navigation checks)\n  --nautilus  Measure GNOME Files (Nautilus, at least one visible file)\n  --files N   Number of visible empty files (default 1000, plus one hidden file)\n  --max-load-ms N  Require launch to observed count in under N milliseconds\n  --navigation  Also measure first populated frames, in-window navigation and post-scroll memory (Odyssey, at least one visible file)\n  -h, --help  Show this help";
 const REGISTRY: &str = "org.a11y.atspi.Registry";
 const ACCESSIBLE: &str = "org.a11y.atspi.Accessible";
 const DISPLAY: &str = "odyssey-headless";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Application {
+    Odyssey,
+    Dolphin,
+    Nautilus,
+}
 
 struct Options {
     binary: PathBuf,
     files: usize,
     session: bool,
-    dolphin: bool,
+    application: Application,
     navigation: bool,
     max_load_ms: Option<NonZeroU64>,
 }
@@ -34,7 +41,7 @@ fn options() -> Result<Option<Options>> {
     let mut binary = None;
     let mut files = 1000;
     let mut session = false;
-    let mut dolphin = false;
+    let mut application = Application::Odyssey;
     let mut navigation = false;
     let mut max_load_ms = None;
     let parse_limit = |value: &str| {
@@ -55,7 +62,17 @@ fn options() -> Result<Option<Options>> {
         match arg.to_str() {
             Some("-h" | "--help") => return Ok(None),
             Some("--session") => session = true,
-            Some("--dolphin") => dolphin = true,
+            Some("--dolphin" | "--nautilus") => {
+                let selected = if arg == "--dolphin" {
+                    Application::Dolphin
+                } else {
+                    Application::Nautilus
+                };
+                if application != Application::Odyssey && application != selected {
+                    return Err("choose either --dolphin or --nautilus".into());
+                }
+                application = selected;
+            }
             Some("--navigation") => navigation = true,
             Some("--max-load-ms") => {
                 let value = args
@@ -76,14 +93,17 @@ fn options() -> Result<Option<Options>> {
             _ => return Err("expected one executable".into()),
         }
     }
-    if navigation && (dolphin || files == 0) {
+    if application == Application::Nautilus && files == 0 {
+        return Err("--nautilus requires at least one visible file".into());
+    }
+    if navigation && (application != Application::Odyssey || files == 0) {
         return Err("--navigation requires Odyssey and at least one visible file".into());
     }
     Ok(Some(Options {
         binary: binary.ok_or("missing executable")?,
         files,
         session,
-        dolphin,
+        application,
         navigation,
         max_load_ms,
     }))
@@ -203,7 +223,7 @@ fn find_node(
         if matches(current_role, &node)? {
             return Ok(Some(node));
         }
-        // The count and toolbar controls are outside the item views and menus in both apps.
+        // Avoid enumerating file rows while searching for controls or the file view.
         if !matches!(
             current_role,
             LIST | TABLE | TREE | TREE_TABLE | MENU | MENU_BAR | POPUP_MENU
@@ -230,6 +250,38 @@ fn lookup(
     app.wait_for(name, || {
         find_node(bus, registry_root()?, |current_role, node| {
             Ok(current_role == role && has_name(bus, node, name)?)
+        })
+    })
+}
+
+fn nautilus_count(
+    app: &mut Process,
+    bus: &gio::DBusConnection,
+    files: usize,
+) -> Result<Accessible> {
+    let expected = files.to_string();
+    app.wait_for("Nautilus file view to report the full count", || {
+        find_node(bus, registry_root()?, |role, view| {
+            if role != TABLE || !has_name(bus, view, "Content View")? {
+                return Ok(false);
+            }
+            if property(bus, view, ACCESSIBLE, "ChildCount")?.get::<i32>() == Some(0) {
+                return Ok(false);
+            }
+            // GTK exposes the full model size on each realized cell of the grid.
+            let (cell,) = call(
+                bus,
+                view,
+                ACCESSIBLE,
+                "GetChildAtIndex",
+                Some(&(0_i32,).to_variant()),
+            )?
+            .get::<(Accessible,)>()
+            .ok_or("unexpected AT-SPI child reply")?;
+            let (attrs,) = call(bus, &cell, ACCESSIBLE, "GetAttributes", None)?
+                .get::<(HashMap<String, String>,)>()
+                .ok_or("unexpected AT-SPI attributes reply")?;
+            Ok(attrs.get("setsize") == Some(&expected))
         })
     })
 }
@@ -382,18 +434,23 @@ fn measure(
     folder: &Path,
 ) -> Result<()> {
     let mut command = Command::new(&opts.binary);
-    let count_text = if opts.dolphin {
-        command
-            .arg("--new-window")
-            .env("QT_QPA_PLATFORM", "wayland")
-            .env("QT_LINUX_ACCESSIBILITY_ALWAYS_ON", "1");
-        match opts.files {
-            0 => "0 folders, 0 files".into(),
-            1 => "1 file (0 B)".into(),
-            n => format!("{n} files (0 B)"),
+    let count_text = match opts.application {
+        Application::Dolphin => {
+            command
+                .arg("--new-window")
+                .env("QT_QPA_PLATFORM", "wayland")
+                .env("QT_LINUX_ACCESSIBILITY_ALWAYS_ON", "1");
+            match opts.files {
+                0 => "0 folders, 0 files".into(),
+                1 => "1 file (0 B)".into(),
+                n => format!("{n} files (0 B)"),
+            }
         }
-    } else {
-        count_label(opts.files)
+        Application::Nautilus => {
+            command.arg("--new-window");
+            format!("setsize={}", opts.files)
+        }
+        Application::Odyssey => count_label(opts.files),
     };
     command
         .arg(folder)
@@ -415,7 +472,10 @@ fn measure(
     let started = Instant::now();
     let launch_us = glib::monotonic_time();
     let mut app = Process::start(&mut command)?;
-    let count = lookup(&mut app, bus, LABEL, &count_text)?;
+    let count = match opts.application {
+        Application::Nautilus => nautilus_count(&mut app, bus, opts.files)?,
+        _ => lookup(&mut app, bus, LABEL, &count_text)?,
+    };
     let elapsed = started.elapsed();
     let elapsed_ms = elapsed.as_secs_f64() * 1000.;
     let pid = app.0.id();
@@ -430,7 +490,7 @@ fn measure(
     let resident_mib = memory_mib(&status, "VmRSS:")?;
     let peak_resident_mib = memory_mib(&status, "VmHWM:")?;
 
-    let actions = if opts.dolphin {
+    let actions = if opts.application != Application::Odyssey {
         None
     } else {
         Some(odyssey_actions(
@@ -503,10 +563,10 @@ fn measure(
         glib::compute_checksum_for_data(glib::ChecksumType::Sha256, &fs::read(&opts.binary)?)
             .ok_or("SHA256 unavailable")?;
     let files = opts.files;
-    let app_name = if opts.dolphin { "Dolphin" } else { "Odyssey" };
+    let app_name = opts.application;
     println!(
         r#"{{
-  "application": "{app_name}",
+  "application": "{app_name:?}",
   "observed_count_label": "{count_text}",
   "binary_sha256": "{digest}",
   "visible_files": {files},
@@ -605,7 +665,11 @@ fn isolate(opts: &Options) -> Result<()> {
         .arg("--")
         .arg(env::current_exe()?)
         .arg("--session")
-        .args(opts.dolphin.then_some("--dolphin"))
+        .args(match opts.application {
+            Application::Odyssey => None,
+            Application::Dolphin => Some("--dolphin"),
+            Application::Nautilus => Some("--nautilus"),
+        })
         .arg(&binary)
         .arg("--files")
         .arg(opts.files.to_string());
