@@ -82,6 +82,26 @@ fn browser_navigates_filters_and_preserves_filename_bytes() {
         b.label().as_deref() == Some("Up")
     })
     .unwrap();
+    let history_button = |action: &str| {
+        find(widget, &|b: &gtk::Button| {
+            b.action_name().as_deref() == Some(action)
+        })
+        .unwrap()
+    };
+    let back = history_button("win.back");
+    let forward = history_button("win.forward");
+    assert!(!back.is_sensitive());
+    assert!(!forward.is_sensitive());
+    assert!(
+        app.actions_for_accel("<Alt>Left")
+            .iter()
+            .any(|a| a == "win.back")
+    );
+    assert!(
+        app.actions_for_accel("<Alt>Right")
+            .iter()
+            .any(|a| a == "win.forward")
+    );
     let model = list.model().unwrap();
     let names = || {
         model
@@ -126,8 +146,36 @@ fn browser_navigates_filters_and_preserves_filename_bytes() {
     wait_for(|| {
         names().len() == 250 && find(widget, &|l: &gtk::Label| l.text() == "250 items").is_some()
     });
+    let nested = child.join("nested");
+    fs::create_dir(&nested).unwrap();
+    fs::write(nested.join("leaf"), b"").unwrap();
+    let in_child = || {
+        names()
+            .first()
+            .is_some_and(|name| name == Path::new("nested"))
+    };
+    let in_nested = || names() == [Path::new("leaf")];
+    wait_for(in_child);
+    list.emit_by_name::<()>("activate", &[&0u32]);
+    wait_for(in_nested);
+    assert!(!forward.is_sensitive());
+
+    back.emit_clicked();
+    wait_for(in_child);
+    back.emit_clicked();
+    wait_for(|| names() == initial);
+    forward.emit_clicked();
+    wait_for(in_child);
+    forward.emit_clicked();
+    wait_for(in_nested);
+    assert!(!forward.is_sensitive());
+
+    back.emit_clicked();
+    wait_for(in_child);
+    assert!(forward.is_sensitive());
     up.emit_clicked();
     wait_for(|| names() == initial);
+    assert!(!forward.is_sensitive());
     fs::remove_dir_all(&child).unwrap();
     fs::remove_file(root.join(raw)).unwrap();
     wait_for(|| find(widget, &|l: &gtk::Label| l.text() == "Only hidden items").is_some());

@@ -1,4 +1,8 @@
-use std::{cmp::Ordering, env};
+mod history;
+
+use std::{cell::RefCell, cmp::Ordering, env, path::Path, rc::Rc};
+
+use history::FolderHistory;
 
 use gtk::{gio, glib, prelude::*};
 
@@ -119,6 +123,27 @@ fn update_status(
     }
 }
 
+fn history_action(
+    name: &str,
+    history: Rc<RefCell<FolderHistory>>,
+    directory: &gtk::DirectoryList,
+    step: fn(&mut FolderHistory) -> Option<&Path>,
+) -> gio::SimpleAction {
+    let action = gio::SimpleAction::new(name, None);
+    action.set_enabled(false);
+    action.connect_activate(glib::clone!(
+        #[weak]
+        directory,
+        move |_, _| {
+            let target = step(&mut history.borrow_mut()).map(gio::File::for_path);
+            if let Some(folder) = target {
+                directory.set_file(Some(&folder));
+            }
+        }
+    ));
+    action
+}
+
 fn show_browser(app: &gtk::Application, initial: &gio::File) {
     let directory = gtk::DirectoryList::new(Some(ATTRIBUTES), None::<&gio::File>);
     let filter =
@@ -185,6 +210,26 @@ fn show_browser(app: &gtk::Application, initial: &gio::File) {
     ));
 
     let header = gtk::HeaderBar::new();
+    let history = Rc::new(RefCell::new(FolderHistory::default()));
+    let back = history_action("back", history.clone(), &directory, FolderHistory::back);
+    let forward = history_action(
+        "forward",
+        history.clone(),
+        &directory,
+        FolderHistory::forward,
+    );
+    for (label, name, accel) in [
+        ("Back", "win.back", "<Alt>Left"),
+        ("Forward", "win.forward", "<Alt>Right"),
+    ] {
+        app.set_accels_for_action(name, &[accel]);
+        let button = gtk::Button::builder()
+            .label(label)
+            .action_name(name)
+            .build();
+        header.pack_start(&button);
+    }
+
     let up = gtk::Button::builder()
         .label("Up")
         .tooltip_text("Up")
@@ -208,8 +253,18 @@ fn show_browser(app: &gtk::Application, initial: &gio::File) {
         up,
         #[weak]
         location,
+        #[weak]
+        back,
+        #[weak]
+        forward,
         move |directory| {
             if let Some(folder) = directory.file() {
+                if let Some(path) = folder.path() {
+                    let mut history = history.borrow_mut();
+                    history.visit(path);
+                    back.set_enabled(history.can_go_back());
+                    forward.set_enabled(history.can_go_forward());
+                }
                 location.set_label(&folder.parse_name());
                 location.set_tooltip_text(Some(&folder.parse_name()));
                 up.set_sensitive(folder.parent().is_some());
@@ -241,6 +296,8 @@ fn show_browser(app: &gtk::Application, initial: &gio::File) {
         .default_height(500)
         .child(&content)
         .build();
+    window.add_action(&back);
+    window.add_action(&forward);
     window.set_titlebar(Some(&header));
     directory.set_file(Some(initial));
     window.present();
