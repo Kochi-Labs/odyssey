@@ -69,7 +69,8 @@ fn browser_navigates_filters_and_preserves_filename_bytes() {
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
     app.register(None::<&gio::Cancellable>).unwrap();
-    show_browser(&app, &gio::File::for_path(&root));
+    let missing = root.join("missing folder");
+    show_browser(&app, &gio::File::for_path(&missing));
     let window = app.active_window().unwrap();
     let widget = window.upcast_ref::<gtk::Widget>();
     let list = find(widget, &|_: &gtk::ListView| true).unwrap();
@@ -90,7 +91,21 @@ fn browser_navigates_filters_and_preserves_filename_bytes() {
     };
     let folder = Path::new("folder with spaces");
     let initial = [folder.to_owned(), Path::new(raw).to_owned()];
-    wait_for(|| names() == initial);
+    let read_error = || {
+        find(widget, &|label: &gtk::Label| {
+            label.is_visible() && label.text().starts_with("Could not read folder:")
+        })
+        .is_some()
+    };
+    wait_for(read_error);
+    assert!(names().is_empty());
+    assert!(up.is_sensitive());
+    up.emit_clicked();
+    wait_for(|| {
+        names() == initial
+            && find(widget, &|label: &gtk::Label| label.text() == "2 items").is_some()
+    });
+    assert!(!read_error());
     let info = model.item(1).and_downcast::<gio::FileInfo>().unwrap();
     let file = info
         .attribute_object("standard::file")
