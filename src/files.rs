@@ -1,0 +1,149 @@
+use gtk::{gio, glib, prelude::*};
+
+const GUTTER: i32 = 12;
+const ICON_WIDTH: i32 = 20;
+const SIZE_WIDTH: i32 = 76;
+const MODIFIED_WIDTH: i32 = 128;
+
+struct Columns {
+    row: gtk::Box,
+    name: gtk::Label,
+    size: gtk::Label,
+    modified: gtk::Label,
+}
+
+impl Columns {
+    fn new() -> Self {
+        let row = gtk::Box::builder()
+            .spacing(GUTTER)
+            .margin_start(16)
+            .margin_end(16)
+            .build();
+        let name = gtk::Label::builder()
+            .xalign(0.0)
+            .hexpand(true)
+            .single_line_mode(true)
+            .ellipsize(gtk::pango::EllipsizeMode::Middle)
+            .build();
+        let detail = |width| {
+            gtk::Label::builder()
+                .xalign(0.0)
+                .single_line_mode(true)
+                .width_request(width)
+                .max_width_chars(1)
+                .ellipsize(gtk::pango::EllipsizeMode::End)
+                .build()
+        };
+        let size = detail(SIZE_WIDTH);
+        let modified = detail(MODIFIED_WIDTH);
+        row.append(&name);
+        row.append(&size);
+        row.append(&modified);
+        Self {
+            row,
+            name,
+            size,
+            modified,
+        }
+    }
+
+    fn bind(&self, icon: &gtk::Image, info: &gio::FileInfo) {
+        let name = info.display_name();
+        self.name.set_label(&name);
+        self.name.set_tooltip_text(Some(&name));
+
+        if info.file_type() == gio::FileType::Directory {
+            icon.set_icon_name(Some("folder-symbolic"));
+            icon.add_css_class("odyssey-folder-icon");
+        } else {
+            icon.remove_css_class("odyssey-folder-icon");
+            if let Some(content_type) =
+                info.attribute_string(gio::FILE_ATTRIBUTE_STANDARD_FAST_CONTENT_TYPE)
+            {
+                icon.set_from_gicon(&gio::content_type_get_symbolic_icon(&content_type));
+            } else {
+                icon.set_icon_name(Some("text-x-generic-symbolic"));
+            }
+        }
+
+        let size = file_size(info);
+        self.size.set_label(size.as_deref().unwrap_or("—"));
+        self.size.set_tooltip_text(Some(&size.map_or_else(
+            || "Size unavailable".into(),
+            |value| format!("Size {value}"),
+        )));
+
+        let modified = info
+            .modification_date_time()
+            .and_then(|d| d.to_local().ok());
+        let date = modified.as_ref().and_then(|d| d.format("%b %-d, %Y").ok());
+        let date_time = modified.and_then(|d| d.format("%c").ok());
+        self.modified.set_label(date.as_deref().unwrap_or("—"));
+        self.modified.set_tooltip_text(Some(&date_time.map_or_else(
+            || "Modification date unavailable".into(),
+            |value| format!("Modified {value}"),
+        )));
+    }
+}
+
+fn file_size(info: &gio::FileInfo) -> Option<glib::GString> {
+    if info.file_type() != gio::FileType::Regular
+        || !info.has_attribute(gio::FILE_ATTRIBUTE_STANDARD_SIZE)
+    {
+        return None;
+    }
+    u64::try_from(info.size()).ok().map(glib::format_size)
+}
+
+pub(super) fn column_headings() -> gtk::Box {
+    let columns = Columns::new();
+    columns.row.add_css_class("odyssey-file-headings");
+    columns.row.set_height_request(30);
+    columns.name.set_margin_start(ICON_WIDTH + GUTTER);
+    columns.name.set_label("Name");
+    columns.size.set_label("Size");
+    columns.modified.set_label("Modified");
+    columns.row
+}
+
+pub(super) fn entry_rows() -> gtk::SignalListItemFactory {
+    let factory = gtk::SignalListItemFactory::new();
+    factory.connect_setup(|_, item| {
+        let columns = Columns::new();
+        columns.row.add_css_class("odyssey-file-row");
+        columns.row.set_margin_top(7);
+        columns.row.set_margin_bottom(7);
+        columns.name.add_css_class("odyssey-file-name");
+        columns.size.add_css_class("odyssey-file-detail");
+        columns.modified.add_css_class("odyssey-file-detail");
+        let icon = gtk::Image::builder()
+            .accessible_role(gtk::AccessibleRole::Presentation)
+            .pixel_size(ICON_WIDTH)
+            .css_classes(["odyssey-file-icon"])
+            .build();
+        columns.row.prepend(&icon);
+        item.set_child(Some(&columns.row));
+        item.connect_item_notify(move |item| {
+            if let Some(info) = item.item().and_downcast::<gio::FileInfo>() {
+                columns.bind(&icon, &info);
+            }
+        });
+    });
+    factory
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sizes_require_a_regular_file_and_known_metadata() {
+        let file = gio::FileInfo::new();
+        file.set_file_type(gio::FileType::Regular);
+        assert!(file_size(&file).is_none());
+        file.set_size(0);
+        assert_eq!(file_size(&file), Some(glib::format_size(0)));
+        file.set_file_type(gio::FileType::Directory);
+        assert!(file_size(&file).is_none());
+    }
+}

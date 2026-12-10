@@ -75,11 +75,11 @@ fn browser_navigates_filters_and_preserves_filename_bytes() {
     let widget = window.upcast_ref::<gtk::Widget>();
     let list = find(widget, &|_: &gtk::ListView| true).unwrap();
     let hidden = find(widget, &|b: &gtk::ToggleButton| {
-        b.label().as_deref() == Some("Show hidden")
+        b.tooltip_text().as_deref() == Some("Show hidden")
     })
     .unwrap();
     let up = find(widget, &|b: &gtk::Button| {
-        b.label().as_deref() == Some("Up")
+        b.tooltip_text().as_deref() == Some("Up")
     })
     .unwrap();
     let history_button = |action: &str| {
@@ -119,6 +119,8 @@ fn browser_navigates_filters_and_preserves_filename_bytes() {
     };
     wait_for(read_error);
     assert!(names().is_empty());
+    assert_eq!(window.title().as_deref(), Some("missing folder"));
+    assert!(find(widget, &|label: &gtk::Label| label.text() == "Odyssey").is_none());
     assert!(up.is_sensitive());
     up.emit_clicked();
     wait_for(|| {
@@ -181,6 +183,31 @@ fn browser_navigates_filters_and_preserves_filename_bytes() {
     wait_for(|| find(widget, &|l: &gtk::Label| l.text() == "Only hidden items").is_some());
     fs::remove_file(root.join(".hidden")).unwrap();
     wait_for(|| find(widget, &|l: &gtk::Label| l.text() == "Empty folder").is_some());
+    let places = find(widget, &|b: &gtk::ToggleButton| {
+        b.tooltip_text().as_deref() == Some("Places")
+    })
+    .expect("Places toggle");
+    let sidebar =
+        find(widget, &|b: &gtk::Box| b.has_css_class("odyssey-sidebar")).expect("Places sidebar");
+    places.set_active(false);
+    wait_for(|| !sidebar.is_visible());
+    places.set_active(true);
+    wait_for(|| sidebar.is_visible());
+    let filesystem = find(widget, &|button: &gtk::Button| {
+        find(button.upcast_ref(), &|label: &gtk::Label| {
+            label.text() == "File System"
+        })
+        .is_some()
+    })
+    .expect("File System place");
+    filesystem.emit_clicked();
+    wait_for(|| !up.is_sensitive() && filesystem.has_css_class("current"));
+    assert_eq!(window.title().as_deref(), Some("File System"));
+    back.emit_clicked();
+    wait_for(|| {
+        up.is_sensitive()
+            && find(widget, &|label: &gtk::Label| label.text() == "Empty folder").is_some()
+    });
     window.close();
     fs::remove_dir(root).unwrap();
 }

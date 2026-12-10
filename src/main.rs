@@ -1,12 +1,24 @@
+mod files;
 mod history;
+mod places;
+mod style;
 
-use std::{cell::RefCell, cmp::Ordering, env, path::Path, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    cmp::Ordering,
+    env,
+    path::Path,
+    rc::Rc,
+};
 
 use history::FolderHistory;
 
 use gtk::{gio, glib, prelude::*};
 
-const ATTRIBUTES: &str = "standard::name,standard::display-name,standard::type,standard::is-hidden";
+const ATTRIBUTES: &str = concat!(
+    "standard::name,standard::display-name,standard::type,standard::is-hidden,",
+    "standard::size,standard::fast-content-type,time::modified"
+);
 
 fn main() -> glib::ExitCode {
     let mut args = env::args_os().skip(1);
@@ -33,39 +45,6 @@ fn file_order(left: &gio::FileInfo, right: &gio::FileInfo) -> Ordering {
     is_dir(right)
         .cmp(&is_dir(left))
         .then_with(|| left.display_name().cmp(&right.display_name()))
-}
-
-fn entry_rows() -> gtk::SignalListItemFactory {
-    let factory = gtk::SignalListItemFactory::new();
-    factory.connect_setup(|_, item| {
-        let row = gtk::Box::builder()
-            .spacing(12)
-            .margin_top(6)
-            .margin_bottom(6)
-            .margin_start(12)
-            .margin_end(12)
-            .build();
-        row.append(&gtk::Image::new());
-        let label = gtk::Label::builder()
-            .xalign(0.0)
-            .ellipsize(gtk::pango::EllipsizeMode::Middle)
-            .build();
-        row.append(&label);
-        item.set_child(Some(&row));
-    });
-    factory.connect_bind(|_, item| {
-        let info = item.item().and_downcast::<gio::FileInfo>().unwrap();
-        let row = item.child().and_downcast::<gtk::Box>().unwrap();
-        let icon = row.first_child().and_downcast::<gtk::Image>().unwrap();
-        let label = row.last_child().and_downcast::<gtk::Label>().unwrap();
-        let icon_name = match info.file_type() {
-            gio::FileType::Directory => "folder-symbolic",
-            _ => "text-x-generic-symbolic",
-        };
-        icon.set_icon_name(Some(icon_name));
-        label.set_label(&info.display_name());
-    });
-    factory
 }
 
 fn activate_entry(info: &gio::FileInfo, directory: &gtk::DirectoryList, status: &gtk::Label) {
@@ -144,7 +123,24 @@ fn history_action(
     action
 }
 
+fn tool_button<T: IsA<gtk::Button> + IsA<glib::Object>>(label: &'static str, icon: &str) -> T {
+    // GTK 4.0 supports accessibility properties in Builder markup; gtk4-rs exposes
+    // the corresponding Rust setter with its GTK 4.10 feature. Labels are constants.
+    let class = T::static_type().name();
+    let builder = gtk::Builder::from_string(&format!(
+        r#"<interface><object class="{class}" id="button"><accessibility>
+        <property name="label">{label}</property></accessibility></object></interface>"#
+    ));
+    let button = builder.object::<T>("button").expect("toolbar button");
+    let base: &gtk::Button = button.upcast_ref();
+    base.set_icon_name(icon);
+    base.set_tooltip_text(Some(label));
+    base.add_css_class("odyssey-tool");
+    button
+}
+
 fn show_browser(app: &gtk::Application, initial: &gio::File) {
+    style::install();
     let directory = gtk::DirectoryList::new(Some(ATTRIBUTES), None::<&gio::File>);
     let filter =
         gtk::CustomFilter::new(|item| !item.downcast_ref::<gio::FileInfo>().unwrap().is_hidden());
@@ -155,15 +151,17 @@ fn show_browser(app: &gtk::Application, initial: &gio::File) {
     let sorted = gtk::SortListModel::new(Some(visible.clone()), Some(sorter));
     sorted.set_incremental(true);
     let selection = gtk::SingleSelection::new(Some(sorted));
-    let list = gtk::ListView::new(Some(selection), Some(entry_rows()));
+    let list = gtk::ListView::new(Some(selection), Some(files::entry_rows()));
 
+    list.add_css_class("odyssey-list");
     let status = gtk::Label::builder()
         .xalign(0.0)
         .wrap(true)
-        .margin_start(12)
-        .margin_end(12)
-        .margin_top(6)
-        .margin_bottom(6)
+        .margin_start(24)
+        .margin_end(24)
+        .margin_top(8)
+        .margin_bottom(8)
+        .css_classes(["odyssey-status"])
         .build();
     list.connect_activate(glib::clone!(
         #[strong]
@@ -209,7 +207,33 @@ fn show_browser(app: &gtk::Application, initial: &gio::File) {
         move |visible, _, _, _| update_status(&directory, visible, &status)
     ));
 
-    let header = gtk::HeaderBar::new();
+    let toolbar = gtk::Box::builder()
+        .spacing(3)
+        .css_classes(["odyssey-toolbar"])
+        .build();
+    let controls = gtk::Box::builder()
+        .spacing(3)
+        .margin_start(10)
+        .margin_end(10)
+        .margin_top(6)
+        .margin_bottom(6)
+        .hexpand(true)
+        .build();
+    toolbar.append(&controls);
+    let sidebar = places::sidebar(&directory);
+    let places: gtk::ToggleButton = tool_button("Places", "sidebar-show-symbolic");
+    places.set_active(true);
+    places
+        .bind_property("active", &sidebar, "visible")
+        .sync_create()
+        .build();
+    controls.append(&places);
+    let divider = gtk::Separator::new(gtk::Orientation::Vertical);
+    divider.set_margin_top(6);
+    divider.set_margin_bottom(6);
+    divider.set_margin_start(5);
+    divider.set_margin_end(5);
+    controls.append(&divider);
     let history = Rc::new(RefCell::new(FolderHistory::default()));
     let back = history_action("back", history.clone(), &directory, FolderHistory::back);
     let forward = history_action(
@@ -218,22 +242,17 @@ fn show_browser(app: &gtk::Application, initial: &gio::File) {
         &directory,
         FolderHistory::forward,
     );
-    for (label, name, accel) in [
-        ("Back", "win.back", "<Alt>Left"),
-        ("Forward", "win.forward", "<Alt>Right"),
+    for (label, icon, name, accel) in [
+        ("Back", "go-previous-symbolic", "win.back", "<Alt>Left"),
+        ("Forward", "go-next-symbolic", "win.forward", "<Alt>Right"),
     ] {
         app.set_accels_for_action(name, &[accel]);
-        let button = gtk::Button::builder()
-            .label(label)
-            .action_name(name)
-            .build();
-        header.pack_start(&button);
+        let button: gtk::Button = tool_button(label, icon);
+        button.set_action_name(Some(name));
+        controls.append(&button);
     }
 
-    let up = gtk::Button::builder()
-        .label("Up")
-        .tooltip_text("Up")
-        .build();
+    let up: gtk::Button = tool_button("Up", "go-up-symbolic");
     up.connect_clicked(glib::clone!(
         #[strong]
         directory,
@@ -243,62 +262,137 @@ fn show_browser(app: &gtk::Application, initial: &gio::File) {
             }
         }
     ));
-    header.pack_start(&up);
+    controls.append(&up);
+    let title = gtk::Label::builder()
+        .xalign(0.0)
+        .single_line_mode(true)
+        .ellipsize(gtk::pango::EllipsizeMode::Middle)
+        .css_classes(["odyssey-folder-title"])
+        .build();
     let location = gtk::Label::builder()
+        .xalign(0.0)
+        .selectable(true)
+        .single_line_mode(true)
+        .css_classes(["odyssey-path"])
         .ellipsize(gtk::pango::EllipsizeMode::Start)
         .build();
-    header.set_title_widget(Some(&location));
+    let home = glib::home_dir();
     directory.connect_file_notify(glib::clone!(
         #[weak]
         up,
         #[weak]
         location,
         #[weak]
+        title,
+        #[weak]
         back,
         #[weak]
         forward,
         move |directory| {
             if let Some(folder) = directory.file() {
+                let full_path = folder.parse_name();
+                let mut displayed = full_path.clone();
                 if let Some(path) = folder.path() {
+                    if let Ok(relative) = path.strip_prefix(&home) {
+                        displayed = if relative.as_os_str().is_empty() {
+                            "~".into()
+                        } else {
+                            format!("~/{}", glib::filename_display_name(relative)).into()
+                        };
+                    }
+                    if path.parent().is_none() {
+                        title.set_label("File System");
+                    } else if path == home {
+                        title.set_label("Home");
+                    } else {
+                        title.set_label(&glib::filename_display_basename(&path));
+                    }
                     let mut history = history.borrow_mut();
                     history.visit(path);
                     back.set_enabled(history.can_go_back());
                     forward.set_enabled(history.can_go_forward());
                 }
-                location.set_label(&folder.parse_name());
-                location.set_tooltip_text(Some(&folder.parse_name()));
+                location.set_label(&displayed);
+                location.set_tooltip_text(Some(&full_path));
                 up.set_sensitive(folder.parent().is_some());
             }
         }
     ));
-    let hidden = gtk::ToggleButton::with_label("Show hidden");
+    let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    spacer.set_hexpand(true);
+    controls.append(&spacer);
+    let hidden: gtk::ToggleButton = tool_button("Show hidden", "view-reveal-symbolic");
     hidden.connect_toggled(move |button| {
         let show_hidden = button.is_active();
         filter.set_filter_func(move |item| {
             show_hidden || !item.downcast_ref::<gio::FileInfo>().unwrap().is_hidden()
         });
     });
-    header.pack_end(&hidden);
+    controls.append(&hidden);
 
     let scroller = gtk::ScrolledWindow::builder()
         .child(&list)
         .vexpand(true)
         .hscrollbar_policy(gtk::PolicyType::Never)
         .build();
-    let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    content.append(&scroller);
-    content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-    content.append(&status);
+    let pane = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .hexpand(true)
+        .css_classes(["odyssey-main"])
+        .build();
+    pane.append(&toolbar);
+    let body = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .margin_start(24)
+        .margin_end(24)
+        .vexpand(true)
+        .build();
+    let heading = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(3)
+        .margin_top(20)
+        .margin_bottom(18)
+        .css_classes(["odyssey-folder-header"])
+        .build();
+    heading.append(&title);
+    heading.append(&location);
+    body.append(&heading);
+    body.append(&files::column_headings());
+    body.append(&scroller);
+    pane.append(&body);
+    pane.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    pane.append(&status);
+    let content = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    content.append(&sidebar);
+    content.append(&pane);
     let window = gtk::ApplicationWindow::builder()
         .application(app)
-        .title("Odyssey")
-        .default_width(760)
-        .default_height(500)
+        .default_width(960)
+        .default_height(620)
+        .css_classes(["odyssey-window"])
         .child(&content)
         .build();
+    title
+        .bind_property("label", &window, "title")
+        .sync_create()
+        .build();
+    window.connect_realize(glib::clone!(
+        #[weak]
+        places,
+        move |window| {
+            if let Some(surface) = window.surface() {
+                let previous = Cell::new(None);
+                surface.connect_layout(move |_, width, _| {
+                    let wide = width >= 700;
+                    if previous.replace(Some(wide)) != Some(wide) {
+                        places.set_active(wide);
+                    }
+                });
+            }
+        }
+    ));
     window.add_action(&back);
     window.add_action(&forward);
-    window.set_titlebar(Some(&header));
     directory.set_file(Some(initial));
     window.present();
 }
