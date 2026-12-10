@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use gtk::{gio, glib, prelude::*};
 
-pub(super) fn sidebar(directory: &gtk::DirectoryList) -> gtk::Box {
+pub(super) fn sidebar(directory: &crate::Directory) -> gtk::Box {
     let sidebar = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .width_request(184)
@@ -82,9 +82,9 @@ pub(super) fn sidebar(directory: &gtk::DirectoryList) -> gtk::Box {
             directory,
             #[strong]
             file,
-            move |_| directory.set_file(Some(&file))
+            move |_| directory.open(&file)
         ));
-        directory.connect_file_notify(glib::clone!(
+        directory.watch_folder(glib::clone!(
             #[weak]
             button,
             move |directory| {

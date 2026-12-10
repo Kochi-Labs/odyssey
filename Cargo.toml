@@ -6,4 +6,5 @@ license = "GPL-3.0-only"
 description = "A native Linux directory browser"
 
 [dependencies]
+libc = "0.2"
 gtk = { package = "gtk4", version = "0.11" }

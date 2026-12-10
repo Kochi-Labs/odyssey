@@ -1,0 +1,446 @@
+use std::{
+    cell::{Cell, RefCell},
+    collections::{HashMap, HashSet},
+    ops::Range,
+    path::{Path, PathBuf},
+    rc::Rc,
+    time::Duration,
+};
+
+use gtk::{gio, glib, prelude::*, subclass::prelude::*};
+
+use crate::scan::{Entry, scan};
+
+// Keep filenames in sorted order. GTK requests FileInfo objects only for the
+// rows it needs, and gets the same object while another consumer holds it.
+#[derive(Default)]
+struct Rows {
+    entries: Rc<Vec<Entry>>,
+    visible: VisibleRows,
+}
+
+enum VisibleRows {
+    Range(Range<usize>),
+    Indexed(Vec<usize>),
+}
+
+impl Default for VisibleRows {
+    fn default() -> Self {
+        Self::Range(0..0)
+    }
+}
+
+impl VisibleRows {
+    // Many folders have just one run of visible entries. Allocate an index only
+    // when another visible entry follows a gap in that run.
+    fn from_positions(mut positions: impl Iterator<Item = usize>) -> Self {
+        let Some(start) = positions.next() else {
+            return Self::default();
+        };
+        let mut end = start + 1;
+        while let Some(position) = positions.next() {
+            if position != end {
+                let mut indices: Vec<_> = (start..end).collect();
+                indices.push(position);
+                indices.extend(positions);
+                return Self::Indexed(indices);
+            }
+            end += 1;
+        }
+        Self::Range(start..end)
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Self::Range(range) => range.len(),
+            Self::Indexed(indices) => indices.len(),
+        }
+    }
+
+    fn entry_index(&self, position: usize) -> Option<usize> {
+        match self {
+            Self::Range(range) => (position < range.len()).then(|| range.start + position),
+            Self::Indexed(indices) => indices.get(position).copied(),
+        }
+    }
+
+    fn position(&self, entry_index: usize) -> Option<usize> {
+        match self {
+            Self::Range(range) => range
+                .contains(&entry_index)
+                .then(|| entry_index - range.start),
+            Self::Indexed(indices) => indices.binary_search(&entry_index).ok(),
+        }
+    }
+}
+
+impl Rows {
+    fn new(entries: Rc<Vec<Entry>>, show_hidden: bool) -> Self {
+        let visible = if show_hidden {
+            VisibleRows::Range(0..entries.len())
+        } else {
+            VisibleRows::from_positions((0..entries.len()).filter(|&i| !entries[i].hidden))
+        };
+        Self { entries, visible }
+    }
+
+    fn at(&self, index: usize) -> Option<&Entry> {
+        self.visible.entry_index(index).map(|i| &self.entries[i])
+    }
+}
+
+mod imp {
+    use super::*;
+
+    #[derive(Default, glib::Properties)]
+    #[properties(wrapper_type = super::Directory)]
+    pub struct Directory {
+        #[property(get, nullable)]
+        pub(super) file: RefCell<Option<gio::File>>,
+        #[property(get)]
+        pub(super) status: RefCell<String>,
+        pub(super) rows: RefCell<Rows>,
+        pub(super) next_cache_sweep: Cell<usize>,
+        pub(super) objects: RefCell<HashMap<PathBuf, glib::WeakRef<gio::FileInfo>>>,
+        pub(super) hidden: Cell<bool>,
+        pub(super) error: Cell<bool>,
+        pub(super) ready: Cell<bool>,
+        pub(super) monitor: RefCell<Option<gio::FileMonitor>>,
+        pub(super) scan: RefCell<Option<gio::Cancellable>>,
+        pub(super) refresh: RefCell<Option<glib::SourceId>>,
+        pub(super) changes: RefCell<HashSet<PathBuf>>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for Directory {
+        const NAME: &'static str = "OdysseyDirectory";
+        type Type = super::Directory;
+        type Interfaces = (gio::ListModel,);
+    }
+
+    #[glib::derived_properties]
+    impl ObjectImpl for Directory {
+        fn dispose(&self) {
+            self.obj().stop();
+        }
+    }
+
+    impl ListModelImpl for Directory {
+        fn item_type(&self) -> glib::Type {
+            gio::FileInfo::static_type()
+        }
+
+        fn n_items(&self) -> u32 {
+            self.rows.borrow().visible.len() as u32
+        }
+
+        fn item(&self, position: u32) -> Option<glib::Object> {
+            let rows = self.rows.borrow();
+            let entry = rows.at(position as usize)?;
+            let mut objects = self.objects.borrow_mut();
+            if let Some(info) = objects.get(entry.name()).and_then(glib::WeakRef::upgrade)
+                && info.file_type() == entry.kind
+                && info.is_hidden() == entry.hidden
+                && info.display_name().as_str() == entry.display_name()
+            {
+                return Some(info.upcast());
+            }
+            let info = gio::FileInfo::new();
+            info.set_name(entry.name());
+            info.set_display_name(entry.display_name());
+            info.set_file_type(entry.kind);
+            info.set_is_hidden(entry.hidden);
+            let child = self.file.borrow().as_ref()?.child(entry.name());
+            info.set_attribute_object("standard::file", &child);
+            // A long scroll can visit every row without republishing the model.
+            // Sweep in proportion to the number of objects still held by clients.
+            if objects.len() >= self.next_cache_sweep.get().max(512) {
+                objects.retain(|_, weak| weak.upgrade().is_some());
+                self.next_cache_sweep.set(objects.len().saturating_mul(2));
+            }
+            objects.insert(entry.name().to_owned(), info.downgrade());
+            Some(info.upcast())
+        }
+    }
+}
+
+glib::wrapper! {
+    pub struct Directory(ObjectSubclass<imp::Directory>) @implements gio::ListModel;
+}
+
+impl Directory {
+    pub fn for_folder(folder: &gio::File) -> Self {
+        let directory: Self = glib::Object::new();
+        directory.open(folder);
+        directory
+    }
+
+    pub fn watch_folder(&self, update: impl Fn(&Self) + 'static) {
+        update(self);
+        self.connect_file_notify(update);
+    }
+
+    fn stop(&self) {
+        let state = self.imp();
+        if let Some(id) = state.refresh.take() {
+            id.remove();
+        }
+        if let Some(monitor) = state.monitor.take() {
+            monitor.cancel();
+        }
+        if let Some(scan) = state.scan.take() {
+            scan.cancel();
+        }
+        state.changes.borrow_mut().clear();
+    }
+
+    pub fn open(&self, folder: &gio::File) {
+        if self.file().is_some_and(|current| current.equal(folder)) {
+            return;
+        }
+        self.stop();
+        let state = self.imp();
+        state.ready.set(false);
+        state.error.set(false);
+        state.file.replace(Some(folder.clone()));
+        state.objects.borrow_mut().clear();
+        state.next_cache_sweep.set(0);
+        self.publish(Rows::default(), &HashSet::new());
+        self.set_status_text("Loading…");
+        self.notify_file();
+
+        if let Ok(monitor) =
+            folder.monitor_directory(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE)
+        {
+            monitor.connect_changed(glib::clone!(
+                #[weak(rename_to = directory)]
+                self,
+                move |_, file, other, event| {
+                    let name = file.basename();
+                    if matches!(
+                        event,
+                        gio::FileMonitorEvent::Changed
+                            | gio::FileMonitorEvent::ChangesDoneHint
+                            | gio::FileMonitorEvent::AttributeChanged
+                    ) && file.is_native()
+                        && file.parent() == directory.file()
+                        && let Some(name) = name.as_deref()
+                        && name != Path::new(".hidden")
+                    {
+                        directory.refresh_details(name);
+                        return;
+                    }
+                    let mut changes = directory.imp().changes.borrow_mut();
+                    changes.extend(name);
+                    changes.extend(other.and_then(|f| f.basename()));
+                    drop(changes);
+                    directory.schedule_refresh();
+                }
+            ));
+            state.monitor.replace(Some(monitor));
+        }
+        self.start_scan();
+    }
+
+    fn refresh_details(&self, name: &Path) {
+        // Unbound rows fetch current details when scrolled into view.
+        let info = self
+            .imp()
+            .objects
+            .borrow_mut()
+            .remove(name)
+            .and_then(|info| info.upgrade());
+        if let Some(info) = info {
+            let display = info.display_name();
+            let key = (
+                info.file_type() != gio::FileType::Directory,
+                display.as_str(),
+                name,
+            );
+            let rows = self.imp().rows.borrow();
+            let position = rows
+                .entries
+                .binary_search_by(|entry| entry.sort_key().cmp(&key))
+                .ok()
+                .and_then(|index| rows.visible.position(index));
+            drop(rows);
+            if let Some(position) = position {
+                self.items_changed(position as u32, 1, 1);
+            }
+        }
+    }
+
+    fn schedule_refresh(&self) {
+        let state = self.imp();
+        if state.scan.borrow().is_some() || state.refresh.borrow().is_some() {
+            return;
+        }
+        let id = glib::timeout_add_local_once(
+            Duration::from_millis(60),
+            glib::clone!(
+                #[weak(rename_to = directory)]
+                self,
+                move || {
+                    directory.imp().refresh.take();
+                    directory.start_scan();
+                }
+            ),
+        );
+        state.refresh.replace(Some(id));
+    }
+
+    fn start_scan(&self) {
+        let Some(folder) = self.file() else { return };
+        let cancel = gio::Cancellable::new();
+        self.imp().scan.replace(Some(cancel.clone()));
+        let changed = self.imp().changes.take();
+        let directory = self.downgrade();
+        let worker_cancel = cancel.clone();
+        let work = gio::spawn_blocking(move || scan(&folder, &worker_cancel));
+        glib::spawn_future_local(async move {
+            let result = work.await.expect("directory scan worker panicked");
+            let Some(directory) = directory.upgrade() else {
+                return;
+            };
+            if cancel.is_cancelled() {
+                return;
+            }
+            let state = directory.imp();
+            state.scan.take();
+            state.error.set(result.is_err());
+            state.ready.set(result.is_ok());
+            match result {
+                Ok(entries) => {
+                    directory.publish(Rows::new(entries.into(), state.hidden.get()), &changed);
+                    directory.update_count();
+                }
+                Err(error) => {
+                    directory.publish(Rows::default(), &changed);
+                    directory.set_status_text(&format!("Could not read folder: {error}"));
+                }
+            }
+            if !state.changes.borrow().is_empty() {
+                directory.schedule_refresh();
+            }
+        });
+    }
+
+    // Report the smallest contiguous change so edits in the folder preserve
+    // the surrounding rows and their selection. A touched row rebinds its details.
+    fn publish(&self, next: Rows, changed: &HashSet<PathBuf>) {
+        let state = self.imp();
+        let old = state.rows.replace(next);
+        let new = state.rows.borrow();
+        let common = old.visible.len().min(new.visible.len());
+        let same = |a: usize, b: usize| {
+            let entry = old.at(a).expect("old visible position");
+            Some(entry) == new.at(b) && !changed.contains(entry.name())
+        };
+        let prefix = (0..common).take_while(|&i| same(i, i)).count();
+        let suffix = (0..common - prefix)
+            .take_while(|&i| same(old.visible.len() - 1 - i, new.visible.len() - 1 - i))
+            .count();
+        let removed = old.visible.len() - prefix - suffix;
+        let added = new.visible.len() - prefix - suffix;
+        state
+            .objects
+            .borrow_mut()
+            .retain(|name, info| !changed.contains(name) && info.upgrade().is_some());
+        drop(new);
+        if removed != 0 || added != 0 {
+            self.items_changed(prefix as u32, removed as u32, added as u32);
+        }
+    }
+
+    pub fn show_hidden(&self, show: bool) {
+        let state = self.imp();
+        if state.hidden.replace(show) != show && state.ready.get() {
+            let entries = state.rows.borrow().entries.clone();
+            self.publish(Rows::new(entries, show), &HashSet::new());
+            self.update_count();
+        }
+    }
+
+    pub fn has_error(&self) -> bool {
+        self.imp().error.get()
+    }
+
+    fn update_count(&self) {
+        let count = self.n_items();
+        match count {
+            0 if !self.imp().rows.borrow().entries.is_empty() => {
+                self.set_status_text("Only hidden items")
+            }
+            0 => self.set_status_text("Empty folder"),
+            1 => self.set_status_text("1 item"),
+            _ => self.set_status_text(&format!("{count} items")),
+        }
+    }
+
+    fn set_status_text(&self, message: &str) {
+        self.imp().status.replace(message.to_owned());
+        self.notify_status();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn visible_positions_round_trip_across_hidden_gaps() {
+        for positions in [vec![], vec![0], vec![1, 2, 3], vec![0, 2, 3, 7]] {
+            let visible = VisibleRows::from_positions(positions.iter().copied());
+            assert_eq!(visible.len(), positions.len());
+            assert_eq!(
+                matches!(visible, VisibleRows::Range(_)),
+                positions.windows(2).all(|pair| pair[1] == pair[0] + 1)
+            );
+            for i in 0..8 {
+                assert_eq!(visible.entry_index(i), positions.get(i).copied());
+                assert_eq!(visible.position(i), positions.iter().position(|&p| p == i));
+            }
+        }
+    }
+
+    #[test]
+    fn long_scroll_keeps_held_items_and_refreshes_the_visible_position() {
+        use std::fs;
+
+        let folder = glib::mkdtemp(std::env::temp_dir().join("odyssey-rows-XXXXXX")).unwrap();
+        for i in 0..1200 {
+            fs::File::create(folder.join(format!("row-{i:04}"))).unwrap();
+        }
+        fs::write(folder.join(".hidden"), b"row-0003\n").unwrap();
+        let file = gio::File::for_path(&folder);
+        let entries = scan(&file, &gio::Cancellable::new()).unwrap();
+        let model: Directory = glib::Object::new();
+        model.imp().file.replace(Some(file));
+        model.imp().ready.set(true);
+        model.publish(Rows::new(entries.into(), false), &HashSet::new());
+
+        let first = model.item(0).unwrap();
+        for position in 1..model.n_items() {
+            assert!(model.item(position).is_some());
+        }
+        assert!(model.imp().objects.borrow().len() < 512);
+        assert_eq!(model.item(0).unwrap(), first);
+
+        let after_gap = model.item(3).and_downcast::<gio::FileInfo>().unwrap();
+        assert_eq!(after_gap.name(), Path::new("row-0004"));
+        let event = Rc::new(Cell::new(None));
+        model.connect_items_changed(glib::clone!(
+            #[strong]
+            event,
+            move |_, pos, removed, added| {
+                event.set(Some((pos, removed, added)));
+            }
+        ));
+        model.refresh_details(Path::new("row-0004"));
+        assert_eq!(event.take(), Some((3, 1, 1)));
+        model.show_hidden(true);
+        assert_eq!(model.n_items(), 1201);
+        assert_eq!(model.item(1).unwrap(), first);
+        fs::remove_dir_all(folder).unwrap();
+    }
+}

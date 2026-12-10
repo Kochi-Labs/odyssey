@@ -1,43 +1,5 @@
 use super::*;
 
-fn info(name: &str, kind: gio::FileType) -> gio::FileInfo {
-    let file = gio::FileInfo::new();
-    file.set_display_name(name);
-    file.set_file_type(kind);
-    file
-}
-
-#[test]
-fn folders_sort_before_files_and_peers_sort_by_name() {
-    let folder = info("zoo", gio::FileType::Directory);
-    let apple = info("apple", gio::FileType::Regular);
-    let berry = info("berry", gio::FileType::Regular);
-    assert_eq!(file_order(&folder, &apple), Ordering::Less);
-    assert_eq!(file_order(&berry, &apple), Ordering::Greater);
-    assert_eq!(file_order(&apple, &apple), Ordering::Equal);
-}
-
-#[test]
-fn file_order_preserves_display_name_byte_order() {
-    let prefix = "a".repeat(220);
-    let names = [
-        "",
-        "A",
-        "a",
-        "á",
-        "📁",
-        &format!("{prefix}a"),
-        &format!("{prefix}é"),
-    ];
-    for left in names {
-        for right in names {
-            let a = info(left, gio::FileType::Regular);
-            let b = info(right, gio::FileType::Regular);
-            assert_eq!(file_order(&a, &b), left.cmp(right));
-        }
-    }
-}
-
 // Run with an isolated display, e.g. xvfb-run -a cargo test -- --ignored.
 #[test]
 #[ignore = "requires a GTK display"]
@@ -91,8 +53,27 @@ fn browser_navigates_filters_and_preserves_filename_bytes() {
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
     app.register(None::<&gio::Cancellable>).unwrap();
+    // Finish enumeration before attaching a window, then rename a file.
+    // The initial title and rows must be correct and the monitor must carry
+    // changes across the interval between enumeration and attachment.
+    let early = Directory::for_folder(&gio::File::for_path(&child));
+    wait_for(|| early.n_items() == 250);
+    fs::rename(child.join("0"), child.join("renamed")).unwrap();
+    show_browser(&app, early);
+    let early_window = app.active_window().unwrap();
+    let early_list = find(early_window.upcast_ref(), &|_: &gtk::ListView| true).unwrap();
+    let early_model = early_list.model().unwrap();
+    assert_eq!(early_window.title().as_deref(), Some("folder with spaces"));
+    wait_for(|| {
+        early_model
+            .item(249)
+            .and_downcast::<gio::FileInfo>()
+            .is_some_and(|i| i.name() == Path::new("renamed"))
+    });
+    early_window.close();
+
     let missing = root.join("missing folder");
-    show_browser(&app, &gio::File::for_path(&missing));
+    show_browser(&app, Directory::for_folder(&gio::File::for_path(&missing)));
     let window = app.active_window().unwrap();
     let widget = window.upcast_ref::<gtk::Widget>();
     let list = find(widget, &|_: &gtk::ListView| true).unwrap();
@@ -148,6 +129,21 @@ fn browser_navigates_filters_and_preserves_filename_bytes() {
     wait_for(|| {
         names() == initial
             && find(widget, &|label: &gtk::Label| label.text() == "2 items").is_some()
+    });
+    let expected_size = format!("Size {}", glib::format_size(0));
+    wait_for(|| {
+        find(widget, &|label: &gtk::Label| {
+            label.tooltip_text().as_deref() == Some(expected_size.as_str())
+        })
+        .is_some()
+    });
+    fs::write(root.join(raw), b"updated").unwrap();
+    let updated_size = format!("Size {}", glib::format_size(7));
+    wait_for(|| {
+        find(widget, &|label: &gtk::Label| {
+            label.tooltip_text().as_deref() == Some(updated_size.as_str())
+        })
+        .is_some()
     });
     assert!(!read_error());
     let info = model.item(1).and_downcast::<gio::FileInfo>().unwrap();

@@ -1,9 +1,12 @@
+use std::{cell::RefCell, rc::Rc};
+
 use gtk::{gio, glib, prelude::*};
 
 const GUTTER: i32 = 12;
 const ICON_WIDTH: i32 = 20;
 const SIZE_WIDTH: i32 = 76;
 const MODIFIED_WIDTH: i32 = 128;
+const DETAILS: &str = "standard::type,standard::size,standard::fast-content-type,time::modified";
 
 struct Columns {
     row: gtk::Box,
@@ -47,11 +50,7 @@ impl Columns {
         }
     }
 
-    fn bind(&self, icon: &gtk::Image, info: &gio::FileInfo) {
-        let name = info.display_name();
-        self.name.set_label(&name);
-        self.name.set_tooltip_text(Some(&name));
-
+    fn bind_details(&self, icon: &gtk::Image, info: &gio::FileInfo) {
         if info.file_type() == gio::FileType::Directory {
             icon.set_icon_name(Some("folder-symbolic"));
             icon.add_css_class("odyssey-folder-icon");
@@ -109,7 +108,7 @@ pub(super) fn column_headings() -> gtk::Box {
 pub(super) fn entry_rows() -> gtk::SignalListItemFactory {
     let factory = gtk::SignalListItemFactory::new();
     factory.connect_setup(|_, item| {
-        let columns = Columns::new();
+        let columns = Rc::new(Columns::new());
         columns.row.add_css_class("odyssey-file-row");
         columns.row.set_margin_top(7);
         columns.row.set_margin_bottom(7);
@@ -123,9 +122,49 @@ pub(super) fn entry_rows() -> gtk::SignalListItemFactory {
             .build();
         columns.row.prepend(&icon);
         item.set_child(Some(&columns.row));
+        let pending = RefCell::new(None::<gio::Cancellable>);
         item.connect_item_notify(move |item| {
-            if let Some(info) = item.item().and_downcast::<gio::FileInfo>() {
-                columns.bind(&icon, &info);
+            if let Some(previous) = pending.take() {
+                previous.cancel();
+            }
+            let Some(info) = item.item().and_downcast::<gio::FileInfo>() else {
+                columns.row.set_visible(false);
+                return;
+            };
+
+            columns.row.set_visible(true);
+            let name = info.display_name();
+            columns.name.set_label(&name);
+            columns.name.set_tooltip_text(Some(&name));
+            columns.bind_details(&icon, &info);
+
+            if let Some(file) = info
+                .attribute_object("standard::file")
+                .and_downcast::<gio::File>()
+            {
+                let request = gio::Cancellable::new();
+                pending.replace(Some(request.clone()));
+                file.query_info_async(
+                    DETAILS,
+                    gio::FileQueryInfoFlags::NONE,
+                    glib::Priority::DEFAULT,
+                    Some(&request),
+                    glib::clone!(
+                        #[weak]
+                        columns,
+                        #[weak]
+                        icon,
+                        #[strong]
+                        request,
+                        move |result| {
+                            if !request.is_cancelled()
+                                && let Ok(details) = result
+                            {
+                                columns.bind_details(&icon, &details);
+                            }
+                        }
+                    ),
+                );
             }
         });
     });

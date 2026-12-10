@@ -6,7 +6,8 @@ use std::{
     error::Error,
     ffi::OsString,
     fs,
-    os::unix::fs::FileTypeExt,
+    num::NonZeroU64,
+    os::unix::fs::{FileTypeExt, OpenOptionsExt},
     path::{Path, PathBuf},
     process::{Child, Command, ExitCode, Stdio},
     thread,
@@ -14,7 +15,7 @@ use std::{
 };
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
-const HELP: &str = "Usage: smoke-linux [--files N] [--dolphin] BINARY\n\nObserve the completed file count on a private Linux desktop and print main-process measurements as JSON.\n\n  BINARY      Path to the Odyssey or Dolphin executable\n  --dolphin   Measure KDE Dolphin (skip Odyssey navigation checks)\n  --files N   Number of visible empty files (default 1000, plus one hidden file)\n  -h, --help  Show this help";
+const HELP: &str = "Usage: smoke-linux [--files N] [--dolphin] [--max-load-ms N] [--navigation] BINARY\n\nObserve the completed file count on a private Linux desktop and print main-process measurements as JSON.\n\n  BINARY      Path to the Odyssey or Dolphin executable\n  --dolphin   Measure KDE Dolphin (skip Odyssey navigation checks)\n  --files N   Number of visible empty files (default 1000, plus one hidden file)\n  --max-load-ms N  Require launch to observed count in under N milliseconds\n  --navigation  Also measure first populated frames, in-window navigation and post-scroll memory (Odyssey, at least one visible file)\n  -h, --help  Show this help";
 const REGISTRY: &str = "org.a11y.atspi.Registry";
 const ACCESSIBLE: &str = "org.a11y.atspi.Accessible";
 const DISPLAY: &str = "odyssey-headless";
@@ -24,6 +25,8 @@ struct Options {
     files: usize,
     session: bool,
     dolphin: bool,
+    navigation: bool,
+    max_load_ms: Option<NonZeroU64>,
 }
 
 fn options() -> Result<Option<Options>> {
@@ -32,6 +35,13 @@ fn options() -> Result<Option<Options>> {
     let mut files = 1000;
     let mut session = false;
     let mut dolphin = false;
+    let mut navigation = false;
+    let mut max_load_ms = None;
+    let parse_limit = |value: &str| {
+        value
+            .parse::<NonZeroU64>()
+            .map_err(|_| "--max-load-ms requires a positive integer")
+    };
     let parse_files = |value: &str| -> Result<usize> {
         let count = value
             .parse::<usize>()
@@ -46,6 +56,16 @@ fn options() -> Result<Option<Options>> {
             Some("-h" | "--help") => return Ok(None),
             Some("--session") => session = true,
             Some("--dolphin") => dolphin = true,
+            Some("--navigation") => navigation = true,
+            Some("--max-load-ms") => {
+                let value = args
+                    .next()
+                    .ok_or("--max-load-ms requires a positive integer")?;
+                max_load_ms = Some(parse_limit(value.to_str().unwrap_or(""))?);
+            }
+            Some(s) if s.starts_with("--max-load-ms=") => {
+                max_load_ms = Some(parse_limit(&s["--max-load-ms=".len()..])?);
+            }
             Some("--files") => {
                 let value = args.next().ok_or("--files requires an integer")?;
                 files = parse_files(value.to_str().ok_or("invalid file count")?)?;
@@ -56,11 +76,16 @@ fn options() -> Result<Option<Options>> {
             _ => return Err("expected one executable".into()),
         }
     }
+    if navigation && (dolphin || files == 0) {
+        return Err("--navigation requires Odyssey and at least one visible file".into());
+    }
     Ok(Some(Options {
         binary: binary.ok_or("missing executable")?,
         files,
         session,
         dolphin,
+        navigation,
+        max_load_ms,
     }))
 }
 
@@ -112,6 +137,9 @@ const POPUP_MENU: u32 = 41;
 const TABLE: u32 = 55;
 const TREE: u32 = 65;
 const TREE_TABLE: u32 = 66;
+const SCROLL_BAR: u32 = 48;
+const VALUE: &str = "org.a11y.atspi.Value";
+const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 const BUTTON: u32 = 43;
 const TOGGLE_BUTTON: u32 = 62;
 
@@ -137,30 +165,42 @@ fn call(
     )?)
 }
 
-fn has_name(bus: &gio::DBusConnection, node: &Accessible, name: &str) -> Result<bool> {
-    let (property,) = call(
+fn property(
+    bus: &gio::DBusConnection,
+    node: &Accessible,
+    interface: &str,
+    name: &str,
+) -> Result<glib::Variant> {
+    let (value,) = call(
         bus,
         node,
-        "org.freedesktop.DBus.Properties",
+        PROPERTIES,
         "Get",
-        Some(&(ACCESSIBLE, "Name").to_variant()),
+        Some(&(interface, name).to_variant()),
     )?
     .get::<(glib::Variant,)>()
     .ok_or("unexpected AT-SPI property reply")?;
-    Ok(property.str() == Some(name))
+    Ok(value)
 }
 
-fn find_control(bus: &gio::DBusConnection, role: u32, name: &str) -> Result<Option<Accessible>> {
-    let root = (
+fn registry_root() -> Result<Accessible> {
+    Ok((
         REGISTRY.to_owned(),
         "/org/a11y/atspi/accessible/root".try_into()?,
-    );
+    ))
+}
+
+fn find_node(
+    bus: &gio::DBusConnection,
+    root: Accessible,
+    mut matches: impl FnMut(u32, &Accessible) -> Result<bool>,
+) -> Result<Option<Accessible>> {
     let mut queue = VecDeque::from([root]);
     while let Some(node) = queue.pop_front() {
         let (current_role,) = call(bus, &node, ACCESSIBLE, "GetRole", None)?
             .get::<(u32,)>()
             .ok_or("unexpected AT-SPI role reply")?;
-        if current_role == role && has_name(bus, &node, name)? {
+        if matches(current_role, &node)? {
             return Ok(Some(node));
         }
         // The count and toolbar controls are outside the item views and menus in both apps.
@@ -177,13 +217,21 @@ fn find_control(bus: &gio::DBusConnection, role: u32, name: &str) -> Result<Opti
     Ok(None)
 }
 
+fn has_name(bus: &gio::DBusConnection, node: &Accessible, name: &str) -> Result<bool> {
+    Ok(property(bus, node, ACCESSIBLE, "Name")?.str() == Some(name))
+}
+
 fn lookup(
     app: &mut Process,
     bus: &gio::DBusConnection,
     role: u32,
     name: &str,
 ) -> Result<Accessible> {
-    app.wait_for(name, || find_control(bus, role, name))
+    app.wait_for(name, || {
+        find_node(bus, registry_root()?, |current_role, node| {
+            Ok(current_role == role && has_name(bus, node, name)?)
+        })
+    })
 }
 
 fn click(bus: &gio::DBusConnection, node: &Accessible, name: &str) -> Result<()> {
@@ -241,6 +289,7 @@ fn odyssey_actions(
     count: &Accessible,
     folder: &Path,
     files: usize,
+    restore_hidden: bool,
 ) -> Result<(f64, f64)> {
     // Reuse the count and location labels so control discovery is outside the action timers.
     let hidden = lookup(app, bus, TOGGLE_BUTTON, "Show hidden")?;
@@ -254,6 +303,13 @@ fn odyssey_actions(
         Ok(has_name(bus, count, &revealed)?.then_some(()))
     })?;
     let show_hidden_ms = action_start.elapsed().as_secs_f64() * 1000.;
+    if restore_hidden {
+        click(bus, &hidden, "Show hidden")?;
+        let original = count_label(files);
+        app.wait_for(&original, || {
+            Ok(has_name(bus, count, &original)?.then_some(()))
+        })?;
+    }
 
     let action_start = Instant::now();
     click(bus, &up, "Up")?;
@@ -263,6 +319,60 @@ fn odyssey_actions(
     let up_ms = action_start.elapsed().as_secs_f64() * 1000.;
 
     Ok((show_hidden_ms, up_ms))
+}
+
+fn first_frame_ms(app: &mut Process, log: &Path, uri: &str, start_us: i64) -> Result<f64> {
+    app.wait_for(
+        "first populated after-paint frame in ODYSSEY_FRAME_LOG",
+        || {
+            let contents = fs::read_to_string(log)?;
+            for line in contents.lines() {
+                if let Some((timestamp, frame_uri)) = line.split_once('\t')
+                    && frame_uri == uri
+                {
+                    let frame_us = timestamp.parse::<i64>()?;
+                    if frame_us >= start_us {
+                        return Ok(Some((frame_us - start_us) as f64 / 1000.));
+                    }
+                }
+            }
+            Ok(None)
+        },
+    )
+}
+
+// The list's own scrolled window contains a single vertical scrollbar. Avoid
+// enumerating file rows over AT-SPI, which would change the memory sample.
+fn scroll_to_end(app: &mut Process, bus: &gio::DBusConnection) -> Result<bool> {
+    let list =
+        find_node(bus, registry_root()?, |role, _| Ok(role == LIST))?.ok_or("missing file list")?;
+    let parent = property(bus, &list, ACCESSIBLE, "Parent")?
+        .get::<Accessible>()
+        .ok_or("invalid list parent")?;
+    let Some(bar) = find_node(bus, parent, |role, _| Ok(role == SCROLL_BAR))? else {
+        return Ok(false);
+    };
+    let value = |name: &str| -> Result<f64> {
+        property(bus, &bar, VALUE, name)?
+            .get::<f64>()
+            .ok_or_else(|| "invalid scrollbar value".into())
+    };
+    let maximum = value("MaximumValue")?;
+    let current = value("CurrentValue")?;
+    if maximum <= current {
+        return Ok(false);
+    }
+    call(
+        bus,
+        &bar,
+        PROPERTIES,
+        "Set",
+        Some(&(VALUE, "CurrentValue", maximum.to_variant()).to_variant()),
+    )?;
+    app.wait_for("scrollbar to reach its end", || {
+        Ok((value("CurrentValue")? >= maximum - 0.5).then_some(()))
+    })?;
+    Ok(true)
 }
 
 fn measure(
@@ -285,11 +395,29 @@ fn measure(
     } else {
         count_label(opts.files)
     };
-    command.arg(folder).env("AT_SPI_BUS_ADDRESS", address);
+    command
+        .arg(folder)
+        .env("AT_SPI_BUS_ADDRESS", address)
+        .env_remove("ODYSSEY_FRAME_LOG");
+    let frame_log = if opts.navigation {
+        let runtime = env::var_os("XDG_RUNTIME_DIR").ok_or("missing private runtime directory")?;
+        let path = PathBuf::from(runtime).join("frames.log");
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)?;
+        command.env("ODYSSEY_FRAME_LOG", &path);
+        Some(path)
+    } else {
+        None
+    };
     let started = Instant::now();
+    let launch_us = glib::monotonic_time();
     let mut app = Process::start(&mut command)?;
     let count = lookup(&mut app, bus, LABEL, &count_text)?;
-    let elapsed_ms = started.elapsed().as_secs_f64() * 1000.;
+    let elapsed = started.elapsed();
+    let elapsed_ms = elapsed.as_secs_f64() * 1000.;
     let pid = app.0.id();
     let launch_ticks = cpu_ticks(pid)?;
     thread::sleep(Duration::from_secs(1));
@@ -305,7 +433,14 @@ fn measure(
     let actions = if opts.dolphin {
         None
     } else {
-        Some(odyssey_actions(&mut app, bus, &count, folder, opts.files)?)
+        Some(odyssey_actions(
+            &mut app,
+            bus,
+            &count,
+            folder,
+            opts.files,
+            opts.navigation,
+        )?)
     };
     let action_value =
         |ms: Option<f64>| ms.map_or_else(|| "null".to_owned(), |ms| format!("{ms:.1}"));
@@ -319,6 +454,51 @@ fn measure(
     let hz: u64 = std::str::from_utf8(&clock.stdout)?.trim().parse()?;
     let idle_cpu = 100. * ticks as f64 / hz as f64 / idle_s;
     let launch_cpu_ms = 1000. * launch_ticks as f64 / hz as f64;
+    let extra = if let Some(frame_log) = frame_log {
+        let uri = gio::File::for_path(folder).uri();
+        let launch_frame_ms = first_frame_ms(&mut app, &frame_log, &uri, launch_us)?;
+        let back = lookup(&mut app, bus, BUTTON, "Back")?;
+        let before = cpu_ticks(pid)?;
+        let navigation_us = glib::monotonic_time();
+        click(bus, &back, "Back")?;
+        let location = gio::File::for_path(folder).parse_name();
+        lookup(&mut app, bus, LABEL, &location)?;
+        app.wait_for(&count_text, || {
+            Ok(has_name(bus, &count, &count_text)?.then_some(()))
+        })?;
+        let navigation_ms = (glib::monotonic_time() - navigation_us) as f64 / 1000.;
+        let navigation_cpu_s = (cpu_ticks(pid)? - before) as f64 / hz as f64;
+        thread::sleep(Duration::from_secs(4));
+        let navigation_rss = memory_mib(
+            &fs::read_to_string(format!("/proc/{pid}/status"))?,
+            "VmRSS:",
+        )?;
+        let navigation_frame_ms = first_frame_ms(&mut app, &frame_log, &uri, navigation_us)?;
+        let scrolled_rss = if scroll_to_end(&mut app, bus)? {
+            thread::sleep(Duration::from_secs(1));
+            format!(
+                "{:.2}",
+                memory_mib(
+                    &fs::read_to_string(format!("/proc/{pid}/status"))?,
+                    "VmRSS:"
+                )?
+            )
+        } else {
+            "null".to_owned()
+        };
+        format!(
+            r#",
+  "launch_to_first_populated_frame_ms": {launch_frame_ms:.1},
+  "navigation_to_observed_count_ms": {navigation_ms:.1},
+  "navigation_to_first_populated_frame_ms": {navigation_frame_ms:.1},
+  "navigation_cpu_s": {navigation_cpu_s:.2},
+  "navigation_resident_mib": {navigation_rss:.2},
+  "post_scroll_resident_mib": {scrolled_rss}"#
+        )
+    } else {
+        String::new()
+    };
+    let launch_cpu_s = launch_cpu_ms / 1000.;
     let digest =
         glib::compute_checksum_for_data(glib::ChecksumType::Sha256, &fs::read(&opts.binary)?)
             .ok_or("SHA256 unavailable")?;
@@ -333,6 +513,7 @@ fn measure(
   "launch_to_observed_count_ms": {elapsed_ms:.1},
   "launch_cpu_ticks": {launch_ticks},
   "launch_cpu_ms": {launch_cpu_ms:.1},
+  "launch_cpu_s": {launch_cpu_s:.2},
   "resident_mib": {resident_mib:.2},
   "peak_resident_mib": {peak_resident_mib:.2},
   "show_hidden_to_observed_count_ms": {show_hidden_ms},
@@ -340,9 +521,16 @@ fn measure(
   "idle_cpu_ticks": {ticks},
   "ticks_per_second": {hz},
   "idle_window_s": {idle_s:.3},
-  "idle_cpu_percent_one_core": {idle_cpu:.2}
+  "idle_cpu_percent_one_core": {idle_cpu:.2}{extra}
 }}"#
     );
+    if let Some(limit) = opts.max_load_ms
+        && elapsed >= Duration::from_millis(limit.get())
+    {
+        return Err(
+            format!("observed count after {elapsed_ms:.3} ms, required under {limit} ms").into(),
+        );
+    }
     Ok(())
 }
 
@@ -412,14 +600,22 @@ fn isolate(opts: &Options) -> Result<()> {
         .ok_or("cannot create private runtime directory")?;
     let home_dir = tmp.join("home");
     fs::create_dir(&home_dir)?;
-    let result = Command::new("dbus-run-session")
+    let mut command = Command::new("dbus-run-session");
+    command
         .arg("--")
         .arg(env::current_exe()?)
         .arg("--session")
         .args(opts.dolphin.then_some("--dolphin"))
         .arg(&binary)
         .arg("--files")
-        .arg(opts.files.to_string())
+        .arg(opts.files.to_string());
+    if let Some(limit) = opts.max_load_ms {
+        command.arg("--max-load-ms").arg(limit.to_string());
+    }
+    if opts.navigation {
+        command.arg("--navigation");
+    }
+    let result = command
         .env_remove("DISPLAY")
         .env_remove("AT_SPI_BUS_ADDRESS")
         .env_remove("LANGUAGE")

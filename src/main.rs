@@ -1,24 +1,22 @@
+mod directory;
 mod files;
+mod frame_probe;
 mod history;
 mod places;
+mod scan;
 mod style;
 
 use std::{
     cell::{Cell, RefCell},
-    cmp::Ordering,
     env,
     path::Path,
     rc::Rc,
 };
 
+use directory::Directory;
 use history::FolderHistory;
 
 use gtk::{gio, glib, prelude::*};
-
-const ATTRIBUTES: &str = concat!(
-    "standard::name,standard::display-name,standard::type,standard::is-hidden,",
-    "standard::size,standard::fast-content-type,time::modified"
-);
 
 fn main() -> glib::ExitCode {
     let mut args = env::args_os().skip(1);
@@ -36,28 +34,19 @@ fn main() -> glib::ExitCode {
         .application_id("io.github.kochi_labs.Odyssey")
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
-    app.connect_activate(move |app| show_browser(app, &folder));
+    // Establish the monitor before dispatching the scan, then let both run
+    // during GTK startup. A subsequent activation gets its own directory.
+    let initial = Cell::new(Some(Directory::for_folder(&folder)));
+    app.connect_activate(move |app| {
+        let directory = initial
+            .take()
+            .unwrap_or_else(|| Directory::for_folder(&folder));
+        show_browser(app, directory);
+    });
     app.run_with_args(&["odyssey"])
 }
 
-fn file_order(left: &gio::FileInfo, right: &gio::FileInfo) -> Ordering {
-    let is_dir = |info: &gio::FileInfo| info.file_type() == gio::FileType::Directory;
-    is_dir(right).cmp(&is_dir(left)).then_with(|| {
-        // SAFETY: DirectoryList requests standard::display-name. Each FileInfo owns
-        // its NUL-terminated name and stays alive and unmodified throughout this
-        // main-thread comparison. Neither pointer escapes the call.
-        unsafe {
-            glib::ffi::g_strcmp0(
-                gio::ffi::g_file_info_get_display_name(left.as_ptr()),
-                gio::ffi::g_file_info_get_display_name(right.as_ptr()),
-            )
-        }
-        .cmp(&0)
-    })
-}
-
-fn activate_entry(info: &gio::FileInfo, directory: &gtk::DirectoryList, status: &gtk::Label) {
-    // DirectoryList supplies the GFile so activation preserves the original filename bytes.
+fn activate_entry(info: &gio::FileInfo, directory: &Directory, status: &gtk::Label) {
     let Some(file) = info
         .attribute_object("standard::file")
         .and_downcast::<gio::File>()
@@ -65,7 +54,7 @@ fn activate_entry(info: &gio::FileInfo, directory: &gtk::DirectoryList, status: 
         return;
     };
     match info.file_type() {
-        gio::FileType::Directory => directory.set_file(Some(&file)),
+        gio::FileType::Directory => directory.open(&file),
         gio::FileType::Regular => {
             let status = status.downgrade();
             let directory = directory.downgrade();
@@ -81,7 +70,7 @@ fn activate_entry(info: &gio::FileInfo, directory: &gtk::DirectoryList, status: 
                         && directory
                             .file()
                             .is_some_and(|current| current.equal(&folder))
-                        && directory.error().is_none()
+                        && !directory.has_error()
                     {
                         status.set_label(&format!("Could not open {name}: {error}"));
                     }
@@ -92,29 +81,10 @@ fn activate_entry(info: &gio::FileInfo, directory: &gtk::DirectoryList, status: 
     }
 }
 
-fn update_status(
-    directory: &gtk::DirectoryList,
-    visible: &gtk::FilterListModel,
-    status: &gtk::Label,
-) {
-    if let Some(error) = directory.error() {
-        status.set_label(&format!("Could not read folder: {error}"));
-    } else if directory.is_loading() {
-        status.set_label("Loading…");
-    } else {
-        match visible.n_items() {
-            0 if directory.n_items() > 0 => status.set_label("Only hidden items"),
-            0 => status.set_label("Empty folder"),
-            1 => status.set_label("1 item"),
-            count => status.set_label(&format!("{count} items")),
-        }
-    }
-}
-
 fn history_action(
     name: &str,
     history: Rc<RefCell<FolderHistory>>,
-    directory: &gtk::DirectoryList,
+    directory: &Directory,
     step: fn(&mut FolderHistory) -> Option<&Path>,
 ) -> gio::SimpleAction {
     let action = gio::SimpleAction::new(name, None);
@@ -125,7 +95,7 @@ fn history_action(
         move |_, _| {
             let target = step(&mut history.borrow_mut()).map(gio::File::for_path);
             if let Some(folder) = target {
-                directory.set_file(Some(&folder));
+                directory.open(&folder);
             }
         }
     ));
@@ -148,18 +118,9 @@ fn tool_button<T: IsA<gtk::Button> + IsA<glib::Object>>(label: &'static str, ico
     button
 }
 
-fn show_browser(app: &gtk::Application, initial: &gio::File) {
+fn show_browser(app: &gtk::Application, directory: Directory) {
     style::install();
-    let directory = gtk::DirectoryList::new(Some(ATTRIBUTES), None::<&gio::File>);
-    let filter =
-        gtk::CustomFilter::new(|item| !item.downcast_ref::<gio::FileInfo>().unwrap().is_hidden());
-    let visible = gtk::FilterListModel::new(Some(directory.clone()), Some(filter.clone()));
-    let sorter = gtk::CustomSorter::new(|left, right| {
-        file_order(left.downcast_ref().unwrap(), right.downcast_ref().unwrap()).into()
-    });
-    let sorted = gtk::SortListModel::new(Some(visible.clone()), Some(sorter));
-    sorted.set_incremental(true);
-    let selection = gtk::SingleSelection::new(Some(sorted));
+    let selection = gtk::SingleSelection::new(Some(directory.clone()));
     let list = gtk::ListView::new(Some(selection), Some(files::entry_rows()));
 
     list.add_css_class("odyssey-list");
@@ -187,34 +148,10 @@ fn show_browser(app: &gtk::Application, initial: &gio::File) {
             }
         }
     ));
-    directory.connect_loading_notify(glib::clone!(
-        #[weak]
-        visible,
-        #[weak]
-        status,
-        move |directory| update_status(directory, &visible, &status)
-    ));
-    directory.connect_error_notify(glib::clone!(
-        #[weak]
-        visible,
-        #[weak]
-        status,
-        move |directory| update_status(directory, &visible, &status)
-    ));
-    directory.connect_items_changed(glib::clone!(
-        #[weak]
-        visible,
-        #[weak]
-        status,
-        move |directory, _, _, _| update_status(directory, &visible, &status)
-    ));
-    visible.connect_items_changed(glib::clone!(
-        #[weak]
-        directory,
-        #[weak]
-        status,
-        move |visible, _, _, _| update_status(&directory, visible, &status)
-    ));
+    directory
+        .bind_property("status", &status, "label")
+        .sync_create()
+        .build();
 
     let toolbar = gtk::Box::builder()
         .spacing(3)
@@ -267,7 +204,7 @@ fn show_browser(app: &gtk::Application, initial: &gio::File) {
         directory,
         move |_| {
             if let Some(parent) = directory.file().and_then(|file| file.parent()) {
-                directory.set_file(Some(&parent));
+                directory.open(&parent);
             }
         }
     ));
@@ -286,7 +223,7 @@ fn show_browser(app: &gtk::Application, initial: &gio::File) {
         .ellipsize(gtk::pango::EllipsizeMode::Start)
         .build();
     let home = glib::home_dir();
-    directory.connect_file_notify(glib::clone!(
+    directory.watch_folder(glib::clone!(
         #[weak]
         up,
         #[weak]
@@ -331,16 +268,16 @@ fn show_browser(app: &gtk::Application, initial: &gio::File) {
     spacer.set_hexpand(true);
     controls.append(&spacer);
     let hidden: gtk::ToggleButton = tool_button("Show hidden", "view-reveal-symbolic");
-    hidden.connect_toggled(move |button| {
-        let show_hidden = button.is_active();
-        filter.set_filter_func(move |item| {
-            show_hidden || !item.downcast_ref::<gio::FileInfo>().unwrap().is_hidden()
-        });
-    });
+    hidden.connect_toggled(glib::clone!(
+        #[weak]
+        directory,
+        move |button| directory.show_hidden(button.is_active())
+    ));
     controls.append(&hidden);
 
     let scroller = gtk::ScrolledWindow::builder()
         .child(&list)
+        .overlay_scrolling(false)
         .vexpand(true)
         .hscrollbar_policy(gtk::PolicyType::Never)
         .build();
@@ -402,7 +339,7 @@ fn show_browser(app: &gtk::Application, initial: &gio::File) {
     ));
     window.add_action(&back);
     window.add_action(&forward);
-    directory.set_file(Some(initial));
+    frame_probe::install(&window, &directory);
     window.present();
 }
 
