@@ -1,9 +1,11 @@
+mod context_menu;
 mod directory;
 mod files;
 mod frame_probe;
 mod history;
 mod places;
 mod scan;
+mod selection;
 mod style;
 
 use std::{
@@ -120,8 +122,8 @@ fn tool_button<T: IsA<gtk::Button> + IsA<glib::Object>>(label: &'static str, ico
 
 fn show_browser(app: &gtk::Application, directory: Directory) {
     style::install();
-    let selection = gtk::SingleSelection::new(Some(directory.clone()));
-    let list = gtk::ListView::new(Some(selection), Some(files::entry_rows()));
+    let selection = selection::FileSelection::new(&directory);
+    let list = gtk::ListView::new(Some(selection.clone()), None::<gtk::ListItemFactory>);
 
     list.add_css_class("odyssey-list");
     let status = gtk::Label::builder()
@@ -274,6 +276,9 @@ fn show_browser(app: &gtk::Application, directory: Directory) {
         move |button| directory.show_hidden(button.is_active())
     ));
     controls.append(&hidden);
+    let factory = files::entry_rows();
+    context_menu::install(&list, &factory, &directory, &hidden);
+    list.set_factory(Some(&factory));
 
     let scroller = gtk::ScrolledWindow::builder()
         .child(&list)
@@ -307,7 +312,32 @@ fn show_browser(app: &gtk::Application, directory: Directory) {
     body.append(&scroller);
     pane.append(&body);
     pane.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-    pane.append(&status);
+    let selected = gtk::Label::builder()
+        .css_classes(["odyssey-status"])
+        .margin_end(24)
+        .visible(false)
+        .build();
+    let update_selected = glib::clone!(
+        #[weak]
+        selected,
+        move |model: &selection::FileSelection| {
+            let count = model.selection().size();
+            selected.set_visible(count > 0);
+            if count > 0 {
+                selected.set_label(&format!("{count} selected"));
+            }
+        }
+    );
+    selection.connect_selection_changed({
+        let update_selected = update_selected.clone();
+        move |model, _, _| update_selected(model)
+    });
+    selection.connect_items_changed(move |model, _, _, _| update_selected(model));
+    let footer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    status.set_hexpand(true);
+    footer.append(&status);
+    footer.append(&selected);
+    pane.append(&footer);
     let content = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     content.append(&sidebar);
     content.append(&pane);

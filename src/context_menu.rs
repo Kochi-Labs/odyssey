@@ -1,0 +1,287 @@
+use std::{cell::RefCell, rc::Rc};
+
+use gtk::{gdk, gio, glib, prelude::*};
+
+use crate::Directory;
+
+// ListItem positions can change during rebinding. Resolve them at the time of
+// the gesture, using only the widgets GTK has actually created.
+#[derive(Default)]
+struct FileMenu {
+    rows: RefCell<Vec<glib::WeakRef<gtk::ListItem>>>,
+    popup: RefCell<Option<(glib::WeakRef<gtk::PopoverMenu>, gtk::Bitset)>>,
+}
+
+impl FileMenu {
+    fn row_at(&self, widget: &gtk::Widget) -> Option<(u32, gtk::Widget)> {
+        self.rows.borrow().iter().find_map(|row| {
+            let item = row.upgrade()?;
+            let parent = item.child()?.parent()?;
+            (item.position() != gtk::INVALID_LIST_POSITION
+                && (&parent == widget || widget.is_ancestor(&parent)))
+            .then(|| (item.position(), parent))
+        })
+    }
+
+    fn dismiss(&self) {
+        if let Some((previous, _)) = self.popup.take()
+            && let Some(menu) = previous.upgrade()
+        {
+            menu.popdown();
+        }
+    }
+
+    fn items_changed(&self, position: u32, removed: u32, added: u32) {
+        let affected = self.popup.borrow().as_ref().is_some_and(|(_, targets)| {
+            if targets.is_empty() {
+                return removed != added;
+            }
+            if removed == added {
+                removed > 0 && targets.size_in_range(position, position + removed - 1) > 0
+            } else {
+                position <= targets.maximum()
+            }
+        });
+        if affected {
+            self.dismiss();
+        }
+    }
+
+    fn show(
+        &self,
+        list: &gtk::ListView,
+        directory: &Directory,
+        hidden: &gtk::ToggleButton,
+        target: Option<u32>,
+        anchor: gdk::Rectangle,
+    ) {
+        self.dismiss();
+        let Some(model) = list.model() else { return };
+        if let Some(pos) = target {
+            if !model.is_selected(pos) {
+                model.select_item(pos, true);
+            }
+        } else {
+            model.unselect_all();
+        }
+        let selected = model.selection();
+        let targets = selected.clone();
+        let menu = gio::Menu::new();
+        let actions = gio::SimpleActionGroup::new();
+        if selected.size() == 1 {
+            let pos = selected.minimum();
+            let supported = model
+                .item(pos)
+                .and_downcast::<gio::FileInfo>()
+                .is_some_and(|info| {
+                    matches!(
+                        info.file_type(),
+                        gio::FileType::Directory | gio::FileType::Regular
+                    )
+                });
+            if supported {
+                let open = gio::MenuItem::new(Some("Open"), None);
+                open.set_action_and_target_value(
+                    Some("list.activate-item"),
+                    Some(&pos.to_variant()),
+                );
+                menu.append_item(&open);
+            }
+        }
+        if target.is_some() {
+            let label = if selected.size() == 1 {
+                "Copy Location"
+            } else {
+                "Copy Locations"
+            };
+            add_action(
+                &actions,
+                &menu,
+                "copy-locations",
+                label,
+                glib::clone!(
+                    #[weak]
+                    list,
+                    #[weak]
+                    directory,
+                    move || {
+                        let Some((iter, first)) = gtk::BitsetIter::init_first(&selected) else {
+                            return;
+                        };
+                        let mut locations = String::new();
+                        for position in std::iter::once(first).chain(iter) {
+                            if let Some(file) = directory.file_at(position) {
+                                if !locations.is_empty() {
+                                    locations.push('\n');
+                                }
+                                locations.push_str(&file.uri());
+                            }
+                        }
+                        list.clipboard().set_text(&locations);
+                    }
+                ),
+            );
+            menu.append(Some("Clear Selection"), Some("list.unselect-all"));
+        } else {
+            let label = if hidden.is_active() {
+                "Hide Hidden Files"
+            } else {
+                "Show Hidden Files"
+            };
+            add_action(
+                &actions,
+                &menu,
+                "hidden",
+                label,
+                glib::clone!(
+                    #[weak]
+                    hidden,
+                    move || hidden.set_active(!hidden.is_active())
+                ),
+            );
+        }
+        if model.selection().size() < u64::from(model.n_items()) {
+            menu.append(Some("Select All"), Some("list.select-all"));
+        }
+
+        let popup = gtk::PopoverMenu::from_model(Some(&menu));
+        popup.insert_action_group("files", Some(&actions));
+        popup.set_parent(list);
+        popup.set_pointing_to(Some(&anchor));
+        popup.connect_closed(|popup| {
+            // GTK closes a menu before dispatching its chosen action. Keep
+            // the action group and widget ancestry alive through dispatch.
+            let popup = popup.clone();
+            glib::idle_add_local_once(move || {
+                if popup.parent().is_some() {
+                    popup.unparent();
+                }
+            });
+        });
+        self.popup.replace(Some((popup.downgrade(), targets)));
+        popup.popup();
+    }
+}
+
+fn add_action(
+    group: &gio::SimpleActionGroup,
+    menu: &gio::Menu,
+    name: &str,
+    label: &str,
+    run: impl Fn() + 'static,
+) {
+    let action = gio::SimpleAction::new(name, None);
+    action.connect_activate(move |_, _| run());
+    group.add_action(&action);
+    menu.append(Some(label), Some(&format!("files.{name}")));
+}
+
+pub(super) fn install(
+    list: &gtk::ListView,
+    factory: &gtk::SignalListItemFactory,
+    directory: &Directory,
+    hidden: &gtk::ToggleButton,
+) {
+    let menu = Rc::new(FileMenu::default());
+    factory.connect_setup(glib::clone!(
+        #[strong]
+        menu,
+        move |_, item| menu.rows.borrow_mut().push(item.downgrade())
+    ));
+    factory.connect_teardown(glib::clone!(
+        #[strong]
+        menu,
+        move |_, item| menu
+            .rows
+            .borrow_mut()
+            .retain(|row| row.upgrade().is_some_and(|row| row != *item))
+    ));
+    // Capture the secondary button before GtkListView changes its selection.
+    let click = gtk::GestureClick::new();
+    click.set_button(gdk::BUTTON_SECONDARY);
+    click.set_propagation_phase(gtk::PropagationPhase::Capture);
+    click.connect_pressed(glib::clone!(
+        #[weak]
+        list,
+        #[weak]
+        directory,
+        #[weak]
+        hidden,
+        #[strong]
+        menu,
+        move |click, _, x, y| {
+            let target = list
+                .pick(x, y, gtk::PickFlags::DEFAULT)
+                .and_then(|widget| menu.row_at(&widget));
+            click.set_state(gtk::EventSequenceState::Claimed);
+            if let Some((_, row)) = &target {
+                row.grab_focus();
+            }
+            menu.show(
+                &list,
+                &directory,
+                &hidden,
+                target.map(|r| r.0),
+                gdk::Rectangle::new(x as i32, y as i32, 1, 1),
+            );
+        }
+    ));
+    list.add_controller(click);
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    keys.connect_key_pressed(glib::clone!(
+        #[weak]
+        list,
+        #[weak]
+        directory,
+        #[weak]
+        hidden,
+        #[strong]
+        menu,
+        #[upgrade_or]
+        glib::Propagation::Proceed,
+        move |_, key, _, modifiers| {
+            if menu
+                .popup
+                .borrow()
+                .as_ref()
+                .and_then(|(popup, _)| popup.upgrade())
+                .is_some_and(|popup| popup.is_visible())
+            {
+                return glib::Propagation::Proceed;
+            }
+            if key == gdk::Key::Escape {
+                if let Some(model) = list.model() {
+                    model.unselect_all();
+                }
+                return glib::Propagation::Stop;
+            }
+            if key != gdk::Key::Menu
+                && !(key == gdk::Key::F10 && modifiers.contains(gdk::ModifierType::SHIFT_MASK))
+            {
+                return glib::Propagation::Proceed;
+            }
+            let row = list.focus_child().and_then(|child| menu.row_at(&child));
+            let anchor = row
+                .as_ref()
+                .and_then(|(_, widget)| widget.compute_bounds(&list))
+                .map(|r| gdk::Rectangle::new(r.x() as i32 + 8, (r.y() + r.height()) as i32, 1, 1))
+                .unwrap_or(gdk::Rectangle::new(8, 8, 1, 1));
+            menu.show(&list, &directory, &hidden, row.map(|r| r.0), anchor);
+            glib::Propagation::Stop
+        }
+    ));
+    list.add_controller(keys);
+    let model = list.model().expect("file list has a selection model");
+    model.connect_selection_changed(glib::clone!(
+        #[strong]
+        menu,
+        move |_, _, _| menu.dismiss()
+    ));
+    model.connect_items_changed(glib::clone!(
+        #[strong]
+        menu,
+        move |_, pos, removed, added| menu.items_changed(pos, removed, added)
+    ));
+    list.connect_unrealize(move |_| menu.dismiss());
+}

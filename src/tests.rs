@@ -49,6 +49,7 @@ fn browser_navigates_filters_and_preserves_filename_bytes() {
     fs::write(root.join(raw), b"").unwrap();
 
     gtk::init().unwrap();
+    crate::directory::verify_selection_model();
     let app = gtk::Application::builder()
         .application_id("io.github.kochi_labs.Odyssey.Test")
         .flags(gio::ApplicationFlags::NON_UNIQUE)
@@ -148,6 +149,87 @@ fn browser_navigates_filters_and_preserves_filename_bytes() {
         })
         .is_some()
     });
+    // Exercise the same built-in list action GTK uses for Ctrl+A.
+    list.activate_action("list.select-all", None).unwrap();
+    assert_eq!(model.selection().size(), 2);
+    assert!(
+        find(widget, &|label: &gtk::Label| {
+            label.is_visible() && label.text() == "2 selected"
+        })
+        .is_some()
+    );
+
+    let click = list
+        .observe_controllers()
+        .iter::<glib::Object>()
+        .flatten()
+        .find_map(|controller| {
+            controller
+                .downcast::<gtk::GestureClick>()
+                .ok()
+                .filter(|click| click.button() == gtk::gdk::BUTTON_SECONDARY)
+        })
+        .unwrap();
+    let open_menu_at = |x: f64, y: f64| {
+        click.emit_by_name::<()>("pressed", &[&1_i32, &x, &y]);
+        find(list.upcast_ref(), &|popup: &gtk::PopoverMenu| {
+            popup.is_visible()
+        })
+        .unwrap()
+    };
+    let folder_bounds = || {
+        find(list.upcast_ref(), &|label: &gtk::Label| {
+            label.is_mapped() && label.width() > 0 && label.text() == "folder with spaces"
+        })
+        .and_then(|label| label.compute_bounds(&list))
+    };
+    wait_for(|| folder_bounds().is_some());
+    let bounds = folder_bounds().unwrap();
+    let x = f64::from(bounds.x() + bounds.width() / 2.);
+    let y = f64::from(bounds.y() + bounds.height() / 2.);
+    let menu = open_menu_at(x, y);
+    assert_eq!(model.selection().size(), 2);
+    let choose = |menu: &gtk::PopoverMenu, name: &str| {
+        let item = find(menu.upcast_ref(), &|item: &gtk::Widget| {
+            item.property::<gtk::AccessibleRole>("accessible-role") == gtk::AccessibleRole::MenuItem
+                && find(item, &|label: &gtk::Label| label.text() == name).is_some()
+        })
+        .unwrap();
+        assert!(item.activate(), "could not activate the {name} menu item");
+        wait_for(|| menu.parent().is_none());
+    };
+    choose(&menu, "Copy Locations");
+    let copied = glib::MainContext::default()
+        .block_on(list.clipboard().read_text_future())
+        .unwrap()
+        .unwrap();
+    let expected = [
+        gio::File::for_path(root.join(folder)).uri(),
+        gio::File::for_path(root.join(raw)).uri(),
+    ]
+    .join("\n");
+    assert_eq!(copied.as_str(), expected);
+    choose(&open_menu_at(x, y), "Clear Selection");
+    assert!(model.selection().is_empty());
+
+    let menu = open_menu_at(x, y);
+    assert!(model.is_selected(0));
+    choose(&menu, "Open");
+    wait_for(|| window.title().as_deref() == Some("folder with spaces"));
+    up.emit_clicked();
+    wait_for(|| names() == initial);
+    wait_for(|| folder_bounds().is_some());
+
+    let background_menu = || open_menu_at(4., f64::from(list.height() - 4));
+    choose(&background_menu(), "Select All");
+    assert_eq!(model.selection().size(), 2);
+    let menu = background_menu();
+    assert!(model.selection().is_empty());
+    choose(&menu, "Show Hidden Files");
+    wait_for(|| names().contains(&Path::new(".hidden").to_owned()));
+    choose(&background_menu(), "Hide Hidden Files");
+    wait_for(|| names() == initial);
+
     fs::write(root.join(raw), b"updated").unwrap();
     let updated_size = format!("Size {}", glib::format_size(7));
     wait_for(|| {
