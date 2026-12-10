@@ -12,12 +12,14 @@ use std::{
 use gtk::{gio, glib, prelude::*, subclass::prelude::*};
 
 use crate::scan::{Entry, scan};
+use crate::selection::FileSelection;
+pub(super) use changes::NameEdit;
 use changes::{Changes, link_target_changed, linked_manifest, reconcile};
 
 // Keep filenames in sorted order. GTK requests FileInfo objects only for the
 // rows it needs, and gets the same object while another consumer holds it.
 #[derive(Default)]
-struct Rows {
+pub(super) struct Rows {
     entries: Arc<Vec<Entry>>,
     visible: VisibleRows,
 }
@@ -87,7 +89,7 @@ impl Rows {
         Self { entries, visible }
     }
 
-    fn at(&self, index: usize) -> Option<&Entry> {
+    pub(super) fn at(&self, index: usize) -> Option<&Entry> {
         self.visible.entry_index(index).map(|i| &self.entries[i])
     }
 }
@@ -103,6 +105,7 @@ mod imp {
         #[property(get)]
         pub(super) status: RefCell<String>,
         pub(super) rows: RefCell<Rows>,
+        pub(super) selection: glib::WeakRef<FileSelection>,
         pub(super) next_cache_sweep: Cell<usize>,
         pub(super) objects: RefCell<HashMap<PathBuf, glib::WeakRef<gio::FileInfo>>>,
         pub(super) hidden: Cell<bool>,
@@ -179,6 +182,20 @@ impl Directory {
         directory
     }
 
+    pub(super) fn selection_model(&self) -> FileSelection {
+        let weak = &self.imp().selection;
+        weak.upgrade().unwrap_or_else(|| {
+            let selection = FileSelection::for_directory(self);
+            weak.set(Some(&selection));
+            selection
+        })
+    }
+
+    pub fn file_at(&self, position: u32) -> Option<gio::File> {
+        let rows = self.imp().rows.borrow();
+        Some(self.file()?.child(rows.at(position as usize)?.name()))
+    }
+
     pub fn watch_folder(&self, update: impl Fn(&Self) + 'static) {
         update(self);
         self.connect_file_notify(update);
@@ -204,6 +221,9 @@ impl Directory {
         }
         self.stop();
         let state = self.imp();
+        if let Some(selection) = state.selection.upgrade() {
+            selection.unselect_all();
+        }
         state.ready.set(false);
         state.error.set(false);
         state.file.replace(Some(folder.clone()));
@@ -354,7 +374,7 @@ impl Directory {
             } else {
                 scan(&folder, &worker_cancel)
             };
-            (result, changes.names, aliased, invalidate)
+            (result, changes, aliased, invalidate)
         });
         glib::spawn_future_local(async move {
             let (result, changed, aliased, invalidate) =
@@ -372,14 +392,18 @@ impl Directory {
             state.ready.set(result.is_ok());
             match result {
                 Ok(entries) => {
-                    directory.publish(Rows::new(entries.into(), state.hidden.get()), &changed);
+                    directory.publish_edits(
+                        Rows::new(entries.into(), state.hidden.get()),
+                        &changed.names,
+                        &changed.edits,
+                    );
                     for name in invalidate {
                         directory.refresh_details(&name);
                     }
                     directory.update_count();
                 }
                 Err(error) => {
-                    directory.publish(Rows::default(), &changed);
+                    directory.publish(Rows::default(), &changed.names);
                     directory.set_status_text(&format!("Could not read folder: {error}"));
                 }
             }
@@ -392,6 +416,10 @@ impl Directory {
     // Report the smallest contiguous change so edits in the folder preserve
     // the surrounding rows and their selection. A touched row rebinds its details.
     fn publish(&self, next: Rows, changed: &HashSet<PathBuf>) {
+        self.publish_edits(next, changed, &[]);
+    }
+
+    fn publish_edits(&self, next: Rows, changed: &HashSet<PathBuf>, edits: &[NameEdit]) {
         let state = self.imp();
         let old = state.rows.replace(next);
         let new = state.rows.borrow();
@@ -410,6 +438,16 @@ impl Directory {
             .objects
             .borrow_mut()
             .retain(|name, info| !changed.contains(name) && info.upgrade().is_some());
+        if let Some(selection) = state.selection.upgrade() {
+            selection.remap(
+                &old,
+                &new,
+                prefix as u32..(prefix + removed) as u32,
+                added as u32,
+                edits,
+                &state.changes.borrow().edits,
+            );
+        }
         drop(new);
         if removed != 0 || added != 0 {
             self.items_changed(prefix as u32, removed as u32, added as u32);
@@ -445,6 +483,119 @@ impl Directory {
         self.imp().status.replace(message.to_owned());
         self.notify_status();
     }
+}
+
+// Called by the display-backed integration test on the thread owning GTK.
+#[cfg(test)]
+pub(crate) fn verify_selection_model() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+    let directory: Directory = glib::Object::new();
+    directory
+        .imp()
+        .file
+        .replace(Some(gio::File::for_path("/tmp/odyssey-selection")));
+    let selection = FileSelection::new(&directory);
+    let info = gio::FileInfo::new();
+    info.set_file_type(gio::FileType::Regular);
+    info.set_is_hidden(false);
+    info.set_is_symlink(false);
+    let entry = |name: &Path, display: &str| {
+        info.set_name(name);
+        info.set_display_name(display);
+        Entry::from_info(&info)
+    };
+    let large: Vec<_> = (0..100_000)
+        .map(|i| {
+            let name = format!("file-{i:05}");
+            entry(Path::new(&name), &name)
+        })
+        .collect();
+    directory.publish(Rows::new(large.into(), false), &HashSet::new());
+    selection.select_all();
+    assert_eq!(selection.selection().size(), 100_000);
+    assert!(
+        directory.imp().objects.borrow().is_empty(),
+        "select-all materialized row objects"
+    );
+    selection.unselect_all();
+
+    let a = Path::new("apple");
+    let b = Path::new("banana");
+    let c = Path::new("cherry");
+    let d = Path::new("date");
+    let raw = Path::new(OsStr::from_bytes(b"invalid-\xff"));
+    let renamed = Path::new(OsStr::from_bytes(b"z-\xfe"));
+    let rows = |paths: &[(&Path, &str)]| {
+        Rows::new(
+            paths
+                .iter()
+                .map(|(path, display)| entry(path, display))
+                .collect::<Vec<_>>()
+                .into(),
+            false,
+        )
+    };
+    directory.publish(
+        rows(&[(a, "apple"), (b, "banana"), (c, "cherry"), (raw, "invalid")]),
+        &HashSet::new(),
+    );
+    selection.select_range(0, 2, false);
+    selection.select_item(3, false);
+    // Three selected old rows: keep the reordered one, drop the deleted
+    // one, and follow a rename even when the old name gets reused.
+    let folder = directory.file().unwrap();
+    let mut changes = Changes::default();
+    changes.record(
+        &folder,
+        &folder.child(raw),
+        Some(&folder.child(renamed)),
+        gio::FileMonitorEvent::Renamed,
+    );
+    for (name, event) in [
+        (raw, gio::FileMonitorEvent::Created),
+        (b, gio::FileMonitorEvent::Deleted),
+        (d, gio::FileMonitorEvent::Created),
+    ] {
+        changes.record(&folder, &folder.child(name), None, event);
+    }
+    directory.publish_edits(
+        rows(&[
+            (d, "date"),
+            (c, "cherry"),
+            (a, "apple"),
+            (raw, "invalid"),
+            (renamed, "z"),
+        ]),
+        &changes.names,
+        &changes.edits,
+    );
+    assert_eq!(selection.selection().size(), 2);
+    assert!(selection.is_selected(2) && selection.is_selected(4));
+    assert_eq!(
+        directory.file_at(4).unwrap().basename().as_deref(),
+        Some(renamed)
+    );
+    // The first scan sees the filesystem after a rename, but its captured
+    // journal predates that event. The next scan consumes the queued event.
+    selection.select_item(2, true);
+    directory.imp().changes.borrow_mut().record(
+        &folder,
+        &folder.child(a),
+        Some(&folder.child(b)),
+        gio::FileMonitorEvent::Renamed,
+    );
+    directory.publish(rows(&[(b, "banana"), (d, "date")]), &HashSet::new());
+    let queued = directory.imp().changes.take();
+    directory.publish_edits(
+        rows(&[(b, "banana"), (d, "date")]),
+        &queued.names,
+        &queued.edits,
+    );
+    assert_eq!(selection.selection().size(), 1);
+    assert!(selection.is_selected(0));
+    directory.open(&gio::File::for_path("/tmp/odyssey-other-selection"));
+    assert!(selection.selection().is_empty());
 }
 
 #[cfg(test)]

@@ -11,8 +11,14 @@ use gtk::{gio, glib, prelude::*};
 
 use crate::scan::{Entry, EntryBatch, hidden_names};
 
+pub(crate) enum NameEdit {
+    Discard(PathBuf),
+    Rename(PathBuf, PathBuf),
+}
+
 #[derive(Default)]
 pub(super) struct Changes {
+    pub edits: Vec<NameEdit>,
     pub names: HashSet<PathBuf>,
     pub rescan: bool,
 }
@@ -27,23 +33,33 @@ impl Changes {
     ) {
         use gio::FileMonitorEvent::*;
         let mut record_child = |child: &gio::File| {
-            if !child.parent().is_some_and(|parent| parent.equal(folder)) {
-                return false;
+            let name = child
+                .basename()
+                .filter(|_| child.parent().is_some_and(|parent| parent.equal(folder)))?;
+            if name == Path::new(".hidden") {
+                self.rescan = true;
             }
-            let Some(name) = child.basename() else {
-                return false;
-            };
-            let ordinary = name != Path::new(".hidden");
-            self.names.insert(name);
-            ordinary
+            self.names.insert(name.clone());
+            Some(name)
         };
-        let local = record_child(file);
-        let known = match event {
-            Created | Deleted | MovedIn | MovedOut => true,
-            Renamed | Moved => other.is_some_and(record_child),
-            _ => false,
+        let from = record_child(file);
+        let to = if matches!(event, Renamed | Moved) {
+            other.and_then(record_child)
+        } else {
+            None
         };
-        self.rescan |= !folder.is_native() || !local || !known;
+        match (event, from, to) {
+            (Renamed | Moved, Some(from), Some(to)) => self.edits.push(NameEdit::Rename(from, to)),
+            (Created | Deleted | MovedIn | MovedOut, Some(name), _) => {
+                self.edits.push(NameEdit::Discard(name));
+            }
+            (Renamed | Moved, Some(from), None) => {
+                self.edits.push(NameEdit::Discard(from));
+                self.rescan = true;
+            }
+            _ => self.rescan = true,
+        }
+        self.rescan |= !folder.is_native();
     }
 
     pub fn pending(&self) -> bool {
