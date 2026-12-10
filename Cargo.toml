@@ -1,0 +1,9 @@
+[package]
+name = "odyssey"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+description = "A native Linux directory browser"
+
+[dependencies]
+gtk = { package = "gtk4", version = "0.11" }
