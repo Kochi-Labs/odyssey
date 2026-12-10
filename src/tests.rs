@@ -16,6 +16,28 @@ fn folders_sort_before_files_and_peers_sort_by_name() {
     assert_eq!(file_order(&berry, &apple), Ordering::Greater);
     assert_eq!(file_order(&apple, &apple), Ordering::Equal);
 }
+
+#[test]
+fn file_order_preserves_display_name_byte_order() {
+    let prefix = "a".repeat(220);
+    let names = [
+        "",
+        "A",
+        "a",
+        "á",
+        "📁",
+        &format!("{prefix}a"),
+        &format!("{prefix}é"),
+    ];
+    for left in names {
+        for right in names {
+            let a = info(left, gio::FileType::Regular);
+            let b = info(right, gio::FileType::Regular);
+            assert_eq!(file_order(&a, &b), left.cmp(right));
+        }
+    }
+}
+
 // Run with an isolated display, e.g. xvfb-run -a cargo test -- --ignored.
 #[test]
 #[ignore = "requires a GTK display"]
