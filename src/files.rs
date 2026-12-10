@@ -1,4 +1,7 @@
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use gtk::{gio, glib, prelude::*};
 
@@ -105,6 +108,62 @@ pub(super) fn column_headings() -> gtk::Box {
     columns.row
 }
 
+#[derive(Default)]
+struct RowQuery {
+    request: RefCell<Option<gio::Cancellable>>,
+    loaded: Cell<bool>,
+}
+
+impl RowQuery {
+    fn cancel(&self) {
+        if let Some(previous) = self.request.take() {
+            previous.cancel();
+        }
+    }
+
+    fn load(self: &Rc<Self>, item: &gtk::ListItem, columns: &Rc<Columns>, icon: &gtk::Image) {
+        if !columns.row.is_mapped() || self.loaded.get() || self.request.borrow().is_some() {
+            return;
+        }
+        let Some(info) = item.item().and_downcast::<gio::FileInfo>() else {
+            return;
+        };
+        let Some(file) = info
+            .attribute_object("standard::file")
+            .and_downcast::<gio::File>()
+        else {
+            return;
+        };
+        let request = gio::Cancellable::new();
+        self.request.replace(Some(request.clone()));
+        let state = self.clone();
+        file.query_info_async(
+            DETAILS,
+            gio::FileQueryInfoFlags::NONE,
+            glib::Priority::DEFAULT,
+            Some(&request),
+            glib::clone!(
+                #[weak]
+                columns,
+                #[weak]
+                icon,
+                #[strong]
+                request,
+                move |result| {
+                    if request.is_cancelled() {
+                        return;
+                    }
+                    state.request.take();
+                    if let Ok(details) = result {
+                        state.loaded.set(true);
+                        columns.bind_details(&icon, &details);
+                    }
+                }
+            ),
+        );
+    }
+}
+
 pub(super) fn entry_rows() -> gtk::SignalListItemFactory {
     let factory = gtk::SignalListItemFactory::new();
     factory.connect_setup(|_, item| {
@@ -122,11 +181,26 @@ pub(super) fn entry_rows() -> gtk::SignalListItemFactory {
             .build();
         columns.row.prepend(&icon);
         item.set_child(Some(&columns.row));
-        let pending = RefCell::new(None::<gio::Cancellable>);
+        let query = Rc::new(RowQuery::default());
+        columns.row.connect_map(glib::clone!(
+            #[weak]
+            item,
+            #[weak]
+            columns,
+            #[weak]
+            icon,
+            #[strong]
+            query,
+            move |_| query.load(&item, &columns, &icon)
+        ));
+        columns.row.connect_unmap(glib::clone!(
+            #[strong]
+            query,
+            move |_| query.cancel()
+        ));
         item.connect_item_notify(move |item| {
-            if let Some(previous) = pending.take() {
-                previous.cancel();
-            }
+            query.cancel();
+            query.loaded.set(false);
             let Some(info) = item.item().and_downcast::<gio::FileInfo>() else {
                 columns.row.set_visible(false);
                 return;
@@ -138,34 +212,7 @@ pub(super) fn entry_rows() -> gtk::SignalListItemFactory {
             columns.name.set_tooltip_text(Some(&name));
             columns.bind_details(&icon, &info);
 
-            if let Some(file) = info
-                .attribute_object("standard::file")
-                .and_downcast::<gio::File>()
-            {
-                let request = gio::Cancellable::new();
-                pending.replace(Some(request.clone()));
-                file.query_info_async(
-                    DETAILS,
-                    gio::FileQueryInfoFlags::NONE,
-                    glib::Priority::DEFAULT,
-                    Some(&request),
-                    glib::clone!(
-                        #[weak]
-                        columns,
-                        #[weak]
-                        icon,
-                        #[strong]
-                        request,
-                        move |result| {
-                            if !request.is_cancelled()
-                                && let Ok(details) = result
-                            {
-                                columns.bind_details(&icon, &details);
-                            }
-                        }
-                    ),
-                );
-            }
+            query.load(item, &columns, &icon);
         });
     });
     factory

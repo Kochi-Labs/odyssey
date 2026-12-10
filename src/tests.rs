@@ -43,6 +43,7 @@ fn browser_navigates_filters_and_preserves_filename_bytes() {
     for i in 0..250 {
         fs::write(child.join(i.to_string()), b"").unwrap();
     }
+    fs::write(child.join("0"), b"last row").unwrap();
     fs::write(root.join(".hidden"), b"").unwrap();
     let raw = OsStr::from_bytes(b"bad utf8 \xff");
     fs::write(root.join(raw), b"").unwrap();
@@ -69,6 +70,16 @@ fn browser_navigates_filters_and_preserves_filename_bytes() {
             .item(249)
             .and_downcast::<gio::FileInfo>()
             .is_some_and(|i| i.name() == Path::new("renamed"))
+    });
+    let scroll = early_list.vadjustment().unwrap();
+    wait_for(|| scroll.page_size() > 0. && scroll.upper() > scroll.page_size());
+    scroll.set_value(scroll.upper() - scroll.page_size());
+    let last_size = format!("Size {}", glib::format_size(8));
+    wait_for(|| {
+        find(early_list.upcast_ref(), &|label: &gtk::Label| {
+            label.is_mapped() && label.tooltip_text().as_deref() == Some(last_size.as_str())
+        })
+        .is_some()
     });
     early_window.close();
 

@@ -1,21 +1,24 @@
+mod changes;
+
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     ops::Range,
     path::{Path, PathBuf},
-    rc::Rc,
+    sync::Arc,
     time::Duration,
 };
 
 use gtk::{gio, glib, prelude::*, subclass::prelude::*};
 
 use crate::scan::{Entry, scan};
+use changes::{Changes, link_target_changed, linked_manifest, reconcile};
 
 // Keep filenames in sorted order. GTK requests FileInfo objects only for the
 // rows it needs, and gets the same object while another consumer holds it.
 #[derive(Default)]
 struct Rows {
-    entries: Rc<Vec<Entry>>,
+    entries: Arc<Vec<Entry>>,
     visible: VisibleRows,
 }
 
@@ -75,7 +78,7 @@ impl VisibleRows {
 }
 
 impl Rows {
-    fn new(entries: Rc<Vec<Entry>>, show_hidden: bool) -> Self {
+    fn new(entries: Arc<Vec<Entry>>, show_hidden: bool) -> Self {
         let visible = if show_hidden {
             VisibleRows::Range(0..entries.len())
         } else {
@@ -105,10 +108,11 @@ mod imp {
         pub(super) hidden: Cell<bool>,
         pub(super) error: Cell<bool>,
         pub(super) ready: Cell<bool>,
+        pub(super) linked_manifest: Cell<bool>,
         pub(super) monitor: RefCell<Option<gio::FileMonitor>>,
         pub(super) scan: RefCell<Option<gio::Cancellable>>,
-        pub(super) refresh: RefCell<Option<glib::SourceId>>,
-        pub(super) changes: RefCell<HashSet<PathBuf>>,
+        pub(super) refresh: RefCell<Option<glib::JoinHandle<()>>>,
+        pub(super) changes: RefCell<Changes>,
     }
 
     #[glib::object_subclass]
@@ -182,8 +186,8 @@ impl Directory {
 
     fn stop(&self) {
         let state = self.imp();
-        if let Some(id) = state.refresh.take() {
-            id.remove();
+        if let Some(task) = state.refresh.take() {
+            task.abort();
         }
         if let Some(monitor) = state.monitor.take() {
             monitor.cancel();
@@ -191,7 +195,7 @@ impl Directory {
         if let Some(scan) = state.scan.take() {
             scan.cancel();
         }
-        state.changes.borrow_mut().clear();
+        state.changes.take();
     }
 
     pub fn open(&self, folder: &gio::File) {
@@ -223,17 +227,26 @@ impl Directory {
                             | gio::FileMonitorEvent::ChangesDoneHint
                             | gio::FileMonitorEvent::AttributeChanged
                     ) && file.is_native()
-                        && file.parent() == directory.file()
+                        && file
+                            .parent()
+                            .zip(directory.file())
+                            .is_some_and(|(parent, folder)| parent.equal(&folder))
                         && let Some(name) = name.as_deref()
                         && name != Path::new(".hidden")
+                        && directory.imp().ready.get()
+                        && directory.imp().scan.borrow().is_none()
+                        && !directory.imp().linked_manifest.get()
                     {
                         directory.refresh_details(name);
                         return;
                     }
-                    let mut changes = directory.imp().changes.borrow_mut();
-                    changes.extend(name);
-                    changes.extend(other.and_then(|f| f.basename()));
-                    drop(changes);
+                    if let Some(folder) = directory.file() {
+                        directory
+                            .imp()
+                            .changes
+                            .borrow_mut()
+                            .record(&folder, file, other, event);
+                    }
                     directory.schedule_refresh();
                 }
             ));
@@ -275,30 +288,77 @@ impl Directory {
         if state.scan.borrow().is_some() || state.refresh.borrow().is_some() {
             return;
         }
-        let id = glib::timeout_add_local_once(
-            Duration::from_millis(60),
-            glib::clone!(
-                #[weak(rename_to = directory)]
-                self,
-                move || {
-                    directory.imp().refresh.take();
-                    directory.start_scan();
-                }
-            ),
-        );
-        state.refresh.replace(Some(id));
+        let directory = self.downgrade();
+        let task = glib::spawn_future_local(async move {
+            glib::timeout_future(Duration::from_millis(60)).await;
+            if let Some(directory) = directory.upgrade() {
+                directory.imp().refresh.take();
+                directory.start_scan();
+            }
+        });
+        state.refresh.replace(Some(task));
     }
 
     fn start_scan(&self) {
         let Some(folder) = self.file() else { return };
         let cancel = gio::Cancellable::new();
         self.imp().scan.replace(Some(cancel.clone()));
-        let changed = self.imp().changes.take();
+        let changes = self.imp().changes.take();
+        let previous = (self.imp().ready.get() && !changes.rescan && !changes.names.is_empty())
+            .then(|| self.imp().rows.borrow().entries.clone());
+        let bound: HashSet<_> = if previous.is_some() {
+            self.imp()
+                .objects
+                .borrow()
+                .iter()
+                .filter(|(_, weak)| weak.upgrade().is_some())
+                .map(|(name, _)| name.clone())
+                .collect()
+        } else {
+            HashSet::new()
+        };
         let directory = self.downgrade();
         let worker_cancel = cancel.clone();
-        let work = gio::spawn_blocking(move || scan(&folder, &worker_cancel));
+        let work = gio::spawn_blocking(move || {
+            // A replaced target can change a link's displayed type and sort
+            // position. Recheck those links too, even without an event on them.
+            let path = folder.path();
+            let aliased = path.as_deref().is_some_and(linked_manifest);
+            let mut queried = changes.names.clone();
+            let mut invalidate = Vec::new();
+            const MAX_CHANGED_NAMES: usize = 512;
+            if let (Some(previous), Some(path)) = (&previous, &path) {
+                for link in previous.iter().filter(|entry| entry.is_symlink) {
+                    if queried.len() <= MAX_CHANGED_NAMES {
+                        queried.insert(link.name().to_owned());
+                    }
+                    if bound.contains(link.name())
+                        && !changes.names.contains(link.name())
+                        && (queried.len() > MAX_CHANGED_NAMES
+                            || link_target_changed(path, link.name(), &changes.names))
+                    {
+                        invalidate.push(link.name().to_owned());
+                    }
+                }
+            }
+            // Bound per-file metadata queries during large imports. Beyond this
+            // budget, enumerate in one sequential pass.
+            let result = if let Some(previous) = previous
+                && !aliased
+                && queried.len() <= MAX_CHANGED_NAMES
+                && queried.len() < previous.len().max(64)
+                && let Some(path) = path
+            {
+                reconcile(&folder, &path, &previous, &queried, &worker_cancel)
+                    .or_else(|_| scan(&folder, &worker_cancel))
+            } else {
+                scan(&folder, &worker_cancel)
+            };
+            (result, changes.names, aliased, invalidate)
+        });
         glib::spawn_future_local(async move {
-            let result = work.await.expect("directory scan worker panicked");
+            let (result, changed, aliased, invalidate) =
+                work.await.expect("directory scan worker panicked");
             let Some(directory) = directory.upgrade() else {
                 return;
             };
@@ -307,11 +367,15 @@ impl Directory {
             }
             let state = directory.imp();
             state.scan.take();
+            state.linked_manifest.set(aliased);
             state.error.set(result.is_err());
             state.ready.set(result.is_ok());
             match result {
                 Ok(entries) => {
                     directory.publish(Rows::new(entries.into(), state.hidden.get()), &changed);
+                    for name in invalidate {
+                        directory.refresh_details(&name);
+                    }
                     directory.update_count();
                 }
                 Err(error) => {
@@ -319,7 +383,7 @@ impl Directory {
                     directory.set_status_text(&format!("Could not read folder: {error}"));
                 }
             }
-            if !state.changes.borrow().is_empty() {
+            if state.changes.borrow().pending() {
                 directory.schedule_refresh();
             }
         });
@@ -386,6 +450,7 @@ impl Directory {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::rc::Rc;
 
     #[test]
     fn visible_positions_round_trip_across_hidden_gaps() {
@@ -401,6 +466,90 @@ mod tests {
                 assert_eq!(visible.position(i), positions.iter().position(|&p| p == i));
             }
         }
+    }
+
+    #[test]
+    fn monitor_burst_matches_a_fresh_scan() {
+        use std::{
+            ffi::OsStr,
+            fs,
+            os::unix::{ffi::OsStrExt, fs::symlink},
+            time::Instant,
+        };
+
+        let context = glib::MainContext::new();
+        context
+            .with_thread_default(|| {
+                let path =
+                    glib::mkdtemp(std::env::temp_dir().join("odyssey-monitor-XXXXXX")).unwrap();
+                let file = gio::File::for_path(&path);
+                for i in 0..192 {
+                    fs::write(path.join(format!("old-{i}")), b"").unwrap();
+                }
+                fs::write(path.join(".hidden"), b"hidden-by-manifest").unwrap();
+                let model = Directory::for_folder(&file);
+                let verify = || {
+                    let expected = scan(&file, &gio::Cancellable::new()).unwrap();
+                    let until = Instant::now() + Duration::from_secs(5);
+                    while model.imp().rows.borrow().entries.as_slice() != expected {
+                        assert!(
+                            Instant::now() < until,
+                            "live snapshot differs from a full scan"
+                        );
+                        context.iteration(false);
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    assert_eq!(
+                        model.n_items() as usize,
+                        expected.iter().filter(|entry| !entry.hidden).count()
+                    );
+                };
+                verify();
+                for i in 0..24 {
+                    fs::rename(path.join(format!("old-{i}")), path.join(format!("new-{i}")))
+                        .unwrap();
+                    fs::remove_file(path.join(format!("old-{}", i + 24))).unwrap();
+                }
+                fs::create_dir(path.join("sort-first")).unwrap();
+                fs::write(path.join("hidden-by-manifest"), b"").unwrap();
+                fs::write(path.join(OsStr::from_bytes(b"invalid-\xff")), b"").unwrap();
+                verify();
+
+                symlink("sort-first", path.join("link")).unwrap();
+                verify();
+                let link_info = || {
+                    model
+                        .iter::<gio::FileInfo>()
+                        .map(Result::unwrap)
+                        .find(|row| row.name() == Path::new("link"))
+                        .unwrap()
+                };
+                let held_link = link_info();
+                fs::write(path.join("unrelated-file"), b"").unwrap();
+                verify();
+                assert_eq!(link_info(), held_link);
+                fs::remove_dir(path.join("sort-first")).unwrap();
+                fs::write(path.join("sort-first"), b"").unwrap();
+                verify();
+                fs::write(path.join(".hidden"), b"new-2").unwrap();
+                verify();
+
+                fs::remove_file(path.join(".hidden")).unwrap();
+                fs::write(path.join("manifest-target"), b"new-2").unwrap();
+                symlink("manifest-target", path.join(".hidden")).unwrap();
+                verify();
+                fs::write(path.join("manifest-target"), b"new-3").unwrap();
+                verify();
+
+                fs::remove_file(path.join(".hidden")).unwrap();
+                fs::hard_link(path.join("manifest-target"), path.join(".hidden")).unwrap();
+                verify();
+                fs::write(path.join("manifest-target"), b"new-4").unwrap();
+                verify();
+                drop(model);
+                fs::remove_dir_all(path).unwrap();
+            })
+            .unwrap();
     }
 
     #[test]

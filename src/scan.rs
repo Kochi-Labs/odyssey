@@ -5,18 +5,39 @@ use std::{
     io::{BufRead, Read},
     os::unix::{ffi::OsStringExt, fs::OpenOptionsExt},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use gtk::{gio, glib, prelude::*};
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 enum Filename {
     Utf8(Box<str>),
+    Packed {
+        names: Arc<String>,
+        start: u16,
+        end: u16,
+    },
     // Keep both names only when GIO uses a different spelling for display.
     Alternate(Box<(PathBuf, String)>),
 }
 
 impl Filename {
+    fn display_name(&self) -> &str {
+        match self {
+            Self::Utf8(name) => name,
+            Self::Packed { names, start, end } => &names[usize::from(*start)..usize::from(*end)],
+            Self::Alternate(pair) => &pair.1,
+        }
+    }
+
+    fn name(&self) -> &Path {
+        match self {
+            Self::Alternate(pair) => &pair.0,
+            ordinary => Path::new(ordinary.display_name()),
+        }
+    }
+
     fn with_display_name(raw: PathBuf, display: String) -> Self {
         if raw.as_os_str() == OsStr::new(&display) {
             Self::Utf8(display.into_boxed_str())
@@ -26,26 +47,38 @@ impl Filename {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+impl PartialEq for Filename {
+    fn eq(&self, other: &Self) -> bool {
+        self.display_name() == other.display_name() && self.name() == other.name()
+    }
+}
+
+impl Eq for Filename {}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Entry {
     filename: Filename,
     pub kind: gio::FileType,
     pub hidden: bool,
+    pub is_symlink: bool,
 }
 
 impl Entry {
-    pub(super) fn name(&self) -> &Path {
-        match &self.filename {
-            Filename::Utf8(name) => Path::new(name.as_ref()),
-            Filename::Alternate(pair) => &pair.0,
+    pub(super) fn from_info(info: &gio::FileInfo) -> Self {
+        Self {
+            filename: Filename::with_display_name(info.name(), info.display_name().to_string()),
+            kind: info.file_type(),
+            hidden: info.is_hidden(),
+            is_symlink: info.is_symlink(),
         }
     }
 
+    pub(super) fn name(&self) -> &Path {
+        self.filename.name()
+    }
+
     pub(super) fn display_name(&self) -> &str {
-        match &self.filename {
-            Filename::Utf8(name) => name,
-            Filename::Alternate(pair) => &pair.1,
-        }
+        self.filename.display_name()
     }
 
     pub(super) fn sort_key(&self) -> (bool, &str, &Path) {
@@ -64,7 +97,7 @@ fn io_error(err: io::Error) -> glib::Error {
     glib::Error::new(kind, &err.to_string())
 }
 
-fn hidden_names(
+pub(super) fn hidden_names(
     folder: &Path,
     cancel: &gio::Cancellable,
 ) -> Result<HashSet<OsString>, glib::Error> {
@@ -101,11 +134,68 @@ fn hidden_names(
     Ok(names)
 }
 
+// Pack a bounded batch before reading the next one. This releases temporary
+// directory-entry strings during enumeration. Each chunk dies with its last row.
+#[derive(Default)]
+pub(super) struct EntryBatch {
+    entries: Vec<Entry>,
+    packed: usize,
+}
+
+impl EntryBatch {
+    pub(super) fn push(&mut self, entry: Entry) {
+        self.entries.push(entry);
+        if self.entries.len() - self.packed == 256 {
+            self.pack();
+        }
+    }
+
+    fn pack(&mut self) {
+        let pending = &mut self.entries[self.packed..];
+        self.packed += pending.len();
+        let total: usize = pending
+            .iter()
+            .filter_map(|entry| match &entry.filename {
+                Filename::Utf8(name) => Some(name.len()),
+                _ => None,
+            })
+            .sum();
+        // An unusually large GIO name can keep its existing allocation.
+        if pending.len() < 2 || total == 0 || total > usize::from(u16::MAX) {
+            return;
+        }
+        let mut chunk = String::with_capacity(total);
+        for entry in pending.iter() {
+            if let Filename::Utf8(name) = &entry.filename {
+                chunk.push_str(name);
+            }
+        }
+        let names = Arc::new(chunk);
+        let mut start = 0;
+        for entry in pending {
+            if let Filename::Utf8(name) = &entry.filename {
+                let end = start + name.len() as u16;
+                entry.filename = Filename::Packed {
+                    names: Arc::clone(&names),
+                    start,
+                    end,
+                };
+                start = end;
+            }
+        }
+    }
+
+    pub(super) fn finish(mut self) -> Vec<Entry> {
+        self.pack();
+        self.entries
+    }
+}
+
 fn native_entries(folder: &Path, cancel: &gio::Cancellable) -> Result<Vec<Entry>, glib::Error> {
     let children = fs::read_dir(folder).map_err(io_error)?;
     let hidden_names = hidden_names(folder, cancel)?;
     let utf8 = glib::filename_charsets().0;
-    let mut entries = Vec::new();
+    let mut entries = EntryBatch::default();
     for (index, child) in children.enumerate() {
         if index % 256 == 0 {
             cancel.set_error_if_cancelled()?;
@@ -117,9 +207,8 @@ fn native_entries(folder: &Path, cancel: &gio::Cancellable) -> Result<Vec<Entry>
             Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
             Err(err) => return Err(io_error(err)),
         };
-        if kind.is_symlink()
-            && let Ok(target) = fs::metadata(child.path())
-        {
+        let is_symlink = kind.is_symlink();
+        if is_symlink && let Ok(target) = fs::metadata(child.path()) {
             kind = target.file_type();
         }
         let kind = if kind.is_dir() {
@@ -155,26 +244,23 @@ fn native_entries(folder: &Path, cancel: &gio::Cancellable) -> Result<Vec<Entry>
             filename,
             kind,
             hidden,
+            is_symlink,
         });
     }
-    Ok(entries)
+    Ok(entries.finish())
 }
 
 fn gio_entries(folder: &gio::File, cancel: &gio::Cancellable) -> Result<Vec<Entry>, glib::Error> {
     let children = folder.enumerate_children(
-        "standard::name,standard::display-name,standard::type,standard::is-hidden",
+        "standard::name,standard::display-name,standard::type,standard::is-hidden,standard::is-symlink",
         gio::FileQueryInfoFlags::NONE,
         Some(cancel),
     )?;
-    let mut entries = Vec::new();
+    let mut entries = EntryBatch::default();
     while let Some(info) = children.next_file(Some(cancel))? {
-        entries.push(Entry {
-            filename: Filename::with_display_name(info.name(), info.display_name().to_string()),
-            kind: info.file_type(),
-            hidden: info.is_hidden(),
-        });
+        entries.push(Entry::from_info(&info));
     }
-    Ok(entries)
+    Ok(entries.finish())
 }
 
 pub(super) fn scan(
@@ -220,6 +306,7 @@ mod tests {
                 filename: Filename::Utf8(name.into()),
                 kind: gio::FileType::Regular,
                 hidden: false,
+                is_symlink: false,
             })
             .collect::<Vec<_>>();
         sort_entries(&mut entries);
@@ -238,6 +325,7 @@ mod tests {
                 filename: Filename::with_display_name("original".into(), display.into()),
                 kind: gio::FileType::Regular,
                 hidden: false,
+                is_symlink: false,
             };
             assert_eq!(entry.name(), Path::new("original"));
             assert_eq!(entry.display_name(), display);
@@ -248,6 +336,31 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn ordinary_names_share_bounded_chunks_and_remain_valid_after_removal() {
+        let mut batch = EntryBatch::default();
+        for i in 0..260 {
+            batch.push(Entry {
+                filename: Filename::Utf8(format!("📂-{i}").into()),
+                kind: gio::FileType::Regular,
+                hidden: false,
+                is_symlink: false,
+            });
+        }
+        let entries = batch.finish();
+        let chunk = |index: usize| match &entries[index].filename {
+            Filename::Packed { names, .. } => Arc::downgrade(names),
+            _ => panic!("ordinary names should be packed"),
+        };
+        let first = chunk(0);
+        assert!(first.ptr_eq(&chunk(255)));
+        assert!(!first.ptr_eq(&chunk(256)));
+        let survivor = entries[259].clone();
+        drop(entries);
+        assert!(first.upgrade().is_none());
+        assert_eq!(survivor.name(), Path::new("📂-259"));
     }
 
     #[test]

@@ -6,9 +6,9 @@ Odyssey is a native Linux file explorer written in Rust with GTK4. It lists fold
 
 | List a 1,000-file folder | List a 100,000-file folder | Resident RAM at 100,000 files | CPU time to list 100,000 files |
 | :---: | :---: | :---: | :---: |
-| **0.67 s**<br>Dolphin 0.79 s<br>Nautilus 1.52 s | **0.66 s**<br>Dolphin 2.48 s<br>Nautilus 4.17 s | **59.43 MiB**<br>Dolphin 213.16 MiB<br>Nautilus 252.88 MiB | **0.26 s**<br>Dolphin 7.74 s<br>Nautilus 4.95 s |
+| **0.65 s**<br>Dolphin 0.79 s<br>Nautilus 1.52 s | **0.66 s**<br>Dolphin 2.48 s<br>Nautilus 4.17 s | **58.57 MiB**<br>Dolphin 213.16 MiB<br>Nautilus 252.88 MiB | **0.27 s**<br>Dolphin 7.74 s<br>Nautilus 4.95 s |
 
-**Odyssey** is shown in bold, followed by Dolphin 26.08.2 and GNOME Files (Nautilus) 50.4. Each value is the median of three fresh launches per app and folder size on the same Btrfs/NVMe volume. [Benchmark details](#benchmark-details)
+**Odyssey** is shown in bold, followed by Dolphin 26.08.2 and GNOME Files (Nautilus) 50.4. All values are medians from fresh launches on the same Btrfs/NVMe volume. Odyssey had five launches at 100,000 files and three at 1,000. The Dolphin and Nautilus figures come from three earlier launches per folder size. [Benchmark details](#benchmark-details)
 
 ## Run locally
 
@@ -22,17 +22,28 @@ Omit the path to open your home directory. Use **Back** (Alt+Left), **Forward** 
 
 ### How listing works
 
-Odyssey starts monitoring and scanning the initial folder during application startup. A background worker reads and sorts the entries. GTK receives the sorted list and fetches file sizes, modification times and icons as rows come into view. Navigating away cancels the previous scan.
+Odyssey starts monitoring and scanning the initial folder during application startup. A background worker reads and sorts the entries. GTK receives the sorted list. Each row requests its size, modification time, and icon when GTK maps it for display. If GTK unmaps or reuses a row, Odyssey cancels its pending request. Navigating away cancels the previous scan.
 
-Ordinary UTF-8 filenames share one allocation for display and filesystem access. When the display name differs, Odyssey keeps the original filename bytes for opening the file. A contiguous run of visible entries uses a range. Interleaved hidden entries use an index. [Directory scanner](src/scan.rs) · [GTK list model](src/directory.rs) · [Arke’s directory service](https://github.com/Koimsurai/Arke/blob/5b5261e9eb49b39b8fbd8acf46c46f1031a909b2/crates/core/src/service.rs)
+The scanner packs ordinary UTF-8 filenames into shared chunks of up to 256 entries. Each row uses the same bytes for display and filesystem access. When the display name differs, Odyssey keeps the original filename bytes for opening the file. A contiguous run of visible entries uses a range. Interleaved hidden entries use an index. [Directory scanner](src/scan.rs) · [GTK list model](src/directory.rs) · [Arke’s directory service](https://github.com/Koimsurai/Arke/blob/5b5261e9eb49b39b8fbd8acf46c46f1031a909b2/crates/core/src/service.rs)
+
+After a local folder opens, Odyssey batches creates, deletes, and renames. It looks up the affected names, sorts the replacements, and merges them with the existing list in memory. A large batch, an ambiguous event, or a change to the folder’s hidden-file rules triggers a fresh scan.
 
 ## Benchmark details
 
 Each process opened a newly generated folder of empty files plus one hidden file. The timer started at process launch and stopped when the accessibility tree reported the full visible count. For Odyssey and Dolphin the harness reads the item-count label. For Nautilus it reads the `setsize` attribute on the first visible file in the default grid view. Odyssey publishes its count when the complete sorted list is available. Painting and row detail queries can continue afterward.
 
-Odyssey’s three 100,000-file launches took 681.1, 620.8, 657.3 ms in run order. All three finished under 700 ms. In the final run, returning to the folder with **Back** took 374.4 ms to the observed count. The first populated frame for that navigation finished in 413.7 ms. RSS after scrolling to the bottom was 63.34 MiB.
+We alternated the previous Odyssey build (`e27030d`) with the updated build for five launches each at 100,000 files. The first populated frame is measured after GTK paints the list.
 
-Odyssey release executable SHA-256 `bebce27398fdaca3bcf6f837b8f9bd914c81f429fa6a07ec2487367c372634ea`.
+| Odyssey build | Median launch to count | Slowest launch to count | Launches under 700 ms | Median first populated frame | Median resident RAM | Median CPU time |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Previous | 664.4 ms | 692.6 ms | 5/5 | 610.8 ms | 59.37 MiB | 0.26 s |
+| Updated | 663.5 ms | 736.7 ms | 4/5 | 606.3 ms | 58.57 MiB | 0.27 s |
+
+On the updated build, returning to the folder with **Back** took a median of 382.0 ms to the observed count and 419.9 ms to the first populated frame. Median RSS after scrolling to the bottom was 62.70 MiB.
+
+A separate local monitor test started with 100,000 visible files. Each burst renamed 32 files, deleted 32 and created 33. Across four bursts per build, the median time from starting the edits to observing the new count and filenames in the model fell from 116.1 ms to 79.2 ms. Both timings include the 60 ms wait used to batch monitor events.
+
+Odyssey release executable SHA-256 `7d6cf8ae65d53fdd11b6c60c8d5c3b6f42ab0e5ce1d2d31bc106bd12db2166d9`.
 
 CPU time sums user and kernel time across the file manager’s threads through the observed count. RSS is resident memory four seconds later. Both cover the main application process, excluding the compositor and helper processes such as Dolphin’s KIO workers.
 
@@ -51,7 +62,7 @@ bench=target/release/examples/smoke-linux
 "$bench" --files 100000 --nautilus "$(command -v nautilus)"
 ```
 
-The fixture lives on the filesystem containing `TMPDIR`. Repeat with `--files 1000` for the smaller workload. Add `--navigation` to the 100,000-file Odyssey command to measure the first populated frame, returning to the folder with **Back**, and memory after scrolling. The 700 ms check applies to launch through the observed count.
+The fixture lives on the filesystem containing `TMPDIR`. Repeat with `--files 1000` for the smaller workload. Add `--navigation` to the 100,000-file Odyssey command to measure the first populated frame, returning to the folder with **Back**, and memory after scrolling. The 700 ms check applies to launch through the observed count. To verify live updates against a fresh scan after a burst of edits, run `cargo test --locked monitor_burst_matches_a_fresh_scan`.
 
 ## Development checks
 
