@@ -3,26 +3,38 @@ name: Linux checks
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - '**/*.md'
+      - LICENSE
   pull_request:
+    paths-ignore:
+      - '**/*.md'
+      - LICENSE
 
 permissions:
   contents: read
 
+concurrency:
+  group: linux-checks-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   check:
     runs-on: ubuntu-24.04
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
     steps:
       - uses: actions/checkout@v4
-      - name: Install GTK development files and a virtual display
+      - run: cargo +stable fmt --check
+      - name: Install GTK and headless test dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libgtk-4-dev xvfb xauth dbus-daemon
-      - name: Select stable Rust
-        run: |
-          rustup update stable
-          rustup default stable
-          rustup component add rustfmt clippy
-      - run: cargo fmt --check
-      - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: dbus-run-session -- xvfb-run -a cargo test --locked -- --include-ignored
-      - run: cargo build --locked
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libgtk-4-dev xvfb xauth dbus-daemon
+      - name: Reuse compiled Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: dbus-run-session -- xvfb-run -a cargo +stable test --locked -- --include-ignored
+      - run: cargo +stable build --locked
+      - run: cargo +stable clippy --locked --all-targets -- -D warnings
