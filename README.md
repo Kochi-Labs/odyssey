@@ -36,9 +36,9 @@ The harness polls the accessibility tree every 25 ms. The timing ends when the c
 
 Measured at app revision `7a7a4c1` on Fedora 44, Linux 7.3.3 x86_64, Intel Core Ultra 5 125H, GTK 4.22.5 and Rust 1.97.1. The harness uses a private KWin Wayland display, the GTK Cairo renderer and the local GIO backend.
 
-To reproduce, install KWin Wayland, D-Bus session tools, AT-SPI2 and system Python 3.11+ with PyGObject and the Atspi introspection bindings. Run each sample separately.
+To reproduce, install KWin Wayland, D-Bus session tools, AT-SPI2 and `getconf`. Run each sample separately.
 
 ```sh
 cargo build --release --locked
-tools/smoke-linux.py target/release/odyssey --files 1000
+cargo run --release --locked --example smoke-linux -- target/release/odyssey --files 1000
 ```
