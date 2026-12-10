@@ -1,0 +1,93 @@
+use std::cell::OnceCell;
+
+use gtk::gdk;
+
+// Both surfaces derive from the desktop palette so light and dark themes share the layout.
+const STYLESHEET: &str = r#"
+@define-color od_surface @theme_base_color;
+@define-color od_ink @theme_fg_color;
+@define-color od_rail mix(@theme_bg_color, @theme_base_color, 0.25);
+@define-color od_line alpha(@theme_fg_color, 0.12);
+@define-color od_soft mix(@theme_base_color, @theme_fg_color, 0.075);
+@define-color od_accent mix(@theme_fg_color, #188b82, 0.72);
+
+.odyssey-window, .odyssey-main, listview.odyssey-list {
+    background-color: @od_surface;
+    color: @od_ink;
+}
+.odyssey-sidebar {
+    background-color: @od_rail;
+    border-right: 1px solid @od_line;
+}
+.odyssey-section-label, .odyssey-file-headings {
+    color: alpha(@od_ink, 0.72);
+    font-size: 0.86em;
+    font-weight: 600;
+}
+button.odyssey-place, button.odyssey-tool {
+    background: transparent;
+    color: @od_ink;
+    box-shadow: none;
+    border: 0;
+    border-radius: 7px;
+}
+button.odyssey-place {
+    padding: 7px 10px;
+    min-height: 19px;
+}
+button.odyssey-place:hover, button.odyssey-tool:hover {
+    background: @od_soft;
+}
+button.odyssey-place.current, button.odyssey-tool:checked {
+    color: @od_ink;
+    background: alpha(@od_accent, 0.17);
+}
+button.odyssey-place.current { font-weight: 600; }
+button.odyssey-place.current image, button.odyssey-tool:checked image { color: @od_accent; }
+button.odyssey-tool {
+    min-width: 30px;
+    min-height: 30px;
+    padding: 2px;
+}
+button.odyssey-tool:disabled { color: alpha(@od_ink, 0.34); }
+.odyssey-toolbar {
+    background: @od_surface;
+    border-bottom: 1px solid @od_line;
+    box-shadow: none;
+}
+.odyssey-folder-title { font-size: 1.85em; font-weight: 700; }
+.odyssey-path, .odyssey-status { color: alpha(@od_ink, 0.73); font-size: 0.92em; }
+.odyssey-file-headings {
+    padding: 6px 0;
+    background-color: mix(@od_surface, @od_rail, 0.68);
+    border-radius: 6px;
+}
+listview.odyssey-list > row {
+    border-radius: 6px;
+    padding: 0;
+    color: @od_ink;
+}
+listview.odyssey-list > row:hover { background-color: @od_soft; }
+listview.odyssey-list > row:selected {
+    background-color: alpha(@od_accent, 0.17);
+    color: @od_ink;
+}
+.odyssey-file-detail { color: alpha(@od_ink, 0.72); font-size: 0.92em; }
+.odyssey-file-icon { color: alpha(@od_ink, 0.72); }
+.odyssey-folder-icon { color: @od_accent; }
+"#;
+
+pub(super) fn install() {
+    thread_local! { static INSTALLED: OnceCell<()> = const { OnceCell::new() }; }
+    INSTALLED.with(|installed| {
+        installed.get_or_init(|| {
+            let provider = gtk::CssProvider::new();
+            provider.load_from_data(STYLESHEET);
+            gtk::style_context_add_provider_for_display(
+                &gdk::Display::default().expect("GTK has an active display"),
+                &provider,
+                gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+            );
+        });
+    });
+}
