@@ -10,7 +10,7 @@ Install a current stable Rust toolchain, a C compiler, pkg-config and the GTK4 d
 cargo run --locked -- ~/Downloads
 ```
 
-Without a path, Odyssey opens your home directory. The directory list loads asynchronously. GTK reuses list rows as you scroll. Activate a folder to enter it, use the up button to visit its parent, and toggle hidden entries to show dotfiles.
+Without a path, Odyssey opens your home directory. The directory list loads asynchronously. GTK reuses list rows as you scroll. Activate a folder to enter it. Use Back (Alt+Left) and Forward (Alt+Right) to revisit folders, or Up to open the parent. Toggle hidden entries to show dotfiles.
 
 ## Development checks
 
