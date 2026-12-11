@@ -3,7 +3,9 @@ mod changes;
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
+    ffi::OsStr,
     ops::Range,
+    os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -23,6 +25,35 @@ pub(super) struct Rows {
     entries: Arc<Vec<Entry>>,
     visible: VisibleRows,
 }
+
+// Freeze the chosen names before the destination chooser opens. One buffer
+// preserves raw Unix bytes without retaining the entire directory or allocating
+// an absolute path per row on GTK's thread. Only the worker expands each path.
+pub(super) struct SelectedPaths {
+    folder: PathBuf,
+    names: Vec<u8>,
+    cursor: usize,
+    remaining: usize,
+}
+
+impl Iterator for SelectedPaths {
+    type Item = PathBuf;
+
+    fn next(&mut self) -> Option<PathBuf> {
+        let bytes = &self.names[self.cursor..];
+        let end = bytes.iter().position(|&byte| byte == 0)?;
+        let path = self.folder.join(OsStr::from_bytes(&bytes[..end]));
+        self.cursor += end + 1;
+        self.remaining -= 1;
+        Some(path)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.remaining, Some(self.remaining))
+    }
+}
+
+impl ExactSizeIterator for SelectedPaths {}
 
 enum VisibleRows {
     Range(Range<usize>),
@@ -194,6 +225,31 @@ impl Directory {
     pub fn file_at(&self, position: u32) -> Option<gio::File> {
         let rows = self.imp().rows.borrow();
         Some(self.file()?.child(rows.at(position as usize)?.name()))
+    }
+
+    pub(super) fn is_regular_file_at(&self, position: u32) -> bool {
+        self.imp()
+            .rows
+            .borrow()
+            .at(position as usize)
+            .is_some_and(|entry| entry.kind == gio::FileType::Regular && !entry.is_symlink)
+    }
+
+    pub(super) fn selected_paths(&self, selected: &gtk::Bitset) -> Option<SelectedPaths> {
+        let folder = self.file()?.path()?;
+        let (iter, first) = gtk::BitsetIter::init_first(selected)?;
+        let rows = self.imp().rows.borrow();
+        let mut names = Vec::new();
+        for position in std::iter::once(first).chain(iter) {
+            names.extend_from_slice(rows.at(position as usize)?.name().as_os_str().as_bytes());
+            names.push(0);
+        }
+        Some(SelectedPaths {
+            folder,
+            names,
+            cursor: 0,
+            remaining: selected.size() as usize,
+        })
     }
 
     pub fn watch_folder(&self, update: impl Fn(&Self) + 'static) {
@@ -514,9 +570,14 @@ pub(crate) fn verify_selection_model() {
     directory.publish(Rows::new(large.into(), false), &HashSet::new());
     selection.select_all();
     assert_eq!(selection.selection().size(), 100_000);
+    let mut paths = directory.selected_paths(&selection.selection()).unwrap();
+    assert_eq!(paths.len(), 100_000);
+    assert_eq!(paths.names.len(), 100_000 * b"file-00000\0".len());
+    assert!(paths.next().unwrap().ends_with("file-00000"));
+    assert!(paths.last().unwrap().ends_with("file-99999"));
     assert!(
         directory.imp().objects.borrow().is_empty(),
-        "select-all materialized row objects"
+        "selecting and snapshotting names materialized row objects"
     );
     selection.unselect_all();
 

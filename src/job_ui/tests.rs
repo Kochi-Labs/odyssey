@@ -1,0 +1,254 @@
+use super::*;
+use std::{
+    io,
+    path::PathBuf,
+    sync::mpsc,
+    time::{Duration, Instant},
+};
+
+fn find<T: IsA<gtk::Widget>>(root: &gtk::Widget, matches: &impl Fn(&T) -> bool) -> Option<T> {
+    if let Some(widget) = root.downcast_ref::<T>().filter(|widget| matches(widget)) {
+        return Some(widget.clone());
+    }
+    let mut child = root.first_child();
+    while let Some(widget) = child {
+        if let Some(found) = find(&widget, matches) {
+            return Some(found);
+        }
+        child = widget.next_sibling();
+    }
+    None
+}
+#[track_caller]
+fn wait_for(ready: impl Fn() -> bool) {
+    let end = Instant::now() + Duration::from_secs(5);
+    while !ready() {
+        assert!(
+            Instant::now() < end,
+            "timed out waiting for operations panel"
+        );
+        glib::MainContext::default().iteration(false);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+pub(crate) fn verify_panel(
+    app: &gtk::Application,
+    window: &gtk::ApplicationWindow,
+    jobs: &Jobs,
+    directory: &Directory,
+) {
+    let button: gtk::MenuButton = find(window.upcast_ref(), &|button: &gtk::MenuButton| {
+        button.tooltip_text().as_deref() == Some("File Operations (Ctrl+J)")
+    })
+    .unwrap();
+    let initial = directory.file().unwrap();
+    let destination = initial.path().unwrap();
+    let (gate, wait) = mpsc::channel();
+    let files: Vec<_> = ["copied", "fails", "blocked"].map(PathBuf::from).into();
+    let id = jobs
+        .enqueue_with(
+            files,
+            destination.clone(),
+            move |item, _, cancel, progress| match item.to_str().unwrap() {
+                "copied" => Ok(()),
+                "fails" => Err(io::Error::other("controlled failure")),
+                _ => {
+                    loop {
+                        progress(50, 100);
+                        match wait.recv_timeout(Duration::from_millis(20)) {
+                            Ok(()) => break,
+                            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                            Err(_) => return Err(io::ErrorKind::Interrupted.into()),
+                        }
+                    }
+                    assert!(cancel.load(std::sync::atomic::Ordering::Relaxed));
+                    Err(io::ErrorKind::Interrupted.into())
+                }
+            },
+        )
+        .unwrap();
+    wait_for(|| {
+        jobs.snapshots()
+            .iter()
+            .any(|s| s.id == id && s.current_bytes == Some((50, 100)))
+    });
+    assert!(
+        app.actions_for_accel("<Control>j")
+            .iter()
+            .any(|a| a == "win.operations")
+    );
+    gtk::prelude::WidgetExt::activate_action(window, "win.operations", None).unwrap();
+    let popup = button.popover().unwrap();
+    let matches_label = |text: &str| {
+        find(popup.upcast_ref(), &|l: &gtk::Label| {
+            l.text().contains(text)
+        })
+        .is_some()
+    };
+    wait_for(|| matches_label("1 of 3 copied") && matches_label("Current file"));
+    assert!(matches_label(&format!(
+        "Copy to {}",
+        glib::filename_display_name(&destination)
+    )));
+    button.popdown();
+    wait_for(|| !popup.is_mapped());
+    let other = initial.parent().unwrap_or_else(|| initial.child("other"));
+    directory.open(&other);
+    directory.open(&initial);
+    gtk::prelude::WidgetExt::activate_action(window, "win.operations", None).unwrap();
+    let action = |label: &str| {
+        find(popup.upcast_ref(), &|b: &gtk::Button| {
+            b.label().as_deref() == Some(label)
+        })
+    };
+    wait_for(|| action("Cancel").is_some());
+    let cancel = action("Cancel").unwrap();
+    for _ in 0..5 {
+        if cancel.has_focus() {
+            break;
+        }
+        popup.child_focus(gtk::DirectionType::TabForward);
+    }
+    assert!(
+        cancel.has_focus(),
+        "Tab must reach Cancel from the initial popover focus"
+    );
+    assert!(popup.child_focus(gtk::DirectionType::TabForward));
+    assert!(action("View Errors").unwrap().has_focus());
+    assert!(popup.child_focus(gtk::DirectionType::TabBackward));
+    assert!(cancel.has_focus());
+    assert!(cancel.activate());
+    wait_for(|| {
+        jobs.snapshots()
+            .iter()
+            .any(|s| s.id == id && s.phase == Phase::Cancelling)
+    });
+    gate.send(()).unwrap();
+    wait_for(|| matches_label("Cancelled") && matches_label("1 failed"));
+    assert_eq!(jobs.snapshots().len(), 1);
+    assert_eq!(
+        jobs.errors(id, 0, 10),
+        vec![(PathBuf::from("fails"), "controlled failure".into())]
+    );
+    let errors = action("View Errors").unwrap();
+    assert!(errors.activate());
+    let error_dialog = || {
+        gtk::Window::list_toplevels()
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Dialog>().ok())
+            .find(|d| d.title().as_deref() == Some("File operation errors"))
+    };
+    wait_for(|| error_dialog().is_some());
+    let dialog = error_dialog().unwrap();
+    assert!(
+        find(dialog.upcast_ref(), &|l: &gtk::Label| l
+            .text()
+            .contains("fails — controlled failure"))
+        .is_some()
+    );
+    dialog.close();
+    if !popup.is_mapped() {
+        button.popup();
+    }
+    wait_for(|| action("Dismiss").is_some());
+    action("Dismiss").unwrap().emit_clicked();
+    wait_for(|| jobs.snapshots().is_empty());
+    button.popdown();
+    wait_for(|| !popup.is_mapped());
+    verify_chooser(window, jobs, directory);
+}
+
+/// Exercise GtkFileChooserNative's in-process GTK fallback on the test display.
+fn verify_chooser(window: &gtk::ApplicationWindow, jobs: &Jobs, directory: &Directory) {
+    use std::{ffi::OsStr, fs, os::unix::ffi::OsStrExt};
+
+    let settings = gtk::Settings::default().unwrap();
+    let recent = settings.is_gtk_recent_files_enabled();
+    settings.set_gtk_recent_files_enabled(false);
+    let folder = directory.file().unwrap().path().unwrap();
+    let raw = OsStr::from_bytes(b"copy-\xff");
+    let source = folder.join(raw);
+    let target = folder.join("destination");
+    fs::write(&source, b"chooser dispatch").unwrap();
+    fs::create_dir(&target).unwrap();
+    let view = find(window.upcast_ref(), &|_: &gtk::ListView| true).unwrap();
+    let model = view.model().unwrap();
+    let find_row = || {
+        let info = (0..model.n_items()).find_map(|p| {
+            (directory.file_at(p)?.path()?.as_path() == source.as_path())
+                .then(|| model.item(p)?.downcast::<gio::FileInfo>().ok())
+                .flatten()
+        })?;
+        let label = find(view.upcast_ref(), &|label: &gtk::Label| {
+            label.is_mapped() && label.text() == info.display_name()
+        })?;
+        label.compute_bounds(&view).filter(|r| r.width() > 0.)
+    };
+    let gesture = view
+        .observe_controllers()
+        .iter::<glib::Object>()
+        .flatten()
+        .filter_map(|object| object.downcast::<gtk::GestureClick>().ok())
+        .find(|click| click.button() == gtk::gdk::BUTTON_SECONDARY)
+        .unwrap();
+    let chooser = || {
+        gtk::Window::list_toplevels()
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::FileChooserDialog>().ok())
+            .find(|d| d.is_mapped() && d.title().as_deref() == Some("Copy files to a folder"))
+    };
+
+    for accept in [false, true] {
+        wait_for(|| find_row().is_some());
+        let rect = find_row().unwrap();
+        let x = f64::from(rect.x() + rect.width() / 2.);
+        let y = f64::from(rect.y() + rect.height() / 2.);
+        gesture.emit_by_name::<()>("pressed", &[&1i32, &x, &y]);
+        let menu = find(view.upcast_ref(), &|p: &gtk::PopoverMenu| p.is_visible()).unwrap();
+        let item = find(menu.upcast_ref(), &|widget: &gtk::Widget| {
+            widget.property::<gtk::AccessibleRole>("accessible-role")
+                == gtk::AccessibleRole::MenuItem
+                && find(widget, &|label: &gtk::Label| {
+                    label.text() == "Copy Files To…"
+                })
+                .is_some()
+        })
+        .expect("file menu has Copy Files To…");
+        assert!(item.activate());
+        wait_for(|| chooser().is_some());
+        let dialog = chooser().unwrap();
+        wait_for(|| menu.parent().is_none());
+        if accept {
+            let destination = gio::File::for_path(&target);
+            dialog.set_file(&destination).unwrap();
+            wait_for(|| dialog.file().is_some_and(|f| f.equal(&destination)));
+            // Changing the source selection after opening the chooser must not
+            // alter the frozen input sent to the worker on submission.
+            model.unselect_all();
+            dialog.response(gtk::ResponseType::Accept);
+        } else {
+            dialog.response(gtk::ResponseType::Cancel);
+        }
+        wait_for(|| !dialog.is_mapped());
+        if !accept {
+            assert!(jobs.snapshots().is_empty());
+            assert!(!target.join(raw).exists());
+        }
+    }
+    wait_for(|| {
+        jobs.snapshots()
+            .first()
+            .is_some_and(|s| s.phase == Phase::Finished)
+    });
+    let snapshots = jobs.snapshots();
+    assert_eq!(snapshots.len(), 1);
+    assert_eq!(snapshots[0].completed, 1);
+    assert_eq!(snapshots[0].failed, 0);
+    assert_eq!(fs::read(target.join(raw)).unwrap(), b"chooser dispatch");
+    jobs.dismiss(snapshots[0].id);
+    fs::remove_file(source).unwrap();
+    fs::remove_file(target.join(raw)).unwrap();
+    fs::remove_dir(target).unwrap();
+    settings.set_gtk_recent_files_enabled(recent);
+}

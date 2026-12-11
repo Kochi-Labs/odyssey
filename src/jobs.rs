@@ -1,0 +1,299 @@
+use std::{
+    collections::{BTreeMap, VecDeque},
+    io,
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+use futures_channel::mpsc;
+use futures_util::StreamExt;
+
+pub(crate) type JobId = u64;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Phase {
+    Queued,
+    Running,
+    Cancelling,
+    Finished,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct JobSnapshot {
+    pub id: JobId,
+    pub destination: Arc<Path>,
+    pub phase: Phase,
+    pub cancelled: bool,
+    pub total: usize,
+    pub completed: usize,
+    pub failed: usize,
+    pub current_bytes: Option<(u64, u64)>,
+}
+
+struct Job {
+    view: JobSnapshot,
+    cancel: Arc<AtomicBool>,
+    errors: Vec<(PathBuf, String)>,
+}
+
+struct Work {
+    id: JobId,
+    run: Box<dyn FnOnce(&Jobs) + Send>,
+}
+
+#[derive(Default)]
+struct State {
+    next_id: JobId,
+    jobs: BTreeMap<JobId, Job>,
+    pending: VecDeque<Work>,
+    worker_live: bool,
+    listeners: Vec<mpsc::Sender<()>>,
+}
+
+impl State {
+    fn notify(&mut self) {
+        // A full mailbox already represents every change since its last read.
+        self.listeners
+            .retain_mut(|listener| match listener.try_send(()) {
+                Ok(()) => true,
+                Err(e) => e.is_full(),
+            });
+    }
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct Jobs(Arc<Mutex<State>>);
+
+pub(crate) struct Updates(mpsc::Receiver<()>);
+
+impl Updates {
+    pub async fn next(&mut self) -> Option<()> {
+        self.0.next().await
+    }
+}
+
+impl Jobs {
+    pub fn subscribe(&self) -> Updates {
+        // A zero-buffer futures channel grants its single sender exactly one slot.
+        let (mut sender, receiver) = mpsc::channel(0);
+        sender.try_send(()).expect("fresh listener");
+        let mut state = self.0.lock().unwrap();
+        state.listeners.retain(|sender| !sender.is_closed());
+        state.listeners.push(sender);
+        Updates(receiver)
+    }
+
+    pub fn snapshots(&self) -> Vec<JobSnapshot> {
+        self.0
+            .lock()
+            .unwrap()
+            .jobs
+            .values()
+            .map(|job| job.view.clone())
+            .collect()
+    }
+
+    pub fn errors(&self, id: JobId, start: usize, limit: usize) -> Vec<(PathBuf, String)> {
+        let state = self.0.lock().unwrap();
+        state
+            .jobs
+            .get(&id)
+            .and_then(|job| job.errors.get(start..))
+            .unwrap_or_default()
+            .iter()
+            .take(limit)
+            .cloned()
+            .collect()
+    }
+
+    pub fn is_idle(&self) -> bool {
+        !self.0.lock().unwrap().worker_live
+    }
+
+    pub fn enqueue<I>(&self, items: I, destination: PathBuf) -> io::Result<JobId>
+    where
+        I: IntoIterator<Item = PathBuf>,
+        I::IntoIter: ExactSizeIterator + Send + 'static,
+    {
+        let batch = crate::job_copy::CopyBatch::default();
+        self.enqueue_with(items, destination, move |source, dir, cancel, progress| {
+            batch.copy_file(source, dir, cancel, progress)
+        })
+    }
+
+    pub(crate) fn enqueue_with<I, F>(
+        &self,
+        items: I,
+        destination: PathBuf,
+        copy: F,
+    ) -> io::Result<JobId>
+    where
+        I: IntoIterator<Item = PathBuf>,
+        I::IntoIter: ExactSizeIterator + Send + 'static,
+        F: FnMut(&Path, &Path, &AtomicBool, &mut dyn FnMut(u64, u64)) -> io::Result<()>
+            + Send
+            + 'static,
+    {
+        let items = items.into_iter();
+        let total = items.len();
+        let mut state = self.0.lock().unwrap();
+        // Start while holding the lock so a failed spawn never leaves an accepted
+        // job stranded, and a worker cannot race the first insertion.
+        if !state.worker_live {
+            let jobs = self.clone();
+            thread::Builder::new()
+                .name("odyssey-jobs".into())
+                .spawn(move || jobs.drain())?;
+            state.worker_live = true;
+        }
+        state.next_id += 1;
+        let id = state.next_id;
+        let destination: Arc<Path> = destination.into();
+        let cancel = Arc::new(AtomicBool::new(false));
+        state.jobs.insert(
+            id,
+            Job {
+                view: JobSnapshot {
+                    id,
+                    destination: destination.clone(),
+                    phase: Phase::Queued,
+                    total,
+                    completed: 0,
+                    failed: 0,
+                    current_bytes: None,
+                    cancelled: false,
+                },
+                cancel: cancel.clone(),
+                errors: Vec::new(),
+            },
+        );
+        state.pending.push_back(Work {
+            id,
+            run: Box::new(move |jobs| jobs.run(id, items, &destination, &cancel, copy)),
+        });
+        state.notify();
+        Ok(id)
+    }
+
+    pub fn cancel(&self, id: JobId) {
+        let mut state = self.0.lock().unwrap();
+        let Some(job) = state.jobs.get_mut(&id) else {
+            return;
+        };
+        match job.view.phase {
+            Phase::Queued => {
+                job.view.phase = Phase::Finished;
+                job.view.cancelled = true;
+                state.pending.retain(|work| work.id != id);
+            }
+            Phase::Running => {
+                job.view.phase = Phase::Cancelling;
+                job.cancel.store(true, Ordering::Relaxed);
+            }
+            Phase::Cancelling | Phase::Finished => return,
+        }
+        state.notify();
+    }
+
+    pub fn dismiss(&self, id: JobId) {
+        let mut state = self.0.lock().unwrap();
+        if state
+            .jobs
+            .get(&id)
+            .is_some_and(|job| job.view.phase == Phase::Finished)
+        {
+            state.jobs.remove(&id);
+            state.notify();
+        }
+    }
+
+    fn drain(self) {
+        loop {
+            let work = {
+                let mut state = self.0.lock().unwrap();
+                let Some(work) = state.pending.pop_front() else {
+                    state.worker_live = false;
+                    state.notify();
+                    return;
+                };
+                state.jobs.get_mut(&work.id).unwrap().view.phase = Phase::Running;
+                state.notify();
+                work
+            };
+            (work.run)(&self);
+        }
+    }
+
+    fn run(
+        &self,
+        id: JobId,
+        items: impl Iterator<Item = PathBuf>,
+        destination: &Path,
+        cancel: &AtomicBool,
+        mut copy: impl FnMut(&Path, &Path, &AtomicBool, &mut dyn FnMut(u64, u64)) -> io::Result<()>,
+    ) {
+        let mut completed = 0;
+        let mut errors = Vec::new();
+        let mut next_update = Instant::now();
+        // Small batches always flush at completion. Long batches share one
+        // publication deadline for file counts and individual-file byte reports.
+        let mut publish_if_due = |completed: &mut usize, errors: &mut Vec<_>, current_bytes| {
+            let now = Instant::now();
+            if now >= next_update {
+                self.progress(id, completed, errors, current_bytes, false);
+                next_update = now + Duration::from_millis(100);
+            }
+        };
+        for path in items {
+            if cancel.load(Ordering::Relaxed) {
+                break;
+            }
+            let result = copy(&path, destination, cancel, &mut |bytes, total| {
+                publish_if_due(&mut completed, &mut errors, Some((bytes, total)));
+            });
+            match result {
+                Ok(()) => completed += 1,
+                Err(e)
+                    if e.kind() == io::ErrorKind::Interrupted && cancel.load(Ordering::Relaxed) =>
+                {
+                    break;
+                }
+                Err(e) => errors.push((path, e.to_string())),
+            }
+            publish_if_due(&mut completed, &mut errors, None);
+        }
+        self.progress(id, &mut completed, &mut errors, None, true);
+    }
+
+    fn progress(
+        &self,
+        id: JobId,
+        completed: &mut usize,
+        errors: &mut Vec<(PathBuf, String)>,
+        current_bytes: Option<(u64, u64)>,
+        finished: bool,
+    ) {
+        let mut state = self.0.lock().unwrap();
+        let job = state.jobs.get_mut(&id).unwrap();
+        job.view.completed += std::mem::take(completed);
+        job.errors.append(errors);
+        job.view.failed = job.errors.len();
+        job.view.current_bytes = current_bytes;
+        if finished {
+            // The copy's publication is its commit point. A late cancellation
+            // never turns an already committed last item into a cancelled one.
+            job.view.cancelled = job.view.phase == Phase::Cancelling
+                && job.view.completed + job.view.failed < job.view.total;
+            job.view.phase = Phase::Finished;
+        }
+        state.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests;

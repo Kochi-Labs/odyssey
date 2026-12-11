@@ -6,7 +6,7 @@ Odyssey is a native Linux file explorer written in Rust with GTK4. It lists fold
 
 | List a 1,000-file folder | List a 100,000-file folder | Resident RAM at 100,000 files | CPU time to list 100,000 files |
 | :---: | :---: | :---: | :---: |
-| **0.40 s**<br>Dolphin 0.79 s<br>Nautilus 1.52 s | **0.40 s**<br>Dolphin 2.48 s<br>Nautilus 4.17 s | **58.90 MiB**<br>Dolphin 213.16 MiB<br>Nautilus 252.88 MiB | **0.14 s**<br>Dolphin 7.74 s<br>Nautilus 4.95 s |
+| **0.39 s**<br>Dolphin 0.79 s<br>Nautilus 1.52 s | **0.40 s**<br>Dolphin 2.48 s<br>Nautilus 4.17 s | **59.15 MiB**<br>Dolphin 213.16 MiB<br>Nautilus 252.88 MiB | **0.15 s**<br>Dolphin 7.74 s<br>Nautilus 4.95 s |
 
 **Odyssey** is shown in bold, followed by Dolphin 26.08.2 and GNOME Files (Nautilus) 50.4. All values are medians from fresh launches on the same Btrfs/NVMe volume. Odyssey had five launches at 100,000 files and three at 1,000. The Dolphin and Nautilus figures come from three earlier launches per folder size. [Benchmark details](#benchmark-details)
 
@@ -22,6 +22,16 @@ Omit the path to open your home directory. Use **Back** (Alt+Left), **Forward** 
 
 Use **Ctrl-click** to toggle individual rows, **Shift-click** to select a range, **Ctrl+A** to select all visible entries, and **Escape** to clear the selection. The footer shows how many items are selected. Right-click a row or press **Shift+F10** or the **Menu** key on the focused row to see its actions. Right-clicking a selected row keeps the group. **Copy Location(s)** copies one file URI per line. Right-click empty space for folder actions. Escape closes an open menu and keeps the selection.
 
+### Background file operations
+
+Select local files, open the context menu with a right-click or **Shift+F10**, and choose **Copy Files To…**. Pick a destination folder. Press **Ctrl+J** or open **Operations** to see the destination, progress and any per-file errors. You can navigate away and return while the copy continues.
+
+Jobs run in submission order. Cancelling a queued job skips it entirely. Cancelling a running job keeps copies already published, discards the unfinished copy and skips the remaining files. If the destination name already exists, Odyssey leaves it untouched, reports that item and continues. This action copies regular files. Directories, symlinks and special files are reported individually. A finished job stays in Operations until you dismiss it.
+
+Odyssey writes each copy to a temporary file on the destination filesystem and publishes the completed file atomically. On filesystems that require a named temporary file, the destination must allow Odyssey to protect the staging area from other writers. If it cannot, the operation reports the error for that file.
+
+The Rust queue starts a single worker on demand and releases it when the queue drains. Selected files share one buffer of raw filenames until the worker needs their paths. The progress panel is created on first use and subscribes to changes only while visible. The design draws on Arke’s operation queue, KDE’s separation of jobs from progress views, and Nautilus’s coalesced progress signals. [Arke](https://github.com/Koimsurai/Arke#features) · [KDE KJob](https://api.kde.org/kjob.html) · [Nautilus progress implementation](https://github.com/GNOME/nautilus/blob/main/src/nautilus-progress-info.c)
+
 ### How listing works
 
 Odyssey starts monitoring and scanning the initial folder during application startup. A background worker reads and sorts the entries. GTK receives the sorted list. Each row requests its size, modification time, and icon when GTK maps it for display. If GTK unmaps or reuses a row, Odyssey cancels its pending request. Navigating away cancels the previous scan.
@@ -34,9 +44,29 @@ After a local folder opens, Odyssey batches creates, deletes, and renames. It lo
 
 ## Benchmark details
 
+### Background copies
+
+A release-mode driver submitted real jobs to the same Rust queue and waited for it to drain. Each of five runs used warm source files and a fresh destination on the same Btrfs/NVMe volume. Output file counts and SHA-256 contents were checked after timing.
+
+| Copy workload | Median enqueue to completion | Median process CPU |
+| --- | ---: | ---: |
+| 1,000 files, 4 KiB each | 27.37 ms | 26.48 ms |
+| One 64 MiB file | 2.05 ms | 1.99 ms |
+
+These timings cover the queue and filesystem work. The picker, GTK rendering and disk flush are outside the measurement. Same-volume Btrfs can share file extents, so a copy to another drive can take substantially longer.
+
+### Folder listing
+
 Each process opened a newly generated folder of empty files plus one hidden file. The timer started at process launch and stopped when the accessibility tree reported the full visible count. For Odyssey and Dolphin the harness reads the item-count label. For Nautilus it reads the `setsize` attribute on the first visible file in the default grid view. Odyssey publishes its count when the complete sorted list is available. Painting and row detail queries can continue afterward.
 
-We alternated the single-selection build (`d2c2f24`) with the multi-selection build for five launches each at 100,000 files. The first populated frame is measured after GTK paints the list.
+The background-job build and its parent (`5655283`) each opened the 100,000-file folder five times, alternating which build ran first in each pair. The Operations panel stayed closed. The parent recorded zero CPU ticks in 5/5 three-second idle samples. The background-job build recorded zero in 5/5.
+
+| Build | Median launch to count | Slowest launch | Under 700 ms | Median resident RAM | Median CPU to count |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Parent | 413.4 ms | 497.0 ms | 5/5 | 58.88 MiB | 0.16 s |
+| Background jobs | 404.0 ms | 579.2 ms | 5/5 | 59.15 MiB | 0.15 s |
+
+In an earlier comparison we alternated the single-selection build (`d2c2f24`) with the multi-selection build for five launches each at 100,000 files. The first populated frame is measured after GTK paints the list.
 
 | Odyssey build | Median launch to count | Slowest launch to count | Launches under 700 ms | Median first populated frame | Median resident RAM | Median CPU time |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -49,7 +79,7 @@ In a separate Xwayland input test on the same volume, pressing **Ctrl+A** in a 1
 
 An earlier local monitor test, recorded for `d2c2f24`, started with 100,000 visible files. Each burst renamed 32 files, deleted 32 and created 33. Across four bursts per build, the median time from starting the edits to observing the new count and filenames in the model fell from 116.1 ms to 79.2 ms. Both timings include the 60 ms wait used to batch monitor events.
 
-Odyssey release executable SHA-256 `7d0dd7489f040fb08ed38a87900d76c5b242537bb05b58f96ee218fd2184c08c`.
+Background-job release executable SHA-256 `2abdef5d14920bf0e39cdb0c436eeff01495693f5a6b28e18adf5cf38ebe3e65`.
 
 CPU time sums user and kernel time across the file manager’s threads through the observed count. RSS is resident memory four seconds later. Both cover the main application process, excluding the compositor and helper processes such as Dolphin’s KIO workers.
 

@@ -3,6 +3,9 @@ mod directory;
 mod files;
 mod frame_probe;
 mod history;
+mod job_copy;
+mod job_ui;
+mod jobs;
 mod places;
 mod scan;
 mod selection;
@@ -39,11 +42,12 @@ fn main() -> glib::ExitCode {
     // Establish the monitor before dispatching the scan, then let both run
     // during GTK startup. A subsequent activation gets its own directory.
     let initial = Cell::new(Some(Directory::for_folder(&folder)));
+    let jobs = jobs::Jobs::default();
     app.connect_activate(move |app| {
         let directory = initial
             .take()
             .unwrap_or_else(|| Directory::for_folder(&folder));
-        show_browser(app, directory);
+        show_browser(app, directory, &jobs);
     });
     app.run_with_args(&["odyssey"])
 }
@@ -120,7 +124,7 @@ fn tool_button<T: IsA<gtk::Button> + IsA<glib::Object>>(label: &'static str, ico
     button
 }
 
-fn show_browser(app: &gtk::Application, directory: Directory) {
+fn show_browser(app: &gtk::Application, directory: Directory, jobs: &jobs::Jobs) {
     style::install();
     let selection = selection::FileSelection::new(&directory);
     let list = gtk::ListView::new(Some(selection.clone()), None::<gtk::ListItemFactory>);
@@ -369,6 +373,7 @@ fn show_browser(app: &gtk::Application, directory: Directory) {
     ));
     window.add_action(&back);
     window.add_action(&forward);
+    job_ui::install(app, &window, &controls, jobs, &list, &directory);
     frame_probe::install(&window, &directory);
     window.present();
 }
