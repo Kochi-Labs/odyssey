@@ -23,10 +23,17 @@ pub(crate) enum Phase {
     Finished,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Operation {
+    CopyTo(Arc<Path>),
+    Trash,
+    Restore,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct JobSnapshot {
     pub id: JobId,
-    pub destination: Arc<Path>,
+    pub operation: Operation,
     pub phase: Phase,
     pub cancelled: bool,
     pub total: usize,
@@ -121,23 +128,24 @@ impl Jobs {
         I::IntoIter: ExactSizeIterator + Send + 'static,
     {
         let batch = crate::job_copy::CopyBatch::default();
-        self.enqueue_with(items, destination, move |source, dir, cancel, progress| {
-            batch.copy_file(source, dir, cancel, progress)
-        })
+        let destination: Arc<Path> = destination.into();
+        self.enqueue_operation(
+            Operation::CopyTo(destination.clone()),
+            items,
+            move |source, cancel, progress| batch.copy_file(source, &destination, cancel, progress),
+        )
     }
 
-    pub(crate) fn enqueue_with<I, F>(
+    pub(crate) fn enqueue_operation<I, F>(
         &self,
+        operation: Operation,
         items: I,
-        destination: PathBuf,
-        copy: F,
+        execute: F,
     ) -> io::Result<JobId>
     where
         I: IntoIterator<Item = PathBuf>,
         I::IntoIter: ExactSizeIterator + Send + 'static,
-        F: FnMut(&Path, &Path, &AtomicBool, &mut dyn FnMut(u64, u64)) -> io::Result<()>
-            + Send
-            + 'static,
+        F: FnMut(&Path, &AtomicBool, &mut dyn FnMut(u64, u64)) -> io::Result<()> + Send + 'static,
     {
         let items = items.into_iter();
         let total = items.len();
@@ -153,14 +161,13 @@ impl Jobs {
         }
         state.next_id += 1;
         let id = state.next_id;
-        let destination: Arc<Path> = destination.into();
         let cancel = Arc::new(AtomicBool::new(false));
         state.jobs.insert(
             id,
             Job {
                 view: JobSnapshot {
                     id,
-                    destination: destination.clone(),
+                    operation,
                     phase: Phase::Queued,
                     total,
                     completed: 0,
@@ -174,7 +181,7 @@ impl Jobs {
         );
         state.pending.push_back(Work {
             id,
-            run: Box::new(move |jobs| jobs.run(id, items, &destination, &cancel, copy)),
+            run: Box::new(move |jobs| jobs.run(id, items, &cancel, execute)),
         });
         state.notify();
         Ok(id)
@@ -233,9 +240,8 @@ impl Jobs {
         &self,
         id: JobId,
         items: impl Iterator<Item = PathBuf>,
-        destination: &Path,
         cancel: &AtomicBool,
-        mut copy: impl FnMut(&Path, &Path, &AtomicBool, &mut dyn FnMut(u64, u64)) -> io::Result<()>,
+        mut execute: impl FnMut(&Path, &AtomicBool, &mut dyn FnMut(u64, u64)) -> io::Result<()>,
     ) {
         let mut completed = 0;
         let mut errors = Vec::new();
@@ -253,7 +259,7 @@ impl Jobs {
             if cancel.load(Ordering::Relaxed) {
                 break;
             }
-            let result = copy(&path, destination, cancel, &mut |bytes, total| {
+            let result = execute(&path, cancel, &mut |bytes, total| {
                 publish_if_due(&mut completed, &mut errors, Some((bytes, total)));
             });
             match result {
@@ -285,7 +291,7 @@ impl Jobs {
         job.view.failed = job.errors.len();
         job.view.current_bytes = current_bytes;
         if finished {
-            // The copy's publication is its commit point. A late cancellation
+            // A successful operation has already committed. A late cancellation
             // never turns an already committed last item into a cancelled one.
             job.view.cancelled = job.view.phase == Phase::Cancelling
                 && job.view.completed + job.view.failed < job.view.total;

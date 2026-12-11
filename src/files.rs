@@ -137,9 +137,20 @@ impl RowQuery {
         let request = gio::Cancellable::new();
         self.request.replace(Some(request.clone()));
         let state = self.clone();
+        // The stored name is an opaque key. Show the original location for
+        // visible Trash rows so identical display names can be distinguished.
+        let in_trash = file.has_uri_scheme("trash");
+        let (attributes, flags) = if in_trash {
+            (
+                "standard::type,standard::size,standard::fast-content-type,time::modified,trash::orig-path",
+                gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS,
+            )
+        } else {
+            (DETAILS, gio::FileQueryInfoFlags::NONE)
+        };
         file.query_info_async(
-            DETAILS,
-            gio::FileQueryInfoFlags::NONE,
+            attributes,
+            flags,
             glib::Priority::DEFAULT,
             Some(&request),
             glib::clone!(
@@ -157,6 +168,11 @@ impl RowQuery {
                     if let Ok(details) = result {
                         state.loaded.set(true);
                         columns.bind_details(&icon, &details);
+                        if in_trash && let Some(path) = crate::trash::original_path(&details) {
+                            columns
+                                .name
+                                .set_tooltip_text(Some(&glib::filename_display_name(path)));
+                        }
                     }
                 }
             ),

@@ -236,12 +236,49 @@ impl Directory {
     }
 
     pub(super) fn selected_paths(&self, selected: &gtk::Bitset) -> Option<SelectedPaths> {
-        let folder = self.file()?.path()?;
+        let file = self.file()?;
+        if !file.is_native() {
+            return None;
+        }
+        self.snapshot_names(selected, file.path()?, |_| {})
+    }
+
+    pub(super) fn is_trash(&self) -> bool {
+        self.imp()
+            .file
+            .borrow()
+            .as_ref()
+            .is_some_and(|file| file.has_uri_scheme("trash"))
+    }
+
+    pub(super) fn selected_trash_keys(
+        &self,
+        selected: &gtk::Bitset,
+    ) -> Option<(SelectedPaths, Vec<Option<crate::trash::Generation>>)> {
+        let file = self.file()?;
+        if !file.has_uri_scheme("trash") || file.parent().is_some() {
+            return None;
+        }
+        let mut generations = Vec::with_capacity(selected.size() as usize);
+        let keys = self.snapshot_names(selected, PathBuf::new(), |entry| {
+            generations.push(entry.generation())
+        })?;
+        Some((keys, generations))
+    }
+
+    fn snapshot_names(
+        &self,
+        selected: &gtk::Bitset,
+        folder: PathBuf,
+        mut observe: impl FnMut(&Entry),
+    ) -> Option<SelectedPaths> {
         let (iter, first) = gtk::BitsetIter::init_first(selected)?;
         let rows = self.imp().rows.borrow();
         let mut names = Vec::new();
         for position in std::iter::once(first).chain(iter) {
-            names.extend_from_slice(rows.at(position as usize)?.name().as_os_str().as_bytes());
+            let entry = rows.at(position as usize)?;
+            observe(entry);
+            names.extend_from_slice(entry.name().as_os_str().as_bytes());
             names.push(0);
         }
         Some(SelectedPaths {
@@ -289,6 +326,44 @@ impl Directory {
         self.set_status_text("Loading…");
         self.notify_file();
 
+        if folder.has_uri_scheme("trash") {
+            // Starting the GVfs Trash daemon can take a frame or more on first
+            // use. Mount/warm the backend asynchronously, then register its
+            // monitor on this main context before enumerating any entries.
+            let cancel = gio::Cancellable::new();
+            state.scan.replace(Some(cancel.clone()));
+            folder.query_info_async(
+                gio::FILE_ATTRIBUTE_STANDARD_TYPE,
+                gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS,
+                glib::Priority::DEFAULT,
+                Some(&cancel),
+                glib::clone!(
+                    #[weak(rename_to = directory)]
+                    self,
+                    #[strong]
+                    folder,
+                    #[strong]
+                    cancel,
+                    move |result| {
+                        if cancel.is_cancelled() {
+                            return;
+                        }
+                        directory.imp().scan.take();
+                        if result.is_ok() {
+                            directory.monitor_then_scan(&folder);
+                        } else {
+                            // Enumeration reports its own error if unavailable.
+                            directory.start_scan();
+                        }
+                    }
+                ),
+            );
+        } else {
+            self.monitor_then_scan(folder);
+        }
+    }
+
+    fn monitor_then_scan(&self, folder: &gio::File) {
         if let Ok(monitor) =
             folder.monitor_directory(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE)
         {
@@ -323,10 +398,12 @@ impl Directory {
                             .borrow_mut()
                             .record(&folder, file, other, event);
                     }
-                    directory.schedule_refresh();
+                    if directory.imp().changes.borrow().pending() {
+                        directory.schedule_refresh();
+                    }
                 }
             ));
-            state.monitor.replace(Some(monitor));
+            self.imp().monitor.replace(Some(monitor));
         }
         self.start_scan();
     }
@@ -398,7 +475,7 @@ impl Directory {
         let work = gio::spawn_blocking(move || {
             // A replaced target can change a link's displayed type and sort
             // position. Recheck those links too, even without an event on them.
-            let path = folder.path();
+            let path = folder.is_native().then(|| folder.path()).flatten();
             let aliased = path.as_deref().is_some_and(linked_manifest);
             let mut queried = changes.names.clone();
             let mut invalidate = Vec::new();
@@ -423,10 +500,16 @@ impl Directory {
                 && !aliased
                 && queried.len() <= MAX_CHANGED_NAMES
                 && queried.len() < previous.len().max(64)
-                && let Some(path) = path
+                && (path.is_some() || folder.has_uri_scheme("trash"))
             {
-                reconcile(&folder, &path, &previous, &queried, &worker_cancel)
-                    .or_else(|_| scan(&folder, &worker_cancel))
+                reconcile(
+                    &folder,
+                    path.as_deref(),
+                    &previous,
+                    &queried,
+                    &worker_cancel,
+                )
+                .or_else(|_| scan(&folder, &worker_cancel))
             } else {
                 scan(&folder, &worker_cancel)
             };
@@ -449,7 +532,7 @@ impl Directory {
             match result {
                 Ok(entries) => {
                     directory.publish_edits(
-                        Rows::new(entries.into(), state.hidden.get()),
+                        Rows::new(entries.into(), state.hidden.get() || directory.is_trash()),
                         &changed.names,
                         &changed.edits,
                     );
@@ -512,7 +595,7 @@ impl Directory {
 
     pub fn show_hidden(&self, show: bool) {
         let state = self.imp();
-        if state.hidden.replace(show) != show && state.ready.get() {
+        if state.hidden.replace(show) != show && state.ready.get() && !self.is_trash() {
             let entries = state.rows.borrow().entries.clone();
             self.publish(Rows::new(entries, show), &HashSet::new());
             self.update_count();
@@ -663,6 +746,95 @@ pub(crate) fn verify_selection_model() {
 mod tests {
     use super::*;
     use std::rc::Rc;
+
+    #[test]
+    #[ignore = "requires a private D-Bus session and the GVfs Trash backend"]
+    fn trash_monitor_preserves_duplicate_hidden_names() {
+        use std::{fs, time::Instant};
+        crate::tests::in_private_trash_session(
+            "directory::tests::trash_monitor_preserves_duplicate_hidden_names",
+            |home| {
+                let context = glib::MainContext::default();
+                let trash = gio::File::for_uri("trash:///");
+                let model = Directory::for_folder(&trash);
+                // Leave before the asynchronous Trash setup returns. Only
+                // this local folder's scan may publish into the replacement view.
+                let local = home.join("navigate-during-load");
+                fs::create_dir(&local).unwrap();
+                fs::write(local.join("local-marker"), b"").unwrap();
+                model.open(&gio::File::for_path(&local));
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while !model.imp().ready.get() {
+                    assert!(Instant::now() < deadline, "{}", model.status());
+                    context.iteration(false);
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                assert!(!model.is_trash());
+                assert_eq!(model.n_items(), 1);
+                assert_eq!(
+                    model.file_at(0).unwrap().basename().unwrap(),
+                    Path::new("local-marker")
+                );
+                model.open(&trash);
+                let name = format!(
+                    ".duplicate-{}",
+                    home.parent()
+                        .unwrap()
+                        .file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                );
+                let fixture_rows = || {
+                    let rows = model.imp().rows.borrow();
+                    (0..rows.visible.len())
+                        .filter_map(|i| rows.at(i))
+                        .filter(|row| row.display_name() == name)
+                        .map(|row| (row.name().to_owned(), row.generation().unwrap()))
+                        .collect::<Vec<_>>()
+                };
+                let wait_for_count = |expected| {
+                    let deadline = Instant::now() + Duration::from_secs(10);
+                    while !model.imp().ready.get() || fixture_rows().len() != expected {
+                        assert!(Instant::now() < deadline, "{}", model.status());
+                        context.iteration(false);
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                };
+                wait_for_count(0);
+                let other = home.join("other");
+                fs::create_dir(&other).unwrap();
+                let paths = [home.join(&name), other.join(&name)];
+                for path in &paths {
+                    fs::write(path, b"trash fixture").unwrap();
+                    gio::File::for_path(path)
+                        .trash(gio::Cancellable::NONE)
+                        .unwrap();
+                }
+                wait_for_count(2);
+                let fixture = fixture_rows();
+                assert_ne!(fixture[0].0, fixture[1].0);
+                let mut originals = HashSet::new();
+                for (key, _) in &fixture {
+                    let info = model
+                        .file()
+                        .unwrap()
+                        .child(key)
+                        .query_info(
+                            gio::FILE_ATTRIBUTE_TRASH_ORIG_PATH,
+                            gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS,
+                            gio::Cancellable::NONE,
+                        )
+                        .unwrap();
+                    originals.insert(crate::trash::original_path(&info).unwrap());
+                }
+                assert_eq!(originals, HashSet::from(paths));
+                for (key, generation) in fixture {
+                    crate::trash::restore_selected(&key, generation).unwrap();
+                }
+                wait_for_count(0);
+            },
+        );
+    }
 
     #[test]
     fn visible_positions_round_trip_across_hidden_gaps() {

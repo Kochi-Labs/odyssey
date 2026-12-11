@@ -10,11 +10,12 @@ mod places;
 mod scan;
 mod selection;
 mod style;
+mod trash;
+mod trash_ui;
 
 use std::{
     cell::{Cell, RefCell},
     env,
-    path::Path,
     rc::Rc,
 };
 
@@ -53,6 +54,10 @@ fn main() -> glib::ExitCode {
 }
 
 fn activate_entry(info: &gio::FileInfo, directory: &Directory, status: &gtk::Label) {
+    if directory.is_trash() {
+        status.set_label("Restore this item to open it.");
+        return;
+    }
     let Some(file) = info
         .attribute_object("standard::file")
         .and_downcast::<gio::File>()
@@ -91,7 +96,7 @@ fn history_action(
     name: &str,
     history: Rc<RefCell<FolderHistory>>,
     directory: &Directory,
-    step: fn(&mut FolderHistory) -> Option<&Path>,
+    step: fn(&mut FolderHistory) -> Option<&gio::File>,
 ) -> gio::SimpleAction {
     let action = gio::SimpleAction::new(name, None);
     action.set_enabled(false);
@@ -99,7 +104,7 @@ fn history_action(
         #[weak]
         directory,
         move |_, _| {
-            let target = step(&mut history.borrow_mut()).map(gio::File::for_path);
+            let target = step(&mut history.borrow_mut()).cloned();
             if let Some(folder) = target {
                 directory.open(&folder);
             }
@@ -244,7 +249,9 @@ fn show_browser(app: &gtk::Application, directory: Directory, jobs: &jobs::Jobs)
             if let Some(folder) = directory.file() {
                 let full_path = folder.parse_name();
                 let mut displayed = full_path.clone();
-                if let Some(path) = folder.path() {
+                if folder.has_uri_scheme("trash") {
+                    title.set_label("Trash");
+                } else if let Some(path) = folder.path() {
                     if let Ok(relative) = path.strip_prefix(&home) {
                         displayed = if relative.as_os_str().is_empty() {
                             "~".into()
@@ -259,11 +266,11 @@ fn show_browser(app: &gtk::Application, directory: Directory, jobs: &jobs::Jobs)
                     } else {
                         title.set_label(&glib::filename_display_basename(&path));
                     }
-                    let mut history = history.borrow_mut();
-                    history.visit(path);
-                    back.set_enabled(history.can_go_back());
-                    forward.set_enabled(history.can_go_forward());
                 }
+                let mut history = history.borrow_mut();
+                history.visit(&folder);
+                back.set_enabled(history.can_go_back());
+                forward.set_enabled(history.can_go_forward());
                 location.set_label(&displayed);
                 location.set_tooltip_text(Some(&full_path));
                 up.set_sensitive(folder.parent().is_some());
@@ -278,6 +285,11 @@ fn show_browser(app: &gtk::Application, directory: Directory, jobs: &jobs::Jobs)
         #[weak]
         directory,
         move |button| directory.show_hidden(button.is_active())
+    ));
+    directory.watch_folder(glib::clone!(
+        #[weak]
+        hidden,
+        move |directory| hidden.set_sensitive(!directory.is_trash())
     ));
     controls.append(&hidden);
     let factory = files::entry_rows();

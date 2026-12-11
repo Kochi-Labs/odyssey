@@ -8,12 +8,12 @@ use gtk::{gio, glib, prelude::*};
 
 use crate::{
     Directory,
-    jobs::{JobId, JobSnapshot, Jobs, Phase},
+    jobs::{JobId, JobSnapshot, Jobs, Operation, Phase},
 };
 
 /// Keep a single application hold per submitting window while its work drains.
 /// Closing the last window must still let the worker finish or clean up.
-fn hold_until_idle(app: &gtk::Application, jobs: &Jobs, holding: &Rc<Cell<bool>>) {
+pub(super) fn track(app: &gtk::Application, jobs: &Jobs, holding: &Rc<Cell<bool>>) {
     if holding.replace(true) {
         return;
     }
@@ -58,8 +58,9 @@ pub(super) fn install(
     app.set_accels_for_action("win.operations", &["<Control>j"]);
 
     let copy = gio::SimpleAction::new("copy-files-to", None);
-    let jobs = jobs.clone();
     let holding = Rc::new(Cell::new(false));
+    crate::trash_ui::install(window, list, directory, jobs, holding.clone());
+    let jobs = jobs.clone();
     copy.connect_activate(glib::clone!(
         #[weak]
         window,
@@ -106,7 +107,7 @@ pub(super) fn install(
                     });
                 match result {
                     Ok(_) => {
-                        hold_until_idle(&app, &jobs, &holding);
+                        track(&app, &jobs, &holding);
                         button.popup();
                     }
                     Err(message) => {
@@ -219,12 +220,16 @@ struct JobRow {
 impl JobRow {
     fn new(jobs: &Jobs, snapshot: &JobSnapshot) -> Self {
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 4);
-        let destination = glib::filename_display_name(&*snapshot.destination);
+        let heading = match &snapshot.operation {
+            Operation::CopyTo(path) => format!("Copy to {}", glib::filename_display_name(path)),
+            Operation::Trash => "Move to Trash".to_owned(),
+            Operation::Restore => "Restore from Trash".to_owned(),
+        };
         let title = gtk::Label::builder()
-            .label(format!("Copy to {destination}"))
+            .label(&heading)
             .xalign(0.)
             .ellipsize(gtk::pango::EllipsizeMode::Middle)
-            .tooltip_text(&*destination)
+            .tooltip_text(&heading)
             .build();
         widget.append(&title);
         let progress = gtk::Label::builder().xalign(0.).build();
@@ -273,8 +278,13 @@ impl JobRow {
             Phase::Finished if snapshot.cancelled => "Cancelled",
             Phase::Finished => "Finished",
         };
+        let verb = match snapshot.operation {
+            Operation::CopyTo(_) => "copied",
+            Operation::Trash => "trashed",
+            Operation::Restore => "restored",
+        };
         let mut message = format!(
-            "{state} · {} of {} copied · {} failed",
+            "{state} · {} of {} {verb} · {} failed",
             snapshot.completed, snapshot.total, snapshot.failed,
         );
         if let Some((copied, size)) = snapshot.current_bytes {

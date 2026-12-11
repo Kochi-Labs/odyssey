@@ -47,10 +47,10 @@ pub(crate) fn verify_panel(
     let (gate, wait) = mpsc::channel();
     let files: Vec<_> = ["copied", "fails", "blocked"].map(PathBuf::from).into();
     let id = jobs
-        .enqueue_with(
+        .enqueue_operation(
+            Operation::CopyTo(destination.clone().into()),
             files,
-            destination.clone(),
-            move |item, _, cancel, progress| match item.to_str().unwrap() {
+            move |item, cancel, progress| match item.to_str().unwrap() {
                 "copied" => Ok(()),
                 "fails" => Err(io::Error::other("controlled failure")),
                 _ => {

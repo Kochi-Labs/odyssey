@@ -1,4 +1,81 @@
+use std::path::Path;
+
 use super::*;
+
+// GIO caches home/data paths and GVfs inherits the activating bus's environment.
+// Start both in a fresh process before touching GTK or the desktop Trash.
+pub(crate) fn in_private_trash_session(test_name: &str, check: impl FnOnce(&Path)) {
+    use std::{ffi::OsStr, fs, path::PathBuf, process::Command};
+
+    const CHILD: &str = "ODYSSEY_PRIVATE_TRASH_TEST";
+    if env::var_os(CHILD).as_deref() == Some(OsStr::new(test_name)) {
+        let home = PathBuf::from(env::var_os("HOME").unwrap());
+        let session = home.parent().unwrap();
+        assert!(session.join("odyssey-test-fixture").is_file());
+        assert_eq!(
+            PathBuf::from(env::var_os("XDG_DATA_HOME").unwrap()),
+            session.join("data")
+        );
+        check(&home);
+        fs::write(session.join("passed"), []).unwrap();
+        return;
+    }
+
+    let session = glib::mkdtemp(env::temp_dir().join("odyssey-trash-test-XXXXXX")).unwrap();
+    for name in ["home", "data", "runtime", "config", "cache", "state"] {
+        fs::create_dir(session.join(name)).unwrap();
+    }
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(session.join("runtime"), fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(session.join("odyssey-test-fixture"), []).unwrap();
+    let mut child = Command::new("dbus-run-session");
+    // Keep access to the test display when replacing its original runtime/home.
+    if let (Some(runtime), Some(display)) = (
+        env::var_os("XDG_RUNTIME_DIR"),
+        env::var_os("WAYLAND_DISPLAY"),
+    ) {
+        child.env("WAYLAND_DISPLAY", PathBuf::from(runtime).join(display));
+    }
+    if env::var_os("XAUTHORITY").is_none() {
+        child.env("XAUTHORITY", glib::home_dir().join(".Xauthority"));
+    }
+    let result = child
+        .arg("--")
+        .arg(env::current_exe().unwrap())
+        .args(["--ignored", "--exact", test_name, "--nocapture"])
+        .env(CHILD, test_name)
+        .env("HOME", session.join("home"))
+        .env("XDG_DATA_HOME", session.join("data"))
+        .env("XDG_RUNTIME_DIR", session.join("runtime"))
+        .env("XDG_CONFIG_HOME", session.join("config"))
+        .env("XDG_CACHE_HOME", session.join("cache"))
+        .env("XDG_STATE_HOME", session.join("state"))
+        .env("GSETTINGS_BACKEND", "memory")
+        .env("GDK_DEBUG", "no-portals")
+        .env_remove("GIO_USE_VFS")
+        .env_remove("AT_SPI_BUS_ADDRESS")
+        .status();
+    let passed = session.join("passed").is_file();
+    // A GVfs helper can finish a metadata write as the private bus shuts down.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        match fs::remove_dir_all(&session) {
+            Ok(()) => break,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+            Err(error)
+                if error.kind() == std::io::ErrorKind::DirectoryNotEmpty
+                    && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Err(error) => panic!("could not clean up {}: {error}", session.display()),
+        }
+    }
+    assert!(
+        result.unwrap().success() && passed,
+        "{test_name} failed in private Trash session"
+    );
+}
 
 // Run with an isolated display, e.g. xvfb-run -a cargo test -- --ignored.
 #[test]

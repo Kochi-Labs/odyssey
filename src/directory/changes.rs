@@ -9,7 +9,7 @@ use std::{
 
 use gtk::{gio, glib, prelude::*};
 
-use crate::scan::{Entry, EntryBatch, hidden_names};
+use crate::scan::{Entry, EntryBatch, TRASH_ATTRIBUTES, hidden_names};
 
 pub(crate) enum NameEdit {
     Discard(PathBuf),
@@ -32,11 +32,16 @@ impl Changes {
         event: gio::FileMonitorEvent,
     ) {
         use gio::FileMonitorEvent::*;
+        let trash = folder.has_uri_scheme("trash");
+        // GVfs emits a root count change alongside the affected child event.
+        if trash && event == AttributeChanged && file.equal(folder) {
+            return;
+        }
         let mut record_child = |child: &gio::File| {
             let name = child
                 .basename()
                 .filter(|_| child.parent().is_some_and(|parent| parent.equal(folder)))?;
-            if name == Path::new(".hidden") {
+            if !trash && name == Path::new(".hidden") {
                 self.rescan = true;
             }
             self.names.insert(name.clone());
@@ -57,9 +62,10 @@ impl Changes {
                 self.edits.push(NameEdit::Discard(from));
                 self.rescan = true;
             }
+            (AttributeChanged | Changed | ChangesDoneHint, Some(_), _) if trash => {}
             _ => self.rescan = true,
         }
-        self.rescan |= !folder.is_native();
+        self.rescan |= !trash && !folder.is_native();
     }
 
     pub fn pending(&self) -> bool {
@@ -91,27 +97,37 @@ pub(super) fn link_target_changed(folder: &Path, link: &Path, names: &HashSet<Pa
 
 pub(super) fn reconcile(
     folder: &gio::File,
-    path: &Path,
+    native_path: Option<&Path>,
     previous: &[Entry],
     names: &HashSet<PathBuf>,
     cancel: &gio::Cancellable,
 ) -> Result<Vec<Entry>, glib::Error> {
-    let hidden = hidden_names(path, cancel)?;
+    let hidden = native_path
+        .map(|path| hidden_names(path, cancel))
+        .transpose()?;
+    let (attributes, flags) = if hidden.is_some() {
+        (
+            "standard::name,standard::display-name,standard::type,standard::is-symlink",
+            gio::FileQueryInfoFlags::NONE,
+        )
+    } else {
+        (TRASH_ATTRIBUTES, gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS)
+    };
     let mut updates = EntryBatch::default();
     for name in names {
         cancel.set_error_if_cancelled()?;
-        match folder.child(name).query_info(
-            "standard::name,standard::display-name,standard::type,standard::is-symlink",
-            gio::FileQueryInfoFlags::NONE,
-            Some(cancel),
-        ) {
-            Ok(info) => {
+        match folder
+            .child(name)
+            .query_info(attributes, flags, Some(cancel))
+        {
+            Ok(info) if let Some(hidden) = &hidden => {
                 info.set_is_hidden(
                     name.as_os_str().as_encoded_bytes().starts_with(b".")
                         || hidden.contains(name.as_os_str()),
                 );
                 updates.push(Entry::from_info(&info));
             }
+            Ok(info) => updates.push(Entry::from_trash_info(&info)),
             Err(error) if error.matches(gio::IOErrorEnum::NotFound) => {}
             Err(error) => return Err(error),
         }
@@ -142,6 +158,19 @@ pub(super) fn reconcile(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trash_child_and_count_notification_need_only_one_key() {
+        let root = gio::File::for_uri("trash:///");
+        let item = root.child(".hidden");
+        let mut changes = Changes::default();
+        changes.record(&root, &item, None, gio::FileMonitorEvent::Created);
+        changes.record(&root, &root, None, gio::FileMonitorEvent::AttributeChanged);
+        assert_eq!(changes.names, HashSet::from([PathBuf::from(".hidden")]));
+        assert!(!changes.rescan);
+        changes.record(&root, &root, None, gio::FileMonitorEvent::Unmounted);
+        assert!(changes.rescan);
+    }
 
     #[test]
     fn native_rename_collects_both_names_and_manifest_requires_rescan() {

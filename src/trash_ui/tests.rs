@@ -1,0 +1,293 @@
+use super::*;
+
+#[test]
+fn conflict_names_are_one_normal_component() {
+    for invalid in ["", ".", "..", "/", "../x", "one/two", "one/", "a\0b"] {
+        assert!(!valid_name(invalid));
+    }
+    for valid in [".restored", "a b", "another.part", "restored 🦀"] {
+        assert!(valid_name(valid));
+    }
+}
+
+#[test]
+#[ignore = "requires a GTK display, D-Bus session and GVfs Trash backend"]
+fn keyboard_trash_and_restore_round_trip() {
+    crate::tests::in_private_trash_session(
+        "trash_ui::tests::keyboard_trash_and_restore_round_trip",
+        check_round_trip,
+    );
+}
+
+fn find<T: IsA<gtk::Widget>>(root: &gtk::Widget, predicate: &impl Fn(&T) -> bool) -> Option<T> {
+    if let Some(widget) = root.downcast_ref::<T>().filter(|w| predicate(w)) {
+        return Some(widget.clone());
+    }
+    let mut child = root.first_child();
+    while let Some(widget) = child {
+        if let Some(found) = find(&widget, predicate) {
+            return Some(found);
+        }
+        child = widget.next_sibling();
+    }
+    None
+}
+
+#[track_caller]
+fn wait_for(mut ready: impl FnMut() -> bool) {
+    use std::time::{Duration, Instant};
+    let until = Instant::now() + Duration::from_secs(8);
+    while !ready() {
+        assert!(Instant::now() < until, "timed out waiting for Trash UI");
+        glib::MainContext::default().iteration(false);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn check_round_trip(home: &Path) {
+    use std::fs;
+
+    gtk::init().unwrap();
+    let app = gtk::Application::builder()
+        .application_id("io.github.kochi_labs.Odyssey.TrashTest")
+        .flags(gio::ApplicationFlags::NON_UNIQUE)
+        .build();
+    app.register(None::<&gio::Cancellable>).unwrap();
+    let source = home.join("work");
+    fs::create_dir(&source).unwrap();
+    // Other mounted volumes may have their own Trash. Select only our fixtures.
+    let id = glib::uuid_string_random();
+    let download = format!("{id}.part");
+    let folder = format!("{id}-directory");
+    fs::write(source.join(&download), b"original").unwrap();
+    fs::create_dir(source.join(&folder)).unwrap();
+    fs::write(source.join(&folder).join("child"), b"nested").unwrap();
+    let directory = Directory::for_folder(&gio::File::for_path(&source));
+    let jobs = Jobs::default();
+    crate::show_browser(&app, directory.clone(), &jobs);
+    let window = app.active_window().unwrap();
+    let view = find(window.upcast_ref(), &|_: &gtk::ListView| true).unwrap();
+    let model = view.model().unwrap();
+    let ops = find(window.upcast_ref(), &|w: &gtk::MenuButton| {
+        w.tooltip_text().as_deref() == Some("File Operations (Ctrl+J)")
+    })
+    .unwrap();
+    let close_operations = || {
+        ops.popdown();
+        wait_for(|| !ops.popover().is_some_and(|p| p.is_mapped()));
+    };
+    let index = |name: &str| {
+        (0..model.n_items()).find(|&pos| {
+            model
+                .item(pos)
+                .and_downcast::<gio::FileInfo>()
+                .is_some_and(|i| i.display_name() == name)
+        })
+    };
+    let focus_row = |name: &str| {
+        let row = || {
+            find(view.upcast_ref(), &|l: &gtk::Label| {
+                l.is_mapped() && l.text() == name
+            })
+        };
+        wait_for(|| row().is_some());
+        let mut w = row().unwrap().upcast::<gtk::Widget>();
+        while let Some(parent) = w.parent() {
+            if parent == view {
+                break;
+            }
+            w = parent;
+        }
+        assert!(w.grab_focus());
+    };
+    let keys = view
+        .observe_controllers()
+        .iter::<glib::Object>()
+        .flatten()
+        .filter_map(|o| o.downcast::<gtk::EventControllerKey>().ok())
+        .find(|k| k.propagation_phase() == gtk::PropagationPhase::Capture)
+        .unwrap();
+    let press = |key: gtk::gdk::Key, mods: gtk::gdk::ModifierType| {
+        keys.emit_by_name::<bool>("key-pressed", &[&key, &0u32, &mods])
+    };
+    let select = |name: &str, exclusive| {
+        model.select_item(index(name).unwrap(), exclusive);
+    };
+    wait_for(|| index(&download).is_some() && index(&folder).is_some());
+    focus_row(&download);
+    select(&download, true);
+    select(&folder, false);
+    // No permanent-deletion modifier is registered.
+    assert!(!press(
+        gtk::gdk::Key::Delete,
+        gtk::gdk::ModifierType::SHIFT_MASK
+    ));
+    assert!(press(
+        gtk::gdk::Key::Delete,
+        gtk::gdk::ModifierType::empty()
+    ));
+    wait_for(|| jobs.is_idle() && index(&folder).is_none() && index(&download).is_none());
+    assert!(!source.join(&download).exists());
+    assert!(!source.join(&folder).exists());
+    close_operations();
+
+    let trash = find(window.upcast_ref(), &|b: &gtk::Button| {
+        find(b.upcast_ref(), &|l: &gtk::Label| l.text() == "Trash").is_some()
+    })
+    .unwrap();
+    assert!(trash.grab_focus() && trash.activate());
+    wait_for(|| directory.is_trash() && index(&download).is_some() && index(&folder).is_some());
+    fs::write(source.join(&download), b"occupied").unwrap();
+
+    let restore = |both| {
+        close_operations();
+        focus_row(&download);
+        select(&download, true);
+        if both {
+            select(&folder, false);
+        }
+        assert!(!press(
+            gtk::gdk::Key::Delete,
+            gtk::gdk::ModifierType::empty()
+        ));
+        assert!(press(
+            gtk::gdk::Key::F10,
+            gtk::gdk::ModifierType::SHIFT_MASK
+        ));
+        let menu = find(view.upcast_ref(), &|p: &gtk::PopoverMenu| p.is_visible()).unwrap();
+        let item = find(menu.upcast_ref(), &|w: &gtk::Widget| {
+            w.property::<gtk::AccessibleRole>("accessible-role") == gtk::AccessibleRole::MenuItem
+                && find(w, &|l: &gtk::Label| l.text() == "Restore").is_some()
+        })
+        .expect("Restore keyboard menu item");
+        assert!(item.activate());
+        wait_for(|| menu.parent().is_none());
+    };
+    let conflict = || {
+        gtk::Window::list_toplevels()
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Dialog>().ok())
+            .find(|d| d.title().as_deref() == Some("Restore conflict") && d.is_mapped())
+    };
+
+    restore(true);
+    wait_for(|| conflict().is_some() && index(&folder).is_none());
+    assert!(index(&download).is_some());
+    assert_eq!(fs::read(source.join(&download)).unwrap(), b"occupied");
+    assert_eq!(
+        fs::read(source.join(&folder).join("child")).unwrap(),
+        b"nested"
+    );
+    let keep = conflict()
+        .unwrap()
+        .widget_for_response(gtk::ResponseType::Cancel)
+        .unwrap();
+    assert!(keep.activate());
+    wait_for(|| conflict().is_none());
+    assert!(index(&download).is_some());
+    restore(false);
+    wait_for(|| conflict().is_some());
+    let dialog = conflict().unwrap();
+    let accept = dialog
+        .widget_for_response(gtk::ResponseType::Accept)
+        .unwrap();
+    let entry = find(dialog.upcast_ref(), &|_: &gtk::Entry| true).unwrap();
+    entry.set_text("../escape");
+    assert!(!accept.is_sensitive());
+    // The alternate name can also be taken before the worker publishes.
+    fs::write(source.join("already-taken.part"), b"also occupied").unwrap();
+    entry.set_text("already-taken.part");
+    assert!(accept.is_sensitive() && accept.activate());
+    wait_for(|| {
+        conflict().is_some_and(|d| {
+            find(d.upcast_ref(), &|l: &gtk::Label| {
+                l.text().contains("already-taken.part")
+            })
+            .is_some()
+        })
+    });
+    assert_eq!(
+        fs::read(source.join("already-taken.part")).unwrap(),
+        b"also occupied"
+    );
+    assert_eq!(fs::read(source.join(&download)).unwrap(), b"occupied");
+    let retry = conflict().unwrap();
+    find(retry.upcast_ref(), &|_: &gtk::Entry| true)
+        .unwrap()
+        .set_text("restored.part");
+    assert!(
+        retry
+            .widget_for_response(gtk::ResponseType::Accept)
+            .unwrap()
+            .activate()
+    );
+    wait_for(|| conflict().is_none() && jobs.is_idle() && index(&download).is_none());
+    assert_eq!(fs::read(source.join(&download)).unwrap(), b"occupied");
+    assert_eq!(fs::read(source.join("restored.part")).unwrap(), b"original");
+    assert_eq!(
+        jobs.snapshots()
+            .iter()
+            .filter(|j| j.operation == Operation::Restore)
+            .map(|j| j.completed)
+            .sum::<usize>(),
+        2
+    );
+
+    // Reusing a Trash key must not retarget an already-submitted restore.
+    // Hold the FIFO worker until another client has restored the selected
+    // item and trashed a different inode at exactly the same key.
+    let original = source.join(&download);
+    trash::move_to_trash(&original).unwrap();
+    wait_for(|| index(&download).is_some());
+    let item = directory.file_at(index(&download).unwrap()).unwrap();
+    let (release, barrier) = std::sync::mpsc::channel();
+    let blocker = jobs
+        .enqueue_operation(
+            Operation::Trash,
+            [PathBuf::from("barrier")],
+            move |_, _, _| {
+                barrier
+                    .recv_timeout(std::time::Duration::from_secs(10))
+                    .map_err(io::Error::other)
+            },
+        )
+        .unwrap();
+    wait_for(|| {
+        jobs.snapshots()
+            .iter()
+            .any(|j| j.id == blocker && j.phase == crate::jobs::Phase::Running)
+    });
+    restore(false);
+    let queued = jobs.snapshots().pop().unwrap();
+    assert_eq!(queued.operation, Operation::Restore);
+    assert_eq!(queued.phase, crate::jobs::Phase::Queued);
+    item.move_(
+        &gio::File::for_path(&original),
+        gio::FileCopyFlags::NONE,
+        gio::Cancellable::NONE,
+        None,
+    )
+    .unwrap();
+    fs::rename(&original, source.join("first-generation")).unwrap();
+    fs::write(&original, b"replacement").unwrap();
+    trash::move_to_trash(&original).unwrap();
+    wait_for(|| item.query_exists(gio::Cancellable::NONE));
+    release.send(()).unwrap();
+    wait_for(|| jobs.is_idle());
+    let finished = jobs
+        .snapshots()
+        .into_iter()
+        .find(|j| j.id == queued.id)
+        .unwrap();
+    assert_eq!((finished.completed, finished.failed), (0, 1));
+    assert!(jobs.errors(queued.id, 0, 1)[0].1.contains("has changed"));
+    wait_for(|| index(&download).is_some());
+    assert!(!original.exists());
+    let (contents, _) = item.load_contents(gio::Cancellable::NONE).unwrap();
+    assert_eq!(contents.as_ref(), b"replacement");
+    assert_eq!(
+        fs::read(source.join("first-generation")).unwrap(),
+        b"occupied"
+    );
+    window.close();
+}

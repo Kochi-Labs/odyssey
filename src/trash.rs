@@ -1,0 +1,300 @@
+use std::{
+    ffi::{CStr, CString, OsStr},
+    fmt, fs, io,
+    os::unix::{ffi::OsStrExt, fs::MetadataExt},
+    path::{Component, Path, PathBuf},
+};
+
+use gtk::{gio, glib::translate::ToGlibPtr, prelude::*};
+
+pub(crate) fn move_to_trash(path: &Path) -> io::Result<()> {
+    if !path.is_absolute() || path.file_name().is_none() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    gio::File::for_path(path)
+        .trash(gio::Cancellable::NONE)
+        .map_err(io::Error::other)
+}
+
+#[derive(Debug)]
+pub(crate) enum RestoreError {
+    Conflict(Conflict),
+    Other(io::Error),
+}
+
+impl From<io::Error> for RestoreError {
+    fn from(value: io::Error) -> Self {
+        Self::Other(value)
+    }
+}
+
+impl fmt::Display for RestoreError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Conflict(clash) => write!(
+                formatter,
+                "A file already exists at {}",
+                clash.occupied.display()
+            ),
+            Self::Other(error) => error.fmt(formatter),
+        }
+    }
+}
+
+impl std::error::Error for RestoreError {}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Generation {
+    device: u64,
+    inode: u64,
+    record: RecordIdentity,
+}
+
+// The sidecar describes this Trash record. Its ctime is independent of writes
+// to the payload and of renames of other hard links to the same inode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RecordIdentity {
+    device: u64,
+    inode: u64,
+    changed: (i64, i64),
+}
+
+impl From<&fs::Metadata> for RecordIdentity {
+    fn from(meta: &fs::Metadata) -> Self {
+        Self {
+            device: meta.dev(),
+            inode: meta.ino(),
+            changed: (meta.ctime(), meta.ctime_nsec()),
+        }
+    }
+}
+
+impl Generation {
+    pub(crate) fn from_info(info: &gio::FileInfo) -> Option<Self> {
+        // The generated &str accessors allocate a NUL-terminated copy on
+        // each call. Use static GIO keys for the ordinary per-row path.
+        const DEVICE: &CStr = c"unix::device";
+        const INODE: &CStr = c"unix::inode";
+        let raw = info.to_glib_none().0;
+        // SAFETY: the borrowed GFileInfo and static attribute names stay live.
+        let (device, inode) = unsafe {
+            let has = |name: &CStr| gio::ffi::g_file_info_has_attribute(raw, name.as_ptr()) != 0;
+            if !has(DEVICE) || !has(INODE) {
+                return None;
+            }
+            let device = u64::from(gio::ffi::g_file_info_get_attribute_uint32(
+                raw,
+                DEVICE.as_ptr(),
+            ));
+            let inode = gio::ffi::g_file_info_get_attribute_uint64(raw, INODE.as_ptr());
+            (device, inode)
+        };
+        let (_, record) = storage_paths(info).ok()?;
+        Some(Self {
+            device,
+            inode,
+            record: record_identity(&record).ok()?,
+        })
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Conflict {
+    pub occupied: PathBuf,
+    key: PathBuf,
+    identity: Generation,
+}
+
+impl Conflict {
+    pub(crate) fn retry_as(&self, name: &OsStr) -> Result<(), RestoreError> {
+        if !is_basename(Path::new(name)) {
+            return Err(
+                io::Error::new(io::ErrorKind::InvalidInput, "Choose a single filename").into(),
+            );
+        }
+        let item = TrashItem::resolve(&self.key)?;
+        if item.original.parent() != self.occupied.parent() || item.identity != self.identity {
+            return Err(io::Error::other("The item in Trash has changed; select it again").into());
+        }
+        let destination = item.original.with_file_name(name);
+        item.publish(&self.key, &destination)
+    }
+}
+
+struct TrashItem {
+    original: PathBuf,
+    payload: PathBuf,
+    record: PathBuf,
+    identity: Generation,
+}
+
+fn is_basename(path: &Path) -> bool {
+    path.file_name() == Some(path.as_os_str()) && !path.as_os_str().as_bytes().contains(&0)
+}
+
+/// GIO's trash::orig-path is a Unix byte string. The generated GString
+/// accessor expects UTF-8, which is not required for an original filename.
+pub(crate) fn original_path(info: &gio::FileInfo) -> Option<PathBuf> {
+    // SAFETY: GIO owns this NUL-terminated attribute while info is alive.
+    unsafe {
+        let raw = gio::ffi::g_file_info_get_attribute_byte_string(
+            info.to_glib_none().0,
+            c"trash::orig-path".as_ptr(),
+        );
+        (!raw.is_null()).then(|| OsStr::from_bytes(CStr::from_ptr(raw).to_bytes()).into())
+    }
+}
+
+fn storage_paths(info: &gio::FileInfo) -> io::Result<(PathBuf, PathBuf)> {
+    let payload = info
+        .attribute_string("standard::target-uri")
+        .map(|uri| gio::File::for_uri(&uri))
+        .filter(|file| file.is_native())
+        .and_then(|file| file.path())
+        .ok_or_else(|| io::Error::other("Trash did not provide a local payload"))?;
+    // The root backend supplies the actual per-volume payload. Its name
+    // can differ from both the display name and the opaque trash:/// key.
+    let files = payload
+        .parent()
+        .filter(|dir| dir.ends_with("files"))
+        .ok_or_else(|| io::Error::other("Unsupported Trash storage layout"))?;
+    let mut record_name = payload
+        .file_name()
+        .ok_or(io::ErrorKind::InvalidData)?
+        .to_owned();
+    record_name.push(".trashinfo");
+    let record = files.with_file_name("info").join(record_name);
+    Ok((payload, record))
+}
+
+fn record_identity(record: &Path) -> io::Result<RecordIdentity> {
+    let meta = fs::symlink_metadata(record)?;
+    if !meta.is_file() {
+        return Err(io::Error::other("Trash metadata is not a regular file"));
+    }
+    Ok(RecordIdentity::from(&meta))
+}
+
+impl TrashItem {
+    fn resolve(key: &Path) -> io::Result<Self> {
+        if !is_basename(key) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Select a top-level Trash item",
+            ));
+        }
+        let item = gio::File::for_uri("trash:///").child(key);
+        let info = item
+            .query_info(
+                "standard::target-uri,trash::orig-path",
+                gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS,
+                gio::Cancellable::NONE,
+            )
+            .map_err(io::Error::other)?;
+        let original = original_path(&info)
+            .ok_or_else(|| io::Error::other("Trash has no original location for this item"))?;
+        if !original.is_absolute()
+            || original.file_name().is_none()
+            || original
+                .components()
+                .any(|part| part == Component::ParentDir)
+        {
+            return Err(io::Error::other(
+                "Trash returned an invalid original location",
+            ));
+        }
+        let (payload, record) = storage_paths(&info)?;
+        let meta = fs::symlink_metadata(&payload)?;
+        let identity = Generation {
+            device: meta.dev(),
+            inode: meta.ino(),
+            record: record_identity(&record)?,
+        };
+        Ok(Self {
+            original,
+            payload,
+            record,
+            identity,
+        })
+    }
+
+    fn publish(&self, key: &Path, destination: &Path) -> Result<(), RestoreError> {
+        // If the sidecar cannot be removed, keep a recoverable pair in Trash.
+        // Recheck the real removal result below in case permissions change.
+        let info_dir = self
+            .record
+            .parent()
+            .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?;
+        let info_dir = CString::new(info_dir.as_os_str().as_bytes()).map_err(io::Error::from)?;
+        // SAFETY: the NUL-terminated directory path is live for the entire call.
+        if unsafe {
+            libc::faccessat(
+                libc::AT_FDCWD,
+                info_dir.as_ptr(),
+                libc::W_OK | libc::X_OK,
+                libc::AT_EACCESS,
+            )
+        } != 0
+        {
+            return Err(io::Error::last_os_error().into());
+        }
+        let source = CString::new(self.payload.as_os_str().as_bytes()).map_err(io::Error::from)?;
+        let dest = CString::new(destination.as_os_str().as_bytes()).map_err(io::Error::from)?;
+        // GVfs restores via GLocalFile's separate existence check and rename.
+        // Combine both into one kernel operation, including for symlinks and
+        // directories. A filesystem without no-replace rename must fail closed.
+        let result = unsafe {
+            libc::renameat2(
+                libc::AT_FDCWD,
+                source.as_ptr(),
+                libc::AT_FDCWD,
+                dest.as_ptr(),
+                libc::RENAME_NOREPLACE,
+            )
+        };
+        if result != 0 {
+            let error = io::Error::last_os_error();
+            if error.kind() == io::ErrorKind::AlreadyExists {
+                return Err(RestoreError::Conflict(Conflict {
+                    occupied: destination.into(),
+                    key: key.into(),
+                    identity: self.identity,
+                }));
+            }
+            return Err(error.into());
+        }
+        // The .trashinfo entry reserves the payload name while restoring.
+        // Remove only the record we read. Publication is the commit point;
+        // a stale sidecar must never trigger a retry of the completed move.
+        let cleanup = match fs::symlink_metadata(&self.record) {
+            Ok(meta) if RecordIdentity::from(&meta) == self.identity.record => {
+                fs::remove_file(&self.record)
+            }
+            Ok(_) => Ok(()),
+            Err(error) => Err(error),
+        };
+        if let Err(error) = cleanup
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            return Err(io::Error::other(format!(
+                "Restored to {}, but the old Trash record could not be cleaned up: {error}",
+                destination.display(),
+            ))
+            .into());
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn restore_selected(key: &Path, expected: Generation) -> Result<(), RestoreError> {
+    let item = TrashItem::resolve(key)?;
+    if item.identity != expected {
+        return Err(
+            io::Error::other("The selected Trash item has changed; select it again").into(),
+        );
+    }
+    item.publish(key, &item.original)
+}
+
+#[cfg(test)]
+mod tests;
