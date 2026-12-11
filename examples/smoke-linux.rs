@@ -15,7 +15,7 @@ use std::{
 };
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
-const HELP: &str = "Usage: smoke-linux [--files N] [--dolphin | --nautilus] [--max-load-ms N] [--navigation] BINARY\n\nObserve the completed file count on a private Linux desktop and print main-process measurements as JSON.\n\n  BINARY      Path to the file manager executable\n  --dolphin   Measure KDE Dolphin (skip Odyssey navigation checks)\n  --nautilus  Measure GNOME Files (Nautilus, at least one visible file)\n  --files N   Number of visible empty files (default 1000, plus one hidden file)\n  --max-load-ms N  Require launch to observed count in under N milliseconds\n  --navigation  Also measure first populated frames, in-window navigation and post-scroll memory (Odyssey, at least one visible file)\n  -h, --help  Show this help";
+const HELP: &str = "Usage: smoke-linux [--files N] [--dolphin | --nautilus] [--max-load-ms N] [--navigation] [--sorting] BINARY\n\nObserve the completed file count on a private Linux desktop and print main-process measurements as JSON.\n\n  BINARY      Path to the file manager executable\n  --dolphin   Measure KDE Dolphin (skip Odyssey navigation checks)\n  --nautilus  Measure GNOME Files (Nautilus, at least one visible file)\n  --files N   Number of visible empty files (default 1000, plus one hidden file)\n  --max-load-ms N  Require launch to observed count in under N milliseconds\n  --navigation  Also measure first populated frames, in-window navigation and post-scroll memory (Odyssey, at least one visible file)\n  --sorting  Measure Size, reversed Size and Modified through the first reordered row (Odyssey, at least three files)\n  -h, --help  Show this help";
 const REGISTRY: &str = "org.a11y.atspi.Registry";
 const ACCESSIBLE: &str = "org.a11y.atspi.Accessible";
 const DISPLAY: &str = "odyssey-headless";
@@ -33,6 +33,7 @@ struct Options {
     session: bool,
     application: Application,
     navigation: bool,
+    sorting: bool,
     max_load_ms: Option<NonZeroU64>,
 }
 
@@ -43,6 +44,7 @@ fn options() -> Result<Option<Options>> {
     let mut session = false;
     let mut application = Application::Odyssey;
     let mut navigation = false;
+    let mut sorting = false;
     let mut max_load_ms = None;
     let parse_limit = |value: &str| {
         value
@@ -74,6 +76,7 @@ fn options() -> Result<Option<Options>> {
                 application = selected;
             }
             Some("--navigation") => navigation = true,
+            Some("--sorting") => sorting = true,
             Some("--max-load-ms") => {
                 let value = args
                     .next()
@@ -99,12 +102,16 @@ fn options() -> Result<Option<Options>> {
     if navigation && (application != Application::Odyssey || files == 0) {
         return Err("--navigation requires Odyssey and at least one visible file".into());
     }
+    if sorting && (application != Application::Odyssey || files < 3) {
+        return Err("--sorting requires Odyssey and at least three visible files".into());
+    }
     Ok(Some(Options {
         binary: binary.ok_or("missing executable")?,
         files,
         session,
         application,
         navigation,
+        sorting,
         max_load_ms,
     }))
 }
@@ -373,6 +380,90 @@ fn odyssey_actions(
     Ok((show_hidden_ms, up_ms))
 }
 
+// Read just the first realized row. The header changes as soon as the sort is
+// requested, before a worker has returned the ordered directory.
+fn first_row_has(bus: &gio::DBusConnection, view: &Accessible, name: &str) -> Result<bool> {
+    let (row,) = call(
+        bus,
+        view,
+        ACCESSIBLE,
+        "GetChildAtIndex",
+        Some(&(0_i32,).to_variant()),
+    )?
+    .get::<(Accessible,)>()
+    .ok_or("unexpected first row reply")?;
+    if row.0.is_empty() || row.1.as_str() == "/org/a11y/atspi/null" {
+        return Ok(false);
+    }
+    // GTK may keep an old file on screen across a permutation. The first
+    // accessible child is the first realized row, which can be far down the list.
+    let (attributes,) = call(bus, &row, ACCESSIBLE, "GetAttributes", None)?
+        .get::<(HashMap<String, String>,)>()
+        .ok_or("unexpected AT-SPI row attributes")?;
+    if attributes.get("posinset").map(String::as_str) != Some("1") {
+        return Ok(false);
+    }
+    Ok(find_node(bus, row, |role, node| {
+        Ok(role == LABEL && has_name(bus, node, name)?)
+    })?
+    .is_some())
+}
+
+fn measure_sorts(app: &mut Process, bus: &gio::DBusConnection, files: usize) -> Result<String> {
+    let view = app.wait_for("file list", || {
+        find_node(bus, registry_root()?, |role, _| Ok(role == LIST))
+    })?;
+    let size = lookup(app, bus, BUTTON, "Size")?;
+    let modified = lookup(app, bus, BUTTON, "Modified")?;
+    let mut fields = String::new();
+    let pid = app.0.id();
+    for (action, button, header, expected) in [
+        ("size_desc", &size, "Size, descending", files - 1),
+        ("size_asc", &size, "Size, ascending", 0),
+        (
+            "modified_desc",
+            &modified,
+            "Modified, descending",
+            files - 2,
+        ),
+    ] {
+        let expected = format!("entry-{expected:06}");
+        let cpu = cpu_ticks(pid)?;
+        let start = Instant::now();
+        click(bus, button, action)?;
+        app.wait_for(&expected, || {
+            match first_row_has(bus, &view, &expected) {
+                Ok(matches) => Ok(matches.then_some(())),
+                // GTK can retire a row between the child and label requests.
+                Err(error)
+                    if error.downcast_ref::<glib::Error>().is_some_and(|e| {
+                        e.matches(gio::DBusError::UnknownObject)
+                            || e.matches(gio::DBusError::UnknownMethod)
+                    }) =>
+                {
+                    Ok(None)
+                }
+                Err(error) => Err(error),
+            }
+        })?;
+        let elapsed = start.elapsed().as_secs_f64() * 1000.;
+        let ticks = cpu_ticks(pid)? - cpu;
+        let rss = memory_mib(
+            &fs::read_to_string(format!("/proc/{pid}/status"))?,
+            "VmRSS:",
+        )?;
+        if !has_name(bus, button, header)? {
+            return Err(format!("expected the active header to announce {header}").into());
+        }
+        use std::fmt::Write;
+        write!(
+            fields,
+            ",\n  \"{action}_ms\": {elapsed:.1}, \"{action}_cpu_ticks\": {ticks}, \"{action}_resident_mib\": {rss:.2}"
+        )?;
+    }
+    Ok(fields)
+}
+
 fn first_frame_ms(app: &mut Process, log: &Path, uri: &str, start_us: i64) -> Result<f64> {
     app.wait_for(
         "first populated after-paint frame in ODYSSEY_FRAME_LOG",
@@ -490,6 +581,11 @@ fn measure(
     let resident_mib = memory_mib(&status, "VmRSS:")?;
     let peak_resident_mib = memory_mib(&status, "VmHWM:")?;
 
+    let sort_fields = if opts.sorting {
+        measure_sorts(&mut app, bus, opts.files)?
+    } else {
+        String::new()
+    };
     let actions = if opts.application != Application::Odyssey {
         None
     } else {
@@ -581,7 +677,7 @@ fn measure(
   "idle_cpu_ticks": {ticks},
   "ticks_per_second": {hz},
   "idle_window_s": {idle_s:.3},
-  "idle_cpu_percent_one_core": {idle_cpu:.2}{extra}
+  "idle_cpu_percent_one_core": {idle_cpu:.2}{sort_fields}{extra}
 }}"#
     );
     if let Some(limit) = opts.max_load_ms
@@ -601,7 +697,26 @@ fn session(opts: &Options) -> Result<()> {
     fs::create_dir(runtime.join("fixture"))?;
     fs::create_dir(&folder)?;
     for i in 0..opts.files {
-        fs::File::create_new(folder.join(format!("entry-{i:06}")))?;
+        let file = fs::File::create_new(folder.join(format!("entry-{i:06}")))?;
+        if opts.sorting {
+            // Vary the keys independently of names without writing data blocks.
+            // The last name is uniquely largest, the penultimate uniquely newest.
+            let index = i as u64;
+            let bytes = if i == opts.files - 1 {
+                2_147_483_649
+            } else {
+                (index % 65_521) * 8191 % 65_521
+            };
+            let seconds = if i == opts.files - 2 {
+                65_521
+            } else {
+                (index % 65_521) * 127 % 65_521
+            };
+            file.set_len(bytes)?;
+            file.set_modified(
+                std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000 + seconds),
+            )?;
+        }
     }
     fs::File::create_new(folder.join(".hidden"))?;
 
@@ -678,6 +793,9 @@ fn isolate(opts: &Options) -> Result<()> {
     }
     if opts.navigation {
         command.arg("--navigation");
+    }
+    if opts.sorting {
+        command.arg("--sorting");
     }
     let result = command
         .env_remove("DISPLAY")

@@ -1,12 +1,12 @@
 # Odyssey
 
-Odyssey is a native Linux file explorer written in Rust with GTK4. It lists folders first, sorts entries by name, and opens files with your desktop’s default application.
+Odyssey is a native Linux file explorer written in Rust with GTK4. It lists folders first, lets you sort by name, size or modification time, and opens files with your desktop’s default application.
 
 ## Odyssey vs. Dolphin and Nautilus
 
 | List a 1,000-file folder | List a 100,000-file folder | Resident RAM at 100,000 files | CPU time to list 100,000 files |
 | :---: | :---: | :---: | :---: |
-| **0.40 s**<br>Dolphin 0.79 s<br>Nautilus 1.52 s | **0.41 s**<br>Dolphin 2.48 s<br>Nautilus 4.17 s | **59.17 MiB**<br>Dolphin 213.16 MiB<br>Nautilus 252.88 MiB | **0.16 s**<br>Dolphin 7.74 s<br>Nautilus 4.95 s |
+| **0.44 s**<br>Dolphin 0.79 s<br>Nautilus 1.52 s | **0.43 s**<br>Dolphin 2.48 s<br>Nautilus 4.17 s | **59.85 MiB**<br>Dolphin 213.16 MiB<br>Nautilus 252.88 MiB | **0.17 s**<br>Dolphin 7.74 s<br>Nautilus 4.95 s |
 
 **Odyssey** is shown in bold, followed by Dolphin 26.08.2 and GNOME Files (Nautilus) 50.4. All values are medians from fresh launches on the same Btrfs/NVMe volume. Odyssey had five launches at 100,000 files and three at 1,000. The Dolphin and Nautilus figures come from three earlier launches per folder size. [Benchmark details](#benchmark-details)
 
@@ -23,6 +23,12 @@ cargo run --release --locked -- ~/Downloads
 Omit the path to open your home directory. Use **Back** (Alt+Left), **Forward** (Alt+Right), or **Up** to navigate. **Places** opens Home, configured personal folders, or File System. **Show hidden** reveals dotfiles and entries named in a local folder’s `.hidden` file.
 
 Use **Ctrl-click** to toggle individual rows, **Shift-click** to select a range, **Ctrl+A** to select all visible entries, and **Escape** to clear the selection. The footer shows how many items are selected. Right-click a row or press **Shift+F10** or the **Menu** key on the focused row to see its actions. Right-clicking a selected row keeps the group. **Copy Location(s)** copies one file URI per line. Right-click empty space for folder actions. Escape closes an open menu and keeps the selection.
+
+### Sort the file list
+
+Click **Name**, **Size** or **Modified**, or focus the header with **Tab** and press **Enter** or **Space**. New windows open in ascending name order. Select **Size** to see the largest files first or **Modified** to see the newest entries first. Activate the same header again to reverse it. An arrow shows the active direction and the button’s accessible name announces it.
+
+The order follows you as you navigate in that window. Folders stay first in either direction. Within each group, unavailable values come last and equal sizes or timestamps use ascending filename order. Size compares file bytes and Modified compares timestamps, including fractions of a second when the filesystem supplies them.
 
 ### Trash and restore
 
@@ -56,7 +62,21 @@ Selection uses a compressed set of row positions. Selecting all entries does not
 
 After a local folder opens, Odyssey batches creates, deletes, and renames. It looks up the affected names, sorts the replacements, and merges them with the existing list in memory. A large batch, an ambiguous event, or a change to the folder’s hidden-file rules triggers a fresh scan.
 
+Size and Modified collect the active sort field on a background worker. On Linux the worker opens the directory once and requests size or modification time with `statx`. Virtual folders such as Trash request that field during GIO enumeration. The worker keeps numeric keys alongside the sorted entries so a direction change can reuse them. Name order needs no numeric key storage. Dolphin also requests data for its active sort field, and GTK documents incremental sorting for large lists. Odyssey uses its existing worker so filesystem queries stay off the GTK thread. [Dolphin file-item model](https://github.com/KDE/dolphin/blob/master/src/kitemviews/kfileitemmodel.cpp) · [GTK sorting model](https://docs.gtk.org/gtk4/class.SortListModel.html) · [GIO attribute queries](https://docs.gtk.org/gio/method.File.query_info.html)
+
 ## Benchmark details
+
+### Sorting 100,000 files
+
+Three private Wayland runs used sparse files with varied sizes and modification times. Each timing starts with an AT-SPI header activation and stops when the expected filename appears at row one. This includes GTK activation, metadata collection when needed, list publication and the accessibility probe. CPU and RSS cover the Odyssey process. RSS is sampled as soon as the new first row is observed.
+
+| Action | Median elapsed | Median process CPU | Median resident RAM |
+| --- | ---: | ---: | ---: |
+| Size, largest first | 550.7 ms | 0.31 s | 64.97 MiB |
+| Reverse Size, smallest first | 420.8 ms | 0.19 s | 64.20 MiB |
+| Modified, newest first | 543.6 ms | 0.30 s | 70.36 MiB |
+
+Changing direction walks the already ordered groups and keeps ties in filename order. In a separate release microbenchmark on 100,000 cached distinct sizes, median snapshot construction and reversal took 1.59 ms, down from 30.06 ms when re-sorting indices. The linear pass also removed an 800,000-byte temporary index on x86-64. These timings exclude GTK.
 
 ### Desktop Trash
 
@@ -84,7 +104,16 @@ These timings cover the queue and filesystem work. The picker, GTK rendering and
 
 Each process opened a newly generated folder of empty files plus one hidden file. The timer started at process launch and stopped when the accessibility tree reported the full visible count. For Odyssey and Dolphin the harness reads the item-count label. For Nautilus it reads the `setsize` attribute on the first visible file in the default grid view. Odyssey publishes its count when the complete sorted list is available. Painting and row detail queries can continue afterward.
 
-The Trash build and its parent (`47b2342`) each opened the 100,000-file folder five times, alternating which build ran first. Odyssey recorded zero CPU ticks during the three-second idle window in 5/5 parent runs and 5/5 Trash-build runs.
+The sortable-header build and its parent (`df13619`) each opened 100,000 files in the default name order five times, alternating the starting build.
+
+| Build | Median launch to count | Slowest launch | Under 700 ms | Median resident RAM | Median CPU to count |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Parent | 413.6 ms | 472.5 ms | 5/5 | 59.05 MiB | 0.16 s |
+| Sortable headers | 432.5 ms | 491.3 ms | 5/5 | 59.85 MiB | 0.17 s |
+
+A separate `strace` run counted the distinct fixture filenames appearing in `statx` and `newfstatat` calls across launch, showing hidden files and navigating up. There were 205 out of 100,000 on the sortable build and 205 on the parent. The scanner test also checks for zero sort-key lookups when opening 100,000 files in name order.
+
+In an earlier comparison, the Trash build and its parent (`47b2342`) each opened the 100,000-file folder five times, alternating which build ran first. Odyssey recorded zero CPU ticks during the three-second idle window in 5/5 parent runs and 5/5 Trash-build runs.
 
 | Build | Median launch to count | Slowest launch | Under 700 ms | Median resident RAM | Median CPU to count |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -113,7 +142,7 @@ In a separate Xwayland input test on the same volume, pressing **Ctrl+A** in a 1
 
 An earlier local monitor test, recorded for `d2c2f24`, started with 100,000 visible files. Each burst renamed 32 files, deleted 32 and created 33. Across four bursts per build, the median time from starting the edits to observing the new count and filenames in the model fell from 116.1 ms to 79.2 ms. Both timings include the 60 ms wait used to batch monitor events.
 
-Trash release executable SHA-256 `f8e79fee5c6449e4ad7ff9b19b80fd02a13978eba67e14973f25d522e5d215ce`. Background-job release executable SHA-256 `2abdef5d14920bf0e39cdb0c436eeff01495693f5a6b28e18adf5cf38ebe3e65`.
+Sortable-header release executable SHA-256 `cd6e7e5537cf4cde3d4ca302ef9e3eb8d285d574fb89c7559909d0c9d868a41b`. Trash release executable SHA-256 `f8e79fee5c6449e4ad7ff9b19b80fd02a13978eba67e14973f25d522e5d215ce`. Background-job release executable SHA-256 `2abdef5d14920bf0e39cdb0c436eeff01495693f5a6b28e18adf5cf38ebe3e65`.
 
 CPU time sums user and kernel time across the file manager’s threads through the observed count. RSS is resident memory four seconds later. Both cover the main application process, excluding the compositor and helper processes such as Dolphin’s KIO workers.
 
@@ -133,6 +162,8 @@ bench=target/release/examples/smoke-linux
 ```
 
 The fixture lives on the filesystem containing `TMPDIR`. Repeat with `--files 1000` for the smaller workload. Add `--navigation` to the 100,000-file Odyssey command to measure the first populated frame, returning to the folder with **Back**, and memory after scrolling. The 700 ms check applies to launch through the observed count. To verify live updates against a fresh scan after a burst of edits, run `cargo test --locked monitor_burst_matches_a_fresh_scan`.
+
+For the sort measurements, add `--sorting` to the 100,000-file Odyssey command. The harness creates varied sparse files and checks the spoken header direction and the first reordered filename after each activation.
 
 To reproduce the 256-file Trash timings, install GVfs and run this from the repository root. The test creates its own home, data directory and D-Bus session.
 

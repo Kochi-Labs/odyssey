@@ -58,10 +58,18 @@ button.odyssey-tool:disabled { color: alpha(@od_ink, 0.34); }
 .odyssey-folder-title { font-size: 1.85em; font-weight: 700; }
 .odyssey-path, .odyssey-status { color: alpha(@od_ink, 0.73); font-size: 0.92em; }
 .odyssey-file-headings {
-    padding: 6px 0;
     background-color: mix(@od_surface, @od_rail, 0.68);
     border-radius: 6px;
 }
+.odyssey-file-headings > button {
+    padding: 0;
+    min-height: 30px;
+    border: 0;
+    border-radius: 5px;
+    color: inherit;
+    font: inherit;
+}
+.odyssey-file-headings > button:hover { background: @od_soft; }
 listview.odyssey-list > row {
     border-radius: 6px;
     padding: 0;

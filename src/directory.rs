@@ -1,4 +1,6 @@
 mod changes;
+#[cfg(test)]
+mod sort_tests;
 
 use std::{
     cell::{Cell, RefCell},
@@ -13,17 +15,38 @@ use std::{
 
 use gtk::{gio, glib, prelude::*, subclass::prelude::*};
 
-use crate::scan::{Entry, scan};
+#[cfg(test)]
+use crate::scan::scan;
+use crate::scan::{Entry, SortKey, SortOrder, SortValues, resort, scan_sorted};
 use crate::selection::FileSelection;
 pub(super) use changes::NameEdit;
-use changes::{Changes, link_target_changed, linked_manifest, reconcile};
+use changes::{Changes, affected_hard_links, link_target_changed, linked_manifest, reconcile};
 
 // Keep filenames in sorted order. GTK requests FileInfo objects only for the
 // rows it needs, and gets the same object while another consumer holds it.
 #[derive(Default)]
 pub(super) struct Rows {
-    entries: Arc<Vec<Entry>>,
+    snapshot: Arc<Snapshot>,
     visible: VisibleRows,
+}
+
+// Keep keys aligned with the exact entries they describe across worker and
+// filter changes. Name order retains no size or timestamp array.
+#[derive(Default)]
+struct Snapshot {
+    entries: Vec<Entry>,
+    values: SortValues,
+    order: SortOrder,
+}
+
+#[cfg(test)]
+impl Snapshot {
+    fn names(entries: Vec<Entry>) -> Arc<Self> {
+        Arc::new(Self {
+            entries,
+            ..Self::default()
+        })
+    }
 }
 
 // Freeze the chosen names before the destination chooser opens. One buffer
@@ -111,17 +134,20 @@ impl VisibleRows {
 }
 
 impl Rows {
-    fn new(entries: Arc<Vec<Entry>>, show_hidden: bool) -> Self {
+    fn new(snapshot: Arc<Snapshot>, show_hidden: bool) -> Self {
+        let entries = &snapshot.entries;
         let visible = if show_hidden {
             VisibleRows::Range(0..entries.len())
         } else {
             VisibleRows::from_positions((0..entries.len()).filter(|&i| !entries[i].hidden))
         };
-        Self { entries, visible }
+        Self { snapshot, visible }
     }
 
     pub(super) fn at(&self, index: usize) -> Option<&Entry> {
-        self.visible.entry_index(index).map(|i| &self.entries[i])
+        self.visible
+            .entry_index(index)
+            .map(|i| &self.snapshot.entries[i])
     }
 }
 
@@ -140,11 +166,14 @@ mod imp {
         pub(super) next_cache_sweep: Cell<usize>,
         pub(super) objects: RefCell<HashMap<PathBuf, glib::WeakRef<gio::FileInfo>>>,
         pub(super) hidden: Cell<bool>,
+        pub(super) sort: Cell<SortOrder>,
+        pub(super) sort_requested: Cell<bool>,
         pub(super) error: Cell<bool>,
         pub(super) ready: Cell<bool>,
         pub(super) linked_manifest: Cell<bool>,
         pub(super) monitor: RefCell<Option<gio::FileMonitor>>,
         pub(super) scan: RefCell<Option<gio::Cancellable>>,
+        pub(super) warmup: RefCell<Option<gio::Cancellable>>,
         pub(super) refresh: RefCell<Option<glib::JoinHandle<()>>>,
         pub(super) changes: RefCell<Changes>,
     }
@@ -158,6 +187,12 @@ mod imp {
 
     #[glib::derived_properties]
     impl ObjectImpl for Directory {
+        fn signals() -> &'static [glib::subclass::Signal] {
+            static SIGNAL: std::sync::OnceLock<[glib::subclass::Signal; 1]> =
+                std::sync::OnceLock::new();
+            SIGNAL.get_or_init(|| [glib::subclass::Signal::builder("sort-applied").build()])
+        }
+
         fn dispose(&self) {
             self.obj().stop();
         }
@@ -294,6 +329,33 @@ impl Directory {
         self.connect_file_notify(update);
     }
 
+    pub(super) fn sort_order(&self) -> SortOrder {
+        self.imp().sort.get()
+    }
+
+    pub(super) fn sort_by(&self, key: SortKey) -> SortOrder {
+        let state = self.imp();
+        let order = self.sort_order().activate(key);
+        state.sort.set(order);
+        state.sort_requested.set(true);
+        if let Some(task) = state.refresh.take() {
+            task.abort();
+        }
+        if state.warmup.borrow().is_some() {
+            // Trash registers its monitor before scanning with the latest order.
+            return order;
+        }
+        let active = state.scan.borrow().clone();
+        if let Some(active) = active {
+            // Its completion returns any monitor edits to the pending journal
+            // before starting the replacement worker.
+            active.cancel();
+        } else {
+            self.start_scan();
+        }
+        order
+    }
+
     fn stop(&self) {
         let state = self.imp();
         if let Some(task) = state.refresh.take() {
@@ -301,6 +363,9 @@ impl Directory {
         }
         if let Some(monitor) = state.monitor.take() {
             monitor.cancel();
+        }
+        if let Some(warmup) = state.warmup.take() {
+            warmup.cancel();
         }
         if let Some(scan) = state.scan.take() {
             scan.cancel();
@@ -314,6 +379,7 @@ impl Directory {
         }
         self.stop();
         let state = self.imp();
+        state.sort_requested.set(false);
         if let Some(selection) = state.selection.upgrade() {
             selection.unselect_all();
         }
@@ -331,7 +397,7 @@ impl Directory {
             // use. Mount/warm the backend asynchronously, then register its
             // monitor on this main context before enumerating any entries.
             let cancel = gio::Cancellable::new();
-            state.scan.replace(Some(cancel.clone()));
+            state.warmup.replace(Some(cancel.clone()));
             folder.query_info_async(
                 gio::FILE_ATTRIBUTE_STANDARD_TYPE,
                 gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS,
@@ -348,7 +414,7 @@ impl Directory {
                         if cancel.is_cancelled() {
                             return;
                         }
-                        directory.imp().scan.take();
+                        directory.imp().warmup.take();
                         if result.is_ok() {
                             directory.monitor_then_scan(&folder);
                         } else {
@@ -384,6 +450,7 @@ impl Directory {
                             .is_some_and(|(parent, folder)| parent.equal(&folder))
                         && let Some(name) = name.as_deref()
                         && name != Path::new(".hidden")
+                        && directory.sort_order().key == SortKey::Name
                         && directory.imp().ready.get()
                         && directory.imp().scan.borrow().is_none()
                         && !directory.imp().linked_manifest.get()
@@ -392,11 +459,13 @@ impl Directory {
                         return;
                     }
                     if let Some(folder) = directory.file() {
-                        directory
-                            .imp()
-                            .changes
-                            .borrow_mut()
-                            .record(&folder, file, other, event);
+                        directory.imp().changes.borrow_mut().record(
+                            &folder,
+                            file,
+                            other,
+                            event,
+                            directory.sort_order().key,
+                        );
                     }
                     if directory.imp().changes.borrow().pending() {
                         directory.schedule_refresh();
@@ -424,9 +493,10 @@ impl Directory {
                 name,
             );
             let rows = self.imp().rows.borrow();
-            let position = rows
+            let snapshot = &rows.snapshot;
+            let position = snapshot
                 .entries
-                .binary_search_by(|entry| entry.sort_key().cmp(&key))
+                .binary_search_by(|entry| snapshot.order.compare_names(entry.sort_key(), key))
                 .ok()
                 .and_then(|index| rows.visible.position(index));
             drop(rows);
@@ -457,9 +527,19 @@ impl Directory {
         let cancel = gio::Cancellable::new();
         self.imp().scan.replace(Some(cancel.clone()));
         let changes = self.imp().changes.take();
-        let previous = (self.imp().ready.get() && !changes.rescan && !changes.names.is_empty())
-            .then(|| self.imp().rows.borrow().entries.clone());
-        let bound: HashSet<_> = if previous.is_some() {
+        let order = self.sort_order();
+        let previous = self
+            .imp()
+            .ready
+            .get()
+            .then(|| self.imp().rows.borrow().snapshot.clone());
+        let incremental = previous
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.order == order)
+            && !changes.rescan
+            && !changes.names.is_empty();
+        let detached_write = order.key != SortKey::Name && changes.has_detached_writes();
+        let bound: HashSet<_> = if incremental || detached_write {
             self.imp()
                 .objects
                 .borrow()
@@ -480,8 +560,8 @@ impl Directory {
             let mut queried = changes.names.clone();
             let mut invalidate = Vec::new();
             const MAX_CHANGED_NAMES: usize = 512;
-            if let (Some(previous), Some(path)) = (&previous, &path) {
-                for link in previous.iter().filter(|entry| entry.is_symlink) {
+            if incremental && let (Some(previous), Some(path)) = (&previous, &path) {
+                for link in previous.entries.iter().filter(|entry| entry.is_symlink) {
                     if queried.len() <= MAX_CHANGED_NAMES {
                         queried.insert(link.name().to_owned());
                     }
@@ -494,52 +574,90 @@ impl Directory {
                     }
                 }
             }
-            // Bound per-file metadata queries during large imports. Beyond this
-            // budget, enumerate in one sequential pass.
-            let result = if let Some(previous) = previous
-                && !aliased
-                && queried.len() <= MAX_CHANGED_NAMES
-                && queried.len() < previous.len().max(64)
-                && (path.is_some() || folder.has_uri_scheme("trash"))
-            {
-                reconcile(
+            if detached_write {
+                // The written pathname may now identify a different inode. The
+                // rescan repairs every key; reload details for the bound rows.
+                invalidate.extend(bound.iter().cloned());
+            }
+            let result = match previous.as_deref() {
+                Some(snapshot) if !changes.pending() => resort(
                     &folder,
-                    path.as_deref(),
-                    &previous,
-                    &queried,
+                    &snapshot.entries,
+                    snapshot.order,
+                    &snapshot.values,
+                    order,
                     &worker_cancel,
-                )
-                .or_else(|_| scan(&folder, &worker_cancel))
-            } else {
-                scan(&folder, &worker_cancel)
+                ),
+                Some(snapshot)
+                    if incremental
+                        && !detached_write
+                        && !aliased
+                        && queried.len() <= MAX_CHANGED_NAMES
+                        && queried.len() < snapshot.entries.len().max(64)
+                        && (path.is_some() || folder.has_uri_scheme("trash")) =>
+                {
+                    match reconcile(
+                        &folder,
+                        path.as_deref(),
+                        snapshot,
+                        &queried,
+                        &changes,
+                        &worker_cancel,
+                    ) {
+                        Ok(Some(entries)) => Ok(entries),
+                        Ok(None) => {
+                            if let Some(path) = &path {
+                                invalidate
+                                    .extend(affected_hard_links(path, &queried, bound, &changes));
+                            }
+                            scan_sorted(&folder, order, &worker_cancel)
+                        }
+                        Err(_) => scan_sorted(&folder, order, &worker_cancel),
+                    }
+                }
+                _ => scan_sorted(&folder, order, &worker_cancel),
             };
             (result, changes, aliased, invalidate)
         });
         glib::spawn_future_local(async move {
-            let (result, changed, aliased, invalidate) =
+            let (result, mut changed, aliased, invalidate) =
                 work.await.expect("directory scan worker panicked");
             let Some(directory) = directory.upgrade() else {
                 return;
             };
+            let state = directory.imp();
+            if state.scan.borrow().as_ref() != Some(&cancel) {
+                return; // The user has navigated to another folder.
+            }
+            state.scan.take();
             if cancel.is_cancelled() {
+                changed.append(state.changes.take());
+                state.changes.replace(changed);
+                directory.start_scan();
                 return;
             }
-            let state = directory.imp();
-            state.scan.take();
+            state.changes.borrow_mut().carry_alias_changes(&changed);
             state.linked_manifest.set(aliased);
             state.error.set(result.is_err());
             state.ready.set(result.is_ok());
+            let requested = state.sort_requested.replace(false);
             match result {
-                Ok(entries) => {
+                Ok((entries, values)) => {
+                    let snapshot = Arc::new(Snapshot {
+                        entries,
+                        values,
+                        order,
+                    });
+                    changed.names.extend(invalidate);
                     directory.publish_edits(
-                        Rows::new(entries.into(), state.hidden.get() || directory.is_trash()),
+                        Rows::new(snapshot, state.hidden.get() || directory.is_trash()),
                         &changed.names,
                         &changed.edits,
                     );
-                    for name in invalidate {
-                        directory.refresh_details(&name);
-                    }
                     directory.update_count();
+                    if requested && state.sort.get() == order {
+                        directory.emit_by_name::<()>("sort-applied", &[]);
+                    }
                 }
                 Err(error) => {
                     directory.publish(Rows::default(), &changed.names);
@@ -596,7 +714,7 @@ impl Directory {
     pub fn show_hidden(&self, show: bool) {
         let state = self.imp();
         if state.hidden.replace(show) != show && state.ready.get() && !self.is_trash() {
-            let entries = state.rows.borrow().entries.clone();
+            let entries = state.rows.borrow().snapshot.clone();
             self.publish(Rows::new(entries, show), &HashSet::new());
             self.update_count();
         }
@@ -609,7 +727,7 @@ impl Directory {
     fn update_count(&self) {
         let count = self.n_items();
         match count {
-            0 if !self.imp().rows.borrow().entries.is_empty() => {
+            0 if !self.imp().rows.borrow().snapshot.entries.is_empty() => {
                 self.set_status_text("Only hidden items")
             }
             0 => self.set_status_text("Empty folder"),
@@ -629,6 +747,7 @@ impl Directory {
 pub(crate) fn verify_selection_model() {
     use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
 
+    sort_tests::selected_rename_survives_a_cancelled_worker();
     let directory: Directory = glib::Object::new();
     directory
         .imp()
@@ -650,7 +769,7 @@ pub(crate) fn verify_selection_model() {
             entry(Path::new(&name), &name)
         })
         .collect();
-    directory.publish(Rows::new(large.into(), false), &HashSet::new());
+    directory.publish(Rows::new(Snapshot::names(large), false), &HashSet::new());
     selection.select_all();
     assert_eq!(selection.selection().size(), 100_000);
     let mut paths = directory.selected_paths(&selection.selection()).unwrap();
@@ -672,11 +791,12 @@ pub(crate) fn verify_selection_model() {
     let renamed = Path::new(OsStr::from_bytes(b"z-\xfe"));
     let rows = |paths: &[(&Path, &str)]| {
         Rows::new(
-            paths
-                .iter()
-                .map(|(path, display)| entry(path, display))
-                .collect::<Vec<_>>()
-                .into(),
+            Snapshot::names(
+                paths
+                    .iter()
+                    .map(|(path, display)| entry(path, display))
+                    .collect::<Vec<_>>(),
+            ),
             false,
         )
     };
@@ -695,13 +815,14 @@ pub(crate) fn verify_selection_model() {
         &folder.child(raw),
         Some(&folder.child(renamed)),
         gio::FileMonitorEvent::Renamed,
+        SortKey::Name,
     );
     for (name, event) in [
         (raw, gio::FileMonitorEvent::Created),
         (b, gio::FileMonitorEvent::Deleted),
         (d, gio::FileMonitorEvent::Created),
     ] {
-        changes.record(&folder, &folder.child(name), None, event);
+        changes.record(&folder, &folder.child(name), None, event, SortKey::Name);
     }
     directory.publish_edits(
         rows(&[
@@ -728,6 +849,7 @@ pub(crate) fn verify_selection_model() {
         &folder.child(a),
         Some(&folder.child(b)),
         gio::FileMonitorEvent::Renamed,
+        SortKey::Name,
     );
     directory.publish(rows(&[(b, "banana"), (d, "date")]), &HashSet::new());
     let queued = directory.imp().changes.take();
@@ -757,6 +879,7 @@ mod tests {
                 let context = glib::MainContext::default();
                 let trash = gio::File::for_uri("trash:///");
                 let model = Directory::for_folder(&trash);
+                model.sort_by(SortKey::Size); // Change preference during backend warmup.
                 // Leave before the asynchronous Trash setup returns. Only
                 // this local folder's scan may publish into the replacement view.
                 let local = home.join("navigate-during-load");
@@ -875,7 +998,7 @@ mod tests {
                 let verify = || {
                     let expected = scan(&file, &gio::Cancellable::new()).unwrap();
                     let until = Instant::now() + Duration::from_secs(5);
-                    while model.imp().rows.borrow().entries.as_slice() != expected {
+                    while model.imp().rows.borrow().snapshot.entries.as_slice() != expected {
                         assert!(
                             Instant::now() < until,
                             "live snapshot differs from a full scan"
@@ -950,7 +1073,7 @@ mod tests {
         let model: Directory = glib::Object::new();
         model.imp().file.replace(Some(file));
         model.imp().ready.set(true);
-        model.publish(Rows::new(entries.into(), false), &HashSet::new());
+        model.publish(Rows::new(Snapshot::names(entries), false), &HashSet::new());
 
         let first = model.item(0).unwrap();
         for position in 1..model.n_items() {
