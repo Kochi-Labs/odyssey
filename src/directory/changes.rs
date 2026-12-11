@@ -222,7 +222,7 @@ pub(super) fn reconcile(
                 } else {
                     Entry::from_trash_info(&info)
                 };
-                values.push(key.value_from_info(&info, entry.kind));
+                values.push(key.value_from_info(&info, entry.file_type()));
                 updates.push(entry);
             }
             Err(error) if error.matches(gio::IOErrorEnum::NotFound) => {

@@ -48,9 +48,14 @@ struct Job {
     errors: Vec<(PathBuf, String)>,
 }
 
+// Keep the queue and progress loop shared by all operations. The iterator
+// and its operation live together in one allocation per submitted batch.
+type NextItem =
+    dyn FnMut(&AtomicBool, &mut dyn FnMut(u64, u64)) -> Option<(PathBuf, io::Result<()>)> + Send;
+
 struct Work {
     id: JobId,
-    run: Box<dyn FnOnce(&Jobs) + Send>,
+    next: Box<NextItem>,
 }
 
 #[derive(Default)]
@@ -140,15 +145,29 @@ impl Jobs {
         &self,
         operation: Operation,
         items: I,
-        execute: F,
+        mut execute: F,
     ) -> io::Result<JobId>
     where
         I: IntoIterator<Item = PathBuf>,
         I::IntoIter: ExactSizeIterator + Send + 'static,
         F: FnMut(&Path, &AtomicBool, &mut dyn FnMut(u64, u64)) -> io::Result<()> + Send + 'static,
     {
-        let items = items.into_iter();
-        let total = items.len();
+        let mut items = items.into_iter();
+        self.submit(
+            operation,
+            items.len(),
+            Box::new(move |cancel, progress| {
+                let path = items.next()?;
+                if cancel.load(Ordering::Relaxed) {
+                    return None;
+                }
+                let result = execute(&path, cancel, progress);
+                Some((path, result))
+            }),
+        )
+    }
+
+    fn submit(&self, operation: Operation, total: usize, next: Box<NextItem>) -> io::Result<JobId> {
         let mut state = self.0.lock().unwrap();
         // Start while holding the lock so a failed spawn never leaves an accepted
         // job stranded, and a worker cannot race the first insertion.
@@ -161,7 +180,6 @@ impl Jobs {
         }
         state.next_id += 1;
         let id = state.next_id;
-        let cancel = Arc::new(AtomicBool::new(false));
         state.jobs.insert(
             id,
             Job {
@@ -175,14 +193,11 @@ impl Jobs {
                     current_bytes: None,
                     cancelled: false,
                 },
-                cancel: cancel.clone(),
+                cancel: Arc::new(AtomicBool::new(false)),
                 errors: Vec::new(),
             },
         );
-        state.pending.push_back(Work {
-            id,
-            run: Box::new(move |jobs| jobs.run(id, items, &cancel, execute)),
-        });
+        state.pending.push_back(Work { id, next });
         state.notify();
         Ok(id)
     }
@@ -221,28 +236,25 @@ impl Jobs {
 
     fn drain(self) {
         loop {
-            let work = {
+            let (work, cancel) = {
                 let mut state = self.0.lock().unwrap();
                 let Some(work) = state.pending.pop_front() else {
                     state.worker_live = false;
                     state.notify();
                     return;
                 };
-                state.jobs.get_mut(&work.id).unwrap().view.phase = Phase::Running;
+                let job = state.jobs.get_mut(&work.id).unwrap();
+                job.view.phase = Phase::Running;
+                let cancel = job.cancel.clone();
                 state.notify();
-                work
+                (work, cancel)
             };
-            (work.run)(&self);
+            self.run(work, &cancel);
         }
     }
 
-    fn run(
-        &self,
-        id: JobId,
-        items: impl Iterator<Item = PathBuf>,
-        cancel: &AtomicBool,
-        mut execute: impl FnMut(&Path, &AtomicBool, &mut dyn FnMut(u64, u64)) -> io::Result<()>,
-    ) {
+    fn run(&self, mut work: Work, cancel: &AtomicBool) {
+        let id = work.id;
         let mut completed = 0;
         let mut errors = Vec::new();
         let mut next_update = Instant::now();
@@ -255,13 +267,9 @@ impl Jobs {
                 next_update = now + Duration::from_millis(100);
             }
         };
-        for path in items {
-            if cancel.load(Ordering::Relaxed) {
-                break;
-            }
-            let result = execute(&path, cancel, &mut |bytes, total| {
-                publish_if_due(&mut completed, &mut errors, Some((bytes, total)));
-            });
+        while let Some((path, result)) = (work.next)(cancel, &mut |bytes, total| {
+            publish_if_due(&mut completed, &mut errors, Some((bytes, total)));
+        }) {
             match result {
                 Ok(()) => completed += 1,
                 Err(e)

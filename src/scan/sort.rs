@@ -44,23 +44,29 @@ impl SortOrder {
             .then_with(|| a.2.cmp(b.2))
     }
 
+    fn compare_name_entries(self, a: &Entry, b: &Entry) -> Ordering {
+        (b.kind == gio::FileType::Directory)
+            .cmp(&(a.kind == gio::FileType::Directory))
+            .then_with(|| self.direction(a.display_name().cmp(b.display_name())))
+            .then_with(|| a.name().cmp(b.name()))
+    }
+
     fn compare(self, a: (&Entry, Value), b: (&Entry, Value)) -> Ordering {
         let (a, av) = a;
         let (b, bv) = b;
         if self.key == SortKey::Name {
-            return self.compare_names(a.sort_key(), b.sort_key());
+            return self.compare_name_entries(a, b);
         }
-        let (ag, ad, ar) = a.sort_key();
-        let (bg, bd, br) = b.sort_key();
-        ag.cmp(&bg)
+        (b.kind == gio::FileType::Directory)
+            .cmp(&(a.kind == gio::FileType::Directory))
             .then_with(|| match (av, bv) {
                 (Some(x), Some(y)) => self.direction(x.cmp(&y)),
                 (None, Some(_)) => Ordering::Greater,
                 (Some(_), None) => Ordering::Less,
                 (None, None) => Ordering::Equal,
             })
-            .then_with(|| ad.cmp(bd))
-            .then_with(|| ar.cmp(br))
+            .then_with(|| a.display_name().cmp(b.display_name()))
+            .then_with(|| a.name().cmp(b.name()))
     }
 }
 
@@ -68,12 +74,31 @@ impl SortOrder {
 // timestamps keep signed seconds and nanoseconds (including pre-epoch dates).
 type Value = Option<(i64, u32)>;
 
+// Exact signed seconds and 30 nanosecond bits cover roughly 544 years.
+// Promote the entire column only if a filesystem supplies a date outside
+// this range. The missing sentinel has an invalid nanosecond field.
+const NANOS_BITS: u32 = 30;
+const MISSING_TIME: i64 = i64::MAX;
+
+fn pack_time((seconds, nanos): (i64, u32)) -> Option<i64> {
+    let packed = (seconds << NANOS_BITS) | i64::from(nanos);
+    (nanos < 1_000_000_000 && packed >> NANOS_BITS == seconds).then_some(packed)
+}
+
+fn unpack_time(packed: i64) -> Value {
+    (packed != MISSING_TIME).then_some((
+        packed >> NANOS_BITS,
+        packed as u32 & ((1 << NANOS_BITS) - 1),
+    ))
+}
+
 #[derive(Clone, Default)]
 pub(crate) enum SortValues {
     #[default]
     Names,
     Sizes(Vec<i64>),
-    Modified(Vec<(i64, u32)>),
+    Modified(Vec<i64>),
+    WideModified(Vec<(i64, u32)>),
 }
 
 impl SortValues {
@@ -89,7 +114,8 @@ impl SortValues {
         match self {
             Self::Names => None,
             Self::Sizes(values) => (values[i] >= 0).then(|| (values[i], 0)),
-            Self::Modified(values) => (values[i].1 != u32::MAX).then(|| values[i]),
+            Self::Modified(values) => unpack_time(values[i]),
+            Self::WideModified(values) => (values[i].1 != u32::MAX).then(|| values[i]),
         }
     }
 
@@ -97,15 +123,33 @@ impl SortValues {
         match self {
             Self::Names => {}
             Self::Sizes(values) => values.push(value.map_or(-1, |(size, _)| size)),
-            Self::Modified(values) => values.push(value.unwrap_or((0, u32::MAX))),
+            Self::Modified(values) => {
+                let Some(value) = value else {
+                    values.push(MISSING_TIME);
+                    return;
+                };
+                if let Some(packed) = pack_time(value) {
+                    values.push(packed);
+                } else {
+                    let mut wide = Vec::with_capacity(values.capacity());
+                    wide.extend(
+                        values
+                            .iter()
+                            .map(|&v| unpack_time(v).unwrap_or((0, u32::MAX))),
+                    );
+                    wide.push(value);
+                    *self = Self::WideModified(wide);
+                }
+            }
+            Self::WideModified(values) => values.push(value.unwrap_or((0, u32::MAX))),
         }
     }
 
     fn swap(&mut self, i: usize, j: usize) {
         match self {
             Self::Names => {}
-            Self::Sizes(values) => values.swap(i, j),
-            Self::Modified(values) => values.swap(i, j),
+            Self::Sizes(values) | Self::Modified(values) => values.swap(i, j),
+            Self::WideModified(values) => values.swap(i, j),
         }
     }
 
@@ -164,17 +208,21 @@ impl SortValues {
         cancel: &gio::Cancellable,
     ) -> Result<(), glib::Error> {
         cancel.set_error_if_cancelled()?;
-        if order == SortOrder::default() {
-            entries.sort_unstable_by(|a, b| a.sort_key().cmp(&b.sort_key()));
-        } else if order.key == SortKey::Name {
-            entries.sort_unstable_by(|a, b| order.compare_names(a.sort_key(), b.sort_key()));
+        if order.key == SortKey::Name {
+            entries.sort_unstable_by(|a, b| order.compare_name_entries(a, b));
         } else {
             // Sort indices, then permute the entries and keys together in place.
             // Each comparison touches cached numbers; it never calls the filesystem.
-            let mut indices: Vec<_> = (0..entries.len()).collect();
-            indices.sort_unstable_by(|&a, &b| {
+            let compare = |a: usize, b: usize| {
                 order.compare((&entries[a], self.get(a)), (&entries[b], self.get(b)))
-            });
+            };
+            // A folder of same-size files can already be in the requested order.
+            // Leave both slices in place without allocating the permutation.
+            if (1..entries.len()).all(|i| compare(i - 1, i).is_le()) {
+                return cancel.set_error_if_cancelled();
+            }
+            let mut indices: Vec<_> = (0..entries.len()).collect();
+            indices.sort_unstable_by(|&a, &b| compare(a, b));
             cancel.set_error_if_cancelled()?;
             for start in 0..indices.len() {
                 let mut at = start;

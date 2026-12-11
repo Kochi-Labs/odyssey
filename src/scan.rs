@@ -4,17 +4,29 @@ pub(crate) use sort::{SortKey, SortOrder, SortValues, merge_sorted, resort};
 
 use std::{
     collections::HashSet,
-    ffi::{OsStr, OsString},
+    ffi::{CStr, OsStr, OsString},
     fs, io,
     io::{BufRead, Read},
-    os::unix::{ffi::OsStringExt, fs::OpenOptionsExt},
+    os::unix::{
+        ffi::{OsStrExt, OsStringExt},
+        fs::OpenOptionsExt,
+    },
     path::{Path, PathBuf},
     sync::Arc,
 };
 
-use gtk::{gio, glib, prelude::*};
+use gtk::{
+    gio, glib,
+    glib::translate::{FromGlib, IntoGlib},
+    prelude::*,
+};
 
 use crate::trash::Generation;
+use rustix::{
+    fd::OwnedFd,
+    fs::{AtFlags, FileType, Mode, OFlags, RawDir, open, statat},
+    io::Errno,
+};
 
 #[derive(Debug, PartialEq, Eq)]
 struct TrashName {
@@ -23,9 +35,18 @@ struct TrashName {
     generation: Option<Generation>,
 }
 
+// Keep the inline variant within the same space as a chunk pointer and offsets.
+const INLINE_NAME_BYTES: usize = 14;
+
 #[derive(Clone, Debug)]
 enum Filename {
-    Utf8(Box<str>),
+    // Unpacked GIO names become shared slices when their batch finishes.
+    // An unusually long provider name can keep its own complete string.
+    Whole(Arc<String>),
+    Inline {
+        len: u8,
+        bytes: [u8; INLINE_NAME_BYTES],
+    },
     Packed {
         names: Arc<String>,
         start: u16,
@@ -41,7 +62,11 @@ enum Filename {
 impl Filename {
     fn display_name(&self) -> &str {
         match self {
-            Self::Utf8(name) => name,
+            Self::Whole(name) => name,
+            Self::Inline { len, bytes } => {
+                // SAFETY: capped byte length and contents come from a valid str.
+                unsafe { std::str::from_utf8_unchecked(&bytes[..usize::from(*len)]) }
+            }
             Self::Packed { names, start, end } => &names[usize::from(*start)..usize::from(*end)],
             Self::Alternate(pair) => &pair.1,
             Self::Trash(row) => row.alternate_display.as_deref().unwrap_or_else(|| {
@@ -60,9 +85,24 @@ impl Filename {
         }
     }
 
+    fn inline(text: &str) -> Option<Self> {
+        let mut bytes = [0; INLINE_NAME_BYTES];
+        bytes
+            .get_mut(..text.len())?
+            .copy_from_slice(text.as_bytes());
+        Some(Self::Inline {
+            len: text.len() as u8,
+            bytes,
+        })
+    }
+
+    fn ordinary(text: String) -> Self {
+        Self::inline(&text).unwrap_or_else(|| Self::Whole(Arc::new(text)))
+    }
+
     fn with_display_name(raw: PathBuf, display: String) -> Self {
         if raw.as_os_str() == OsStr::new(&display) {
-            Self::Utf8(display.into_boxed_str())
+            Self::ordinary(display)
         } else {
             Self::Alternate(Box::new((raw, display)))
         }
@@ -81,10 +121,27 @@ impl PartialEq for Filename {
 
 impl Eq for Filename {}
 
+// GIO's Rust enum carries an extra discriminant for unknown future values.
+// Keep its complete C representation in each row, including those values.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct FileKind(gio::ffi::GFileType);
+
+impl From<gio::FileType> for FileKind {
+    fn from(kind: gio::FileType) -> Self {
+        Self(kind.into_glib())
+    }
+}
+
+impl PartialEq<gio::FileType> for FileKind {
+    fn eq(&self, other: &gio::FileType) -> bool {
+        self.0 == other.into_glib()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Entry {
     filename: Filename,
-    pub kind: gio::FileType,
+    pub kind: FileKind,
     pub hidden: bool,
     pub is_symlink: bool,
 }
@@ -93,7 +150,7 @@ impl Entry {
     pub(super) fn from_info(info: &gio::FileInfo) -> Self {
         Self {
             filename: Filename::with_display_name(info.name(), info.display_name().to_string()),
-            kind: info.file_type(),
+            kind: info.file_type().into(),
             hidden: info.is_hidden(),
             is_symlink: info.is_symlink(),
         }
@@ -110,10 +167,15 @@ impl Entry {
                 alternate_display,
                 generation: Generation::from_info(info),
             })),
-            kind: info.file_type(),
+            kind: info.file_type().into(),
             hidden: info.is_hidden(),
             is_symlink: info.is_symlink(),
         }
+    }
+
+    pub(super) fn file_type(&self) -> gio::FileType {
+        // SAFETY: the value came from IntoGlib; unrecognized C values round-trip.
+        unsafe { gio::FileType::from_glib(self.kind.0) }
     }
 
     pub(super) fn generation(&self) -> Option<Generation> {
@@ -184,119 +246,215 @@ pub(super) fn hidden_names(
     Ok(names)
 }
 
-// Pack a bounded batch before reading the next one. This releases temporary
-// directory-entry strings during enumeration. Each chunk dies with its last row.
+// Delay publishing a chunk until its bytes are complete. Ready rows stay in
+// enumeration order with pending rows so GIO's parallel sort keys still align.
+enum PendingEntry {
+    Ready(Entry),
+    InChunk {
+        start: u16,
+        end: u16,
+        kind: FileKind,
+        hidden: bool,
+        is_symlink: bool,
+    },
+}
+
 #[derive(Default)]
 pub(super) struct EntryBatch {
     entries: Vec<Entry>,
-    packed: usize,
+    pending: Vec<PendingEntry>,
+    text: String,
 }
 
 impl EntryBatch {
     pub(super) fn push(&mut self, entry: Entry) {
-        self.entries.push(entry);
-        if self.entries.len() - self.packed == 256 {
-            self.pack();
+        if let Filename::Whole(text) = &entry.filename
+            && text.len() <= usize::from(u16::MAX)
+        {
+            self.push_text(text, entry.kind, entry.hidden, entry.is_symlink);
+        } else {
+            self.ready(entry);
         }
     }
 
-    fn pack(&mut self) {
-        let pending = &mut self.entries[self.packed..];
-        self.packed += pending.len();
-        let total: usize = pending
-            .iter()
-            .filter_map(|entry| match &entry.filename {
-                Filename::Utf8(name) => Some(name.len()),
-                _ => None,
-            })
-            .sum();
-        // An unusually large GIO name can keep its existing allocation.
-        if pending.len() < 2 || total == 0 || total > usize::from(u16::MAX) {
+    fn ready(&mut self, entry: Entry) {
+        if self.pending.is_empty() {
+            self.entries.push(entry);
+        } else {
+            self.pending.push(PendingEntry::Ready(entry));
+            if self.pending.len() == 256 {
+                self.flush();
+            }
+        }
+    }
+
+    fn push_text(&mut self, text: &str, kind: FileKind, hidden: bool, is_symlink: bool) {
+        if let Some(filename) = Filename::inline(text) {
+            self.ready(Entry {
+                filename,
+                kind,
+                hidden,
+                is_symlink,
+            });
             return;
         }
-        let mut chunk = String::with_capacity(total);
-        for entry in pending.iter() {
-            if let Filename::Utf8(name) = &entry.filename {
-                chunk.push_str(name);
-            }
+        if text.len() > usize::from(u16::MAX) {
+            self.ready(Entry {
+                filename: Filename::Whole(Arc::new(text.to_owned())),
+                kind,
+                hidden,
+                is_symlink,
+            });
+            return;
         }
-        let names = Arc::new(chunk);
-        let mut start = 0;
-        for entry in pending {
-            if let Filename::Utf8(name) = &entry.filename {
-                let end = start + name.len() as u16;
-                entry.filename = Filename::Packed {
-                    names: Arc::clone(&names),
-                    start,
-                    end,
-                };
-                start = end;
-            }
+        if text.len() > usize::from(u16::MAX) - self.text.len() {
+            self.flush();
         }
-    }
-
-    pub(super) fn finish(mut self) -> Vec<Entry> {
-        self.pack();
-        self.entries
-    }
-}
-
-fn native_entries(folder: &Path, cancel: &gio::Cancellable) -> Result<Vec<Entry>, glib::Error> {
-    let children = fs::read_dir(folder).map_err(io_error)?;
-    let hidden_names = hidden_names(folder, cancel)?;
-    let utf8 = glib::filename_charsets().0;
-    let mut entries = EntryBatch::default();
-    for (index, child) in children.enumerate() {
-        if index % 256 == 0 {
-            cancel.set_error_if_cancelled()?;
-        }
-        let child = child.map_err(io_error)?;
-        let name = child.file_name();
-        let mut kind = match child.file_type() {
-            Ok(kind) => kind,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
-            Err(err) => return Err(io_error(err)),
-        };
-        let is_symlink = kind.is_symlink();
-        if is_symlink && let Ok(target) = fs::metadata(child.path()) {
-            kind = target.file_type();
-        }
-        let kind = if kind.is_dir() {
-            gio::FileType::Directory
-        } else if kind.is_file() {
-            gio::FileType::Regular
-        } else if kind.is_symlink() {
-            gio::FileType::SymbolicLink
-        } else {
-            gio::FileType::Special
-        };
-        let hidden = name.as_encoded_bytes().starts_with(b".") || hidden_names.contains(&name);
-        let filename = match name.into_string() {
-            Ok(text) if utf8 && !text.contains('\u{fffd}') => Filename::Utf8(text.into_boxed_str()),
-            other => {
-                let raw = match other {
-                    Ok(text) => OsString::from(text),
-                    Err(raw) => raw,
-                };
-                // GIO handles locale conversion and the localized invalid-encoding suffix.
-                let display = gio::File::for_path(child.path())
-                    .query_info(
-                        gio::FILE_ATTRIBUTE_STANDARD_DISPLAY_NAME,
-                        gio::FileQueryInfoFlags::NONE,
-                        Some(cancel),
-                    )
-                    .map(|info| info.display_name().to_string())
-                    .unwrap_or_else(|_| glib::filename_display_name(&raw).to_string());
-                Filename::with_display_name(raw.into(), display)
-            }
-        };
-        entries.push(Entry {
-            filename,
+        let start = self.text.len() as u16;
+        self.text.push_str(text);
+        let end = self.text.len() as u16;
+        self.pending.push(PendingEntry::InChunk {
+            start,
+            end,
             kind,
             hidden,
             is_symlink,
         });
+        if self.pending.len() == 256 {
+            self.flush();
+        }
     }
+
+    fn flush(&mut self) {
+        if self.pending.is_empty() {
+            return;
+        }
+        let mut text = std::mem::take(&mut self.text);
+        text.shrink_to_fit();
+        let names = Arc::new(text);
+        self.entries
+            .extend(self.pending.drain(..).map(|entry| match entry {
+                PendingEntry::Ready(entry) => entry,
+                PendingEntry::InChunk {
+                    start,
+                    end,
+                    kind,
+                    hidden,
+                    is_symlink,
+                } => Entry {
+                    filename: Filename::Packed {
+                        names: names.clone(),
+                        start,
+                        end,
+                    },
+                    kind,
+                    hidden,
+                    is_symlink,
+                },
+            }));
+    }
+
+    pub(super) fn finish(mut self) -> Vec<Entry> {
+        self.flush();
+        self.entries
+    }
+}
+
+fn native_kind(
+    fd: &OwnedFd,
+    name: &CStr,
+    mut kind: FileType,
+) -> Result<Option<(FileKind, bool)>, glib::Error> {
+    if kind == FileType::Unknown {
+        // Some filesystems leave d_type unset. Anchor both lookups to the
+        // open directory, even if its pathname changes during enumeration.
+        kind = match statat(fd, name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(stat) => FileType::from_raw_mode(stat.st_mode),
+            Err(Errno::NOENT) => return Ok(None),
+            Err(error) => return Err(io_error(error.into())),
+        };
+    }
+    let is_symlink = kind == FileType::Symlink;
+    if is_symlink && let Ok(stat) = statat(fd, name, AtFlags::empty()) {
+        kind = FileType::from_raw_mode(stat.st_mode);
+    }
+    let kind = match kind {
+        FileType::RegularFile => gio::FileType::Regular,
+        FileType::Directory => gio::FileType::Directory,
+        FileType::Symlink => gio::FileType::SymbolicLink,
+        _ => gio::FileType::Special,
+    };
+    Ok(Some((kind.into(), is_symlink)))
+}
+
+fn visit_native(
+    fd: &OwnedFd,
+    cancel: &gio::Cancellable,
+    mut visit: impl FnMut(&OsStr, FileKind, bool),
+) -> Result<(), glib::Error> {
+    // Linux dirent64 record lengths are u16. Allow enough space for even
+    // the longest record after RawDir aligns the start of its buffer.
+    let mut buffer = Vec::with_capacity(65_536 + std::mem::align_of::<u64>());
+    let mut children = RawDir::new(fd, buffer.spare_capacity_mut());
+    let mut index = 0usize;
+    while let Some(result) = children.next() {
+        if index.is_multiple_of(256) {
+            cancel.set_error_if_cancelled()?;
+        }
+        index += 1;
+        let child = match result {
+            Ok(child) => child,
+            Err(Errno::INTR) => continue,
+            Err(Errno::NOENT) => break, // an unlinked, open directory reached EOF
+            Err(error) => return Err(io_error(error.into())),
+        };
+        let raw = child.file_name();
+        let name = OsStr::from_bytes(raw.to_bytes());
+        if name != "."
+            && name != ".."
+            && let Some((kind, is_symlink)) = native_kind(fd, raw, child.file_type())?
+        {
+            visit(name, kind, is_symlink);
+        }
+    }
+    cancel.set_error_if_cancelled()
+}
+
+fn native_entries(folder: &Path, cancel: &gio::Cancellable) -> Result<Vec<Entry>, glib::Error> {
+    let fd = open(
+        folder,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|err| io_error(err.into()))?;
+    let hidden_names = hidden_names(folder, cancel)?;
+    let utf8 = glib::filename_charsets().0;
+    let mut entries = EntryBatch::default();
+    visit_native(&fd, cancel, |name, kind, is_symlink| {
+        let hidden = name.as_bytes().starts_with(b".") || hidden_names.contains(name);
+        if utf8
+            && let Some(text) = name.to_str()
+            && !text.contains('\u{fffd}')
+        {
+            entries.push_text(text, kind, hidden, is_symlink);
+        } else {
+            // GIO handles locale conversion and the localized invalid-encoding suffix.
+            let display = gio::File::for_path(folder.join(name))
+                .query_info(
+                    gio::FILE_ATTRIBUTE_STANDARD_DISPLAY_NAME,
+                    gio::FileQueryInfoFlags::NONE,
+                    Some(cancel),
+                )
+                .map(|info| info.display_name().to_string())
+                .unwrap_or_else(|_| glib::filename_display_name(name).to_string());
+            entries.push(Entry {
+                filename: Filename::with_display_name(name.into(), display),
+                kind,
+                hidden,
+                is_symlink,
+            });
+        }
+    })?;
     Ok(entries.finish())
 }
 
@@ -330,7 +488,7 @@ fn gio_entries(
             Entry::from_info(&info)
         };
         if key != SortKey::Name {
-            values.push(key.value_from_info(&info, entry.kind));
+            values.push(key.value_from_info(&info, entry.file_type()));
         }
         entries.push(entry);
     }
@@ -373,6 +531,23 @@ mod tests {
     use std::os::unix::{ffi::OsStrExt, fs::symlink};
 
     #[test]
+    fn file_type_round_trips_unknown_provider_values() {
+        let info = gio::FileInfo::new();
+        info.set_name("a");
+        info.set_display_name("a");
+        info.set_is_hidden(false);
+        info.set_is_symlink(false);
+        for raw in [-123, 0, 1, 2, 3, 4, 5, 6, 4096] {
+            // SAFETY: GFileType preserves unrecognized i32 values as __Unknown.
+            let kind = unsafe { gio::FileType::from_glib(raw) };
+            info.set_file_type(kind);
+            let entry = Entry::from_info(&info);
+            assert!(entry.kind == kind);
+            assert_eq!(entry.file_type(), kind);
+        }
+    }
+
+    #[test]
     fn file_order_preserves_display_name_byte_order() {
         let prefix = "a".repeat(220);
         let names = [
@@ -388,8 +563,8 @@ mod tests {
             .iter()
             .rev()
             .map(|&name| Entry {
-                filename: Filename::Utf8(name.into()),
-                kind: gio::FileType::Regular,
+                filename: Filename::ordinary(name.to_string()),
+                kind: gio::FileType::Regular.into(),
                 hidden: false,
                 is_symlink: false,
             })
@@ -408,7 +583,7 @@ mod tests {
         for display in ["original", "localized"] {
             let entry = Entry {
                 filename: Filename::with_display_name("original".into(), display.into()),
-                kind: gio::FileType::Regular,
+                kind: gio::FileType::Regular.into(),
                 hidden: false,
                 is_symlink: false,
             };
@@ -428,8 +603,8 @@ mod tests {
         let mut batch = EntryBatch::default();
         for i in 0..260 {
             batch.push(Entry {
-                filename: Filename::Utf8(format!("📂-{i}").into()),
-                kind: gio::FileType::Regular,
+                filename: Filename::ordinary(format!("long-name-for-📂-{i}")),
+                kind: gio::FileType::Regular.into(),
                 hidden: false,
                 is_symlink: false,
             });
@@ -445,7 +620,80 @@ mod tests {
         let survivor = entries[259].clone();
         drop(entries);
         assert!(first.upgrade().is_none());
-        assert_eq!(survivor.name(), Path::new("📂-259"));
+        assert_eq!(survivor.name(), Path::new("long-name-for-📂-259"));
+    }
+
+    #[test]
+    fn mixed_inline_and_packed_names_preserve_order_at_byte_boundaries() {
+        let names = [
+            "a".to_owned(),
+            "📂📂📂é".to_owned(), // exactly 14 UTF-8 bytes
+            "📂📂📂é!".to_owned(),
+            "x".repeat(usize::from(u16::MAX) - 14),
+            "short".into(),
+            "y".repeat(usize::from(u16::MAX) + 1),
+            "another-long-filename".into(),
+        ];
+        let mut batch = EntryBatch::default();
+        for name in &names {
+            batch.push_text(name, gio::FileType::Regular.into(), false, false);
+        }
+        let entries = batch.finish();
+        assert!(matches!(entries[1].filename, Filename::Inline { .. }));
+        assert!(matches!(entries[2].filename, Filename::Packed { .. }));
+        for (entry, name) in entries.iter().zip(&names) {
+            assert_eq!(entry.display_name(), name);
+            assert_eq!(entry.name(), Path::new(name));
+        }
+    }
+
+    #[test]
+    fn unknown_types_and_links_are_resolved_in_the_open_directory() {
+        let root = glib::mkdtemp(std::env::temp_dir().join("odyssey-dirent-XXXXXX")).unwrap();
+        let original = root.join("original");
+        fs::create_dir(&original).unwrap();
+        fs::write(original.join("file"), []).unwrap();
+        symlink("file", original.join("link")).unwrap();
+        symlink("absent", original.join("dangling")).unwrap();
+        let fd = open(&original, OFlags::RDONLY | OFlags::DIRECTORY, Mode::empty()).unwrap();
+        fs::rename(&original, root.join("moved")).unwrap();
+        fs::create_dir(&original).unwrap();
+        fs::create_dir(original.join("file")).unwrap();
+        for (name, kind, link) in [
+            (c"file", gio::FileType::Regular, false),
+            (c"link", gio::FileType::Regular, true),
+            (c"dangling", gio::FileType::SymbolicLink, true),
+        ] {
+            let actual = native_kind(&fd, name, FileType::Unknown).unwrap().unwrap();
+            assert!(actual.0 == kind);
+            assert_eq!(actual.1, link);
+        }
+        assert!(
+            native_kind(&fd, c"absent", FileType::Unknown)
+                .unwrap()
+                .is_none()
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn cancellation_interrupts_buffered_names_before_the_buffer_drains() {
+        let root = glib::mkdtemp(std::env::temp_dir().join("odyssey-cancel-read-XXXXXX")).unwrap();
+        for i in 0..600 {
+            fs::write(root.join(i.to_string()), []).unwrap();
+        }
+        let fd = open(&root, OFlags::RDONLY | OFlags::DIRECTORY, Mode::empty()).unwrap();
+        let cancel = gio::Cancellable::new();
+        let mut visited = 0;
+        let result = visit_native(&fd, &cancel, |_, _, _| {
+            visited += 1;
+            if visited == 2 {
+                cancel.cancel();
+            }
+        });
+        assert!(result.unwrap_err().matches(gio::IOErrorEnum::Cancelled));
+        assert!((2..=257).contains(&visited));
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

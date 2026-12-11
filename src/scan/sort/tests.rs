@@ -123,7 +123,7 @@ fn equal_display_names_use_raw_bytes_and_missing_keys_stay_last() {
                 OsStr::from_bytes(&[0xff, byte]).into(),
                 "same".into(),
             ),
-            kind: gio::FileType::Regular,
+            kind: gio::FileType::Regular.into(),
             hidden: false,
             is_symlink: false,
         })
@@ -205,7 +205,7 @@ fn cached_reversal_keeps_groups_ties_raw_names_and_missing_rows() {
     for kind in [gio::FileType::Regular, gio::FileType::Directory] {
         for (i, label) in ["z", "tie", "a", "tie", "missing"].into_iter().enumerate() {
             data.push(Entry {
-                kind,
+                kind: kind.into(),
                 hidden: false,
                 is_symlink: false,
                 filename: Filename::with_display_name(format!("raw-{i}").into(), label.to_owned()),
@@ -230,6 +230,38 @@ fn cached_reversal_keeps_groups_ties_raw_names_and_missing_rows() {
                 .unwrap();
             assert_eq!(actual, expected);
             assert!((0..rows.len()).all(|i| actual_values.get(i) == expected_values.get(i)));
+        }
+    }
+}
+
+#[test]
+fn modified_keys_promote_losslessly_at_both_range_limits() {
+    let seconds_limit = 1_i64 << (63 - NANOS_BITS);
+    for extreme in [i64::MIN, -seconds_limit - 1, seconds_limit, i64::MAX] {
+        let ordinary = [
+            None,
+            Some((-seconds_limit, 999_999_999)),
+            Some((-1, 0)),
+            Some((0, 0)),
+            Some((seconds_limit - 1, 999_999_999)),
+        ];
+        let mut keys = SortValues::with_capacity(SortKey::Modified, ordinary.len() + 2);
+        for v in ordinary {
+            keys.push(v);
+        }
+        let SortValues::Modified(packed) = &keys else {
+            panic!("expected packed dates")
+        };
+        assert_eq!(size_of_val(packed.as_slice()), ordinary.len() * 8);
+        keys.push(Some((extreme, 987_654_321)));
+        keys.push(None);
+        assert!(matches!(keys, SortValues::WideModified(_)));
+        for (i, v) in ordinary
+            .into_iter()
+            .chain([Some((extreme, 987_654_321)), None])
+            .enumerate()
+        {
+            assert_eq!(keys.get(i), v);
         }
     }
 }

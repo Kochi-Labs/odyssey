@@ -80,6 +80,7 @@ impl ExactSizeIterator for SelectedPaths {}
 
 enum VisibleRows {
     Range(Range<usize>),
+    Split(Range<usize>, Range<usize>),
     Indexed(Vec<usize>),
 }
 
@@ -90,28 +91,37 @@ impl Default for VisibleRows {
 }
 
 impl VisibleRows {
-    // Many folders have just one run of visible entries. Allocate an index only
-    // when another visible entry follows a gap in that run.
-    fn from_positions(mut positions: impl Iterator<Item = usize>) -> Self {
-        let Some(start) = positions.next() else {
+    // A single hidden group can split even a very large sorted folder into
+    // two visible runs. Both directions of lookup stay constant-time.
+    fn from_positions(positions: impl Iterator<Item = usize>) -> Self {
+        fn next_run(
+            positions: &mut std::iter::Peekable<impl Iterator<Item = usize>>,
+        ) -> Option<Range<usize>> {
+            let start = positions.next()?;
+            let mut end = start + 1;
+            while positions.next_if_eq(&end).is_some() {
+                end += 1;
+            }
+            Some(start..end)
+        }
+
+        let mut positions = positions.peekable();
+        let Some(first) = next_run(&mut positions) else {
             return Self::default();
         };
-        let mut end = start + 1;
-        while let Some(position) = positions.next() {
-            if position != end {
-                let mut indices: Vec<_> = (start..end).collect();
-                indices.push(position);
-                indices.extend(positions);
-                return Self::Indexed(indices);
-            }
-            end += 1;
+        let Some(second) = next_run(&mut positions) else {
+            return Self::Range(first);
+        };
+        if positions.peek().is_none() {
+            return Self::Split(first, second);
         }
-        Self::Range(start..end)
+        Self::Indexed(first.chain(second).chain(positions).collect())
     }
 
     fn len(&self) -> usize {
         match self {
             Self::Range(range) => range.len(),
+            Self::Split(first, second) => first.len() + second.len(),
             Self::Indexed(indices) => indices.len(),
         }
     }
@@ -119,6 +129,14 @@ impl VisibleRows {
     fn entry_index(&self, position: usize) -> Option<usize> {
         match self {
             Self::Range(range) => (position < range.len()).then(|| range.start + position),
+            Self::Split(first, second) => {
+                if position < first.len() {
+                    Some(first.start + position)
+                } else {
+                    let offset = position - first.len();
+                    (offset < second.len()).then(|| second.start + offset)
+                }
+            }
             Self::Indexed(indices) => indices.get(position).copied(),
         }
     }
@@ -128,6 +146,15 @@ impl VisibleRows {
             Self::Range(range) => range
                 .contains(&entry_index)
                 .then(|| entry_index - range.start),
+            Self::Split(first, second) => {
+                if first.contains(&entry_index) {
+                    Some(entry_index - first.start)
+                } else {
+                    second
+                        .contains(&entry_index)
+                        .then(|| first.len() + (entry_index - second.start))
+                }
+            }
             Self::Indexed(indices) => indices.binary_search(&entry_index).ok(),
         }
     }
@@ -212,7 +239,7 @@ mod imp {
             let entry = rows.at(position as usize)?;
             let mut objects = self.objects.borrow_mut();
             if let Some(info) = objects.get(entry.name()).and_then(glib::WeakRef::upgrade)
-                && info.file_type() == entry.kind
+                && entry.kind == info.file_type()
                 && info.is_hidden() == entry.hidden
                 && info.display_name().as_str() == entry.display_name()
             {
@@ -221,7 +248,7 @@ mod imp {
             let info = gio::FileInfo::new();
             info.set_name(entry.name());
             info.set_display_name(entry.display_name());
-            info.set_file_type(entry.kind);
+            info.set_file_type(entry.file_type());
             info.set_is_hidden(entry.hidden);
             let child = self.file.borrow().as_ref()?.child(entry.name());
             info.set_attribute_object("standard::file", &child);
@@ -961,7 +988,12 @@ mod tests {
 
     #[test]
     fn visible_positions_round_trip_across_hidden_gaps() {
-        for positions in [vec![], vec![0], vec![1, 2, 3], vec![0, 2, 3, 7]] {
+        assert!(matches!(
+            VisibleRows::from_positions((0..100_000).filter(|&i| i != 50_000)),
+            VisibleRows::Split(..)
+        ));
+        for mask in 0_u16..256 {
+            let positions: Vec<_> = (0..8).filter(|i| mask & (1 << i) != 0).collect();
             let visible = VisibleRows::from_positions(positions.iter().copied());
             assert_eq!(visible.len(), positions.len());
             assert_eq!(

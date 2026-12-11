@@ -21,6 +21,32 @@ fn gate() -> (Sender<()>, Receiver<()>) {
 }
 
 #[test]
+fn cancellation_while_resolving_a_path_skips_its_operation() {
+    let jobs = Jobs::default();
+    let (resolving, ready) = gate();
+    let (resume, paused) = gate();
+    let items = [PathBuf::from("next")].into_iter().inspect(move |_| {
+        resolving.send(()).unwrap();
+        paused.recv_timeout(DEADLINE).unwrap();
+    });
+    let (started, calls) = gate();
+    let id = jobs
+        .enqueue_operation(Operation::Trash, items, move |_, _, _| {
+            started.send(()).unwrap();
+            Ok(())
+        })
+        .unwrap();
+    ready.recv_timeout(DEADLINE).unwrap();
+    jobs.cancel(id);
+    resume.send(()).unwrap();
+    wait_idle(&jobs);
+    assert_eq!(calls.try_iter().count(), 0);
+    let snapshot = &jobs.snapshots()[0];
+    assert!(snapshot.cancelled);
+    assert_eq!(snapshot.completed, 0);
+}
+
+#[test]
 fn cancel_before_and_during_work_preserves_outcomes_and_queue_order() {
     let jobs = Jobs::default();
     let (reached, at_gate) = gate();

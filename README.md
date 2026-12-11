@@ -6,9 +6,9 @@ Odyssey is a native Linux file explorer written in Rust with GTK4. It lists fold
 
 | List a 1,000-file folder | List a 100,000-file folder | Resident RAM at 100,000 files | CPU time to list 100,000 files |
 | :---: | :---: | :---: | :---: |
-| **0.44 s**<br>Dolphin 0.79 s<br>Nautilus 1.52 s | **0.43 s**<br>Dolphin 2.48 s<br>Nautilus 4.17 s | **59.85 MiB**<br>Dolphin 213.16 MiB<br>Nautilus 252.88 MiB | **0.17 s**<br>Dolphin 7.74 s<br>Nautilus 4.95 s |
+| **0.42 s**<br>Dolphin 0.79 s<br>Nautilus 1.52 s | **0.42 s**<br>Dolphin 2.48 s<br>Nautilus 4.17 s | **57.42 MiB**<br>Dolphin 213.16 MiB<br>Nautilus 252.88 MiB | **0.145 s**<br>Dolphin 7.74 s<br>Nautilus 4.95 s |
 
-**Odyssey** is shown in bold, followed by Dolphin 26.08.2 and GNOME Files (Nautilus) 50.4. All values are medians from fresh launches on the same Btrfs/NVMe volume. Odyssey had five launches at 100,000 files and three at 1,000. The Dolphin and Nautilus figures come from three earlier launches per folder size. [Benchmark details](#benchmark-details)
+**Odyssey** is shown in bold, followed by Dolphin 26.08.2 and GNOME Files (Nautilus) 50.4. All values are medians from fresh launches on the same Btrfs/NVMe volume. Odyssey had 10 launches at 100,000 files and 9 at 1,000. The Dolphin and Nautilus figures come from three earlier launches per folder size. [Benchmark details](#benchmark-details)
 
 ## Run locally
 
@@ -56,25 +56,40 @@ The Rust queue starts a single worker on demand and releases it when the queue d
 
 Odyssey starts monitoring and scanning the initial folder during application startup. A background worker reads and sorts the entries. GTK receives the sorted list. Each row requests its size, modification time, and icon when GTK maps it for display. If GTK unmaps or reuses a row, Odyssey cancels its pending request. Navigating away cancels the previous scan.
 
-The scanner packs ordinary UTF-8 filenames into shared chunks of up to 256 entries. Each row uses the same bytes for display and filesystem access. When the display name differs, Odyssey keeps the original filename bytes for opening the file. A contiguous run of visible entries uses a range. Interleaved hidden entries use an index. [Directory scanner](src/scan.rs) · [GTK list model](src/directory.rs) · [Arke’s directory service](https://github.com/Koimsurai/Arke/blob/5b5261e9eb49b39b8fbd8acf46c46f1031a909b2/crates/core/src/service.rs)
+On Linux the scanner reads directory entries into a reusable buffer. Ordinary UTF-8 names up to 14 bytes fit inside the entry itself. Longer names share chunks of up to 256 entries and 65,535 bytes. Both representations use the same bytes for display and opening the file. Entries with a different display name retain their original filename bytes. The model represents one or two runs of visible entries with ranges and builds a row index only for more fragmented views. [Directory scanner](src/scan.rs) · [GTK list model](src/directory.rs) · [Arke’s directory service](https://github.com/Koimsurai/Arke/blob/5b5261e9eb49b39b8fbd8acf46c46f1031a909b2/crates/core/src/service.rs)
 
 Selection uses a compressed set of row positions. Selecting all entries does not create a GTK file object for every file. During live updates, Odyssey remaps selected rows by their original filename bytes and follows renames reported by the directory monitor.
 
 After a local folder opens, Odyssey batches creates, deletes, and renames. It looks up the affected names, sorts the replacements, and merges them with the existing list in memory. A large batch, an ambiguous event, or a change to the folder’s hidden-file rules triggers a fresh scan.
 
-Size and Modified collect the active sort field on a background worker. On Linux the worker opens the directory once and requests size or modification time with `statx`. Virtual folders such as Trash request that field during GIO enumeration. The worker keeps numeric keys alongside the sorted entries so a direction change can reuse them. Name order needs no numeric key storage. Dolphin also requests data for its active sort field, and GTK documents incremental sorting for large lists. Odyssey uses its existing worker so filesystem queries stay off the GTK thread. [Dolphin file-item model](https://github.com/KDE/dolphin/blob/master/src/kitemviews/kfileitemmodel.cpp) · [GTK sorting model](https://docs.gtk.org/gtk4/class.SortListModel.html) · [GIO attribute queries](https://docs.gtk.org/gio/method.File.query_info.html)
+Size and Modified collect the active sort field on a background worker. On Linux the worker opens the directory once and requests size or modification time with `statx`. Virtual folders such as Trash request that field during GIO enumeration. The worker keeps numeric keys alongside the sorted entries so a direction change can reuse them. Name order needs no numeric key storage. Common modification times use eight bytes per entry with full nanosecond precision. If a timestamp exceeds the packed range, the worker widens the column and preserves the original values. Dolphin also requests data for its active sort field, and GTK documents incremental sorting for large lists. Odyssey uses its existing worker so filesystem queries stay off the GTK thread. [Dolphin file-item model](https://github.com/KDE/dolphin/blob/master/src/kitemviews/kfileitemmodel.cpp) · [GTK sorting model](https://docs.gtk.org/gtk4/class.SortListModel.html) · [GIO attribute queries](https://docs.gtk.org/gio/method.File.query_info.html)
 
 ## Benchmark details
 
+The current Odyssey measurements compare the baseline (`695e98b`) with the optimized release (`10c2017`). Across 10 launches of the 100,000-file fixture, the optimized build used 2.49 MiB less resident RAM and 10 ms less process CPU at the median. Median launch to the observed count rose by 8.7 ms, and the slowest optimized launch took 604.5 ms.
+
+### Native scanner and executable size
+
+On x86-64 a directory entry occupies 24 bytes, down from 40 on `695e98b`. A release-mode driver timed reading and name-sorting 100,000 local files, with nine alternating warm-cache runs per build. These measurements exclude GTK startup and painting.
+
+| Filename workload | Baseline scan and sort | Optimized scan and sort |
+| --- | ---: | ---: |
+| 12-byte names, created in order | 19.64 ms | 11.75 ms |
+| 12-byte names, shuffled creation order | 47.69 ms | 31.38 ms |
+| 70-byte names, created in order | 26.33 ms | 19.32 ms |
+| 70-byte names, shuffled creation order | 55.52 ms | 40.67 ms |
+
+In a separate instrumented run, short names took 21 Rust allocations or reallocations during the scan, down from 200,804. For long names the count fell to 3,933. The release executable went from 1,591,944 to 1,547,008 bytes with the same build profile and the same direct shared-library dependencies. This measures the executable on disk, excluding system libraries.
+
 ### Sorting 100,000 files
 
-Three private Wayland runs used sparse files with varied sizes and modification times. Each timing starts with an AT-SPI header activation and stops when the expected filename appears at row one. This includes GTK activation, metadata collection when needed, list publication and the accessibility probe. CPU and RSS cover the Odyssey process. RSS is sampled as soon as the new first row is observed.
+Five alternating pairs of private Wayland runs used sparse files with varied sizes and modification times. Each timing starts with an AT-SPI header activation and stops when the expected filename appears at row one. This includes GTK activation, metadata collection when needed, list publication and the accessibility probe. CPU and RSS cover the Odyssey process. RSS is sampled as soon as the new first row is observed.
 
-| Action | Median elapsed | Median process CPU | Median resident RAM |
-| --- | ---: | ---: | ---: |
-| Size, largest first | 550.7 ms | 0.31 s | 64.97 MiB |
-| Reverse Size, smallest first | 420.8 ms | 0.19 s | 64.20 MiB |
-| Modified, newest first | 543.6 ms | 0.30 s | 70.36 MiB |
+| Action | Baseline elapsed | Optimized elapsed | Baseline CPU | Optimized CPU | Baseline RSS | Optimized RSS |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Size, largest first | 516.8 ms | 496.6 ms | 0.28 s | 0.26 s | 64.73 MiB | 60.77 MiB |
+| Reverse Size, smallest first | 416.5 ms | 414.4 ms | 0.17 s | 0.18 s | 64.12 MiB | 60.88 MiB |
+| Modified, newest first | 539.6 ms | 510.8 ms | 0.31 s | 0.28 s | 70.36 MiB | 64.63 MiB |
 
 Changing direction walks the already ordered groups and keeps ties in filename order. In a separate release microbenchmark on 100,000 cached distinct sizes, median snapshot construction and reversal took 1.59 ms, down from 30.06 ms when re-sorting indices. The linear pass also removed an 800,000-byte temporary index on x86-64. These timings exclude GTK.
 
@@ -91,12 +106,12 @@ In one private Wayland session, opening the populated Trash from an existing win
 
 ### Background copies
 
-A release-mode driver submitted real jobs to the same Rust queue and waited for it to drain. Each of five runs used warm source files and a fresh destination on the same Btrfs/NVMe volume. Output file counts and SHA-256 contents were checked after timing.
+A release-mode driver submitted real jobs to the Rust queue and waited for it to drain. Nine alternating runs per build used warm source files and a fresh destination on the same Btrfs/NVMe volume. Output file counts and SHA-256 contents were checked after timing.
 
-| Copy workload | Median enqueue to completion | Median process CPU |
+| Copy workload | Baseline (`695e98b`) elapsed / CPU | Optimized elapsed / CPU |
 | --- | ---: | ---: |
-| 1,000 files, 4 KiB each | 27.37 ms | 26.48 ms |
-| One 64 MiB file | 2.05 ms | 1.99 ms |
+| 1,000 files, 4 KiB each | 27.13 / 26.90 ms | 26.28 / 25.91 ms |
+| One 64 MiB file | 1.15 / 1.00 ms | 1.07 / 0.76 ms |
 
 These timings cover the queue and filesystem work. The picker, GTK rendering and disk flush are outside the measurement. Same-volume Btrfs can share file extents, so a copy to another drive can take substantially longer.
 
@@ -104,7 +119,23 @@ These timings cover the queue and filesystem work. The picker, GTK rendering and
 
 Each process opened a newly generated folder of empty files plus one hidden file. The timer started at process launch and stopped when the accessibility tree reported the full visible count. For Odyssey and Dolphin the harness reads the item-count label. For Nautilus it reads the `setsize` attribute on the first visible file in the default grid view. Odyssey publishes its count when the complete sorted list is available. Painting and row detail queries can continue afterward.
 
-The sortable-header build and its parent (`df13619`) each opened 100,000 files in the default name order five times, alternating the starting build.
+We compared the optimized build with `695e98b` in 10 alternating pairs on the 100,000-file fixture. The first populated frame records when GTK paints the sorted filenames. The launch-to-count timing records when the external accessibility probe observes the count.
+
+| 100,000-file workload | Baseline (`695e98b`) | Optimized |
+| --- | ---: | ---: |
+| Launch to sorted count, median | 406.6 ms | 415.3 ms |
+| Launch to sorted count, slowest | 577.8 ms | 604.5 ms |
+| First populated frame, median | 376.0 ms | 374.4 ms |
+| Process CPU through observed count, median | 155 ms | 145 ms |
+| Resident RAM after four seconds, median | 59.91 MiB | 57.42 MiB |
+| Back to the folder, median time to observed count | 325.4 ms | 309.5 ms |
+| Resident RAM after scrolling to the bottom, median | 63.95 MiB | 60.38 MiB |
+
+The optimized build met the 700 ms target in 10/10 launches, compared with 10/10 on the baseline. Both builds recorded zero idle CPU ticks in every three-second sample. Across nine 1,000-file launches per build, median launch to observed count was 406.2 ms on the baseline and 418.0 ms on the optimized build. Median process CPU was 110 ms for both. The launch measurements include a 25 ms polling interval.
+
+We also tested deferring row details until after layout. Although this reduced fixture metadata lookups from 205 to 13, it kept a second 2.27 MiB Wayland drawing buffer resident in a 1,000-file folder. The optimized build keeps the existing row-loading behavior.
+
+In an earlier comparison, the sortable-header build and its parent (`df13619`) each opened 100,000 files in the default name order five times, alternating the starting build.
 
 | Build | Median launch to count | Slowest launch | Under 700 ms | Median resident RAM | Median CPU to count |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -142,7 +173,7 @@ In a separate Xwayland input test on the same volume, pressing **Ctrl+A** in a 1
 
 An earlier local monitor test, recorded for `d2c2f24`, started with 100,000 visible files. Each burst renamed 32 files, deleted 32 and created 33. Across four bursts per build, the median time from starting the edits to observing the new count and filenames in the model fell from 116.1 ms to 79.2 ms. Both timings include the 60 ms wait used to batch monitor events.
 
-Sortable-header release executable SHA-256 `cd6e7e5537cf4cde3d4ca302ef9e3eb8d285d574fb89c7559909d0c9d868a41b`. Trash release executable SHA-256 `f8e79fee5c6449e4ad7ff9b19b80fd02a13978eba67e14973f25d522e5d215ce`. Background-job release executable SHA-256 `2abdef5d14920bf0e39cdb0c436eeff01495693f5a6b28e18adf5cf38ebe3e65`.
+Optimized release executable SHA-256 `e0947eae7e6705c3c30cf706cf9a217497c54726d0ecece198ae2484b0685c94`. Sortable-header release executable SHA-256 `cd6e7e5537cf4cde3d4ca302ef9e3eb8d285d574fb89c7559909d0c9d868a41b`. Trash release executable SHA-256 `f8e79fee5c6449e4ad7ff9b19b80fd02a13978eba67e14973f25d522e5d215ce`. Background-job release executable SHA-256 `2abdef5d14920bf0e39cdb0c436eeff01495693f5a6b28e18adf5cf38ebe3e65`.
 
 CPU time sums user and kernel time across the file manager’s threads through the observed count. RSS is resident memory four seconds later. Both cover the main application process, excluding the compositor and helper processes such as Dolphin’s KIO workers.
 
