@@ -61,7 +61,8 @@ fn browser_navigates_filters_and_preserves_filename_bytes() {
     let early = Directory::for_folder(&gio::File::for_path(&child));
     wait_for(|| early.n_items() == 250);
     fs::rename(child.join("0"), child.join("renamed")).unwrap();
-    show_browser(&app, early);
+    let jobs = jobs::Jobs::default();
+    show_browser(&app, early, &jobs);
     let early_window = app.active_window().unwrap();
     let early_list = find(early_window.upcast_ref(), &|_: &gtk::ListView| true).unwrap();
     let early_model = early_list.model().unwrap();
@@ -85,7 +86,8 @@ fn browser_navigates_filters_and_preserves_filename_bytes() {
     early_window.close();
 
     let missing = root.join("missing folder");
-    show_browser(&app, Directory::for_folder(&gio::File::for_path(&missing)));
+    let directory = Directory::for_folder(&gio::File::for_path(&missing));
+    show_browser(&app, directory.clone(), &jobs);
     let window = app.active_window().unwrap();
     let widget = window.upcast_ref::<gtk::Widget>();
     let list = find(widget, &|_: &gtk::ListView| true).unwrap();
@@ -152,6 +154,8 @@ fn browser_navigates_filters_and_preserves_filename_bytes() {
     // Exercise the same built-in list action GTK uses for Ctrl+A.
     list.activate_action("list.select-all", None).unwrap();
     assert_eq!(model.selection().size(), 2);
+    let chosen_paths = directory.selected_paths(&model.selection()).unwrap();
+    assert_eq!(chosen_paths.len(), 2);
     assert!(
         find(widget, &|label: &gtk::Label| {
             label.is_visible() && label.text() == "2 selected"
@@ -216,6 +220,10 @@ fn browser_navigates_filters_and_preserves_filename_bytes() {
     assert!(model.is_selected(0));
     choose(&menu, "Open");
     wait_for(|| window.title().as_deref() == Some("folder with spaces"));
+    assert_eq!(
+        chosen_paths.collect::<Vec<_>>(),
+        [root.join(folder), root.join(raw)]
+    );
     up.emit_clicked();
     wait_for(|| names() == initial);
     wait_for(|| folder_bounds().is_some());
@@ -319,6 +327,7 @@ fn browser_navigates_filters_and_preserves_filename_bytes() {
         up.is_sensitive()
             && find(widget, &|label: &gtk::Label| label.text() == "Empty folder").is_some()
     });
+    job_ui::verify_panel(&app, window.downcast_ref().unwrap(), &jobs, &directory);
     window.close();
     fs::remove_dir(root).unwrap();
 }

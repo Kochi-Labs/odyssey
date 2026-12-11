@@ -89,6 +89,11 @@ impl FileMenu {
             }
         }
         if target.is_some() {
+            if directory.file().is_some_and(|folder| folder.is_native())
+                && (selected.size() > 1 || directory.is_regular_file_at(selected.minimum()))
+            {
+                menu.append(Some("Copy Files To…"), Some("win.copy-files-to"));
+            }
             let label = if selected.size() == 1 {
                 "Copy Location"
             } else {
