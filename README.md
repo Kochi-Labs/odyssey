@@ -66,11 +66,13 @@ Size and Modified collect the active sort field on a background worker. On Linux
 
 ## Benchmark details
 
+The current Odyssey measurements compare the baseline (`695e98b`) with the optimized release (`10c2017`). Across 10 launches of the 100,000-file fixture, the optimized build used 2.49 MiB less resident RAM and 10 ms less process CPU at the median. Median launch to the observed count rose by 8.7 ms, and the slowest optimized launch took 604.5 ms.
+
 ### Native scanner and executable size
 
 On x86-64 a directory entry occupies 24 bytes, down from 40 on `695e98b`. A release-mode driver timed reading and name-sorting 100,000 local files, with nine alternating warm-cache runs per build. These measurements exclude GTK startup and painting.
 
-| Filename workload | Main scan and sort | Optimized scan and sort |
+| Filename workload | Baseline scan and sort | Optimized scan and sort |
 | --- | ---: | ---: |
 | 12-byte names, created in order | 19.64 ms | 11.75 ms |
 | 12-byte names, shuffled creation order | 47.69 ms | 31.38 ms |
@@ -83,7 +85,7 @@ In a separate instrumented run, short names took 21 Rust allocations or realloca
 
 Five alternating pairs of private Wayland runs used sparse files with varied sizes and modification times. Each timing starts with an AT-SPI header activation and stops when the expected filename appears at row one. This includes GTK activation, metadata collection when needed, list publication and the accessibility probe. CPU and RSS cover the Odyssey process. RSS is sampled as soon as the new first row is observed.
 
-| Action | Main elapsed | Optimized elapsed | Main CPU | Optimized CPU | Main RSS | Optimized RSS |
+| Action | Baseline elapsed | Optimized elapsed | Baseline CPU | Optimized CPU | Baseline RSS | Optimized RSS |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Size, largest first | 516.8 ms | 496.6 ms | 0.28 s | 0.26 s | 64.73 MiB | 60.77 MiB |
 | Reverse Size, smallest first | 416.5 ms | 414.4 ms | 0.17 s | 0.18 s | 64.12 MiB | 60.88 MiB |
@@ -106,7 +108,7 @@ In one private Wayland session, opening the populated Trash from an existing win
 
 A release-mode driver submitted real jobs to the Rust queue and waited for it to drain. Nine alternating runs per build used warm source files and a fresh destination on the same Btrfs/NVMe volume. Output file counts and SHA-256 contents were checked after timing.
 
-| Copy workload | Main (`695e98b`) elapsed / CPU | Optimized elapsed / CPU |
+| Copy workload | Baseline (`695e98b`) elapsed / CPU | Optimized elapsed / CPU |
 | --- | ---: | ---: |
 | 1,000 files, 4 KiB each | 27.13 / 26.90 ms | 26.28 / 25.91 ms |
 | One 64 MiB file | 1.15 / 1.00 ms | 1.07 / 0.76 ms |
@@ -119,7 +121,7 @@ Each process opened a newly generated folder of empty files plus one hidden file
 
 We compared the optimized build with `695e98b` in 10 alternating pairs on the 100,000-file fixture. The first populated frame records when GTK paints the sorted filenames. The launch-to-count timing records when the external accessibility probe observes the count.
 
-| 100,000-file workload | Main (`695e98b`) | Optimized |
+| 100,000-file workload | Baseline (`695e98b`) | Optimized |
 | --- | ---: | ---: |
 | Launch to sorted count, median | 406.6 ms | 415.3 ms |
 | Launch to sorted count, slowest | 577.8 ms | 604.5 ms |
@@ -129,7 +131,7 @@ We compared the optimized build with `695e98b` in 10 alternating pairs on the 10
 | Back to the folder, median time to observed count | 325.4 ms | 309.5 ms |
 | Resident RAM after scrolling to the bottom, median | 63.95 MiB | 60.38 MiB |
 
-The optimized build met the 700 ms target in 10/10 launches, compared with 10/10 on main. Both builds recorded zero idle CPU ticks in every three-second sample. Across nine 1,000-file launches per build, median launch to observed count was 406.2 ms on main and 418.0 ms on the optimized build. Median process CPU was 110 ms for both. The launch measurements include a 25 ms polling interval.
+The optimized build met the 700 ms target in 10/10 launches, compared with 10/10 on the baseline. Both builds recorded zero idle CPU ticks in every three-second sample. Across nine 1,000-file launches per build, median launch to observed count was 406.2 ms on the baseline and 418.0 ms on the optimized build. Median process CPU was 110 ms for both. The launch measurements include a 25 ms polling interval.
 
 We also tested deferring row details until after layout. Although this reduced fixture metadata lookups from 205 to 13, it kept a second 2.27 MiB Wayland drawing buffer resident in a 1,000-file folder. The optimized build keeps the existing row-loading behavior.
 
