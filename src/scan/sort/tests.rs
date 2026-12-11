@@ -1,0 +1,235 @@
+use super::*;
+use crate::scan::{Filename, gio_entries, scan_sorted};
+use std::{
+    ffi::OsStr,
+    os::unix::{ffi::OsStrExt, fs::symlink},
+    time::{Duration, SystemTime},
+};
+
+struct Fixture(PathBuf);
+
+impl Fixture {
+    fn new() -> Self {
+        Self(glib::mkdtemp(std::env::temp_dir().join("odyssey-sort-XXXXXX")).unwrap())
+    }
+
+    fn file(&self) -> gio::File {
+        gio::File::for_path(&self.0)
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+
+fn names(entries: &[Entry]) -> Vec<&str> {
+    entries.iter().map(Entry::display_name).collect()
+}
+
+#[test]
+fn numeric_sizes_match_displayed_link_targets_and_preserve_unknowns() {
+    let root = Fixture::new();
+    let path = &root.0;
+    fs::create_dir(path.join("dir")).unwrap();
+    fs::write(path.join("two"), b"xx").unwrap();
+    fs::write(path.join("ten"), b"0123456789").unwrap();
+    fs::File::create(path.join("large"))
+        .unwrap()
+        .set_len((1 << 32) + 2)
+        .unwrap();
+    symlink("dir", path.join("dir-link")).unwrap();
+    symlink("two", path.join("two-link")).unwrap();
+    symlink("absent", path.join("dangling")).unwrap();
+    let folder = root.file();
+    let cancel = gio::Cancellable::new();
+    let largest = SortOrder::default().activate(SortKey::Size);
+    assert!(largest.descending);
+    let (entries, values) = scan_sorted(&folder, largest, &cancel).unwrap();
+    assert_eq!(
+        names(&entries),
+        [
+            "dir", "dir-link", "large", "ten", "two", "two-link", "dangling"
+        ]
+    );
+    assert_eq!(values.get(2), Some(((1 << 32) + 2, 0)));
+    let queries = SORT_QUERIES.get();
+    let smallest = largest.activate(SortKey::Size);
+    let (ascending, asc_values) =
+        resort(&folder, &entries, largest, &values, smallest, &cancel).unwrap();
+    assert_eq!(
+        SORT_QUERIES.get(),
+        queries,
+        "same-column reversal must reuse metadata"
+    );
+    assert_eq!(
+        names(&ascending),
+        [
+            "dir", "dir-link", "two", "two-link", "ten", "large", "dangling"
+        ]
+    );
+    assert_eq!(asc_values.get(2), Some((2, 0)));
+    for order in [largest, smallest] {
+        let (mut gio, mut cached) = gio_entries(&folder, SortKey::Size, &cancel).unwrap();
+        cached.arrange(&mut gio, order, &cancel).unwrap();
+        assert_eq!(
+            names(&gio),
+            if order.descending {
+                names(&entries)
+            } else {
+                names(&ascending)
+            }
+        );
+    }
+}
+
+#[test]
+fn chronological_dates_include_pre_epoch_and_nanoseconds() {
+    let root = Fixture::new();
+    let epoch = SystemTime::UNIX_EPOCH;
+    for (name, date) in [
+        ("newest", epoch + Duration::new(1_700_000_000, 900)),
+        ("older", epoch + Duration::new(1_700_000_000, 100)),
+        ("z-same", epoch + Duration::new(1_700_000_000, 100)),
+        ("pre-epoch", epoch - Duration::from_secs(60)),
+    ] {
+        fs::File::create(root.0.join(name))
+            .unwrap()
+            .set_modified(date)
+            .unwrap();
+    }
+    symlink("older", root.0.join("a-link")).unwrap();
+    let folder = root.file();
+    let cancel = gio::Cancellable::new();
+    let newest = SortOrder::default().activate(SortKey::Modified);
+    let (native, _) = scan_sorted(&folder, newest, &cancel).unwrap();
+    assert_eq!(
+        names(&native),
+        ["newest", "a-link", "older", "z-same", "pre-epoch"]
+    );
+    let (mut remote, mut values) = gio_entries(&folder, SortKey::Modified, &cancel).unwrap();
+    values.arrange(&mut remote, newest, &cancel).unwrap();
+    assert_eq!(names(&native), names(&remote));
+    assert_eq!(values.get(0), Some((1_700_000_000, 900)));
+}
+
+#[test]
+fn equal_display_names_use_raw_bytes_and_missing_keys_stay_last() {
+    let entries: Vec<_> = (*b"cba")
+        .into_iter()
+        .map(|byte| Entry {
+            filename: Filename::with_display_name(
+                OsStr::from_bytes(&[0xff, byte]).into(),
+                "same".into(),
+            ),
+            kind: gio::FileType::Regular,
+            hidden: false,
+            is_symlink: false,
+        })
+        .collect();
+    for descending in [true, false] {
+        for key in [SortKey::Name, SortKey::Size, SortKey::Modified] {
+            let order = SortOrder { key, descending };
+            let mut data = entries.clone();
+            let mut values = SortValues::with_capacity(key, 3);
+            for value in [Some((100, 0)), None, Some((100, 0))] {
+                values.push(value);
+            }
+            values
+                .arrange(&mut data, order, &gio::Cancellable::new())
+                .unwrap();
+            let bytes = data
+                .iter()
+                .map(|e| e.name().as_os_str().as_encoded_bytes()[1])
+                .collect::<Vec<_>>();
+            assert_eq!(
+                bytes,
+                if key == SortKey::Name {
+                    *b"abc"
+                } else {
+                    *b"acb"
+                }
+            );
+        }
+    }
+    let info = gio::FileInfo::new();
+    assert_eq!(
+        SortKey::Modified.value_from_info(&info, gio::FileType::Regular),
+        None
+    );
+    assert_eq!(
+        SortKey::Size.value_from_info(&info, gio::FileType::Regular),
+        None
+    );
+    info.set_attribute_uint64(gio::FILE_ATTRIBUTE_TIME_MODIFIED, 5);
+    info.set_attribute_uint32(gio::FILE_ATTRIBUTE_TIME_MODIFIED_USEC, 123);
+    assert_eq!(
+        SortKey::Modified.value_from_info(&info, gio::FileType::Regular),
+        Some((5, 123_000))
+    );
+}
+
+#[test]
+#[ignore = "creates a real 100,000-file directory to verify the default lazy scan"]
+fn name_sort_100000_files_uses_no_sort_metadata() {
+    let root = Fixture::new();
+    for i in 0..100_000 {
+        fs::File::create(root.0.join(format!("file-{i:06}"))).unwrap();
+    }
+    SORT_QUERIES.set(0);
+    let order = SortOrder::default();
+    let cancel = gio::Cancellable::new();
+    let folder = root.file();
+    let (entries, values) = scan_sorted(&folder, order, &cancel).unwrap();
+    assert_eq!(entries.len(), 100_000);
+    assert_eq!(entries[0].display_name(), "file-000000");
+    assert_eq!(entries[99_999].display_name(), "file-099999");
+    assert!(matches!(values, SortValues::Names));
+    let (reversed, _) = resort(
+        &folder,
+        &entries,
+        order,
+        &values,
+        order.activate(SortKey::Name),
+        &cancel,
+    )
+    .unwrap();
+    assert_eq!(reversed[0].display_name(), "file-099999");
+    assert_eq!(SORT_QUERIES.get(), 0);
+}
+
+#[test]
+fn cached_reversal_keeps_groups_ties_raw_names_and_missing_rows() {
+    let mut data = Vec::new();
+    for kind in [gio::FileType::Regular, gio::FileType::Directory] {
+        for (i, label) in ["z", "tie", "a", "tie", "missing"].into_iter().enumerate() {
+            data.push(Entry {
+                kind,
+                hidden: false,
+                is_symlink: false,
+                filename: Filename::with_display_name(format!("raw-{i}").into(), label.to_owned()),
+            });
+        }
+    }
+    let cancel = gio::Cancellable::new();
+    for key in [SortKey::Name, SortKey::Size, SortKey::Modified] {
+        let mut rows = data.clone();
+        let mut values = SortValues::with_capacity(key, rows.len());
+        for i in 0..rows.len() {
+            values.push([Some((3, 0)), Some((2, 0)), None, Some((2, 0)), None][i % 5]);
+        }
+        for descending in [false, true] {
+            let order = SortOrder { key, descending };
+            values.arrange(&mut rows, order, &cancel).unwrap();
+            let (actual, actual_values) = values.reversed(&rows, key, &cancel).unwrap();
+            let mut expected = rows.clone();
+            let mut expected_values = values.clone();
+            expected_values
+                .arrange(&mut expected, order.activate(key), &cancel)
+                .unwrap();
+            assert_eq!(actual, expected);
+            assert!((0..rows.len()).all(|i| actual_values.get(i) == expected_values.get(i)));
+        }
+    }
+}

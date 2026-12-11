@@ -9,7 +9,11 @@ use std::{
 
 use gtk::{gio, glib, prelude::*};
 
-use crate::scan::{Entry, EntryBatch, TRASH_ATTRIBUTES, hidden_names};
+use crate::scan::{
+    Entry, EntryBatch, SortKey, SortValues, TRASH_ATTRIBUTES, hidden_names, merge_sorted,
+};
+
+use super::Snapshot;
 
 pub(crate) enum NameEdit {
     Discard(PathBuf),
@@ -21,6 +25,9 @@ pub(super) struct Changes {
     pub edits: Vec<NameEdit>,
     pub names: HashSet<PathBuf>,
     pub rescan: bool,
+    // Only a metadata-sorted native folder needs this short-lived journal.
+    written: HashSet<PathBuf>,
+    detached: HashSet<PathBuf>,
 }
 
 impl Changes {
@@ -30,6 +37,7 @@ impl Changes {
         file: &gio::File,
         other: Option<&gio::File>,
         event: gio::FileMonitorEvent,
+        key: SortKey,
     ) {
         use gio::FileMonitorEvent::*;
         let trash = folder.has_uri_scheme("trash");
@@ -53,6 +61,21 @@ impl Changes {
         } else {
             None
         };
+        if key != SortKey::Name
+            && folder.is_native()
+            && let Some(name) = from.as_ref()
+        {
+            match event {
+                Changed | ChangesDoneHint | AttributeChanged => {
+                    self.written.insert(name.clone());
+                }
+                Deleted | MovedOut | MovedIn | Moved | Renamed => {
+                    self.detached.insert(name.clone());
+                    self.detached.extend(to.iter().cloned());
+                }
+                _ => {}
+            }
+        }
         match (event, from, to) {
             (Renamed | Moved, Some(from), Some(to)) => self.edits.push(NameEdit::Rename(from, to)),
             (Created | Deleted | MovedIn | MovedOut, Some(name), _) => {
@@ -62,10 +85,31 @@ impl Changes {
                 self.edits.push(NameEdit::Discard(from));
                 self.rescan = true;
             }
-            (AttributeChanged | Changed | ChangesDoneHint, Some(_), _) if trash => {}
+            (Changed | ChangesDoneHint | AttributeChanged, Some(_), _) => {}
             _ => self.rescan = true,
         }
         self.rescan |= !trash && !folder.is_native();
+    }
+
+    pub fn append(&mut self, mut newer: Self) {
+        self.edits.append(&mut newer.edits);
+        self.names.extend(newer.names);
+        self.rescan |= newer.rescan;
+        self.written.extend(newer.written);
+        self.detached.extend(newer.detached);
+    }
+
+    pub fn carry_alias_changes(&mut self, prior: &Self) {
+        // The filesystem read can see a replacement before its monitor event
+        // is published. Preserve just the overlaps for the queued scan.
+        self.written
+            .extend(self.detached.intersection(&prior.written).cloned());
+        self.detached
+            .extend(self.written.intersection(&prior.detached).cloned());
+    }
+
+    pub fn has_detached_writes(&self) -> bool {
+        !self.written.is_disjoint(&self.detached)
     }
 
     pub fn pending(&self) -> bool {
@@ -95,64 +139,111 @@ pub(super) fn link_target_changed(folder: &Path, link: &Path, names: &HashSet<Pa
         || fs::symlink_metadata(folder.join(target)).is_ok_and(|m| m.is_symlink())
 }
 
+// A write made through one hard link changes the size and time shown on its
+// aliases. Keep unrelated visible rows and their already-loaded details.
+pub(super) fn affected_hard_links(
+    folder: &Path,
+    names: &HashSet<PathBuf>,
+    bound: HashSet<PathBuf>,
+    changes: &Changes,
+) -> Vec<PathBuf> {
+    if changes
+        .written
+        .iter()
+        .any(|name| !folder.join(name).try_exists().unwrap_or(false))
+    {
+        // The source vanished before its removal event arrived. Any bound
+        // row may be another link to that inode and must reload its details.
+        return bound.into_iter().collect();
+    }
+    let inode = |name: &Path| {
+        fs::metadata(folder.join(name))
+            .ok()
+            .filter(|meta| meta.is_file() && meta.nlink() > 1)
+            .map(|meta| (meta.dev(), meta.ino()))
+    };
+    let changed: HashSet<_> = names.iter().filter_map(|name| inode(name)).collect();
+    bound
+        .into_iter()
+        .filter(|name| inode(name).is_some_and(|id| changed.contains(&id)))
+        .collect()
+}
+
 pub(super) fn reconcile(
     folder: &gio::File,
     native_path: Option<&Path>,
-    previous: &[Entry],
+    previous: &Snapshot,
     names: &HashSet<PathBuf>,
+    changes: &Changes,
     cancel: &gio::Cancellable,
-) -> Result<Vec<Entry>, glib::Error> {
+) -> Result<Option<(Vec<Entry>, SortValues)>, glib::Error> {
+    let native_attributes = if previous.order.key == SortKey::Name {
+        "standard::name,standard::display-name,standard::type,standard::is-symlink"
+    } else {
+        "standard::name,standard::display-name,standard::type,standard::is-symlink,unix::nlink"
+    };
     let hidden = native_path
         .map(|path| hidden_names(path, cancel))
         .transpose()?;
     let (attributes, flags) = if hidden.is_some() {
-        (
-            "standard::name,standard::display-name,standard::type,standard::is-symlink",
-            gio::FileQueryInfoFlags::NONE,
-        )
+        (native_attributes, gio::FileQueryInfoFlags::NONE)
     } else {
         (TRASH_ATTRIBUTES, gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS)
     };
+    let key = previous.order.key;
+    let attributes = if key == SortKey::Name {
+        std::borrow::Cow::Borrowed(attributes)
+    } else {
+        std::borrow::Cow::Owned(format!("{attributes},{}", key.attributes()))
+    };
     let mut updates = EntryBatch::default();
+    let mut values = SortValues::with_capacity(key, names.len());
     for name in names {
         cancel.set_error_if_cancelled()?;
         match folder
             .child(name)
-            .query_info(attributes, flags, Some(cancel))
+            .query_info(&attributes, flags, Some(cancel))
         {
-            Ok(info) if let Some(hidden) = &hidden => {
-                info.set_is_hidden(
-                    name.as_os_str().as_encoded_bytes().starts_with(b".")
-                        || hidden.contains(name.as_os_str()),
-                );
-                updates.push(Entry::from_info(&info));
+            Ok(info) => {
+                let entry = if let Some(hidden) = &hidden {
+                    // Linux reports a write under one name even when other
+                    // entries refer to the same inode and their sort keys change.
+                    if previous.order.key != SortKey::Name
+                        && info.file_type() == gio::FileType::Regular
+                        && info.attribute_uint32("unix::nlink") > 1
+                    {
+                        return Ok(None);
+                    }
+                    info.set_is_hidden(
+                        name.as_os_str().as_encoded_bytes().starts_with(b".")
+                            || hidden.contains(name.as_os_str()),
+                    );
+                    Entry::from_info(&info)
+                } else {
+                    Entry::from_trash_info(&info)
+                };
+                values.push(key.value_from_info(&info, entry.kind));
+                updates.push(entry);
             }
-            Ok(info) => updates.push(Entry::from_trash_info(&info)),
-            Err(error) if error.matches(gio::IOErrorEnum::NotFound) => {}
+            Err(error) if error.matches(gio::IOErrorEnum::NotFound) => {
+                // The removal notification may still be in transit.
+                if changes.written.contains(name) {
+                    return Ok(None);
+                }
+            }
             Err(error) => return Err(error),
         }
     }
     let mut updates = updates.finish();
-    updates.sort_unstable_by(|a, b| a.sort_key().cmp(&b.sort_key()));
-    let mut updates = updates.into_iter().peekable();
-    let mut next = Vec::with_capacity(previous.len() + updates.len());
-    for (i, entry) in previous.iter().enumerate() {
-        if i % 256 == 0 {
-            cancel.set_error_if_cancelled()?;
-        }
-        if names.contains(entry.name()) {
-            continue;
-        }
-        while updates
-            .peek()
-            .is_some_and(|new| new.sort_key() < entry.sort_key())
-        {
-            next.push(updates.next().unwrap());
-        }
-        next.push(entry.clone());
-    }
-    next.extend(updates);
-    Ok(next)
+    values.arrange(&mut updates, previous.order, cancel)?;
+    merge_sorted(
+        (&previous.entries, &previous.values),
+        (updates, values),
+        names,
+        previous.order,
+        cancel,
+    )
+    .map(Some)
 }
 
 #[cfg(test)]
@@ -164,11 +255,29 @@ mod tests {
         let root = gio::File::for_uri("trash:///");
         let item = root.child(".hidden");
         let mut changes = Changes::default();
-        changes.record(&root, &item, None, gio::FileMonitorEvent::Created);
-        changes.record(&root, &root, None, gio::FileMonitorEvent::AttributeChanged);
+        changes.record(
+            &root,
+            &item,
+            None,
+            gio::FileMonitorEvent::Created,
+            SortKey::Name,
+        );
+        changes.record(
+            &root,
+            &root,
+            None,
+            gio::FileMonitorEvent::AttributeChanged,
+            SortKey::Name,
+        );
         assert_eq!(changes.names, HashSet::from([PathBuf::from(".hidden")]));
         assert!(!changes.rescan);
-        changes.record(&root, &root, None, gio::FileMonitorEvent::Unmounted);
+        changes.record(
+            &root,
+            &root,
+            None,
+            gio::FileMonitorEvent::Unmounted,
+            SortKey::Name,
+        );
         assert!(changes.rescan);
     }
 
@@ -181,6 +290,7 @@ mod tests {
             &folder.child("before"),
             Some(&folder.child("after")),
             gio::FileMonitorEvent::Renamed,
+            SortKey::Name,
         );
         assert!(!changes.rescan);
         assert_eq!(
@@ -192,6 +302,7 @@ mod tests {
             &folder.child(".hidden"),
             None,
             gio::FileMonitorEvent::Changed,
+            SortKey::Name,
         );
         assert!(changes.rescan);
     }

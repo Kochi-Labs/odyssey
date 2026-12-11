@@ -1,3 +1,7 @@
+mod sort;
+
+pub(crate) use sort::{SortKey, SortOrder, SortValues, merge_sorted, resort};
+
 use std::{
     collections::HashSet,
     ffi::{OsStr, OsString},
@@ -298,9 +302,13 @@ fn native_entries(folder: &Path, cancel: &gio::Cancellable) -> Result<Vec<Entry>
 
 pub(super) const TRASH_ATTRIBUTES: &str = "standard::name,standard::display-name,standard::type,standard::is-hidden,standard::is-symlink,standard::target-uri,unix::device,unix::inode";
 
-fn gio_entries(folder: &gio::File, cancel: &gio::Cancellable) -> Result<Vec<Entry>, glib::Error> {
+fn gio_entries(
+    folder: &gio::File,
+    key: SortKey,
+    cancel: &gio::Cancellable,
+) -> Result<(Vec<Entry>, SortValues), glib::Error> {
     let trash = folder.has_uri_scheme("trash");
-    let (attributes, flags) = if trash {
+    let (basic, flags) = if trash {
         (TRASH_ATTRIBUTES, gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS)
     } else {
         (
@@ -308,37 +316,54 @@ fn gio_entries(folder: &gio::File, cancel: &gio::Cancellable) -> Result<Vec<Entr
             gio::FileQueryInfoFlags::NONE,
         )
     };
-    let children = folder.enumerate_children(attributes, flags, Some(cancel))?;
+    let attributes = match key {
+        SortKey::Name => std::borrow::Cow::Borrowed(basic),
+        _ => std::borrow::Cow::Owned(format!("{basic},{}", key.attributes())),
+    };
+    let children = folder.enumerate_children(&attributes, flags, Some(cancel))?;
     let mut entries = EntryBatch::default();
+    let mut values = SortValues::with_capacity(key, 0);
     while let Some(info) = children.next_file(Some(cancel))? {
-        entries.push(if trash {
+        let entry = if trash {
             Entry::from_trash_info(&info)
         } else {
             Entry::from_info(&info)
-        });
+        };
+        if key != SortKey::Name {
+            values.push(key.value_from_info(&info, entry.kind));
+        }
+        entries.push(entry);
     }
-    Ok(entries.finish())
+    Ok((entries.finish(), values))
 }
 
+pub(crate) fn scan_sorted(
+    folder: &gio::File,
+    order: SortOrder,
+    cancel: &gio::Cancellable,
+) -> Result<(Vec<Entry>, SortValues), glib::Error> {
+    cancel.set_error_if_cancelled()?;
+    if folder.is_native()
+        && let Some(path) = folder.path()
+    {
+        let mut entries = native_entries(&path, cancel)?;
+        let mut values = sort::native_values(&path, &entries, order.key, cancel)?;
+        values.arrange(&mut entries, order, cancel)?;
+        return Ok((entries, values));
+    }
+    // Virtual backends can return a whole batch of requested attributes per
+    // enumeration. Avoid an extra query for every remote file.
+    let (mut entries, mut values) = gio_entries(folder, order.key, cancel)?;
+    values.arrange(&mut entries, order, cancel)?;
+    Ok((entries, values))
+}
+
+#[cfg(test)]
 pub(super) fn scan(
     folder: &gio::File,
     cancel: &gio::Cancellable,
 ) -> Result<Vec<Entry>, glib::Error> {
-    cancel.set_error_if_cancelled()?;
-    let mut entries = if folder.is_native()
-        && let Some(path) = folder.path()
-    {
-        native_entries(&path, cancel)?
-    } else {
-        gio_entries(folder, cancel)?
-    };
-    sort_entries(&mut entries);
-    cancel.set_error_if_cancelled()?;
-    Ok(entries)
-}
-
-fn sort_entries(entries: &mut [Entry]) {
-    entries.sort_unstable_by(|a, b| a.sort_key().cmp(&b.sort_key()));
+    scan_sorted(folder, SortOrder::default(), cancel).map(|(entries, _)| entries)
 }
 
 #[cfg(test)]
@@ -369,7 +394,7 @@ mod tests {
                 is_symlink: false,
             })
             .collect::<Vec<_>>();
-        sort_entries(&mut entries);
+        entries.sort_unstable_by(|a, b| a.sort_key().cmp(&b.sort_key()));
         let mut expected = names;
         expected.sort();
         assert_eq!(
@@ -446,8 +471,8 @@ mod tests {
         let folder = gio::File::for_path(&root);
         let cancel = gio::Cancellable::new();
         let entries = scan(&folder, &cancel).unwrap();
-        let mut expected = gio_entries(&folder, &cancel).unwrap();
-        sort_entries(&mut expected);
+        let (mut expected, _) = gio_entries(&folder, SortKey::Name, &cancel).unwrap();
+        expected.sort_unstable_by(|a, b| a.sort_key().cmp(&b.sort_key()));
         assert_eq!(entries, expected);
         assert_eq!(entries[0].name(), Path::new("linked-dir"));
         assert_eq!(entries[1].name(), Path::new("z-folder"));

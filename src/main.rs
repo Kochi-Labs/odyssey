@@ -295,6 +295,24 @@ fn show_browser(app: &gtk::Application, directory: Directory, jobs: &jobs::Jobs)
     let factory = files::entry_rows();
     context_menu::install(&list, &factory, &directory, &hidden);
     list.set_factory(Some(&factory));
+    directory.connect_local(
+        "sort-applied",
+        false,
+        glib::clone!(
+            #[weak]
+            list,
+            #[upgrade_or]
+            None,
+            move |_| {
+                if list.model().is_some_and(|model| model.n_items() > 0) {
+                    // Reset GTK's previous scroll anchor so the new largest,
+                    // newest or first item is visible, preserving selection.
+                    let _ = list.activate_action("list.scroll-to-item", Some(&0u32.to_variant()));
+                }
+                None
+            }
+        ),
+    );
 
     let scroller = gtk::ScrolledWindow::builder()
         .child(&list)
@@ -324,7 +342,7 @@ fn show_browser(app: &gtk::Application, directory: Directory, jobs: &jobs::Jobs)
     heading.append(&title);
     heading.append(&location);
     body.append(&heading);
-    body.append(&files::column_headings());
+    body.append(&files::column_headings(&directory));
     body.append(&scroller);
     pane.append(&body);
     pane.append(&gtk::Separator::new(gtk::Orientation::Horizontal));

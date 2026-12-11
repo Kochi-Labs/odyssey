@@ -121,6 +121,11 @@ fn browser_navigates_filters_and_preserves_filename_bytes() {
         fs::write(child.join(i.to_string()), b"").unwrap();
     }
     fs::write(child.join("0"), b"last row").unwrap();
+    // The largest file is also the oldest. Rename preserves its mtime.
+    fs::File::open(child.join("0"))
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_000_000_000))
+        .unwrap();
     fs::write(root.join(".hidden"), b"").unwrap();
     let raw = OsStr::from_bytes(b"bad utf8 \xff");
     fs::write(root.join(raw), b"").unwrap();
@@ -160,6 +165,61 @@ fn browser_navigates_filters_and_preserves_filename_bytes() {
         })
         .is_some()
     });
+    let header = find(early_window.upcast_ref(), &|w: &gtk::Box| {
+        w.has_css_class("odyssey-file-headings")
+    })
+    .unwrap();
+    let button = |text: &str| {
+        find(header.upcast_ref(), &|button: &gtk::Button| {
+            button
+                .child()
+                .and_downcast::<gtk::Label>()
+                .is_some_and(|label| label.text() == text)
+        })
+        .unwrap()
+    };
+    let renamed_at = |row| {
+        early_model
+            .item(row)
+            .and_downcast::<gio::FileInfo>()
+            .is_some_and(|i| i.name() == Path::new("renamed"))
+    };
+    let name = button("Name ↑");
+    let size = button("Size");
+    let modified = button("Modified");
+    size.emit_clicked();
+    wait_for(|| renamed_at(0) && scroll.value() < 1.0);
+    assert_eq!(button("Size ↓"), size);
+    assert_eq!(button("Name"), name);
+    assert!(size.grab_focus());
+    early_window.emit_by_name::<()>("activate-focus", &[]);
+    wait_for(|| renamed_at(249) && scroll.value() < 1.0);
+    assert_eq!(button("Size ↑"), size);
+    assert!(header.child_focus(gtk::DirectionType::TabForward));
+    assert_eq!(
+        gtk::prelude::RootExt::focus(&early_window).as_ref(),
+        Some(modified.upcast_ref())
+    );
+    early_window.emit_by_name::<()>("activate-focus", &[]);
+    wait_for(|| {
+        modified
+            .child()
+            .and_downcast::<gtk::Label>()
+            .unwrap()
+            .text()
+            == "Modified ↓"
+    });
+    wait_for(|| renamed_at(249));
+    early_window.emit_by_name::<()>("activate-focus", &[]);
+    wait_for(|| renamed_at(0));
+    assert_eq!(button("Modified ↑"), modified);
+    assert!(name.grab_focus());
+    early_window.emit_by_name::<()>("activate-focus", &[]);
+    wait_for(|| renamed_at(249));
+    assert_eq!(button("Name ↑"), name);
+    name.emit_clicked();
+    wait_for(|| renamed_at(0));
+    assert_eq!(button("Name ↓"), name);
     early_window.close();
 
     let missing = root.join("missing folder");

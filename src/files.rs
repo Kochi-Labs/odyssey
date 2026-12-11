@@ -5,6 +5,11 @@ use std::{
 
 use gtk::{gio, glib, prelude::*};
 
+use crate::{
+    Directory,
+    scan::{SortKey, SortOrder},
+};
+
 const GUTTER: i32 = 12;
 const ICON_WIDTH: i32 = 20;
 const SIZE_WIDTH: i32 = 76;
@@ -97,15 +102,91 @@ fn file_size(info: &gio::FileInfo) -> Option<glib::GString> {
     u64::try_from(info.size()).ok().map(glib::format_size)
 }
 
-pub(super) fn column_headings() -> gtk::Box {
-    let columns = Columns::new();
-    columns.row.add_css_class("odyssey-file-headings");
-    columns.row.set_height_request(30);
-    columns.name.set_margin_start(ICON_WIDTH + GUTTER);
-    columns.name.set_label("Name");
-    columns.size.set_label("Size");
-    columns.modified.set_label("Modified");
-    columns.row
+const HEADINGS: [(SortKey, &str, i32); 3] = [
+    (SortKey::Name, "Name", -1),
+    (SortKey::Size, "Size", SIZE_WIDTH),
+    (SortKey::Modified, "Modified", MODIFIED_WIDTH),
+];
+
+// This GTK 4.0 function is exposed by gtk4-rs only with its GTK 4.10
+// Accessible interface bindings. Keep the existing runtime minimum.
+fn set_sort_accessibility(button: &gtk::Button, name: &str, direction: gtk::AccessibleSort) {
+    use glib::translate::IntoGlib;
+    unsafe extern "C" {
+        fn gtk_accessible_update_property(
+            widget: *mut gtk::ffi::GtkAccessible,
+            first: gtk::ffi::GtkAccessibleProperty,
+            ...
+        );
+    }
+    let name = glib::GString::from(name);
+    // SAFETY: GtkButton implements GtkAccessible. Each property is followed
+    // by its expected C type (NUL-terminated string or enum), then -1.
+    unsafe {
+        gtk_accessible_update_property(
+            button.as_ptr().cast(),
+            gtk::ffi::GTK_ACCESSIBLE_PROPERTY_LABEL,
+            name.as_ptr(),
+            gtk::ffi::GTK_ACCESSIBLE_PROPERTY_SORT,
+            direction.into_glib(),
+            -1i32,
+        );
+    }
+}
+
+fn show_sort_order(row: &gtk::Box, order: SortOrder) {
+    let children = std::iter::successors(row.first_child(), |child| child.next_sibling());
+    for ((key, title, _), child) in HEADINGS.into_iter().zip(children) {
+        let button = child.downcast::<gtk::Button>().expect("sort button");
+        let label = button
+            .child()
+            .and_downcast::<gtk::Label>()
+            .expect("header label");
+        if key == order.key {
+            let (arrow, direction, sort) = if order.descending {
+                ("↓", "descending", gtk::AccessibleSort::Descending)
+            } else {
+                ("↑", "ascending", gtk::AccessibleSort::Ascending)
+            };
+            label.set_label(&format!("{title} {arrow}"));
+            set_sort_accessibility(&button, &format!("{title}, {direction}"), sort);
+        } else {
+            label.set_label(title);
+            set_sort_accessibility(&button, title, gtk::AccessibleSort::None);
+        }
+    }
+}
+
+pub(super) fn column_headings(directory: &Directory) -> gtk::Box {
+    let row = gtk::Box::builder()
+        .spacing(GUTTER)
+        .margin_start(16)
+        .margin_end(16)
+        .height_request(30)
+        .css_classes(["odyssey-file-headings"])
+        .build();
+    for (key, title, width) in HEADINGS {
+        let label = gtk::Label::builder().label(title).xalign(0.0).build();
+        if key == SortKey::Name {
+            label.set_margin_start(ICON_WIDTH + GUTTER);
+        }
+        let button = gtk::Button::builder()
+            .child(&label)
+            .hexpand(key == SortKey::Name)
+            .width_request(width)
+            .has_frame(false)
+            .build();
+        button.connect_clicked(glib::clone!(
+            #[weak]
+            directory,
+            #[weak]
+            row,
+            move |_| show_sort_order(&row, directory.sort_by(key))
+        ));
+        row.append(&button);
+    }
+    show_sort_order(&row, directory.sort_order());
+    row
 }
 
 #[derive(Default)]
