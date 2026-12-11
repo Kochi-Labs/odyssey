@@ -1,6 +1,5 @@
 use std::{
     cell::{Cell, RefCell},
-    collections::BTreeMap,
     rc::Rc,
 };
 
@@ -163,31 +162,33 @@ fn panel(jobs: &Jobs) -> gtk::Popover {
         let empty = empty.clone();
         let mut updates = queue.subscribe();
         let handle = glib::spawn_future_local(async move {
-            let mut rows = BTreeMap::<JobId, JobRow>::new();
+            let mut rows = Vec::<(JobId, JobRow)>::new();
             let mut focus_first = true;
             while updates.next().await.is_some() {
                 let snapshots = queue.snapshots();
                 empty.set_visible(snapshots.is_empty());
-                // Preserve the focused button as jobs progress.
-                rows.retain(|id, row| {
-                    let keep = snapshots.binary_search_by_key(id, |s| s.id).is_ok();
-                    if !keep {
+                // Job IDs increase on submission. After dismissals, the old
+                // rows still form a prefix of the new snapshot sequence.
+                let mut incoming = snapshots.iter().peekable();
+                rows.retain(|(id, row)| {
+                    if let Some(snapshot) = incoming.next_if(|snapshot| snapshot.id == *id) {
+                        row.update(snapshot);
+                        true
+                    } else {
                         list.remove(&row.widget);
+                        false
                     }
-                    keep
                 });
-                for snapshot in snapshots {
-                    let row = rows.entry(snapshot.id).or_insert_with(|| {
-                        let row = JobRow::new(&queue, &snapshot);
-                        list.append(&row.widget);
-                        row
-                    });
-                    row.update(&snapshot);
+                for snapshot in incoming {
+                    let row = JobRow::new(&queue, snapshot);
+                    list.append(&row.widget);
+                    row.update(snapshot);
+                    rows.push((snapshot.id, row));
                 }
                 // GTK initially sees an empty popover while the first snapshot
                 // arrives. Give its first available action keyboard focus once.
                 if focus_first
-                    && let Some(row) = rows.values().find(|row| row.action.is_sensitive())
+                    && let Some((_, row)) = rows.iter().find(|(_, row)| row.action.is_sensitive())
                 {
                     focus_first = false;
                     row.action.grab_focus();
