@@ -1,19 +1,23 @@
-use std::path::{Path, PathBuf};
+use gtk::{gio, prelude::*};
 
 #[derive(Default)]
 pub(crate) struct FolderHistory {
-    folders: Vec<PathBuf>,
+    folders: Vec<gio::File>,
     current: usize,
 }
 
 impl FolderHistory {
-    pub(crate) fn visit(&mut self, folder: PathBuf) {
-        if self.folders.get(self.current) == Some(&folder) {
+    pub(crate) fn visit(&mut self, folder: &gio::File) {
+        if self
+            .folders
+            .get(self.current)
+            .is_some_and(|f| f.equal(folder))
+        {
             return;
         }
         self.folders.truncate(self.current + 1);
         self.current = self.folders.len();
-        self.folders.push(folder);
+        self.folders.push(folder.clone());
     }
 
     pub(crate) fn can_go_back(&self) -> bool {
@@ -24,7 +28,7 @@ impl FolderHistory {
         self.current + 1 < self.folders.len()
     }
 
-    pub(crate) fn back(&mut self) -> Option<&Path> {
+    pub(crate) fn back(&mut self) -> Option<&gio::File> {
         if !self.can_go_back() {
             return None;
         }
@@ -32,7 +36,7 @@ impl FolderHistory {
         Some(&self.folders[self.current])
     }
 
-    pub(crate) fn forward(&mut self) -> Option<&Path> {
+    pub(crate) fn forward(&mut self) -> Option<&gio::File> {
         if !self.can_go_forward() {
             return None;
         }
@@ -44,37 +48,41 @@ impl FolderHistory {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt, path::Path};
 
     #[test]
     fn walks_both_directions_without_skipping_or_wrapping() {
         let mut history = FolderHistory::default();
-        history.visit("/one".into());
-        assert_eq!(history.back(), None);
-        assert_eq!(history.forward(), None);
-        history.visit("/one/two".into());
-        history.visit("/one/two/three".into());
-        assert_eq!(history.back(), Some(Path::new("/one/two")));
-        assert_eq!(history.back(), Some(Path::new("/one")));
-        assert_eq!(history.back(), None);
-        assert_eq!(history.forward(), Some(Path::new("/one/two")));
-        assert_eq!(history.forward(), Some(Path::new("/one/two/three")));
-        assert_eq!(history.forward(), None);
+        let root = gio::File::for_path("/one");
+        let child = root.child("two");
+        let trash = gio::File::for_uri("trash:///");
+        history.visit(&root);
+        assert!(history.back().is_none());
+        assert!(history.forward().is_none());
+        history.visit(&child);
+        history.visit(&trash);
+        assert!(history.back().unwrap().equal(&child));
+        assert!(history.back().unwrap().equal(&root));
+        assert!(history.back().is_none());
+        assert!(history.forward().unwrap().equal(&child));
+        assert!(history.forward().unwrap().equal(&trash));
+        assert!(history.forward().is_none());
     }
 
     #[test]
     fn only_a_new_visit_discards_the_forward_path() {
         let mut history = FolderHistory::default();
-        history.visit("/parent".into());
-        history.visit("/parent/first".into());
-        assert_eq!(history.back(), Some(Path::new("/parent")));
-        history.visit("/parent".into());
+        let parent = gio::File::for_path("/parent");
+        history.visit(&parent);
+        history.visit(&parent.child("first"));
+        assert!(history.back().unwrap().equal(&parent));
+        history.visit(&gio::File::for_path("/parent"));
         assert!(history.can_go_forward());
         assert!(!history.can_go_back());
         let raw_path = Path::new(OsStr::from_bytes(b"/parent/non-utf8-\xff"));
-        history.visit(raw_path.into());
+        history.visit(&gio::File::for_path(raw_path));
         assert!(!history.can_go_forward());
-        assert_eq!(history.back(), Some(Path::new("/parent")));
-        assert_eq!(history.forward(), Some(raw_path));
+        assert!(history.back().unwrap().equal(&parent));
+        assert_eq!(history.forward().unwrap().path().as_deref(), Some(raw_path));
     }
 }

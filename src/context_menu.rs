@@ -68,7 +68,7 @@ impl FileMenu {
         let targets = selected.clone();
         let menu = gio::Menu::new();
         let actions = gio::SimpleActionGroup::new();
-        if selected.size() == 1 {
+        if selected.size() == 1 && !directory.is_trash() {
             let pos = selected.minimum();
             let supported = model
                 .item(pos)
@@ -89,10 +89,19 @@ impl FileMenu {
             }
         }
         if target.is_some() {
-            if directory.file().is_some_and(|folder| folder.is_native())
-                && (selected.size() > 1 || directory.is_regular_file_at(selected.minimum()))
-            {
-                menu.append(Some("Copy Files To…"), Some("win.copy-files-to"));
+            if let Some(folder) = directory.file() {
+                if folder.has_uri_scheme("trash") {
+                    if folder.parent().is_none() {
+                        menu.append(Some("Restore"), Some("win.restore-trash"));
+                    }
+                } else {
+                    if folder.is_native()
+                        && (selected.size() > 1 || directory.is_regular_file_at(selected.minimum()))
+                    {
+                        menu.append(Some("Copy Files To…"), Some("win.copy-files-to"));
+                    }
+                    menu.append(Some("Move to Trash"), Some("win.move-to-trash"));
+                }
             }
             let label = if selected.size() == 1 {
                 "Copy Location"
@@ -127,7 +136,7 @@ impl FileMenu {
                 ),
             );
             menu.append(Some("Clear Selection"), Some("list.unselect-all"));
-        } else {
+        } else if !directory.is_trash() {
             let label = if hidden.is_active() {
                 "Hide Hidden Files"
             } else {
@@ -259,6 +268,16 @@ pub(super) fn install(
                 if let Some(model) = list.model() {
                     model.unselect_all();
                 }
+                return glib::Propagation::Stop;
+            }
+            if matches!(key, gdk::Key::Delete | gdk::Key::KP_Delete)
+                && (modifiers & gtk::accelerator_get_default_mod_mask()).is_empty()
+                && !directory.is_trash()
+                && list
+                    .model()
+                    .is_some_and(|model| !model.selection().is_empty())
+            {
+                let _ = list.activate_action("win.move-to-trash", None);
                 return glib::Propagation::Stop;
             }
             if key != gdk::Key::Menu

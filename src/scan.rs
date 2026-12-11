@@ -10,6 +10,15 @@ use std::{
 
 use gtk::{gio, glib, prelude::*};
 
+use crate::trash::Generation;
+
+#[derive(Debug, PartialEq, Eq)]
+struct TrashName {
+    key: PathBuf,
+    alternate_display: Option<Box<str>>,
+    generation: Option<Generation>,
+}
+
 #[derive(Clone, Debug)]
 enum Filename {
     Utf8(Box<str>),
@@ -20,6 +29,9 @@ enum Filename {
     },
     // Keep both names only when GIO uses a different spelling for display.
     Alternate(Box<(PathBuf, String)>),
+    // Incremental snapshots share each Trash record. Ordinary directory
+    // entries keep their compact representation and have no generation field.
+    Trash(Arc<TrashName>),
 }
 
 impl Filename {
@@ -28,12 +40,18 @@ impl Filename {
             Self::Utf8(name) => name,
             Self::Packed { names, start, end } => &names[usize::from(*start)..usize::from(*end)],
             Self::Alternate(pair) => &pair.1,
+            Self::Trash(row) => row.alternate_display.as_deref().unwrap_or_else(|| {
+                row.key
+                    .to_str()
+                    .expect("raw key equals its UTF-8 display name")
+            }),
         }
     }
 
     fn name(&self) -> &Path {
         match self {
             Self::Alternate(pair) => &pair.0,
+            Self::Trash(row) => &row.key,
             ordinary => Path::new(ordinary.display_name()),
         }
     }
@@ -49,7 +67,11 @@ impl Filename {
 
 impl PartialEq for Filename {
     fn eq(&self, other: &Self) -> bool {
-        self.display_name() == other.display_name() && self.name() == other.name()
+        match (self, other) {
+            (Self::Trash(a), Self::Trash(b)) => a == b,
+            (Self::Trash(_), _) | (_, Self::Trash(_)) => false,
+            _ => self.display_name() == other.display_name() && self.name() == other.name(),
+        }
     }
 }
 
@@ -70,6 +92,30 @@ impl Entry {
             kind: info.file_type(),
             hidden: info.is_hidden(),
             is_symlink: info.is_symlink(),
+        }
+    }
+
+    pub(super) fn from_trash_info(info: &gio::FileInfo) -> Self {
+        let key = info.name();
+        let display = info.display_name();
+        let alternate_display =
+            (key.as_os_str() != OsStr::new(display.as_str())).then(|| display.as_str().into());
+        Self {
+            filename: Filename::Trash(Arc::new(TrashName {
+                key,
+                alternate_display,
+                generation: Generation::from_info(info),
+            })),
+            kind: info.file_type(),
+            hidden: info.is_hidden(),
+            is_symlink: info.is_symlink(),
+        }
+    }
+
+    pub(super) fn generation(&self) -> Option<Generation> {
+        match &self.filename {
+            Filename::Trash(row) => row.generation,
+            _ => None,
         }
     }
 
@@ -250,15 +296,26 @@ fn native_entries(folder: &Path, cancel: &gio::Cancellable) -> Result<Vec<Entry>
     Ok(entries.finish())
 }
 
+pub(super) const TRASH_ATTRIBUTES: &str = "standard::name,standard::display-name,standard::type,standard::is-hidden,standard::is-symlink,standard::target-uri,unix::device,unix::inode";
+
 fn gio_entries(folder: &gio::File, cancel: &gio::Cancellable) -> Result<Vec<Entry>, glib::Error> {
-    let children = folder.enumerate_children(
-        "standard::name,standard::display-name,standard::type,standard::is-hidden,standard::is-symlink",
-        gio::FileQueryInfoFlags::NONE,
-        Some(cancel),
-    )?;
+    let trash = folder.has_uri_scheme("trash");
+    let (attributes, flags) = if trash {
+        (TRASH_ATTRIBUTES, gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS)
+    } else {
+        (
+            "standard::name,standard::display-name,standard::type,standard::is-hidden,standard::is-symlink",
+            gio::FileQueryInfoFlags::NONE,
+        )
+    };
+    let children = folder.enumerate_children(attributes, flags, Some(cancel))?;
     let mut entries = EntryBatch::default();
     while let Some(info) = children.next_file(Some(cancel))? {
-        entries.push(Entry::from_info(&info));
+        entries.push(if trash {
+            Entry::from_trash_info(&info)
+        } else {
+            Entry::from_info(&info)
+        });
     }
     Ok(entries.finish())
 }
@@ -268,9 +325,12 @@ pub(super) fn scan(
     cancel: &gio::Cancellable,
 ) -> Result<Vec<Entry>, glib::Error> {
     cancel.set_error_if_cancelled()?;
-    let mut entries = match folder.path() {
-        Some(path) if folder.is_native() => native_entries(&path, cancel)?,
-        _ => gio_entries(folder, cancel)?,
+    let mut entries = if folder.is_native()
+        && let Some(path) = folder.path()
+    {
+        native_entries(&path, cancel)?
+    } else {
+        gio_entries(folder, cancel)?
     };
     sort_entries(&mut entries);
     cancel.set_error_if_cancelled()?;

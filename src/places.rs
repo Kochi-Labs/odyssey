@@ -50,13 +50,7 @@ pub(super) fn sidebar(directory: &crate::Directory) -> gtk::Box {
     ));
 
     for (label, icon, path, check_directory) in places {
-        let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-        row.append(&gtk::Image::from_icon_name(icon));
-        row.append(&gtk::Label::new(Some(label)));
-        let button = gtk::Button::builder()
-            .child(&row)
-            .css_classes(["odyssey-place"])
-            .build();
+        let button = place_button(label, icon);
         let file = gio::File::for_path(path);
         button.set_tooltip_text(Some(&file.parse_name()));
         if check_directory {
@@ -98,6 +92,25 @@ pub(super) fn sidebar(directory: &crate::Directory) -> gtk::Box {
         menu.append(&button);
     }
 
+    let trash = place_button("Trash", "user-trash-symbolic");
+    trash.connect_clicked(glib::clone!(
+        #[weak]
+        directory,
+        move |_| directory.open(&gio::File::for_uri("trash:///"))
+    ));
+    directory.watch_folder(glib::clone!(
+        #[weak]
+        trash,
+        move |directory| {
+            if directory.is_trash() {
+                trash.add_css_class("current");
+            } else {
+                trash.remove_css_class("current");
+            }
+        }
+    ));
+    menu.append(&trash);
+
     let scroll = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
         .vexpand(true)
@@ -105,4 +118,14 @@ pub(super) fn sidebar(directory: &crate::Directory) -> gtk::Box {
         .build();
     sidebar.append(&scroll);
     sidebar
+}
+
+fn place_button(label: &str, icon: &str) -> gtk::Button {
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    row.append(&gtk::Image::from_icon_name(icon));
+    row.append(&gtk::Label::new(Some(label)));
+    gtk::Button::builder()
+        .child(&row)
+        .css_classes(["odyssey-place"])
+        .build()
 }

@@ -6,13 +6,15 @@ Odyssey is a native Linux file explorer written in Rust with GTK4. It lists fold
 
 | List a 1,000-file folder | List a 100,000-file folder | Resident RAM at 100,000 files | CPU time to list 100,000 files |
 | :---: | :---: | :---: | :---: |
-| **0.39 s**<br>Dolphin 0.79 s<br>Nautilus 1.52 s | **0.40 s**<br>Dolphin 2.48 s<br>Nautilus 4.17 s | **59.15 MiB**<br>Dolphin 213.16 MiB<br>Nautilus 252.88 MiB | **0.15 s**<br>Dolphin 7.74 s<br>Nautilus 4.95 s |
+| **0.40 s**<br>Dolphin 0.79 s<br>Nautilus 1.52 s | **0.41 s**<br>Dolphin 2.48 s<br>Nautilus 4.17 s | **59.17 MiB**<br>Dolphin 213.16 MiB<br>Nautilus 252.88 MiB | **0.16 s**<br>Dolphin 7.74 s<br>Nautilus 4.95 s |
 
 **Odyssey** is shown in bold, followed by Dolphin 26.08.2 and GNOME Files (Nautilus) 50.4. All values are medians from fresh launches on the same Btrfs/NVMe volume. Odyssey had five launches at 100,000 files and three at 1,000. The Dolphin and Nautilus figures come from three earlier launches per folder size. [Benchmark details](#benchmark-details)
 
 ## Run locally
 
 Install a stable Rust toolchain, a C compiler, pkg-config and the GTK4 development headers (`gtk4-devel` on Fedora or `libgtk-4-dev` on Ubuntu).
+
+For the desktop Trash view and restore, install the GVfs GIO module and Trash service (`gvfs` on Fedora and Ubuntu) and run Odyssey in a desktop D-Bus session.
 
 ```sh
 cargo run --release --locked -- ~/Downloads
@@ -21,6 +23,18 @@ cargo run --release --locked -- ~/Downloads
 Omit the path to open your home directory. Use **Back** (Alt+Left), **Forward** (Alt+Right), or **Up** to navigate. **Places** opens Home, configured personal folders, or File System. **Show hidden** reveals dotfiles and entries named in a local folder’s `.hidden` file.
 
 Use **Ctrl-click** to toggle individual rows, **Shift-click** to select a range, **Ctrl+A** to select all visible entries, and **Escape** to clear the selection. The footer shows how many items are selected. Right-click a row or press **Shift+F10** or the **Menu** key on the focused row to see its actions. Right-clicking a selected row keeps the group. **Copy Location(s)** copies one file URI per line. Right-click empty space for folder actions. Escape closes an open menu and keeps the selection.
+
+### Trash and restore
+
+With the file list focused, select files or folders and press **Delete** or choose **Move to Trash**. This also works for partial downloads. Failed items stay at their source and appear under **Operations** (**Ctrl+J**). Odyssey has no permanent-delete fallback.
+
+Open **Places → Trash**, select items, then choose **Restore** from the context menu (**Shift+F10** from the keyboard). Hover over a name to see its original path when two entries look alike. If another item occupies the destination, choose **Keep in Trash** or enter a different filename to restore alongside it. Odyssey attempts the rest of the batch before asking about conflicts.
+
+Odyssey uses the desktop’s Trash locations and recorded original paths. Restore publishes each file, folder or symlink with a single no-overwrite rename. A missing original parent, inaccessible volume or unsupported move leaves the item in Trash. [Desktop Trash specification](https://specifications.freedesktop.org/trash/latest/) · [GIO Trash](https://docs.gtk.org/gio/method.File.trash.html) · [GVfs restore implementation](https://github.com/GNOME/gvfs/blob/master/daemon/trashlib/trashitem.c)
+
+Opening Trash starts its GVfs monitor on demand. Additions and removals refresh the affected rows. Ordinary folder entries use the existing compact filename storage, and the Trash view shares the file-operation worker used for copies.
+
+When a restore reaches the worker, it checks the selected file and its Trash record. A download can keep writing through an open file descriptor and still be restored. If another file manager has already restored the item and reused its Trash name, Odyssey reports the stale selection.
 
 ### Background file operations
 
@@ -44,6 +58,17 @@ After a local folder opens, Odyssey batches creates, deletes, and renames. It lo
 
 ## Benchmark details
 
+### Desktop Trash
+
+Five release runs each moved 256 small files to a private desktop Trash on Btrfs/NVMe, restored them, and checked their names and contents. The times below cover the backend calls with GVfs already running. Enumeration, verification and GTK rendering were outside the timed loops. Process CPU excludes the separate GVfs daemon.
+
+| Operation on 256 files | Median elapsed time | Median process CPU |
+| --- | ---: | ---: |
+| Move to Trash | 81.75 ms | 52.73 ms |
+| Restore to original paths | 114.45 ms | 37.37 ms |
+
+In one private Wayland session, opening the populated Trash from an existing window took 371.1 ms to show all 256 entries. Odyssey used 57.52 MiB RSS four seconds later and accumulated 0 CPU ticks over the following 60 seconds (10 ms per tick). An item trashed by another process appeared in the count after 115.8 ms.
+
 ### Background copies
 
 A release-mode driver submitted real jobs to the same Rust queue and waited for it to drain. Each of five runs used warm source files and a fresh destination on the same Btrfs/NVMe volume. Output file counts and SHA-256 contents were checked after timing.
@@ -59,7 +84,16 @@ These timings cover the queue and filesystem work. The picker, GTK rendering and
 
 Each process opened a newly generated folder of empty files plus one hidden file. The timer started at process launch and stopped when the accessibility tree reported the full visible count. For Odyssey and Dolphin the harness reads the item-count label. For Nautilus it reads the `setsize` attribute on the first visible file in the default grid view. Odyssey publishes its count when the complete sorted list is available. Painting and row detail queries can continue afterward.
 
-The background-job build and its parent (`5655283`) each opened the 100,000-file folder five times, alternating which build ran first in each pair. The Operations panel stayed closed. The parent recorded zero CPU ticks in 5/5 three-second idle samples. The background-job build recorded zero in 5/5.
+The Trash build and its parent (`47b2342`) each opened the 100,000-file folder five times, alternating which build ran first. Odyssey recorded zero CPU ticks during the three-second idle window in 5/5 parent runs and 5/5 Trash-build runs.
+
+| Build | Median launch to count | Slowest launch | Under 700 ms | Median resident RAM | Median CPU to count |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Parent | 411.4 ms | 491.6 ms | 5/5 | 59.02 MiB | 0.16 s |
+| Trash and restore | 407.4 ms | 568.3 ms | 5/5 | 59.17 MiB | 0.16 s |
+
+The three 1,000-file launches ranged from 398.7 to 812.6 ms, with a median of 399.0 ms.
+
+In an earlier comparison, the background-job build and its parent (`5655283`) each opened the 100,000-file folder five times, alternating which build ran first in each pair. The Operations panel stayed closed. The parent recorded zero CPU ticks in 5/5 three-second idle samples. The background-job build recorded zero in 5/5.
 
 | Build | Median launch to count | Slowest launch | Under 700 ms | Median resident RAM | Median CPU to count |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -79,7 +113,7 @@ In a separate Xwayland input test on the same volume, pressing **Ctrl+A** in a 1
 
 An earlier local monitor test, recorded for `d2c2f24`, started with 100,000 visible files. Each burst renamed 32 files, deleted 32 and created 33. Across four bursts per build, the median time from starting the edits to observing the new count and filenames in the model fell from 116.1 ms to 79.2 ms. Both timings include the 60 ms wait used to batch monitor events.
 
-Background-job release executable SHA-256 `2abdef5d14920bf0e39cdb0c436eeff01495693f5a6b28e18adf5cf38ebe3e65`.
+Trash release executable SHA-256 `f8e79fee5c6449e4ad7ff9b19b80fd02a13978eba67e14973f25d522e5d215ce`. Background-job release executable SHA-256 `2abdef5d14920bf0e39cdb0c436eeff01495693f5a6b28e18adf5cf38ebe3e65`.
 
 CPU time sums user and kernel time across the file manager’s threads through the observed count. RSS is resident memory four seconds later. Both cover the main application process, excluding the compositor and helper processes such as Dolphin’s KIO workers.
 
@@ -100,6 +134,13 @@ bench=target/release/examples/smoke-linux
 
 The fixture lives on the filesystem containing `TMPDIR`. Repeat with `--files 1000` for the smaller workload. Add `--navigation` to the 100,000-file Odyssey command to measure the first populated frame, returning to the folder with **Back**, and memory after scrolling. The 700 ms check applies to launch through the observed count. To verify live updates against a fresh scan after a burst of edits, run `cargo test --locked monitor_burst_matches_a_fresh_scan`.
 
+To reproduce the 256-file Trash timings, install GVfs and run this from the repository root. The test creates its own home, data directory and D-Bus session.
+
+```sh
+mkdir -p target
+TMPDIR="$PWD/target" cargo test --release --locked trash::tests::measure_256_trash_and_restore -- --ignored --exact --nocapture
+```
+
 ## Development checks
 
 ```sh
@@ -108,8 +149,8 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
 
-To include the GTK window test on a machine with Xvfb, run:
+To include the GTK and desktop Trash tests, install Xvfb, D-Bus and GVfs, then run
 
 ```sh
-dbus-run-session -- xvfb-run -a cargo test --locked -- --include-ignored
+dbus-run-session -- xvfb-run -a cargo test --locked -- --include-ignored --test-threads=1
 ```
