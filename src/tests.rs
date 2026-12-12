@@ -580,7 +580,7 @@ fn browser_navigates_filters_and_preserves_filename_bytes() {
         .is_some()
     };
     assert!(!offers_terminal(&menu));
-    choose(&menu, "Copy Locations");
+    choose(&menu, "Copy Locations (URIs)");
     let copied = glib::MainContext::default()
         .block_on(list.clipboard().read_text_future())
         .unwrap()
@@ -750,6 +750,58 @@ fn browser_navigates_filters_and_preserves_filename_bytes() {
     hidden.set_active(true);
     wait_for(|| names().contains(&Path::new(".hidden").to_owned()));
     hidden.set_active(false);
+    wait_for(|| names() == initial);
+
+    let literal = "résumé 100% #1.txt";
+    let path = root.join(literal);
+    fs::write(&path, b"").unwrap();
+    let bounds = || {
+        find(list.upcast_ref(), &|label: &gtk::Label| {
+            label.is_mapped() && label.width() > 0 && label.text() == literal
+        })
+        .and_then(|label| label.compute_bounds(&list))
+    };
+    wait_for(|| bounds().is_some());
+    let bounds = bounds().unwrap();
+    let menu = open_menu_at(
+        f64::from(bounds.x() + 5.),
+        f64::from(bounds.y() + bounds.height() / 2.),
+    );
+    choose(&menu, "Copy Path");
+    let clipboard = || {
+        glib::MainContext::default()
+            .block_on(list.clipboard().read_text_future())
+            .unwrap()
+            .unwrap()
+    };
+    assert_eq!(clipboard(), path.to_str().unwrap());
+    model.select_item(0, false);
+    assert!(
+        list.observe_controllers()
+            .iter::<glib::Object>()
+            .flatten()
+            .filter_map(|controller| controller.downcast::<gtk::EventControllerKey>().ok())
+            .filter(|keys| keys.propagation_phase() == gtk::PropagationPhase::Capture)
+            .any(|keys| keys.emit_by_name::<bool>(
+                "key-pressed",
+                &[
+                    &gtk::gdk::Key::Menu,
+                    &0u32,
+                    &gtk::gdk::ModifierType::empty()
+                ]
+            ))
+    );
+    let menu = find(list.upcast_ref(), &|popup: &gtk::PopoverMenu| {
+        popup.is_visible()
+    })
+    .unwrap();
+    choose(&menu, "Copy Paths");
+    assert_eq!(
+        clipboard(),
+        format!("{}\n{}", child.display(), path.display())
+    );
+    model.unselect_all();
+    fs::remove_file(path).unwrap();
     wait_for(|| names() == initial);
 
     let open_search = || {

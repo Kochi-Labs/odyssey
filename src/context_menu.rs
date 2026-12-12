@@ -234,10 +234,32 @@ impl FileMenu {
                     menu.append(Some("Move to Trash"), Some("win.move-to-trash"));
                 }
             }
+            if directory.file().is_some_and(|folder| folder.is_native()) {
+                let label = if selected.size() == 1 {
+                    "Copy Path"
+                } else {
+                    "Copy Paths"
+                };
+                add_action(
+                    &actions,
+                    &menu,
+                    "copy-paths",
+                    label,
+                    glib::clone!(
+                        #[weak]
+                        list,
+                        #[weak]
+                        directory,
+                        #[strong]
+                        selected,
+                        move || copy_paths(&list, &directory, &selected)
+                    ),
+                );
+            }
             let label = if selected.size() == 1 {
-                "Copy Location"
+                "Copy Location (URI)"
             } else {
-                "Copy Locations"
+                "Copy Locations (URIs)"
             };
             add_action(
                 &actions,
@@ -343,6 +365,57 @@ impl FileMenu {
         });
         self.popup.replace(Some((popup.downgrade(), targets)));
         popup.popup();
+    }
+}
+
+// Validate the entire selection before replacing the clipboard. Line breaks
+// would turn one pathname into several in the newline-delimited format.
+fn plain_paths(
+    paths: impl IntoIterator<Item = std::path::PathBuf>,
+) -> Result<String, &'static str> {
+    let mut text = String::new();
+    for path in paths {
+        let path = path.to_str().ok_or("A path contains non-UTF-8 bytes.")?;
+        if path.contains(['\r', '\n', '\u{85}', '\u{2028}', '\u{2029}']) {
+            return Err("A path contains a line break.");
+        }
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(path);
+    }
+    Ok(text)
+}
+
+fn copy_paths(list: &gtk::Widget, directory: &Directory, selected: &gtk::Bitset) {
+    let result = directory
+        .selected_paths(selected)
+        .ok_or("The selected paths are unavailable.")
+        .and_then(plain_paths);
+    match result {
+        Ok(text) => list.clipboard().set_text(&text),
+        Err(reason) => {
+            let Some(window) = list.root().and_downcast::<gtk::Window>() else {
+                return;
+            };
+            let alternative = if selected.size() == 1 {
+                "Copy Location (URI)"
+            } else {
+                "Copy Locations (URIs)"
+            };
+            let dialog = gtk::MessageDialog::builder()
+                .transient_for(&window)
+                .destroy_with_parent(true)
+                .modal(true)
+                .text("Could not copy paths")
+                .secondary_text(format!(
+                    "{reason} The clipboard is unchanged. Use {alternative} to preserve each name."
+                ))
+                .buttons(gtk::ButtonsType::Close)
+                .build();
+            dialog.connect_response(|dialog, _| dialog.close());
+            dialog.present();
+        }
     }
 }
 
@@ -484,4 +557,22 @@ pub(super) fn install(
         move |_| menu.dismiss()
     });
     menu
+}
+
+#[cfg(test)]
+mod tests {
+    use super::plain_paths;
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt, path::PathBuf};
+
+    #[test]
+    fn path_text_rejects_ambiguous_or_lossy_selections() {
+        for invalid in [b"/a\nb".as_slice(), b"/a\rb", b"/raw-\xff"] {
+            let paths = [PathBuf::from("/valid"), OsStr::from_bytes(invalid).into()];
+            assert!(plain_paths(paths).is_err());
+        }
+        assert_eq!(
+            plain_paths(["/100% #1".into(), "/résumé".into()]).unwrap(),
+            "/100% #1\n/résumé"
+        );
+    }
 }
