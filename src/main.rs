@@ -180,7 +180,8 @@ fn show_browser(app: &gtk::Application, directory: Directory, jobs: &jobs::Jobs)
         .hexpand(true)
         .build();
     toolbar.append(&controls);
-    let sidebar = places::sidebar(&directory);
+    let address = places::Location::new(&directory, &list);
+    let sidebar = places::sidebar(&address);
     let places: gtk::ToggleButton = tool_button("Places", "sidebar-show-symbolic");
     places.set_active(true);
     places
@@ -229,13 +230,7 @@ fn show_browser(app: &gtk::Application, directory: Directory, jobs: &jobs::Jobs)
         .ellipsize(gtk::pango::EllipsizeMode::Middle)
         .css_classes(["odyssey-folder-title"])
         .build();
-    let location = gtk::Label::builder()
-        .xalign(0.0)
-        .selectable(true)
-        .single_line_mode(true)
-        .css_classes(["odyssey-path"])
-        .ellipsize(gtk::pango::EllipsizeMode::Start)
-        .build();
+    let location = address.label.clone();
     let home = glib::home_dir();
     directory.watch_folder(glib::clone!(
         #[weak]
@@ -372,7 +367,7 @@ fn show_browser(app: &gtk::Application, directory: Directory, jobs: &jobs::Jobs)
         .css_classes(["odyssey-folder-header"])
         .build();
     heading.append(&title);
-    heading.append(&location);
+    address.append_to(&heading);
     body.append(&heading);
     body.append(&files::column_headings(&directory));
     body.append(&scroller);
@@ -445,6 +440,8 @@ fn show_browser(app: &gtk::Application, directory: Directory, jobs: &jobs::Jobs)
             }
         }
     ));
+    app.set_accels_for_action("win.location", &["<Control>l"]);
+    window.add_action(&address.action());
     window.add_action(&back);
     window.add_action(&forward);
     window.add_action(&focus_filter);

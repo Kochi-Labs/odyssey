@@ -19,6 +19,8 @@ const STYLESHEET: &str = r#"
     background-color: @od_rail;
     border-right: 1px solid @od_line;
 }
+.odyssey-bookmarks { background: transparent; }
+.odyssey-bookmarks > row { padding: 0; }
 .odyssey-section-label, .odyssey-file-headings {
     color: alpha(@od_ink, 0.72);
     font-size: 0.86em;
