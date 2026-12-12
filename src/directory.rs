@@ -324,6 +324,16 @@ impl Directory {
         }
     }
 
+    pub(super) fn child_folder(&self, position: u32) -> Option<gio::File> {
+        let rows = self.imp().rows.borrow();
+        let entry = rows.at(position as usize)?;
+        // Selection may trigger previews, so never traverse a link automatically.
+        if entry.kind != gio::FileType::Directory || entry.is_symlink {
+            return None;
+        }
+        Some(self.file()?.child(entry.name()))
+    }
+
     pub(super) fn is_regular_file_at(&self, position: u32) -> bool {
         self.imp()
             .rows
