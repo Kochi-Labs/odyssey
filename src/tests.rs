@@ -400,6 +400,92 @@ fn browser_navigates_filters_and_preserves_filename_bytes() {
         })
         .is_some()
     });
+    // Pattern selection keeps the list live and resolves each selected raw name.
+    {
+        assert!(
+            app.actions_for_accel("<Control>s")
+                .iter()
+                .any(|a| a == "win.select-pattern")
+        );
+        assert!(
+            app.actions_for_accel("<Control>i")
+                .iter()
+                .any(|a| a == "win.invert-selection")
+        );
+        let select = |pattern: &str| {
+            gtk::prelude::WidgetExt::activate_action(&window, "win.select-pattern", None).unwrap();
+            let dialog = gtk::Window::list_toplevels()
+                .into_iter()
+                .filter_map(|w| w.downcast::<gtk::Dialog>().ok())
+                .find(|w| w.is_visible() && w.title().as_deref() == Some("Select by Pattern"))
+                .unwrap();
+            let entry = find(dialog.upcast_ref(), &|_: &gtk::Entry| true).unwrap();
+            entry.set_text(pattern);
+            dialog
+        };
+        let count = |dialog: &gtk::Dialog, expected: &str| {
+            find(dialog.upcast_ref(), &|label: &gtk::Label| {
+                label.text() == expected
+            })
+            .is_some()
+        };
+        let dialog = select("bad utf8 *");
+        assert!(count(&dialog, "1 match"));
+        dialog.response(gtk::ResponseType::Accept);
+        assert_eq!(model.selection().size(), 1);
+        let selected = || {
+            directory
+                .selected_paths(&model.selection())
+                .unwrap()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(selected(), [root.join(raw)]);
+        let dialog = select("*.png");
+        assert!(count(&dialog, "0 matches"));
+        assert!(
+            !dialog
+                .widget_for_response(gtk::ResponseType::Accept)
+                .unwrap()
+                .is_sensitive()
+        );
+        let photo = root.join("photo with spaces.png");
+        let map = root.join("map.PNG");
+        let secret = root.join(".secret.png");
+        for path in [&photo, &map, &secret] {
+            fs::write(path, []).unwrap();
+        }
+        wait_for(|| count(&dialog, "2 matches") && model.n_items() == 4);
+        hidden.set_active(true);
+        assert!(count(&dialog, "3 matches"));
+        hidden.set_active(false);
+        let case = find(dialog.upcast_ref(), &|_: &gtk::CheckButton| true).unwrap();
+        case.set_active(true);
+        assert!(count(&dialog, "1 match"));
+        case.set_active(false);
+        dialog.response(gtk::ResponseType::Apply);
+        assert_eq!(model.selection().size(), 3);
+        assert!(selected().contains(&root.join(raw)));
+        select("photo with *.png").response(gtk::ResponseType::Other(1));
+        assert_eq!(model.selection().size(), 2);
+        assert!(!selected().contains(&photo));
+        select("*").response(gtk::ResponseType::Cancel);
+        assert_eq!(model.selection().size(), 2);
+        filter.set_text(".png");
+        assert_eq!(model.n_items(), 2);
+        let dialog = select("*");
+        assert!(count(&dialog, "2 matches"));
+        dialog.response(gtk::ResponseType::Cancel);
+        gtk::prelude::WidgetExt::activate_action(&window, "win.invert-selection", None).unwrap();
+        assert_eq!(selected(), std::slice::from_ref(&photo));
+        assert_eq!(filter.text(), ".png");
+        filter.emit_stop_search();
+        model.unselect_all();
+        for path in [&photo, &map, &secret] {
+            fs::remove_file(path).unwrap();
+        }
+        wait_for(|| names() == initial);
+        window.present();
+    }
     // Exercise the same built-in list action GTK uses for Ctrl+A.
     list.activate_action("list.select-all", None).unwrap();
     assert_eq!(model.selection().size(), 2);

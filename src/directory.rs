@@ -302,6 +302,26 @@ impl Directory {
         })
     }
 
+    // Match the same display names the view presents. Record whole runs in
+    // one operation and preserve the original raw paths behind those rows.
+    pub(super) fn matching_rows(&self, matches: impl Fn(&str) -> bool) -> gtk::Bitset {
+        let rows = self.imp().rows.borrow();
+        let hits = gtk::Bitset::new_empty();
+        let mut first = None;
+        let count = rows.visible.len() as u32;
+        for i in 0..count {
+            if matches(rows.at(i as usize).unwrap().display_name()) {
+                first.get_or_insert(i);
+            } else if let Some(start) = first.take() {
+                hits.add_range(start, i - start);
+            }
+        }
+        if let Some(start) = first {
+            hits.add_range(start, count - start);
+        }
+        hits
+    }
+
     pub fn file_at(&self, position: u32) -> Option<gio::File> {
         let rows = self.imp().rows.borrow();
         Some(self.file()?.child(rows.at(position as usize)?.name()))
@@ -918,6 +938,7 @@ pub(crate) fn verify_selection_model(app: &gtk::Application) {
     assert_eq!(directory.n_items(), 100_000);
     assert_eq!(selection.selection().size(), 10);
     assert!(selection.is_selected(99_999));
+    crate::pattern::verify_large(&directory, &selection);
     assert!(
         directory.imp().objects.borrow().is_empty(),
         "selecting, snapshotting or filtering names materialized row objects"
