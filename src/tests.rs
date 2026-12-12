@@ -335,6 +335,37 @@ fn browser_navigates_filters_and_preserves_filename_bytes() {
         .is_some()
     );
 
+    wait_for(|| {
+        find(widget, &|label: &gtk::Label| {
+            label.is_mapped() && label.text().ends_with(" free")
+        })
+        .is_some()
+    });
+    let partial = format!("{} (partial)", glib::format_size(0));
+    let subtotal = || {
+        find(widget, &|label: &gtk::Label| {
+            label.is_mapped() && label.text() == partial
+        })
+    };
+    wait_for(|| subtotal().is_some());
+    let total = subtotal().unwrap();
+    let folders = find(widget, &|b: &gtk::ToggleButton| {
+        b.tooltip_text().as_deref() == Some("Include folder contents")
+    })
+    .unwrap();
+    assert!(folders.is_visible() && !folders.is_active());
+    folders.emit_clicked();
+    wait_for(|| total.text() == glib::format_size(8));
+    folders.emit_clicked();
+    wait_for(|| total.text() == partial);
+    // A new selection supersedes an in-flight recursive request.
+    folders.emit_clicked();
+    model.select_item(1, true);
+    wait_for(|| total.text() == glib::format_size(0));
+    assert!(!folders.is_visible() && !folders.is_active());
+    list.activate_action("list.select-all", None).unwrap();
+    wait_for(|| total.text() == partial);
+
     let click = list
         .observe_controllers()
         .iter::<glib::Object>()
