@@ -5,6 +5,7 @@ mod directory;
 mod document;
 mod edit;
 mod files;
+mod footer;
 mod frame_probe;
 mod history;
 mod inspect;
@@ -438,6 +439,7 @@ fn browser_page(
     status.set_hexpand(true);
     footer.append(&status);
     footer.append(&selected);
+    footer::install(&footer, &directory, &selection);
     pane.append(&footer);
     let content = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     content.append(&sidebar);
