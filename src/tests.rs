@@ -654,6 +654,24 @@ fn browser_navigates_filters_and_preserves_filename_bytes() {
         list.focus_child()
             .is_some_and(|child| find(&child, &|label: &gtk::Label| label.text() == name).is_some())
     };
+    let (dialog, entry) = edit("document.new", "New Document");
+    let choices = find(dialog.upcast_ref(), &|_: &gtk::DropDown| true).unwrap();
+    assert_eq!(choices.selected(), 0);
+    entry.set_text("a/b");
+    assert!(
+        !dialog
+            .widget_for_response(gtk::ResponseType::Accept)
+            .unwrap()
+            .is_sensitive()
+    );
+    entry.set_text("Empty notes");
+    dialog.response(gtk::ResponseType::Accept);
+    wait_for(|| {
+        names() == [Path::new("Empty notes")] && focused("Empty notes") && model.is_selected(0)
+    });
+    assert_eq!(fs::metadata(root.join("Empty notes")).unwrap().len(), 0);
+    fs::remove_file(root.join("Empty notes")).unwrap();
+    wait_for(|| names().is_empty());
     let (dialog, entry) = edit("win.new-folder", "New Folder");
     entry.set_text("New");
     dialog.response(gtk::ResponseType::Accept);

@@ -210,6 +210,7 @@ impl FileMenu {
         } else if !directory.is_trash() {
             if directory.file().is_some_and(|folder| folder.is_native()) {
                 menu.append(Some("New Folder…"), Some("win.new-folder"));
+                menu.append(Some("New Document…"), Some("document.new"));
             }
             let label = if hidden.is_active() {
                 "Hide Hidden Files"
@@ -273,6 +274,7 @@ pub(super) fn install(
 ) -> Rc<FileMenu> {
     let list: &gtk::Widget = list.as_ref();
     let menu = Rc::new(FileMenu::default());
+    crate::document::install(list, directory, hidden, &menu);
     factory.connect_setup(glib::clone!(
         #[strong]
         menu,
