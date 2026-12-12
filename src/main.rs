@@ -1,4 +1,5 @@
 mod archive;
+mod columns;
 mod context_menu;
 mod directory;
 mod edit;
@@ -155,6 +156,7 @@ fn browser_page(
     window: &gtk::ApplicationWindow,
     directory: Directory,
     jobs: &jobs::Jobs,
+    history: FolderHistory,
 ) -> tabs::Page {
     let actions = gio::SimpleActionGroup::new();
     let selection = selection::FileSelection::new(&directory);
@@ -181,6 +183,14 @@ fn browser_page(
                 .and_then(|model| model.item(pos))
                 .and_downcast::<gio::FileInfo>()
             {
+                if info.file_type() == gio::FileType::Directory
+                    && !directory.is_trash()
+                    && list
+                        .activate_action("columns.enter", Some(&pos.to_variant()))
+                        .is_ok()
+                {
+                    return;
+                }
                 activate_entry(&info, &directory, &status);
             }
         }
@@ -218,7 +228,7 @@ fn browser_page(
     divider.set_margin_start(5);
     divider.set_margin_end(5);
     controls.append(&divider);
-    let history = Rc::new(RefCell::new(FolderHistory::default()));
+    let history = Rc::new(RefCell::new(history));
     let back = history_action("back", history.clone(), &directory, FolderHistory::back);
     let forward = history_action(
         "forward",
@@ -256,6 +266,8 @@ fn browser_page(
     let location = address.label.clone();
     let home = glib::home_dir();
     directory.watch_folder(glib::clone!(
+        #[strong]
+        history,
         #[weak]
         up,
         #[weak]
@@ -477,6 +489,10 @@ fn browser_page(
     job_ui::install(app, window, &actions, &controls, jobs, &list, &directory);
     controls.append(&tabs::menu());
     tabs::Page {
+        view,
+        pane,
+        toolbar,
+        history,
         content,
         title,
         places,
