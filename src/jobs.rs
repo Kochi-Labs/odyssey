@@ -31,6 +31,7 @@ pub(crate) enum Operation {
     MoveTo(Arc<Path>),
     Compress(Arc<Path>),
     Extract(Arc<Path>),
+    ConvertTo(Arc<Path>),
     Trash,
     Restore,
     Undo,
