@@ -175,6 +175,10 @@ impl FileMenu {
                     }
                 ),
             );
+            if targets.size() == 1 {
+                menu.append(Some("Preview"), Some("inspect.preview"));
+                menu.append(Some("Properties"), Some("inspect.properties"));
+            }
             menu.append(Some("Clear Selection"), Some("list.unselect-all"));
         } else if !directory.is_trash() {
             if directory.file().is_some_and(|folder| folder.is_native()) {
