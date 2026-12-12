@@ -1,5 +1,6 @@
 mod context_menu;
 mod directory;
+mod edit;
 mod files;
 mod frame_probe;
 mod history;
@@ -322,7 +323,7 @@ fn show_browser(app: &gtk::Application, directory: Directory, jobs: &jobs::Jobs)
     ));
     controls.append(&hidden);
     let factory = files::entry_rows();
-    context_menu::install(&list, &factory, &directory, &hidden);
+    let rows = context_menu::install(&list, &factory, &directory, &hidden);
     list.set_factory(Some(&factory));
     directory.connect_local(
         "sort-applied",
@@ -444,6 +445,7 @@ fn show_browser(app: &gtk::Application, directory: Directory, jobs: &jobs::Jobs)
     window.add_action(&back);
     window.add_action(&forward);
     window.add_action(&focus_filter);
+    edit::install(&window, &list, &directory, &hidden, &rows);
     job_ui::install(app, &window, &controls, jobs, &list, &directory);
     frame_probe::install(&window, &directory);
     window.present();
