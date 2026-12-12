@@ -374,6 +374,13 @@ fn browser_navigates_filters_and_preserves_filename_bytes() {
         assert!(item.activate(), "could not activate the {name} menu item");
         wait_for(|| menu.parent().is_none());
     };
+    let offers_choice = |menu: &gtk::PopoverMenu| {
+        find(menu.upcast_ref(), &|label: &gtk::Label| {
+            label.text() == "Open With…"
+        })
+        .is_some()
+    };
+    assert!(!offers_choice(&menu));
     choose(&menu, "Copy Locations");
     let copied = glib::MainContext::default()
         .block_on(list.clipboard().read_text_future())
@@ -388,8 +395,56 @@ fn browser_navigates_filters_and_preserves_filename_bytes() {
     choose(&open_menu_at(x, y), "Clear Selection");
     assert!(model.selection().is_empty());
 
+    let raw_bounds = || {
+        find(list.upcast_ref(), &|label: &gtk::Label| {
+            label.is_mapped() && label.width() > 0 && label.text().starts_with("bad utf8 ")
+        })
+        .and_then(|label| label.compute_bounds(&list))
+    };
+    wait_for(|| raw_bounds().is_some());
+    let bounds = raw_bounds().unwrap();
+    let menu = open_menu_at(x, f64::from(bounds.y() + bounds.height() / 2.));
+    assert!(offers_choice(&menu));
+    menu.popdown();
+    wait_for(|| menu.parent().is_none());
+    assert!(
+        list.observe_controllers()
+            .iter::<glib::Object>()
+            .flatten()
+            .filter_map(|controller| controller.downcast::<gtk::EventControllerKey>().ok())
+            .filter(|keys| keys.propagation_phase() == gtk::PropagationPhase::Capture)
+            .any(|keys| keys.emit_by_name::<bool>(
+                "key-pressed",
+                &[
+                    &gtk::gdk::Key::F10,
+                    &0u32,
+                    &gtk::gdk::ModifierType::SHIFT_MASK
+                ]
+            ))
+    );
+    let menu = find(list.upcast_ref(), &|popup: &gtk::PopoverMenu| {
+        popup.is_visible()
+    })
+    .unwrap();
+    choose(&menu, "Open With…");
+    let chooser = || {
+        gtk::Window::list_toplevels()
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Dialog>().ok())
+            .find(|d| d.is_visible() && d.title().as_deref() == Some("Open With"))
+    };
+    wait_for(|| chooser().is_some());
+    let dialog = chooser().unwrap();
+    assert!(find(dialog.upcast_ref(), &|_: &gtk::AppChooserWidget| true).is_some());
+    dialog.response(gtk::ResponseType::Cancel);
+    wait_for(|| !dialog.is_visible());
+    window.present();
+    wait_for(|| window.is_active());
+    assert!(model.is_selected(1));
+
     let menu = open_menu_at(x, y);
     assert!(model.is_selected(0));
+    assert!(!offers_choice(&menu));
     choose(&menu, "Properties");
     let dialog = gtk::Window::list_toplevels()
         .into_iter()

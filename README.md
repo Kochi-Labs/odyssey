@@ -68,6 +68,10 @@ Press **F4** or choose **Tabs → Column View**. Selecting a folder shows its co
 
 Each tab keeps up to three columns open. **Back** and **Up** can return to earlier folders. A directory symlink requires an explicit **Right** or double-click. An unavailable folder displays an error in its column. Press **F4** again to keep browsing the focused folder and release the other columns.
 
+### Open With
+
+Right-click a single regular file or press **Shift+F10** or **Menu** on its row, then choose **Open With…**. Select an installed application and press **Open** for this launch only. Cancelling keeps the file closed. **Open** still uses your desktop default.
+
 ### Sort the file list
 
 Click **Name**, **Size** or **Modified**, or focus the header with **Tab** and press **Enter** or **Space**. New windows open in ascending name order. Select **Size** to see the largest files first or **Modified** to see the newest entries first. Activate the same header again to reverse it. An arrow shows the active direction and the button’s accessible name announces it.
