@@ -137,6 +137,22 @@ fn check_round_trip(home: &Path) {
     .unwrap();
     assert!(trash.grab_focus() && trash.activate());
     wait_for(|| directory.is_trash() && index(&download).is_some() && index(&folder).is_some());
+    let date = find(window.upcast_ref(), &|button: &gtk::Button| {
+        button
+            .child()
+            .and_downcast::<gtk::Label>()
+            .is_some_and(|l| l.text() == "Date Deleted")
+    })
+    .expect("Trash deletion date column");
+    assert!(date.grab_focus());
+    window.emit_by_name::<()>("activate-focus", &[]);
+    wait_for(|| directory.sort_order().key == crate::scan::SortKey::Deleted);
+    wait_for(|| {
+        find(view.upcast_ref(), &|l: &gtk::Label| {
+            l.is_mapped() && l.text() == glib::filename_display_name(&source)
+        })
+        .is_some()
+    });
     fs::write(source.join(&download), b"occupied").unwrap();
 
     let restore = |both| {

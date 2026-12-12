@@ -265,3 +265,40 @@ fn modified_keys_promote_losslessly_at_both_range_limits() {
         }
     }
 }
+
+#[test]
+fn trash_uses_deletion_time_even_when_modification_order_is_reversed() {
+    let key = SortKey::Deleted;
+    let mut values = SortValues::with_capacity(key, 3);
+    let mut entries = Vec::new();
+    for (name, deleted, modified) in [
+        ("missing", None, 1000),
+        ("recently-written", Some("2025-12-30T12:00:00"), 2000),
+        ("old-file", Some("2026-01-01T12:00:00"), 10),
+    ] {
+        let info = gio::FileInfo::new();
+        info.set_name(name);
+        info.set_display_name(name);
+        info.set_file_type(gio::FileType::Regular);
+        info.set_is_symlink(false);
+        info.set_is_hidden(false);
+        info.set_attribute_uint64(gio::FILE_ATTRIBUTE_TIME_MODIFIED, modified);
+        if let Some(date) = deleted {
+            info.set_attribute_string("trash::deletion-date", date);
+        }
+        entries.push(Entry::from_info(&info));
+        values.push(key.value_from_info(&info, gio::FileType::Regular));
+    }
+    let order = SortOrder::default().activate(key);
+    values
+        .arrange(&mut entries, order, &gio::Cancellable::new())
+        .unwrap();
+    assert_eq!(names(&entries), ["old-file", "recently-written", "missing"]);
+    let (ascending, _) = values
+        .reversed(&entries, key, &gio::Cancellable::new())
+        .unwrap();
+    assert_eq!(
+        names(&ascending),
+        ["recently-written", "old-file", "missing"]
+    );
+}
