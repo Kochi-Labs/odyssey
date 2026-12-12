@@ -843,7 +843,7 @@ impl Directory {
 
 // Called by the display-backed integration test on the thread owning GTK.
 #[cfg(test)]
-pub(crate) fn verify_selection_model() {
+pub(crate) fn verify_selection_model(app: &gtk::Application) {
     use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
 
     sort_tests::selected_rename_survives_a_cancelled_worker();
@@ -865,7 +865,11 @@ pub(crate) fn verify_selection_model() {
     let large: Vec<_> = (0..100_000)
         .map(|i| {
             let name = format!("file-{i:05}");
-            entry(Path::new(&name), &name)
+            if i == 99_999 {
+                entry(Path::new(&name), &format!("{name} {}", "long ".repeat(40)))
+            } else {
+                entry(Path::new(&name), &name)
+            }
         })
         .collect();
     directory.publish(directory.rows_for(Snapshot::names(large)), &HashSet::new());
@@ -888,6 +892,14 @@ pub(crate) fn verify_selection_model() {
         directory.imp().objects.borrow().is_empty(),
         "selecting, snapshotting or filtering names materialized row objects"
     );
+    let snapshot = directory.imp().rows.borrow().snapshot.clone();
+    crate::files::verify_display(app, &directory);
+    assert!(Arc::ptr_eq(
+        &snapshot,
+        &directory.imp().rows.borrow().snapshot
+    ));
+    assert!(directory.imp().scan.borrow().is_none());
+    assert!(directory.imp().objects.borrow().len() < 1000);
     selection.unselect_all();
 
     let a = Path::new("apple");

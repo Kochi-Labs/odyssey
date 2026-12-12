@@ -50,6 +50,10 @@ Select one item and press **Alt+Enter** for **Properties**, or open its menu wit
 
 Press **Alt+P** in the file list or choose **Preview** to toggle a pane that follows the selection. It reads local UTF-8 text up to 64 KiB and PNG or JPEG images up to 8 MiB and 8 million pixels. Selecting a different file or closing the pane cancels the previous request. Preview skips symbolic links, special files and remote locations.
 
+### Adjust the view
+
+Open **View** with the keyboard or mouse. **Details** shows metadata beside each name. **Compact** gives each name the full row with a smaller icon and closer spacing. **Ctrl++** and **Ctrl+−** change icon size, and **Ctrl+0** restores the default size for the chosen layout. Switching layouts keeps the current folder, sort order and selection.
+
 ### Sort the file list
 
 Click **Name**, **Size** or **Modified**, or focus the header with **Tab** and press **Enter** or **Space**. New windows open in ascending name order. Select **Size** to see the largest files first or **Modified** to see the newest entries first. Activate the same header again to reverse it. An arrow shows the active direction and the button’s accessible name announces it.

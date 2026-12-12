@@ -138,12 +138,12 @@ fn browser_navigates_filters_and_preserves_filename_bytes() {
     let mut events = [0u8; 512];
 
     gtk::init().unwrap();
-    crate::directory::verify_selection_model();
     let app = gtk::Application::builder()
         .application_id("io.github.kochi_labs.Odyssey.Test")
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
     app.register(None::<&gio::Cancellable>).unwrap();
+    crate::directory::verify_selection_model(&app);
     // Finish enumeration before attaching a window, then rename a file.
     // The initial title and rows must be correct and the monitor must carry
     // changes across the interval between enumeration and attachment.
