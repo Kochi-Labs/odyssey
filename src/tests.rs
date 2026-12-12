@@ -714,4 +714,99 @@ fn browser_navigates_filters_and_preserves_filename_bytes() {
     wait_for(|| names().is_empty());
     window.close();
     fs::remove_dir(root).unwrap();
+
+    // Exercise both targets with a raw Unix folder name and a job that is
+    // guaranteed to remain in flight until its originating window closes.
+    let jobs = jobs::Jobs::default();
+    let folder = glib::mkdtemp(env::temp_dir().join("odyssey-windows-XXXXXX")).unwrap();
+    let raw = folder.join(OsStr::from_bytes(b"folder-\xff"));
+    fs::create_dir(&raw).unwrap();
+    fs::write(raw.join("leaf"), b"child").unwrap();
+    for i in 0..200 {
+        fs::write(folder.join(format!("item-{i}")), b"source").unwrap();
+    }
+    let origin = Directory::for_folder(&gio::File::for_path(&folder));
+    show_browser(&app, origin.clone(), &jobs);
+    let source = app.active_window().unwrap();
+    let view = |window: &gtk::Window| find(window.upcast_ref(), &|_: &gtk::ListView| true).unwrap();
+    let original = view(&source);
+    let adjustment = original.vadjustment().unwrap();
+    wait_for(|| {
+        origin.n_items() == 201
+            && adjustment.page_size() > 0.
+            && adjustment.upper() > adjustment.page_size()
+    });
+    let selection = original.model().unwrap();
+    selection.select_item(0, true);
+    adjustment.set_value(adjustment.upper() - adjustment.page_size());
+    let open = |name, keys| {
+        assert!(app.actions_for_accel(keys).iter().any(|a| a == name));
+        let before = app.windows();
+        gtk::prelude::WidgetExt::activate_action(&source, name, None).unwrap();
+        app.windows()
+            .into_iter()
+            .find(|window| !before.contains(window))
+            .unwrap()
+    };
+    let duplicate = open("win.new-window", "<Control>n");
+    let separate = view(&duplicate);
+    let model = separate.model().unwrap();
+    wait_for(|| model.n_items() == 201);
+    assert!(model.selection().is_empty());
+    assert!(separate.vadjustment().unwrap().value() < 1.);
+    gtk::prelude::WidgetExt::activate_action(&duplicate, "win.filter", None).unwrap();
+    let entry = find(duplicate.upcast_ref(), &|_: &gtk::SearchEntry| true).unwrap();
+    entry.set_text("no match");
+    assert_eq!(model.n_items(), 0);
+    assert!(gtk::prelude::RootExt::focus(&duplicate).is_some_and(|w| w.is_ancestor(&entry)));
+    assert_eq!(origin.n_items(), 201);
+    assert!(adjustment.value() > 0.);
+    duplicate.close();
+
+    let other = open("win.open-folder-window", "<Control><Shift>Return");
+    let model = view(&other).model().unwrap();
+    wait_for(|| model.n_items() == 1);
+    let item = model.item(0).and_downcast::<gio::FileInfo>().unwrap();
+    assert_eq!(
+        item.attribute_object("standard::file")
+            .and_downcast::<gio::File>()
+            .unwrap()
+            .path(),
+        Some(raw.join("leaf"))
+    );
+    assert!(selection.is_selected(0));
+    assert_eq!(origin.file().unwrap().path(), Some(folder.clone()));
+
+    let (gate, permit) = std::sync::mpsc::channel();
+    let target = raw.clone();
+    let batch = job_copy::CopyBatch::default();
+    jobs.enqueue_operation(
+        jobs::Operation::CopyTo(raw.clone().into()),
+        [folder.join("item-0")],
+        move |path, cancelled, progress| {
+            permit
+                .recv_timeout(Duration::from_secs(10))
+                .map_err(std::io::Error::other)?;
+            batch.copy_file(path, &target, cancelled, progress)
+        },
+    )
+    .unwrap();
+    job_ui::track(&app, &jobs, &Rc::new(Cell::new(false)));
+    wait_for(|| jobs.snapshots()[0].phase == jobs::Phase::Running);
+    source.close();
+    gate.send(()).unwrap();
+    wait_for(|| jobs.is_idle() && model.n_items() == 2);
+    let snapshots = jobs.snapshots();
+    assert_eq!(snapshots.len(), 1);
+    assert_eq!((snapshots[0].completed, snapshots[0].failed), (1, 0));
+    assert_eq!(fs::read(raw.join("item-0")).unwrap(), b"source");
+    gtk::prelude::WidgetExt::activate_action(&other, "win.operations", None).unwrap();
+    wait_for(|| {
+        find(other.upcast_ref(), &|label: &gtk::Label| {
+            label.is_mapped() && label.text().contains("1 of 1 copied")
+        })
+        .is_some()
+    });
+    other.close();
+    fs::remove_dir_all(folder).unwrap();
 }
