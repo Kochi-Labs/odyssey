@@ -16,6 +16,7 @@ pub(crate) enum SortKey {
     Name,
     Size,
     Modified,
+    Deleted,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -106,7 +107,7 @@ impl SortValues {
         match key {
             SortKey::Name => Self::Names,
             SortKey::Size => Self::Sizes(Vec::with_capacity(capacity)),
-            SortKey::Modified => Self::Modified(Vec::with_capacity(capacity)),
+            SortKey::Modified | SortKey::Deleted => Self::Modified(Vec::with_capacity(capacity)),
         }
     }
 
@@ -246,6 +247,7 @@ impl SortKey {
             Self::Name => "",
             Self::Size => "standard::size",
             Self::Modified => "time::modified,time::modified-nsec,time::modified-usec",
+            Self::Deleted => "trash::deletion-date",
         }
     }
 
@@ -258,6 +260,9 @@ impl SortKey {
             {
                 Some((info.size(), 0))
             }
+            Self::Deleted if info.has_attribute("trash::deletion-date") => info
+                .deletion_date()
+                .map(|date| (date.to_unix(), date.microsecond() as u32 * 1000)),
             Self::Modified if info.has_attribute(gio::FILE_ATTRIBUTE_TIME_MODIFIED) => {
                 let nsec = if info.has_attribute("time::modified-nsec") {
                     info.attribute_uint32("time::modified-nsec")
@@ -311,7 +316,7 @@ impl SortKey {
         match self {
             Self::Size => i64::try_from(stat.stx_size).ok().map(|size| (size, 0)),
             Self::Modified => Some((stat.stx_mtime.tv_sec, stat.stx_mtime.tv_nsec)),
-            Self::Name => None,
+            Self::Name | Self::Deleted => None,
         }
     }
 }
