@@ -257,6 +257,7 @@ fn browser_navigates_filters_and_preserves_filename_bytes() {
             .any(|a| a == "win.forward")
     );
     let model = list.model().unwrap();
+    let filter = find(widget, &|_: &gtk::SearchEntry| true).unwrap();
     let names = || {
         model
             .iter::<glib::Object>()
@@ -272,6 +273,8 @@ fn browser_navigates_filters_and_preserves_filename_bytes() {
         .is_some()
     };
     wait_for(read_error);
+    filter.set_text("missing");
+    assert!(read_error());
     assert!(names().is_empty());
     assert_eq!(window.title().as_deref(), Some("missing folder"));
     assert!(find(widget, &|label: &gtk::Label| label.text() == "Odyssey").is_none());
@@ -281,6 +284,29 @@ fn browser_navigates_filters_and_preserves_filename_bytes() {
         names() == initial
             && find(widget, &|label: &gtk::Label| label.text() == "2 items").is_some()
     });
+    assert!(filter.text().is_empty());
+    assert!(
+        app.actions_for_accel("<Control>f")
+            .iter()
+            .any(|a| a == "win.filter")
+    );
+    gtk::prelude::WidgetExt::activate_action(&window, "win.filter", None).unwrap();
+    assert!(gtk::prelude::RootExt::focus(&window).is_some_and(|w| w.is_ancestor(&filter)));
+    filter.set_text("UTF8");
+    assert_eq!(names(), [Path::new(raw)]);
+    assert_eq!(
+        directory.file_at(0).unwrap().path().unwrap(),
+        root.join(raw)
+    );
+    filter.set_text("hidden");
+    assert!(names().is_empty());
+    assert!(find(widget, &|l: &gtk::Label| l.text() == "No matches").is_some());
+    hidden.set_active(true);
+    assert_eq!(names(), [Path::new(".hidden")]);
+    hidden.set_active(false);
+    filter.emit_stop_search();
+    assert!(filter.text().is_empty());
+    assert_eq!(names(), initial);
     let expected_size = format!("Size {}", glib::format_size(0));
     wait_for(|| {
         find(widget, &|label: &gtk::Label| {
@@ -400,7 +426,10 @@ fn browser_navigates_filters_and_preserves_filename_bytes() {
     wait_for(|| {
         find(widget, &|l: &gtk::Label| l.text() == "2 items").is_some() && names() == initial
     });
+    filter.set_text("WITH SPACES");
+    assert_eq!(names(), [folder]);
     list.emit_by_name::<()>("activate", &[&0u32]);
+    assert!(filter.text().is_empty());
     wait_for(|| {
         names().len() == 250 && find(widget, &|l: &gtk::Label| l.text() == "250 items").is_some()
     });
@@ -413,7 +442,9 @@ fn browser_navigates_filters_and_preserves_filename_bytes() {
             .is_some_and(|name| name == Path::new("nested"))
     };
     let in_nested = || names() == [Path::new("leaf")];
+    filter.set_text("nested");
     wait_for(in_child);
+    assert_eq!(names(), [Path::new("nested")]);
     list.emit_by_name::<()>("activate", &[&0u32]);
     wait_for(in_nested);
     assert!(!forward.is_sensitive());
@@ -439,6 +470,8 @@ fn browser_navigates_filters_and_preserves_filename_bytes() {
     wait_for(|| find(widget, &|l: &gtk::Label| l.text() == "Only hidden items").is_some());
     fs::remove_file(root.join(".hidden")).unwrap();
     wait_for(|| find(widget, &|l: &gtk::Label| l.text() == "Empty folder").is_some());
+    filter.set_text("missing");
+    assert_eq!(directory.status(), "Empty folder");
     let places = find(widget, &|b: &gtk::ToggleButton| {
         b.tooltip_text().as_deref() == Some("Places")
     })

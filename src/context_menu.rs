@@ -264,7 +264,7 @@ pub(super) fn install(
             {
                 return glib::Propagation::Proceed;
             }
-            if key == gdk::Key::Escape {
+            if key == gdk::Key::Escape && directory.filter_text().is_empty() {
                 if let Some(model) = list.model() {
                     model.unselect_all();
                 }

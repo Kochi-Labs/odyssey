@@ -160,17 +160,19 @@ impl VisibleRows {
     }
 }
 
-impl Rows {
-    fn new(snapshot: Arc<Snapshot>, show_hidden: bool) -> Self {
-        let entries = &snapshot.entries;
-        let visible = if show_hidden {
-            VisibleRows::Range(0..entries.len())
-        } else {
-            VisibleRows::from_positions((0..entries.len()).filter(|&i| !entries[i].hidden))
-        };
-        Self { snapshot, visible }
+// Fold the query once per publication. Ordinary ASCII filenames can be
+// compared in place without allocating a second string for every entry.
+fn matches_filename(name: &str, folded: &str) -> bool {
+    if name.is_ascii() {
+        name.as_bytes()
+            .windows(folded.len())
+            .any(|part| part.eq_ignore_ascii_case(folded.as_bytes()))
+    } else {
+        glib::casefold(name).contains(folded)
     }
+}
 
+impl Rows {
     pub(super) fn at(&self, index: usize) -> Option<&Entry> {
         self.visible
             .entry_index(index)
@@ -193,6 +195,8 @@ mod imp {
         pub(super) next_cache_sweep: Cell<usize>,
         pub(super) objects: RefCell<HashMap<PathBuf, glib::WeakRef<gio::FileInfo>>>,
         pub(super) hidden: Cell<bool>,
+        #[property(get, set = Self::set_filter_text)]
+        pub(super) filter_text: RefCell<String>,
         pub(super) sort: Cell<SortOrder>,
         pub(super) sort_requested: Cell<bool>,
         pub(super) error: Cell<bool>,
@@ -203,6 +207,15 @@ mod imp {
         pub(super) warmup: RefCell<Option<gio::Cancellable>>,
         pub(super) refresh: RefCell<Option<glib::JoinHandle<()>>>,
         pub(super) changes: RefCell<Changes>,
+    }
+
+    impl Directory {
+        fn set_filter_text(&self, text: String) {
+            if *self.filter_text.borrow() != text {
+                self.filter_text.replace(text);
+                self.obj().refilter();
+            }
+        }
     }
 
     #[glib::object_subclass]
@@ -411,6 +424,7 @@ impl Directory {
             selection.unselect_all();
         }
         state.ready.set(false);
+        self.set_filter_text("");
         state.error.set(false);
         state.file.replace(Some(folder.clone()));
         state.objects.borrow_mut().clear();
@@ -677,7 +691,7 @@ impl Directory {
                     });
                     changed.names.extend(invalidate);
                     directory.publish_edits(
-                        Rows::new(snapshot, state.hidden.get() || directory.is_trash()),
+                        directory.rows_for(snapshot),
                         &changed.names,
                         &changed.edits,
                     );
@@ -738,12 +752,38 @@ impl Directory {
         }
     }
 
-    pub fn show_hidden(&self, show: bool) {
+    fn rows_for(&self, snapshot: Arc<Snapshot>) -> Rows {
         let state = self.imp();
-        if state.hidden.replace(show) != show && state.ready.get() && !self.is_trash() {
-            let entries = state.rows.borrow().snapshot.clone();
-            self.publish(Rows::new(entries, show), &HashSet::new());
+        let show_hidden = state.hidden.get() || self.is_trash();
+        let text = state.filter_text.borrow();
+        let query = (!text.is_empty()).then(|| glib::casefold(text.as_str()));
+        let entries = &snapshot.entries;
+        let visible = if show_hidden && query.is_none() {
+            VisibleRows::Range(0..entries.len())
+        } else {
+            VisibleRows::from_positions((0..entries.len()).filter(|&i| {
+                let entry = &entries[i];
+                (show_hidden || !entry.hidden)
+                    && query
+                        .as_ref()
+                        .is_none_or(|q| matches_filename(entry.display_name(), q))
+            }))
+        };
+        Rows { snapshot, visible }
+    }
+
+    fn refilter(&self) {
+        let state = self.imp();
+        if state.ready.get() {
+            let snapshot = state.rows.borrow().snapshot.clone();
+            self.publish(self.rows_for(snapshot), &HashSet::new());
             self.update_count();
+        }
+    }
+
+    pub fn show_hidden(&self, show: bool) {
+        if self.imp().hidden.replace(show) != show && !self.is_trash() {
+            self.refilter();
         }
     }
 
@@ -754,10 +794,11 @@ impl Directory {
     fn update_count(&self) {
         let count = self.n_items();
         match count {
-            0 if !self.imp().rows.borrow().snapshot.entries.is_empty() => {
-                self.set_status_text("Only hidden items")
+            0 if self.imp().rows.borrow().snapshot.entries.is_empty() => {
+                self.set_status_text("Empty folder")
             }
-            0 => self.set_status_text("Empty folder"),
+            0 if !self.imp().filter_text.borrow().is_empty() => self.set_status_text("No matches"),
+            0 => self.set_status_text("Only hidden items"),
             1 => self.set_status_text("1 item"),
             _ => self.set_status_text(&format!("{count} items")),
         }
@@ -796,7 +837,7 @@ pub(crate) fn verify_selection_model() {
             entry(Path::new(&name), &name)
         })
         .collect();
-    directory.publish(Rows::new(Snapshot::names(large), false), &HashSet::new());
+    directory.publish(directory.rows_for(Snapshot::names(large)), &HashSet::new());
     selection.select_all();
     assert_eq!(selection.selection().size(), 100_000);
     let mut paths = directory.selected_paths(&selection.selection()).unwrap();
@@ -804,9 +845,17 @@ pub(crate) fn verify_selection_model() {
     assert_eq!(paths.names.len(), 100_000 * b"file-00000\0".len());
     assert!(paths.next().unwrap().ends_with("file-00000"));
     assert!(paths.last().unwrap().ends_with("file-99999"));
+    directory.imp().ready.set(true);
+    directory.set_filter_text("FILE-9999");
+    assert_eq!(directory.n_items(), 10);
+    assert_eq!(selection.selection().size(), 10);
+    directory.set_filter_text("");
+    assert_eq!(directory.n_items(), 100_000);
+    assert_eq!(selection.selection().size(), 10);
+    assert!(selection.is_selected(99_999));
     assert!(
         directory.imp().objects.borrow().is_empty(),
-        "selecting and snapshotting names materialized row objects"
+        "selecting, snapshotting or filtering names materialized row objects"
     );
     selection.unselect_all();
 
@@ -817,15 +866,12 @@ pub(crate) fn verify_selection_model() {
     let raw = Path::new(OsStr::from_bytes(b"invalid-\xff"));
     let renamed = Path::new(OsStr::from_bytes(b"z-\xfe"));
     let rows = |paths: &[(&Path, &str)]| {
-        Rows::new(
-            Snapshot::names(
-                paths
-                    .iter()
-                    .map(|(path, display)| entry(path, display))
-                    .collect::<Vec<_>>(),
-            ),
-            false,
-        )
+        directory.rows_for(Snapshot::names(
+            paths
+                .iter()
+                .map(|(path, display)| entry(path, display))
+                .collect::<Vec<_>>(),
+        ))
     };
     directory.publish(
         rows(&[(a, "apple"), (b, "banana"), (c, "cherry"), (raw, "invalid")]),
@@ -895,6 +941,52 @@ pub(crate) fn verify_selection_model() {
 mod tests {
     use super::*;
     use std::rc::Rc;
+
+    #[test]
+    fn filename_filter_matches_literal_display_text_and_reuses_the_snapshot() {
+        let model: Directory = glib::Object::new();
+        let info = gio::FileInfo::new();
+        info.set_file_type(gio::FileType::Regular);
+        info.set_is_symlink(false);
+        let entries = [
+            ("a", "Final Report [1].PDF", false),
+            ("b", "Straße.txt", false),
+            ("report", "notes.txt", false),
+            ("c", "Hidden Report", true),
+        ]
+        .map(|(name, display, hidden)| {
+            info.set_name(name);
+            info.set_display_name(display);
+            info.set_is_hidden(hidden);
+            Entry::from_info(&info)
+        });
+        let snapshot = Snapshot::names(entries.into());
+        model.imp().ready.set(true);
+        model.publish(model.rows_for(snapshot.clone()), &HashSet::new());
+        for (query, expected) in [
+            ("report", "a"),
+            (" [1].p", "a"),
+            ("STRASSE", "b"),
+            ("notes", "report"),
+        ] {
+            model.set_filter_text(query);
+            assert_eq!(model.n_items(), 1);
+            assert_eq!(
+                model.imp().rows.borrow().at(0).unwrap().name(),
+                Path::new(expected)
+            );
+        }
+        model.set_filter_text("*.txt");
+        assert_eq!(model.status(), "No matches");
+        model.set_filter_text("REPORT");
+        model.show_hidden(true);
+        assert_eq!(model.n_items(), 2);
+        model.set_filter_text("");
+        assert_eq!(model.n_items(), 4);
+        assert!(Arc::ptr_eq(&snapshot, &model.imp().rows.borrow().snapshot));
+        assert!(model.imp().scan.borrow().is_none());
+        assert!(model.imp().objects.borrow().is_empty());
+    }
 
     #[test]
     #[ignore = "requires a private D-Bus session and the GVfs Trash backend"]
@@ -1105,7 +1197,7 @@ mod tests {
         let model: Directory = glib::Object::new();
         model.imp().file.replace(Some(file));
         model.imp().ready.set(true);
-        model.publish(Rows::new(Snapshot::names(entries), false), &HashSet::new());
+        model.publish(model.rows_for(Snapshot::names(entries)), &HashSet::new());
 
         let first = model.item(0).unwrap();
         for position in 1..model.n_items() {

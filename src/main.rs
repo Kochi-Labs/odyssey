@@ -277,9 +277,38 @@ fn show_browser(app: &gtk::Application, directory: Directory, jobs: &jobs::Jobs)
             }
         }
     ));
-    let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    spacer.set_hexpand(true);
-    controls.append(&spacer);
+    let filter = gtk::SearchEntry::builder()
+        .placeholder_text("Filter by name")
+        .tooltip_text("Filter this folder by name (Ctrl+F)")
+        .width_chars(8)
+        .max_width_chars(26)
+        .hexpand(true)
+        .halign(gtk::Align::Center)
+        .build();
+    controls.append(&filter);
+    directory
+        .bind_property("filter-text", &filter, "text")
+        .bidirectional()
+        .sync_create()
+        .build();
+    filter.connect_stop_search(glib::clone!(
+        #[weak]
+        list,
+        move |entry| {
+            entry.set_text("");
+            list.grab_focus();
+        }
+    ));
+    let focus_filter = gio::SimpleAction::new("filter", None);
+    focus_filter.connect_activate(glib::clone!(
+        #[weak]
+        filter,
+        move |_, _| {
+            filter.grab_focus();
+            filter.select_region(0, -1);
+        }
+    ));
+    app.set_accels_for_action("win.filter", &["<Control>f"]);
     let hidden: gtk::ToggleButton = tool_button("Show hidden", "view-reveal-symbolic");
     hidden.connect_toggled(glib::clone!(
         #[weak]
@@ -375,6 +404,17 @@ fn show_browser(app: &gtk::Application, directory: Directory, jobs: &jobs::Jobs)
     let content = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     content.append(&sidebar);
     content.append(&pane);
+    // Let popovers handle Escape first. A filter remains active when focus
+    // moves to a row, a sort heading or the hidden-files toggle.
+    let keys = gtk::EventControllerKey::new();
+    keys.connect_key_pressed(move |_, key, _, _| {
+        if key == gtk::gdk::Key::Escape && !filter.text().is_empty() {
+            filter.emit_stop_search();
+            return glib::Propagation::Stop;
+        }
+        glib::Propagation::Proceed
+    });
+    content.add_controller(keys);
     let window = gtk::ApplicationWindow::builder()
         .application(app)
         .default_width(960)
@@ -403,6 +443,7 @@ fn show_browser(app: &gtk::Application, directory: Directory, jobs: &jobs::Jobs)
     ));
     window.add_action(&back);
     window.add_action(&forward);
+    window.add_action(&focus_filter);
     job_ui::install(app, &window, &controls, jobs, &list, &directory);
     frame_probe::install(&window, &directory);
     window.present();
