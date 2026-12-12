@@ -4,6 +4,7 @@ mod edit;
 mod files;
 mod frame_probe;
 mod history;
+mod inspect;
 mod job_copy;
 mod job_ui;
 mod jobs;
@@ -392,6 +393,7 @@ fn browser_page(
     body.append(&heading);
     body.append(&files::column_headings(&directory));
     body.append(&scroller);
+    inspect::install(&body, &list, &directory);
     pane.append(&body);
     pane.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     let selected = gtk::Label::builder()
