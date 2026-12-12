@@ -60,6 +60,7 @@ pub(super) fn install(
     let copy = gio::SimpleAction::new("copy-files-to", None);
     let holding = Rc::new(Cell::new(false));
     crate::trash_ui::install(window, actions, list, directory, jobs, holding.clone());
+    crate::archive::install(window, list, directory, jobs, holding.clone());
     let jobs = jobs.clone();
     copy.connect_activate(glib::clone!(
         #[weak]
@@ -226,6 +227,10 @@ impl JobRow {
         let heading = match &snapshot.operation {
             Operation::CopyTo(path) => format!("Copy to {}", glib::filename_display_name(path)),
             Operation::MoveTo(path) => format!("Move to {}", glib::filename_display_name(path)),
+            Operation::Compress(path) => {
+                format!("Compress to {}", glib::filename_display_name(path))
+            }
+            Operation::Extract(path) => format!("Extract to {}", glib::filename_display_name(path)),
             Operation::Trash => "Move to Trash".to_owned(),
             Operation::Restore => "Restore from Trash".to_owned(),
         };
@@ -285,6 +290,8 @@ impl JobRow {
         let verb = match snapshot.operation {
             Operation::CopyTo(_) => "copied",
             Operation::MoveTo(_) => "moved",
+            Operation::Compress(_) => "compressed",
+            Operation::Extract(_) => "extracted",
             Operation::Trash => "trashed",
             Operation::Restore => "restored",
         };
