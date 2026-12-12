@@ -342,6 +342,23 @@ impl Directory {
         ))
     }
 
+    // One pass through the compact snapshot serves the whole request, even
+    // when a desktop client asks to reveal thousands of files together.
+    pub(super) fn requested_rows(&self, names: &HashSet<PathBuf>) -> (gtk::Bitset, bool) {
+        let rows = self.imp().rows.borrow();
+        let positions = gtk::Bitset::new_empty();
+        let mut hidden = false;
+        for (i, entry) in rows.snapshot.entries.iter().enumerate() {
+            if names.contains(entry.name()) {
+                hidden |= entry.hidden;
+                if let Some(pos) = rows.visible.position(i) {
+                    positions.add(pos as u32);
+                }
+            }
+        }
+        (positions, hidden)
+    }
+
     pub(super) fn refresh_if_unmonitored(&self) {
         if self.imp().monitor.borrow().is_none() {
             self.imp().changes.borrow_mut().rescan = true;
@@ -885,7 +902,7 @@ impl Directory {
         }
     }
 
-    fn set_status_text(&self, message: &str) {
+    pub(super) fn set_status_text(&self, message: &str) {
         self.imp().status.replace(message.to_owned());
         self.notify_status();
     }

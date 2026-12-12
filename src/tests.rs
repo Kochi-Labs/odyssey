@@ -77,42 +77,40 @@ pub(crate) fn in_private_trash_session(test_name: &str, check: impl FnOnce(&Path
     );
 }
 
+pub(super) fn find<T: IsA<gtk::Widget>>(
+    widget: &gtk::Widget,
+    matches: &impl Fn(&T) -> bool,
+) -> Option<T> {
+    if let Some(found) = widget.downcast_ref::<T>().filter(|found| matches(found)) {
+        return Some(found.clone());
+    }
+    let mut child = widget.first_child();
+    while let Some(current) = child {
+        if let Some(found) = find(&current, matches) {
+            return Some(found);
+        }
+        child = current.next_sibling();
+    }
+    None
+}
+
+#[track_caller]
+pub(super) fn wait_for(ready: impl Fn() -> bool) {
+    use std::time::{Duration, Instant};
+    let context = glib::MainContext::default();
+    let limit = Instant::now() + Duration::from_secs(5);
+    while !ready() {
+        assert!(Instant::now() < limit, "timed out waiting for the browser");
+        context.iteration(false);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 // Run with an isolated display, e.g. xvfb-run -a cargo test -- --ignored.
 #[test]
 #[ignore = "requires a GTK display"]
 fn browser_navigates_filters_and_preserves_filename_bytes() {
-    use std::{
-        ffi::OsStr,
-        fs,
-        os::unix::ffi::OsStrExt,
-        path::Path,
-        time::{Duration, Instant},
-    };
-
-    fn find<T: IsA<gtk::Widget>>(widget: &gtk::Widget, matches: &impl Fn(&T) -> bool) -> Option<T> {
-        if let Some(found) = widget.downcast_ref::<T>().filter(|found| matches(found)) {
-            return Some(found.clone());
-        }
-        let mut child = widget.first_child();
-        while let Some(current) = child {
-            if let Some(found) = find(&current, matches) {
-                return Some(found);
-            }
-            child = current.next_sibling();
-        }
-        None
-    }
-
-    #[track_caller]
-    fn wait_for(ready: impl Fn() -> bool) {
-        let context = glib::MainContext::default();
-        let limit = Instant::now() + Duration::from_secs(5);
-        while !ready() {
-            assert!(Instant::now() < limit, "timed out waiting for the browser");
-            context.iteration(false);
-            std::thread::sleep(Duration::from_millis(1));
-        }
-    }
+    use std::{ffi::OsStr, fs, os::unix::ffi::OsStrExt, path::Path, time::Duration};
 
     let root = glib::mkdtemp(std::env::temp_dir().join("odyssey-test-XXXXXX")).unwrap();
     let child = root.join("folder with spaces");

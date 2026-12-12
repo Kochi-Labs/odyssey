@@ -5,6 +5,7 @@ mod convert;
 mod directory;
 mod document;
 mod edit;
+mod file_manager;
 mod files;
 mod footer;
 mod frame_probe;
@@ -43,18 +44,26 @@ fn main() -> glib::ExitCode {
     let mut args = env::args_os().skip(1);
     let initial = args.next();
     if args.next().is_some() {
-        eprintln!("Usage: odyssey [DIRECTORY]");
+        eprintln!("Usage: odyssey [DIRECTORY | --file-manager1]");
         return glib::ExitCode::FAILURE;
     }
     if initial.as_deref() == Some(std::ffi::OsStr::new("--help")) {
-        println!("Usage: odyssey [DIRECTORY]\nOpen a folder, or your home directory by default.");
+        println!(
+            "Usage: odyssey [DIRECTORY | --file-manager1]\nOpen a folder, or your home directory by default.\n--file-manager1 serves ShowItems on the session bus until stopped."
+        );
         return glib::ExitCode::SUCCESS;
     }
-    let folder = gio::File::for_path(initial.map(Into::into).unwrap_or_else(glib::home_dir));
     let app = gtk::Application::builder()
         .application_id("io.github.kochi_labs.Odyssey")
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
+    if initial.as_deref() == Some(std::ffi::OsStr::new("--file-manager1")) {
+        return file_manager::run(&app).unwrap_or_else(|error| {
+            eprintln!("Could not start FileManager1: {error}");
+            glib::ExitCode::FAILURE
+        });
+    }
+    let folder = gio::File::for_path(initial.map(Into::into).unwrap_or_else(glib::home_dir));
     // Establish the monitor before dispatching the scan, then let both run
     // during GTK startup. A subsequent activation gets its own directory.
     let initial = Cell::new(Some(Directory::for_folder(&folder)));
@@ -145,6 +154,15 @@ fn tool_button<T: IsA<gtk::Button> + IsA<glib::Object>>(label: &'static str, ico
 }
 
 fn show_browser(app: &gtk::Application, directory: Directory, jobs: &jobs::Jobs) -> Rc<tabs::Tabs> {
+    show_browser_with_id(app, directory, jobs, "")
+}
+
+fn show_browser_with_id(
+    app: &gtk::Application,
+    directory: Directory,
+    jobs: &jobs::Jobs,
+    startup_id: &str,
+) -> Rc<tabs::Tabs> {
     style::install();
     let window = gtk::ApplicationWindow::builder()
         .application(app)
@@ -152,6 +170,9 @@ fn show_browser(app: &gtk::Application, directory: Directory, jobs: &jobs::Jobs)
         .default_height(620)
         .css_classes(["odyssey-window"])
         .build();
+    if !startup_id.is_empty() {
+        window.set_startup_id(startup_id);
+    }
     frame_probe::install(&window, &directory);
     let tabs = tabs::install(app, &window, directory, jobs);
     window.present();
@@ -510,6 +531,7 @@ fn browser_page(
     job_ui::install(app, window, &actions, &controls, jobs, &list, &directory);
     controls.append(&tabs::menu());
     tabs::Page {
+        hidden,
         view,
         pane,
         toolbar,
