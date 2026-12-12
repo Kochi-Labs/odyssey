@@ -140,6 +140,13 @@ impl FileMenu {
                     {
                         menu.append(Some("Copy Files To…"), Some("win.copy-files-to"));
                     }
+                    if folder.is_native() {
+                        menu.append(Some("Compress Selection…"), Some("archive.compress"));
+                        if selected.size() == 1 && directory.is_regular_file_at(selected.minimum())
+                        {
+                            menu.append(Some("Extract to Folder…"), Some("archive.extract"));
+                        }
+                    }
                     menu.append(Some("Move to Trash"), Some("win.move-to-trash"));
                 }
             }
