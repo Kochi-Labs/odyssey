@@ -14,6 +14,7 @@ mod job_copy;
 mod job_ui;
 mod jobs;
 mod open_with;
+mod pattern;
 mod places;
 mod scan;
 mod search;
@@ -454,6 +455,7 @@ fn browser_page(
     footer.append(&status);
     footer.append(&selected);
     footer::install(&footer, &directory, &selection);
+    footer.append(&pattern::menu(app, window, &actions, &directory));
     pane.append(&footer);
     let content = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     content.append(&sidebar);
