@@ -103,6 +103,7 @@ fn browser_navigates_filters_and_preserves_filename_bytes() {
         None
     }
 
+    #[track_caller]
     fn wait_for(ready: impl Fn() -> bool) {
         let context = glib::MainContext::default();
         let limit = Instant::now() + Duration::from_secs(5);
@@ -129,6 +130,12 @@ fn browser_navigates_filters_and_preserves_filename_bytes() {
     fs::write(root.join(".hidden"), b"").unwrap();
     let raw = OsStr::from_bytes(b"bad utf8 \xff");
     fs::write(root.join(raw), b"").unwrap();
+
+    // Reading the directory and selecting entries must not open their contents.
+    use rustix::fs::inotify;
+    let reads = inotify::init(inotify::CreateFlags::NONBLOCK).unwrap();
+    inotify::add_watch(&reads, root.join(raw), inotify::WatchFlags::ACCESS).unwrap();
+    let mut events = [0u8; 512];
 
     gtk::init().unwrap();
     crate::directory::verify_selection_model();
@@ -383,7 +390,17 @@ fn browser_navigates_filters_and_preserves_filename_bytes() {
 
     let menu = open_menu_at(x, y);
     assert!(model.is_selected(0));
-    choose(&menu, "Open");
+    choose(&menu, "Properties");
+    let dialog = gtk::Window::list_toplevels()
+        .into_iter()
+        .filter_map(|window| window.downcast::<gtk::Dialog>().ok())
+        .find(|d| d.title().as_deref() == Some("Properties"))
+        .unwrap();
+    wait_for(|| find(dialog.upcast_ref(), &|l: &gtk::Label| l.text() == "Folder").is_some());
+    dialog.response(gtk::ResponseType::Close);
+    wait_for(|| gtk::prelude::RootExt::focus(&window).is_some_and(|w| w.is_ancestor(&list)));
+    assert!(model.is_selected(0));
+    choose(&open_menu_at(x, y), "Open");
     wait_for(|| window.title().as_deref() == Some("folder with spaces"));
     assert_eq!(
         chosen_paths.collect::<Vec<_>>(),
@@ -418,6 +435,33 @@ fn browser_navigates_filters_and_preserves_filename_bytes() {
         .and_downcast::<gio::File>()
         .unwrap();
     assert_eq!(file.path().unwrap(), root.join(raw));
+
+    model.select_item(1, true);
+    assert_eq!(
+        rustix::io::read(&reads, &mut events),
+        Err(rustix::io::Errno::WOULDBLOCK)
+    );
+    list.activate_action("inspect.preview", None).unwrap();
+    model.select_item(0, true);
+    model.select_item(1, true);
+    wait_for(|| {
+        find(widget, &|v: &gtk::TextView| {
+            let b = v.buffer();
+            b.text(&b.start_iter(), &b.end_iter(), false) == "updated"
+        })
+        .is_some()
+    });
+    assert!(rustix::io::read(&reads, &mut events).unwrap() > 0);
+    model.select_item(0, true);
+    model.select_item(1, true);
+    list.activate_action("inspect.preview", None).unwrap();
+    model.unselect_all();
+    glib::MainContext::default().block_on(glib::timeout_future(Duration::from_millis(150)));
+    assert_eq!(
+        rustix::io::read(&reads, &mut events),
+        Err(rustix::io::Errno::WOULDBLOCK)
+    );
+    assert!(find(widget, &|_: &gtk::TextView| true).is_none());
     hidden.set_active(true);
     wait_for(|| names().contains(&Path::new(".hidden").to_owned()));
     hidden.set_active(false);
