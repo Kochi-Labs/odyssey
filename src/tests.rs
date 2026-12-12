@@ -144,6 +144,83 @@ fn browser_navigates_filters_and_preserves_filename_bytes() {
         .build();
     app.register(None::<&gio::Cancellable>).unwrap();
     crate::directory::verify_selection_model(&app);
+    // Back and Forward remember one raw name and position from each listing.
+    // Many hard links keep this large-directory fixture small on disk.
+    {
+        let big = glib::mkdtemp(env::temp_dir().join("odyssey-history-XXXXXX")).unwrap();
+        let folder = big.join("child");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("inside"), []).unwrap();
+        for i in 0..99_998 {
+            let name = big.join(format!("entry-{i:05}"));
+            if i % 50_000 == 0 {
+                fs::write(name, []).unwrap();
+            } else {
+                fs::hard_link(big.join(format!("entry-{:05}", i / 50_000 * 50_000)), name).unwrap();
+            }
+        }
+        let last = big.join(OsStr::from_bytes(b"zz last \xff"));
+        fs::write(&last, []).unwrap();
+        let dir = Directory::for_folder(&gio::File::for_path(&big));
+        show_browser(&app, dir.clone(), &jobs::Jobs::default());
+        let window = app.active_window().unwrap();
+        let list = find(window.upcast_ref(), &|_: &gtk::ListView| true).unwrap();
+        let scroll = list.vadjustment().unwrap();
+        let model = list.model().unwrap();
+        let navigate =
+            |action| gtk::prelude::WidgetExt::activate_action(&window, action, None).unwrap();
+        let near_end = || scroll.value() > scroll.upper() * 0.95;
+        wait_for(|| dir.n_items() == 100_000 && scroll.page_size() > 0.);
+        assert_eq!(dir.file_at(99_999).unwrap().path().unwrap(), last);
+        model.select_item(99_999, true);
+        list.activate_action("list.scroll-to-item", Some(&99_999u32.to_variant()))
+            .unwrap();
+        wait_for(|| {
+            near_end()
+                && find(list.upcast_ref(), &|l: &gtk::Label| {
+                    l.is_mapped() && l.text().starts_with("zz last")
+                })
+                .is_some()
+        });
+        dir.open(&gio::File::for_path(&folder));
+        wait_for(|| {
+            dir.n_items() == 1
+                && find(list.upcast_ref(), &|l: &gtk::Label| {
+                    l.is_mapped() && l.text() == "inside"
+                })
+                .is_some()
+        });
+        model.select_item(0, true);
+        navigate("win.back");
+        wait_for(|| {
+            model.is_selected(99_999)
+                && near_end()
+                && list.focus_child().is_some_and(|w| {
+                    find(&w, &|l: &gtk::Label| l.text().starts_with("zz last")).is_some()
+                })
+        });
+        navigate("win.forward");
+        wait_for(|| dir.n_items() == 1 && model.is_selected(0));
+        fs::remove_file(&last).unwrap();
+        navigate("win.back");
+        wait_for(|| dir.n_items() == 99_999 && near_end());
+        assert!(model.selection().is_empty());
+        navigate("win.forward");
+        wait_for(|| dir.n_items() == 1 && model.is_selected(0));
+        let up = find(window.upcast_ref(), &|b: &gtk::Button| {
+            b.tooltip_text().as_deref() == Some("Up")
+        })
+        .unwrap();
+        up.emit_clicked();
+        wait_for(|| dir.n_items() == 99_999 && model.is_selected(0) && scroll.value() < 1.);
+        assert_eq!(dir.file_at(0).unwrap().path().unwrap(), folder);
+        navigate("win.back");
+        navigate("win.forward");
+        wait_for(|| dir.n_items() == 99_999 && model.is_selected(0));
+        window.close();
+        dir.stop();
+        fs::remove_dir_all(big).unwrap();
+    }
     // Finish enumeration before attaching a window, then rename a file.
     // The initial title and rows must be correct and the monitor must carry
     // changes across the interval between enumeration and attachment.

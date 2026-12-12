@@ -1,23 +1,144 @@
-use gtk::{gio, prelude::*};
+use std::{
+    cell::{Cell, RefCell},
+    collections::VecDeque,
+    os::unix::fs::MetadataExt,
+    path::PathBuf,
+    rc::Rc,
+    time::SystemTime,
+};
 
-#[derive(Clone, Default)]
+use futures_util::{
+    FutureExt,
+    future::{LocalBoxFuture, Shared},
+};
+use gtk::{gio, glib, prelude::*};
+
+use crate::{Directory, context_menu::FileMenu};
+
+const LIMIT: usize = 128;
+type Identity = (u64, u64, Option<SystemTime>);
+type Lookup = Shared<LocalBoxFuture<'static, Option<Identity>>>;
+
+// Check one raw path on the worker, never every filename on the GTK thread.
+// Creation time distinguishes a replacement that reuses a just-freed inode.
+fn identify(file: &gio::File) -> Option<Lookup> {
+    let path = file.path().filter(|_| file.is_native())?;
+    Some(
+        gio::spawn_blocking(move || {
+            let meta = std::fs::symlink_metadata(path).ok()?;
+            Some((meta.dev(), meta.ino(), meta.created().ok()))
+        })
+        .map(|r| r.ok().flatten())
+        .boxed_local()
+        .shared(),
+    )
+}
+
+#[derive(Clone)]
+struct Anchor {
+    name: PathBuf,
+    identity: Option<Lookup>,
+    position: u32,
+    offset: f32,
+    highlight: bool,
+}
+
+#[derive(Clone)]
+struct Visit {
+    folder: gio::File,
+    anchor: Option<Anchor>,
+}
+
+#[derive(Default)]
 pub(crate) struct FolderHistory {
-    folders: Vec<gio::File>,
+    folders: VecDeque<Visit>,
     current: usize,
+    // Back and Forward move current just before Directory::open. During
+    // "leaving" the rows still belong to the displayed entry.
+    displayed: usize,
+    activation: Option<u32>,
+    up: Option<Anchor>,
+    pending: Option<Anchor>,
+    generation: Rc<Cell<u64>>,
+}
+
+// A child column inherits visits but owns its pending navigation.
+impl Clone for FolderHistory {
+    fn clone(&self) -> Self {
+        Self {
+            folders: self.folders.clone(),
+            current: self.current,
+            displayed: self.displayed,
+            ..Self::default()
+        }
+    }
 }
 
 impl FolderHistory {
+    pub(crate) fn activated(&mut self, pos: u32) {
+        self.activation = Some(pos);
+    }
+
+    pub(crate) fn up(&mut self, folder: &gio::File) {
+        let (Some(parent), Some(name)) = (folder.parent(), folder.basename()) else {
+            return;
+        };
+        let old = self
+            .folders
+            .iter()
+            .rev()
+            .filter(|v| v.folder.equal(&parent))
+            .filter_map(|v| v.anchor.as_ref())
+            .find(|a| a.name == name);
+        self.up = Some(Anchor {
+            name,
+            identity: identify(folder),
+            position: old.map_or(0, |a| a.position),
+            offset: old.map_or(0., |a| a.offset),
+            highlight: true,
+        });
+    }
+
     pub(crate) fn visit(&mut self, folder: &gio::File) {
         if self
             .folders
             .get(self.current)
-            .is_some_and(|f| f.equal(folder))
+            .is_none_or(|v| !v.folder.equal(folder))
         {
+            self.folders.truncate(self.current + 1);
+            if self.folders.len() == LIMIT {
+                self.folders.pop_front();
+            }
+            self.current = self.folders.len();
+            self.folders.push_back(Visit {
+                folder: folder.clone(),
+                anchor: self.up.take(),
+            });
+        }
+        self.displayed = self.current;
+        self.pending = self.folders[self.current].anchor.clone();
+    }
+
+    fn leaving(&mut self, dir: &Directory, list: &gtk::Widget, rows: &FileMenu) {
+        self.generation.set(self.generation.get().wrapping_add(1));
+        self.pending = None;
+        let activated = self.activation.take();
+        if !dir.is_ready() {
             return;
         }
-        self.folders.truncate(self.current + 1);
-        self.current = self.folders.len();
-        self.folders.push(folder.clone());
+        if let Some((position, offset, highlight)) =
+            rows.viewport_anchor(list, &dir.selection_model(), activated)
+            && let Some(file) = dir.file_at(position)
+            && let Some(name) = file.basename()
+        {
+            self.folders[self.displayed].anchor = Some(Anchor {
+                name,
+                identity: identify(&file),
+                position,
+                offset,
+                highlight,
+            });
+        }
     }
 
     pub(crate) fn can_go_back(&self) -> bool {
@@ -33,7 +154,7 @@ impl FolderHistory {
             return None;
         }
         self.current -= 1;
-        Some(&self.folders[self.current])
+        Some(&self.folders[self.current].folder)
     }
 
     pub(crate) fn forward(&mut self) -> Option<&gio::File> {
@@ -41,14 +162,164 @@ impl FolderHistory {
             return None;
         }
         self.current += 1;
-        Some(&self.folders[self.current])
+        Some(&self.folders[self.current].folder)
     }
+}
+
+pub(super) fn install(
+    history: &Rc<RefCell<FolderHistory>>,
+    directory: &Directory,
+    list: &gtk::ListView,
+    rows: &Rc<FileMenu>,
+    view: &Rc<crate::files::View>,
+) {
+    directory.connect_local(
+        "leaving",
+        false,
+        glib::clone!(
+            #[strong]
+            history,
+            #[weak]
+            directory,
+            #[weak]
+            list,
+            #[weak]
+            view,
+            #[strong]
+            rows,
+            #[upgrade_or]
+            None,
+            move |_| {
+                history.borrow_mut().leaving(
+                    &directory,
+                    view.file_widget(&list),
+                    view.file_rows(&rows),
+                );
+                None
+            }
+        ),
+    );
+    directory.connect_status_notify(glib::clone!(
+        #[strong]
+        history,
+        #[weak]
+        list,
+        #[weak]
+        view,
+        #[strong]
+        rows,
+        move |dir| {
+            if !dir.is_ready() {
+                return;
+            }
+            let mut history = history.borrow_mut();
+            let Some(anchor) = history.pending.take() else {
+                return;
+            };
+            restore(
+                anchor,
+                history.generation.clone(),
+                dir,
+                view.file_widget(&list),
+                view.file_rows(&rows),
+            );
+        }
+    ));
+}
+
+// The directory is ready, but GTK may need a few frames to bind the target
+// row. Revalidate the visit after each asynchronous boundary.
+fn restore(
+    anchor: Anchor,
+    generation: Rc<Cell<u64>>,
+    dir: &Directory,
+    list: &gtk::Widget,
+    rows: &Rc<FileMenu>,
+) {
+    let visit = generation.get();
+    let Some(file) = dir.file().map(|f| f.child(&anchor.name)) else {
+        return;
+    };
+    let dir = dir.downgrade();
+    let list = list.downgrade();
+    let rows = rows.clone();
+    glib::spawn_future_local(async move {
+        let same = if let Some(before) = anchor.identity {
+            let after = identify(&file);
+            match (before.await, after) {
+                (Some(expected), Some(actual)) => actual.await == Some(expected),
+                _ => false,
+            }
+        } else {
+            true
+        };
+        if generation.get() == visit
+            && let (Some(dir), Some(list)) = (dir.upgrade(), list.upgrade())
+            && dir.n_items() != 0
+            && dir.filter_text().is_empty()
+            && dir.selection_model().selection().is_empty()
+        {
+            let found = dir.find_child(&anchor.name).and_then(|(_, pos)| pos);
+            let position = found.unwrap_or_else(|| anchor.position.min(dir.n_items() - 1));
+            let highlight = same && found.is_some() && anchor.highlight;
+            if highlight {
+                dir.selection_model().select_item(position, true);
+            }
+            let _ = list.activate_action("list.scroll-to-item", Some(&position.to_variant()));
+            let frames = Cell::new(0);
+            list.add_tick_callback(move |list, _| {
+                if generation.get() != visit {
+                    return glib::ControlFlow::Break;
+                }
+                frames.set(frames.get() + 1);
+                if let Some(row) = rows.bound_row(position)
+                    && row.is_mapped()
+                    && row.height() > 0
+                    && let Some(bounds) = row.compute_bounds(list)
+                    && let Some(adjustment) = list
+                        .dynamic_cast_ref::<gtk::Scrollable>()
+                        .and_then(|s| s.vadjustment())
+                {
+                    if highlight
+                        && dir.file_at(position).is_some_and(|f| f.equal(&file))
+                        && dir.selection_model().is_selected(position)
+                    {
+                        row.grab_focus();
+                    }
+                    let offset = anchor
+                        .offset
+                        .min((list.height() - row.height()).max(0) as f32);
+                    adjustment.set_value(adjustment.value() + f64::from(bounds.y() - offset));
+                    return glib::ControlFlow::Break;
+                }
+                if frames.get() < 6 {
+                    glib::ControlFlow::Continue
+                } else {
+                    glib::ControlFlow::Break
+                }
+            });
+        }
+    });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::{ffi::OsStr, os::unix::ffi::OsStrExt, path::Path};
+
+    #[test]
+    fn retains_only_a_bounded_number_of_visits() {
+        let mut history = FolderHistory::default();
+        let root = gio::File::for_path("/parent");
+        for i in 0..LIMIT * 2 {
+            history.visit(&root.child(i.to_string()));
+        }
+        assert_eq!(history.folders.len(), LIMIT);
+        for i in (LIMIT..LIMIT * 2 - 1).rev() {
+            assert!(history.back().unwrap().equal(&root.child(i.to_string())));
+        }
+        assert!(history.back().is_none());
+    }
 
     #[test]
     fn walks_both_directions_without_skipping_or_wrapping() {
