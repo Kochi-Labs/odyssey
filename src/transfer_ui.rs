@@ -86,7 +86,7 @@ async fn read_files(
 }
 
 struct Transfers {
-    list: glib::WeakRef<gtk::ListView>,
+    list: glib::WeakRef<gtk::Widget>,
     jobs: Jobs,
     holding: Rc<Cell<bool>>,
 }
@@ -210,7 +210,7 @@ pub(super) fn shortcuts(content: &gtk::Box, list: &gtk::ListView) {
 }
 
 pub(super) fn install(
-    list: &gtk::ListView,
+    list: &gtk::Widget,
     directory: &Directory,
     jobs: &Jobs,
     row_at: impl Fn(&gtk::Widget) -> Option<u32> + 'static,
@@ -300,7 +300,7 @@ pub(super) fn install(
         None,
         move |_, x, y| {
             let position = row_at(&list.pick(x, y, gtk::PickFlags::DEFAULT)?)?;
-            let model = list.model()?;
+            let model = directory.selection_model();
             if !model.is_selected(position) {
                 model.select_item(position, true);
             }

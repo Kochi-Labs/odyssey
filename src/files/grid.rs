@@ -1,0 +1,338 @@
+//! The grid is created on the first switch to Icons. GTK recycles the tiles
+//! over the same selection and directory that the details list uses.
+mod thumbnails;
+
+use std::{
+    cell::{Cell, OnceCell, RefCell},
+    rc::{Rc, Weak},
+};
+
+use gtk::{gio, glib, prelude::*};
+
+use crate::{Directory, context_menu, jobs::Jobs};
+
+pub(super) struct Grid {
+    directory: Directory,
+    hidden: gtk::ToggleButton,
+    jobs: Jobs,
+    active: OnceCell<Active>,
+}
+
+struct Active {
+    scroll: gtk::ScrolledWindow,
+    grid: gtk::GridView,
+    rows: Rc<context_menu::FileMenu>,
+    tiles: Rc<Tiles>,
+}
+
+impl Grid {
+    pub fn new(directory: &Directory, hidden: &gtk::ToggleButton, jobs: &Jobs) -> Self {
+        Self {
+            directory: directory.clone(),
+            hidden: hidden.clone(),
+            jobs: jobs.clone(),
+            active: OnceCell::new(),
+        }
+    }
+
+    pub fn focused_position(&self) -> Option<u32> {
+        let active = self.active.get()?;
+        active.rows.focused_position(&active.grid)
+    }
+
+    pub fn apply(
+        &self,
+        list: &gtk::ListView,
+        icons: bool,
+        thumbnails: bool,
+        size: i32,
+        focus: Option<u32>,
+    ) {
+        let Some(details) = list.parent().and_downcast::<gtk::ScrolledWindow>() else {
+            return;
+        };
+        if !icons {
+            if let Some(active) = self.active.get()
+                && active.grid.model().is_some()
+            {
+                active.scroll.set_visible(false);
+                active.grid.set_model(gtk::SelectionModel::NONE);
+                details.set_visible(true);
+                list.grab_focus();
+            }
+            return;
+        }
+        let Some(body) = details.parent().and_downcast::<gtk::Box>() else {
+            return;
+        };
+        let active = self.active.get_or_init(|| {
+            let grid = gtk::GridView::builder()
+                .min_columns(1)
+                .max_columns(16)
+                .build();
+            let tiles = Rc::new(Tiles::default());
+            let factory = tiles.factory();
+            let rows =
+                context_menu::install(&grid, &factory, &self.directory, &self.hidden, &self.jobs);
+            grid.set_factory(Some(&factory));
+            grid.connect_activate(glib::clone!(
+                #[weak]
+                list,
+                move |_, position| list.emit_by_name::<()>("activate", &[&position])
+            ));
+            let scroll = gtk::ScrolledWindow::builder()
+                .child(&grid)
+                .vexpand(true)
+                .hscrollbar_policy(gtk::PolicyType::Never)
+                .overlay_scrolling(false)
+                .build();
+            body.insert_child_after(&scroll, Some(&details));
+            Active {
+                scroll,
+                grid,
+                rows,
+                tiles,
+            }
+        });
+        active.tiles.apply(size, thumbnails);
+        if active.grid.model().is_none() {
+            details.set_visible(false);
+            active.grid.set_model(list.model().as_ref());
+            active.scroll.set_visible(true);
+        }
+        if let Some(pos) = focus {
+            active.rows.focus_position(&active.grid, pos);
+        } else {
+            active.grid.grab_focus();
+        }
+    }
+}
+
+#[derive(Default)]
+struct Tiles {
+    thumbnails: Cell<bool>,
+    size: Cell<i32>,
+    recycled: RefCell<Vec<Weak<Tile>>>,
+}
+
+impl Tiles {
+    fn apply(&self, size: i32, thumbnails: bool) {
+        self.size.set(size);
+        let changed = self.thumbnails.replace(thumbnails) != thumbnails;
+        for tile in self.recycled.borrow().iter().filter_map(Weak::upgrade) {
+            tile.resize(size);
+            if changed {
+                tile.bind(thumbnails);
+            }
+        }
+    }
+
+    fn factory(self: &Rc<Self>) -> gtk::SignalListItemFactory {
+        let factory = gtk::SignalListItemFactory::new();
+        let tiles = self.clone();
+        factory.connect_setup(move |_, item| {
+            let tile = Rc::new(Tile::new(item));
+            tile.resize(tiles.size.get());
+            let mut recycled = tiles.recycled.borrow_mut();
+            if recycled.len() == recycled.capacity() {
+                recycled.retain(|tile| tile.strong_count() > 0);
+            }
+            recycled.push(Rc::downgrade(&tile));
+            tile.icon.connect_map(glib::clone!(
+                #[weak]
+                tile,
+                #[strong]
+                tiles,
+                move |_| tile.bind(tiles.thumbnails.get())
+            ));
+            tile.icon.connect_unmap(glib::clone!(
+                #[weak]
+                tile,
+                move |_| tile.clear()
+            ));
+            let tiles = tiles.clone();
+            item.connect_item_notify(move |_| tile.bind(tiles.thumbnails.get()));
+        });
+        factory
+    }
+}
+
+struct Tile {
+    item: glib::WeakRef<gtk::ListItem>,
+    icon: gtk::Image,
+    name: gtk::Label,
+    request: RefCell<Option<gio::Cancellable>>,
+}
+
+impl Tile {
+    fn new(item: &gtk::ListItem) -> Self {
+        let tile = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(6)
+            .margin_top(10)
+            .margin_bottom(10)
+            .margin_start(6)
+            .margin_end(6)
+            .build();
+        let icon = gtk::Image::builder()
+            .accessible_role(gtk::AccessibleRole::Presentation)
+            .build();
+        let name = gtk::Label::builder()
+            .single_line_mode(true)
+            .ellipsize(gtk::pango::EllipsizeMode::Middle)
+            .max_width_chars(1)
+            .build();
+        tile.append(&icon);
+        tile.append(&name);
+        item.set_child(Some(&tile));
+        Self {
+            item: item.downgrade(),
+            icon,
+            name,
+            request: RefCell::default(),
+        }
+    }
+
+    fn resize(&self, size: i32) {
+        self.icon.set_pixel_size(size);
+        self.name.set_width_request(size.max(96));
+    }
+
+    fn clear(&self) {
+        if let Some(request) = self.request.take() {
+            request.cancel();
+        }
+        self.icon.clear();
+    }
+
+    fn bind(&self, thumbnails: bool) {
+        self.clear();
+        let Some(info) = self
+            .item
+            .upgrade()
+            .and_then(|item| item.item())
+            .and_downcast::<gio::FileInfo>()
+        else {
+            self.name.set_label("");
+            return;
+        };
+        let name = info.display_name();
+        self.name.set_label(&name);
+        self.name.set_tooltip_text(Some(&name));
+        if !self.icon.is_mapped() {
+            return;
+        }
+        if info.file_type() == gio::FileType::Directory {
+            self.icon.set_icon_name(Some("folder"));
+            return;
+        }
+        let (mime, _) = gio::content_type_guess(Some(name.as_str()), None);
+        self.icon.set_from_gicon(&gio::content_type_get_icon(&mime));
+        if thumbnails
+            && matches!(mime.as_str(), "image/png" | "image/jpeg")
+            && info.file_type() == gio::FileType::Regular
+            && let Some(file) = info
+                .attribute_object("standard::file")
+                .and_downcast::<gio::File>()
+            && file.is_native()
+            && let Some(path) = file.path()
+        {
+            self.request
+                .replace(thumbnails::request(info, path, &self.icon));
+        }
+    }
+}
+
+impl Drop for Tile {
+    fn drop(&mut self) {
+        if let Some(request) = self.request.take() {
+            request.cancel();
+        }
+    }
+}
+
+// Runs on the GTK test thread with an actual file monitor and recycled tiles.
+#[cfg(test)]
+pub(super) fn verify_thumbnails() {
+    use gtk::gdk_pixbuf::{Colorspace, Pixbuf};
+    use rustix::fs::inotify;
+    use std::{
+        fs,
+        time::{Duration, Instant},
+    };
+
+    #[track_caller]
+    fn wait_for(ready: impl Fn() -> bool) {
+        let limit = Instant::now() + Duration::from_secs(5);
+        while !ready() {
+            assert!(Instant::now() < limit, "timed out waiting for thumbnails");
+            glib::MainContext::default().iteration(false);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    let folder = glib::mkdtemp(std::env::temp_dir().join("odyssey-grid-XXXXXX")).unwrap();
+    let png = |size| {
+        let pixels = Pixbuf::new(Colorspace::Rgb, false, 8, size, size).unwrap();
+        pixels.fill(0x00ff00ff);
+        pixels.save_to_bufferv("png", &[]).unwrap()
+    };
+    let image = png(11);
+    let first = folder.join("000.png");
+    for n in 0..500 {
+        fs::write(folder.join(format!("{n:03}.png")), &image).unwrap();
+    }
+    let reads = inotify::init(inotify::CreateFlags::NONBLOCK).unwrap();
+    inotify::add_watch(&reads, &first, inotify::WatchFlags::ACCESS).unwrap();
+    let directory = Directory::for_folder(&gio::File::for_path(&folder));
+    let model = directory.selection_model();
+    let list = gtk::ListView::new(Some(model.clone()), None::<gtk::SignalListItemFactory>);
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    content.append(&gtk::ScrolledWindow::builder().child(&list).build());
+    let window = gtk::Window::builder()
+        .default_width(500)
+        .default_height(360)
+        .child(&content)
+        .build();
+    let grid = Grid::new(&directory, &gtk::ToggleButton::new(), &Jobs::default());
+    window.present();
+    grid.apply(&list, true, false, 64, None);
+    let active = grid.active.get().unwrap();
+    let tile = |name: &str| {
+        active
+            .tiles
+            .recycled
+            .borrow()
+            .iter()
+            .filter_map(Weak::upgrade)
+            .find(|tile| tile.icon.is_mapped() && tile.name.text() == name)
+    };
+    let width = |name: &str| {
+        tile(name)?
+            .icon
+            .paintable()
+            .and_downcast::<gtk::gdk::Texture>()
+            .map(|t| t.width())
+    };
+    wait_for(|| tile("000.png").is_some_and(|t| t.icon.gicon().is_some()));
+    let mut events = [0; 128];
+    assert_eq!(
+        rustix::io::read(&reads, &mut events),
+        Err(rustix::io::Errno::WOULDBLOCK)
+    );
+    grid.apply(&list, true, true, 64, None);
+    wait_for(|| width("000.png") == Some(11));
+    assert!(rustix::io::read(&reads, &mut events).unwrap() > 0);
+    fs::write(&first, png(17)).unwrap();
+    wait_for(|| width("000.png") == Some(17));
+    let adjustment = active.scroll.vadjustment();
+    let old = tile("001.png").unwrap().request.borrow().clone().unwrap();
+    for step in [6, 2, 9, 4, 1, 10] {
+        adjustment.set_value((adjustment.upper() - adjustment.page_size()) * f64::from(step) / 10.);
+        glib::MainContext::default().block_on(glib::timeout_future(Duration::from_millis(25)));
+    }
+    wait_for(|| old.is_cancelled() && width("499.png") == Some(11));
+    grid.apply(&list, true, false, 64, None);
+    wait_for(|| tile("499.png").is_some_and(|t| t.icon.gicon().is_some()));
+    window.close();
+    fs::remove_dir_all(folder).unwrap();
+}
