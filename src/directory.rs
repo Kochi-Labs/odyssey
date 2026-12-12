@@ -396,6 +396,9 @@ impl Directory {
     }
 
     pub(super) fn sort_by(&self, key: SortKey) -> SortOrder {
+        if key == SortKey::Deleted && !self.is_trash() {
+            return self.sort_order();
+        }
         let state = self.imp();
         let order = self.sort_order().activate(key);
         state.sort.set(order);
@@ -451,6 +454,9 @@ impl Directory {
         self.stop();
         let state = self.imp();
         state.sort_requested.set(false);
+        if !folder.has_uri_scheme("trash") && state.sort.get().key == SortKey::Deleted {
+            state.sort.set(SortOrder::default());
+        }
         if let Some(selection) = state.selection.upgrade() {
             selection.unselect_all();
         }

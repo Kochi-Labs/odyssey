@@ -1,10 +1,12 @@
+mod fields;
 mod view;
+use fields::{FIELDS, Field, Widths};
 pub(super) use view::View;
 #[cfg(test)]
 pub(crate) use view::verify_display;
 
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     rc::Rc,
 };
 
@@ -16,20 +18,19 @@ use crate::{
 };
 
 const GUTTER: i32 = 12;
-const SIZE_WIDTH: i32 = 76;
-const MODIFIED_WIDTH: i32 = 128;
-const DETAILS: &str = "standard::type,standard::size,standard::fast-content-type,time::modified";
 
 struct Columns {
     row: gtk::Box,
     icon: gtk::Image,
     name: gtk::Label,
-    size: gtk::Label,
-    modified: gtk::Label,
+    fields: [OnceCell<gtk::Label>; FIELDS.len()],
+    widths: Cell<Widths>,
+    item: glib::WeakRef<gtk::ListItem>,
+    query: Rc<RowQuery>,
 }
 
 impl Columns {
-    fn new() -> Self {
+    fn new(item: &gtk::ListItem) -> Self {
         let row = gtk::Box::builder()
             .spacing(GUTTER)
             .margin_start(16)
@@ -41,41 +42,79 @@ impl Columns {
             .single_line_mode(true)
             .ellipsize(gtk::pango::EllipsizeMode::Middle)
             .build();
-        let detail = |width| {
-            gtk::Label::builder()
-                .xalign(0.0)
-                .single_line_mode(true)
-                .width_request(width)
-                .max_width_chars(1)
-                .ellipsize(gtk::pango::EllipsizeMode::End)
-                .build()
-        };
-        let size = detail(SIZE_WIDTH);
-        let modified = detail(MODIFIED_WIDTH);
         let icon = gtk::Image::builder()
             .accessible_role(gtk::AccessibleRole::Presentation)
             .css_classes(["odyssey-file-icon"])
             .build();
         row.append(&icon);
         row.append(&name);
-        row.append(&size);
-        row.append(&modified);
         Self {
             row,
             icon,
             name,
-            size,
-            modified,
+            fields: Default::default(),
+            widths: Cell::new(Widths::NONE),
+            item: item.downgrade(),
+            query: Rc::default(),
         }
     }
 
-    fn apply_layout(&self, layout: view::Layout) {
+    fn apply_layout(self: &Rc<Self>, layout: view::Layout, widths: Widths) {
         let margin = if layout.compact { 2 } else { 7 };
         self.row.set_margin_top(margin);
         self.row.set_margin_bottom(margin);
         self.icon.set_pixel_size(layout.icon_size());
-        self.size.set_visible(!layout.compact);
-        self.modified.set_visible(!layout.compact);
+        let previous = self.widths.replace(widths);
+        if previous == widths {
+            return;
+        }
+        let mut after = &self.name;
+        let mut refresh = false;
+        for field in FIELDS {
+            let cell = &self.fields[field as usize];
+            refresh |= widths.visible(field) != previous.visible(field);
+            if !widths.visible(field) {
+                if let Some(label) = cell.get() {
+                    label.set_visible(false);
+                }
+                continue;
+            }
+            let label = cell.get_or_init(|| {
+                let label = gtk::Label::builder()
+                    .xalign(0.)
+                    .single_line_mode(true)
+                    .max_width_chars(1)
+                    .ellipsize(gtk::pango::EllipsizeMode::End)
+                    .css_classes(["odyssey-file-detail"])
+                    .build();
+                self.row.insert_child_after(&label, Some(after));
+                label
+            });
+            if !previous.visible(field) {
+                self.row.reorder_child_after(label, Some(after));
+            }
+            label.set_visible(true);
+            label.set_width_request(widths.0[field as usize]);
+            after = label;
+        }
+        if refresh && let Some(item) = self.item.upgrade() {
+            self.bind_item(&item);
+        }
+    }
+
+    fn bind_item(self: &Rc<Self>, item: &gtk::ListItem) {
+        self.query.cancel();
+        self.query.loaded.set(false);
+        let Some(info) = item.item().and_downcast::<gio::FileInfo>() else {
+            self.row.set_visible(false);
+            return;
+        };
+        self.row.set_visible(true);
+        let name = info.display_name();
+        self.name.set_label(&name);
+        self.name.set_tooltip_text(Some(&name));
+        self.bind_details(&info);
+        self.query.load(item, self);
     }
 
     fn bind_details(&self, info: &gio::FileInfo) {
@@ -94,23 +133,24 @@ impl Columns {
             }
         }
 
-        let size = file_size(info);
-        self.size.set_label(size.as_deref().unwrap_or("—"));
-        self.size.set_tooltip_text(Some(&size.map_or_else(
-            || "Size unavailable".into(),
-            |value| format!("Size {value}"),
-        )));
-
-        let modified = info
-            .modification_date_time()
-            .and_then(|d| d.to_local().ok());
-        let date = modified.as_ref().and_then(|d| d.format("%b %-d, %Y").ok());
-        let date_time = modified.and_then(|d| d.format("%c").ok());
-        self.modified.set_label(date.as_deref().unwrap_or("—"));
-        self.modified.set_tooltip_text(Some(&date_time.map_or_else(
-            || "Modification date unavailable".into(),
-            |value| format!("Modified {value}"),
-        )));
+        for field in FIELDS.into_iter().filter(|f| self.widths.get().visible(*f)) {
+            let label = self.fields[field as usize].get().expect("visible detail");
+            let value = field.format(info);
+            label.set_label(value.as_deref().unwrap_or("—"));
+            let tooltip = if field == Field::Modified {
+                info.modification_date_time()
+                    .and_then(|d| d.to_local().ok())
+                    .and_then(|d| d.format("%c").ok())
+                    .map(Into::into)
+            } else {
+                value
+            };
+            label.set_tooltip_text(Some(&format!(
+                "{} {}",
+                field.title(),
+                tooltip.as_deref().unwrap_or("unavailable")
+            )));
+        }
     }
 }
 
@@ -122,12 +162,6 @@ fn file_size(info: &gio::FileInfo) -> Option<glib::GString> {
     }
     u64::try_from(info.size()).ok().map(glib::format_size)
 }
-
-const HEADINGS: [(SortKey, &str, i32); 3] = [
-    (SortKey::Name, "Name", -1),
-    (SortKey::Size, "Size", SIZE_WIDTH),
-    (SortKey::Modified, "Modified", MODIFIED_WIDTH),
-];
 
 // This GTK 4.0 function is exposed by gtk4-rs only with its GTK 4.10
 // Accessible interface bindings. Keep the existing runtime minimum.
@@ -156,30 +190,50 @@ fn set_sort_accessibility(button: &gtk::Button, name: &str, direction: gtk::Acce
 }
 
 fn show_sort_order(row: &gtk::Box, order: SortOrder) {
+    let (arrow, direction, sort) = if order.descending {
+        ("↓", "descending", gtk::AccessibleSort::Descending)
+    } else {
+        ("↑", "ascending", gtk::AccessibleSort::Ascending)
+    };
+    let mut hidden = None;
+    let fields = FIELDS.map(|field| (field.key(), field.title()));
     let children = std::iter::successors(row.first_child(), |child| child.next_sibling());
-    for ((key, title, _), child) in HEADINGS.into_iter().zip(children) {
-        let button = child.downcast::<gtk::Button>().expect("sort button");
+    for ((key, title), child) in std::iter::once((Some(SortKey::Name), "Name"))
+        .chain(fields)
+        .zip(children)
+    {
+        let Ok(button) = child.downcast::<gtk::Button>() else {
+            continue;
+        };
         let label = button
             .child()
             .and_downcast::<gtk::Label>()
             .expect("header label");
-        if key == order.key {
-            let (arrow, direction, sort) = if order.descending {
-                ("↓", "descending", gtk::AccessibleSort::Descending)
-            } else {
-                ("↑", "ascending", gtk::AccessibleSort::Ascending)
-            };
+        if key == Some(order.key) {
+            if !button.get_visible() {
+                hidden = Some(title);
+            }
             label.set_label(&format!("{title} {arrow}"));
-            set_sort_accessibility(&button, &format!("{title}, {direction}"), sort);
+            let full = format!("{title}, {direction}");
+            button.set_tooltip_text(Some(&full));
+            set_sort_accessibility(&button, &full, sort);
         } else {
             label.set_label(title);
+            button.set_tooltip_text(Some(title));
             set_sort_accessibility(&button, title, gtk::AccessibleSort::None);
         }
+    }
+    if let Some(title) = hidden {
+        let button = row.first_child().and_downcast::<gtk::Button>().unwrap();
+        let label = button.child().and_downcast::<gtk::Label>().unwrap();
+        label.set_label(&format!("Name   ·   {title} {arrow}"));
+        let full = format!("Name, sorted by {title}, {direction}");
+        button.set_tooltip_text(Some(&full));
+        set_sort_accessibility(&button, &full, gtk::AccessibleSort::None);
     }
 }
 
 fn column_headings(directory: &Directory) -> (gtk::Box, gtk::Label) {
-    let mut name = None;
     let row = gtk::Box::builder()
         .spacing(GUTTER)
         .margin_start(16)
@@ -187,15 +241,27 @@ fn column_headings(directory: &Directory) -> (gtk::Box, gtk::Label) {
         .height_request(30)
         .css_classes(["odyssey-file-headings"])
         .build();
-    for (key, title, width) in HEADINGS {
-        let label = gtk::Label::builder().label(title).xalign(0.0).build();
+    let mut name = None;
+    let fields = FIELDS.map(|field| (field.key(), field.title()));
+    for (key, title) in std::iter::once((Some(SortKey::Name), "Name")).chain(fields) {
+        let label = gtk::Label::builder()
+            .label(title)
+            .xalign(0.0)
+            .max_width_chars(1)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .build();
+        let Some(key) = key else {
+            label.set_focusable(true);
+            label.set_tooltip_text(Some(title));
+            row.append(&label);
+            continue;
+        };
         if key == SortKey::Name {
             name = Some(label.clone());
         }
         let button = gtk::Button::builder()
             .child(&label)
             .hexpand(key == SortKey::Name)
-            .width_request(width)
             .has_frame(false)
             .build();
         button.connect_clicked(glib::clone!(
@@ -207,7 +273,6 @@ fn column_headings(directory: &Directory) -> (gtk::Box, gtk::Label) {
         ));
         row.append(&button);
     }
-    show_sort_order(&row, directory.sort_order());
     (row, name.expect("name heading"))
 }
 
@@ -243,16 +308,14 @@ impl RowQuery {
         // The stored name is an opaque key. Show the original location for
         // visible Trash rows so identical display names can be distinguished.
         let in_trash = file.has_uri_scheme("trash");
-        let (attributes, flags) = if in_trash {
-            (
-                "standard::type,standard::size,standard::fast-content-type,time::modified,trash::orig-path",
-                gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS,
-            )
+        let attributes = columns.widths.get().attributes(in_trash);
+        let flags = if in_trash {
+            gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS
         } else {
-            (DETAILS, gio::FileQueryInfoFlags::NONE)
+            gio::FileQueryInfoFlags::NONE
         };
         file.query_info_async(
-            attributes,
+            &attributes,
             flags,
             glib::Priority::DEFAULT,
             Some(&request),
@@ -285,14 +348,12 @@ pub(super) fn entry_rows(view: &Rc<View>) -> gtk::SignalListItemFactory {
     let factory = gtk::SignalListItemFactory::new();
     let view = view.clone();
     factory.connect_setup(move |_, item| {
-        let columns = Rc::new(Columns::new());
+        let columns = Rc::new(Columns::new(item));
         view.track(&columns);
         columns.row.add_css_class("odyssey-file-row");
         columns.name.add_css_class("odyssey-file-name");
-        columns.size.add_css_class("odyssey-file-detail");
-        columns.modified.add_css_class("odyssey-file-detail");
         item.set_child(Some(&columns.row));
-        let query = Rc::new(RowQuery::default());
+        let query = columns.query.clone();
         columns.row.connect_map(glib::clone!(
             #[weak]
             item,
@@ -307,22 +368,7 @@ pub(super) fn entry_rows(view: &Rc<View>) -> gtk::SignalListItemFactory {
             query,
             move |_| query.cancel()
         ));
-        item.connect_item_notify(move |item| {
-            query.cancel();
-            query.loaded.set(false);
-            let Some(info) = item.item().and_downcast::<gio::FileInfo>() else {
-                columns.row.set_visible(false);
-                return;
-            };
-
-            columns.row.set_visible(true);
-            let name = info.display_name();
-            columns.name.set_label(&name);
-            columns.name.set_tooltip_text(Some(&name));
-            columns.bind_details(&info);
-
-            query.load(item, &columns);
-        });
+        item.connect_item_notify(move |item| columns.bind_item(item));
     });
     factory
 }

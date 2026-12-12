@@ -54,6 +54,10 @@ Press **Alt+P** in the file list or choose **Preview** to toggle a pane that fol
 
 Open **View** with the keyboard or mouse. **Details** shows metadata beside each name. **Compact** gives each name the full row with a smaller icon and closer spacing. **Ctrl++** and **Ctrl+−** change icon size, and **Ctrl+0** restores the default size for the chosen layout. Switching layouts keeps the current folder, sort order and selection.
 
+Choose **View → Details Columns…** to show or hide Size, Modified and Type. Use **Tab** to reach each checkbox and width field, **Space** to toggle a column and the arrow keys to adjust its width. Name fills the remaining space. Widths adapt to narrower windows, returning to your choices when space permits. If the active sort column is hidden, Name shows the sort field and direction.
+
+Trash has its own column choices. **Date Deleted** shows when the item entered Trash and sorts by that timestamp. **Original Location** shows its former parent folder, so entries with the same name can be distinguished. A dash means the information is unavailable. Leaving a Trash view sorted by deletion date resets the order to Name.
+
 ### Sort the file list
 
 Click **Name**, **Size** or **Modified**, or focus the header with **Tab** and press **Enter** or **Space**. New windows open in ascending name order. Select **Size** to see the largest files first or **Modified** to see the newest entries first. Activate the same header again to reverse it. An arrow shows the active direction and the button’s accessible name announces it.

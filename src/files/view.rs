@@ -6,7 +6,11 @@ use std::{
 
 use gtk::{gio, glib, prelude::*};
 
-use super::{Columns, GUTTER, column_headings};
+use super::{
+    Columns, GUTTER, column_headings,
+    fields::{self, Widths},
+    show_sort_order,
+};
 use crate::{Directory, context_menu::FileMenu};
 
 const ICON_SIZES: [i32; 7] = [12, 16, 20, 24, 32, 48, 64];
@@ -41,6 +45,10 @@ pub(crate) struct View {
     layout: Cell<Layout>,
     rows: RefCell<Vec<Weak<Columns>>>,
     pub menu: gio::Menu,
+    directory: glib::WeakRef<Directory>,
+    preferences: [Cell<Widths>; 2],
+    visible: Cell<Widths>,
+    viewport: Cell<i32>,
 }
 
 impl View {
@@ -57,13 +65,24 @@ impl View {
             layout: Cell::default(),
             rows: RefCell::default(),
             menu,
+            directory: directory.downgrade(),
+            preferences: [
+                Cell::new(Widths::defaults(false)),
+                Cell::new(Widths::defaults(true)),
+            ],
+            visible: Cell::new(Widths::NONE),
+            viewport: Cell::new(0),
         });
-        view.apply(Layout::default());
+        directory.watch_folder(glib::clone!(
+            #[weak]
+            view,
+            move |_| view.apply(view.layout.get())
+        ));
         view
     }
 
     pub(super) fn track(&self, columns: &Rc<Columns>) {
-        columns.apply_layout(self.layout.get());
+        columns.apply_layout(self.layout.get(), self.visible.get());
         let mut rows = self.rows.borrow_mut();
         if rows.len() == rows.capacity() {
             rows.retain(|weak| weak.strong_count() > 0);
@@ -71,12 +90,35 @@ impl View {
         rows.push(Rc::downgrade(columns));
     }
 
+    pub(super) fn set_widths(&self, trash: bool, next: Widths) {
+        self.preferences[trash as usize].set(next);
+        self.apply(self.layout.get());
+    }
+
     fn apply(&self, layout: Layout) {
+        let Some(directory) = self.directory.upgrade() else {
+            return;
+        };
+        let widths = if layout.compact {
+            Widths::NONE
+        } else {
+            self.preferences[directory.is_trash() as usize]
+                .get()
+                .fit(self.viewport.get(), layout.icon_size())
+        };
+        self.visible.set(widths);
         self.layout.set(layout);
         self.headings.set_visible(!layout.compact);
         self.name.set_margin_start(layout.icon_size() + GUTTER);
+        let headings =
+            std::iter::successors(self.headings.first_child(), |child| child.next_sibling());
+        for (heading, width) in headings.skip(1).zip(widths.0) {
+            heading.set_visible(width != 0);
+            heading.set_width_request(width);
+        }
+        show_sort_order(&self.headings, directory.sort_order());
         for row in self.rows.borrow().iter().filter_map(Weak::upgrade) {
-            row.apply_layout(layout);
+            row.apply_layout(layout, widths);
         }
     }
 
@@ -174,11 +216,57 @@ impl View {
             app.set_accels_for_action(&name, shortcuts);
         }
         self.menu.append_section(None, &zoom);
+        let columns = gio::SimpleAction::new("columns", None);
+        columns.connect_activate(glib::clone!(
+            #[strong(rename_to = view)]
+            self,
+            #[weak]
+            list,
+            move |_, _| {
+                let Some(parent) = list.root().and_downcast::<gtk::Window>() else {
+                    return;
+                };
+                let Some(directory) = view.directory.upgrade() else {
+                    return;
+                };
+                let trash = directory.is_trash();
+                fields::choose(
+                    &view,
+                    &parent,
+                    trash,
+                    view.preferences[trash as usize].get(),
+                );
+            }
+        ));
+        actions.add_action(&columns);
+        self.menu
+            .append(Some("Details Columns…"), Some("win.columns"));
         let button = gtk::MenuButton::builder()
             .label("View")
             .menu_model(&self.menu)
             .build();
         controls.append(&button);
+
+        // Use the actual viewport width, excluding the vertical scrollbar.
+        // Defer width changes until GTK finishes allocating its children.
+        list.hadjustment()
+            .expect("file scroller")
+            .connect_changed(glib::clone!(
+                #[weak]
+                list,
+                #[weak(rename_to = view)]
+                self,
+                move |_| {
+                    glib::idle_add_local_once(move || {
+                        let width = list.width();
+                        if width > 0 && view.viewport.replace(width) != width {
+                            let outer = view.headings.parent().map_or(width, |box_| box_.width());
+                            view.headings.set_margin_end(16 + (outer - width).max(0));
+                            view.apply(view.layout.get());
+                        }
+                    });
+                }
+            ));
 
         // Avoid reacting to ordinary scrolling and to row height estimates.
         let size = Cell::new(0.);
@@ -228,6 +316,7 @@ pub(crate) fn verify_display(app: &gtk::Application, directory: &Directory) {
             std::thread::sleep(Duration::from_millis(1));
         }
     }
+    crate::style::install();
     let model = directory.selection_model();
     let selected = model.selection();
     let list = gtk::ListView::new(Some(model.clone()), None::<gtk::SignalListItemFactory>);
@@ -241,7 +330,9 @@ pub(crate) fn verify_display(app: &gtk::Application, directory: &Directory) {
         &crate::jobs::Jobs::default(),
     );
     list.set_factory(Some(&factory));
+    list.add_css_class("odyssey-list");
     let scroll = gtk::ScrolledWindow::builder()
+        .overlay_scrolling(false)
         .vexpand(true)
         .hscrollbar_policy(gtk::PolicyType::Never)
         .child(&list)
@@ -293,7 +384,12 @@ pub(crate) fn verify_display(app: &gtk::Application, directory: &Directory) {
     list.activate_action("win.view", Some(&"compact".to_variant()))
         .unwrap();
     wait_for(|| visible() && !view.headings.is_visible() && last().unwrap().icon.width() == 16);
-    assert!(!last().unwrap().size.is_visible());
+    assert!(
+        !last().unwrap().fields[super::Field::Size as usize]
+            .get()
+            .unwrap()
+            .is_visible()
+    );
     let width = list.width();
     window.set_default_size(310, 180);
     wait_for(|| list.width() < width && visible());
@@ -310,6 +406,68 @@ pub(crate) fn verify_display(app: &gtk::Application, directory: &Directory) {
     assert_eq!(rows.focused_position(&list), Some(99_999));
     assert!(selected.equals(&model.selection()));
     assert_eq!(model.n_items(), 100_000);
+
+    // The same action as View → Details Columns. Traverse from the first
+    // checkbox to the width control and switch from Size to Type.
+    list.activate_action("win.columns", None).unwrap();
+    let chooser = || {
+        gtk::Window::list_toplevels()
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Dialog>().ok())
+            .find(|d| d.title().as_deref() == Some("Details Columns") && d.is_mapped())
+    };
+    wait_for(|| chooser().is_some());
+    let dialog = chooser().unwrap();
+    let children = std::iter::successors(dialog.content_area().first_child(), |c| c.next_sibling())
+        .filter_map(|c| c.downcast::<gtk::Box>().ok())
+        .collect::<Vec<_>>();
+    assert_eq!(children.len(), 3);
+    let size = children[0]
+        .first_child()
+        .and_downcast::<gtk::CheckButton>()
+        .unwrap();
+    assert!(size.grab_focus() && size.activate());
+    let kind = children[2]
+        .first_child()
+        .and_downcast::<gtk::CheckButton>()
+        .unwrap();
+    assert!(kind.grab_focus() && kind.activate());
+    let width = children[2]
+        .last_child()
+        .and_downcast::<gtk::SpinButton>()
+        .unwrap();
+    assert!(width.grab_focus());
+    width.set_value(100.);
+    dialog.response(gtk::ResponseType::Accept);
+    assert_eq!(view.preferences[0].get().0, [0, 128, 100, 0, 0]);
+    let type_header = view
+        .headings
+        .first_child()
+        .unwrap()
+        .next_sibling()
+        .unwrap()
+        .next_sibling()
+        .unwrap()
+        .next_sibling()
+        .unwrap();
+    wait_for(|| {
+        let Some(row) = last() else { return false };
+        let Some(label) = row.fields[super::Field::Type as usize].get() else {
+            return false;
+        };
+        let Some(a) = type_header.compute_bounds(&content) else {
+            return false;
+        };
+        let Some(b) = label.compute_bounds(&content) else {
+            return false;
+        };
+        a.width() > 0. && a.width() == b.width() && (a.x() - b.x()).abs() < 1.
+    });
+    super::show_sort_order(
+        &view.headings,
+        super::SortOrder::default().activate(super::SortKey::Size),
+    );
+    assert!(view.name.text().contains("Size ↓"));
     gtk::style_context_remove_provider_for_display(&display, &css);
     window.close();
 }
