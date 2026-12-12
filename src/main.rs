@@ -19,6 +19,7 @@ mod search;
 mod selection;
 mod style;
 mod tabs;
+mod terminal;
 mod transfer;
 mod transfer_ui;
 mod trash;
