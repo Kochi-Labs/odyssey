@@ -207,6 +207,11 @@ impl FileMenu {
                 ),
             );
             if targets.size() == 1 {
+                if directory.file().is_some_and(|f| f.is_native())
+                    && directory.is_regular_file_at(targets.minimum())
+                {
+                    crate::convert::append_menu(&menu);
+                }
                 menu.append(Some("Preview"), Some("inspect.preview"));
                 menu.append(Some("Properties"), Some("inspect.properties"));
             }

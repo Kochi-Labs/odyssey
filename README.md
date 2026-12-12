@@ -98,6 +98,14 @@ Use **Folder Tree** at the bottom of the Places sidebar to switch between shortc
 
 Each expansion respects the current **Show hidden** setting and skips symbolic links. Collapse and reopen a branch to refresh it.
 
+### Convert a JPEG to PNG
+
+Right-click one local JPEG and choose **Convert Image → PNG**. Odyssey checks the file contents and previews the output name. **Save a copy** creates `photo.png` alongside `photo.jpg` by default. Edit the name to save another copy. Overwriting an existing file always requires separate permission.
+
+**Replace original** asks you to confirm both paths. Odyssey writes a temporary PNG, decodes it to check its dimensions, publishes it, then checks that the original is unchanged before moving it to Trash. If that last step fails, both files remain. Use **Operations** (**Ctrl+J**) to cancel a conversion or review errors.
+
+Conversion accepts JPEG files up to 8 MiB and 8 million pixels. PNG preserves the displayed orientation and dimensions and adds no compression loss. The result stays opaque. Camera, location and other embedded metadata are discarded.
+
 ### Sort the file list
 
 Click **Name**, **Size** or **Modified**, or focus the header with **Tab** and press **Enter** or **Space**. New windows open in ascending name order. Select **Size** to see the largest files first or **Modified** to see the newest entries first. Activate the same header again to reverse it. An arrow shows the active direction and the button’s accessible name announces it.
