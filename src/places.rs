@@ -1,8 +1,13 @@
-use std::path::PathBuf;
+mod bookmarks;
+mod location;
+
+pub(super) use location::Location;
+use std::{path::PathBuf, rc::Rc};
 
 use gtk::{gio, glib, prelude::*};
 
-pub(super) fn sidebar(directory: &crate::Directory) -> gtk::Box {
+pub(super) fn sidebar(location: &Rc<Location>) -> gtk::Box {
+    let directory = &location.directory;
     let sidebar = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .width_request(184)
@@ -110,6 +115,7 @@ pub(super) fn sidebar(directory: &crate::Directory) -> gtk::Box {
         }
     ));
     menu.append(&trash);
+    bookmarks::install(&menu, location);
 
     let scroll = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
@@ -129,3 +135,6 @@ fn place_button(label: &str, icon: &str) -> gtk::Button {
         .css_classes(["odyssey-place"])
         .build()
 }
+
+#[cfg(test)]
+mod tests;

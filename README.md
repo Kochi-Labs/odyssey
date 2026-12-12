@@ -32,6 +32,12 @@ Press **Ctrl+Shift+N** to create a folder or **F2** to rename one selected local
 
 For a regular file, choose **Change only the extension** to preview the full name. **Rename original** replaces the name, while **Save a copy** keeps both files. Both preserve the bytes. The extension can change which app opens a file. Use **Convert Image** ([#53](https://github.com/Kochi-Labs/odyssey/issues/53)) for image format conversion.
 
+### Open a path and pin folders
+
+Press **Ctrl+L**, enter an absolute local path or one starting with `~/`, then press **Enter**. Spaces are literal. **Escape** returns to the file list. A missing or unreadable folder leaves the current location and history intact. **Back** returns to the previous folder after a successful visit.
+
+Open a folder and choose **Places → Pin Folder**. Use the pencil beside a bookmark to rename or remove it. A missing target stays pinned so you can retry after reconnecting a drive. Odyssey saves local bookmarks in `$XDG_CONFIG_HOME/odyssey/bookmarks.ini` (normally `~/.config/odyssey/bookmarks.ini`).
+
 ### Sort the file list
 
 Click **Name**, **Size** or **Modified**, or focus the header with **Tab** and press **Enter** or **Space**. New windows open in ascending name order. Select **Size** to see the largest files first or **Modified** to see the newest entries first. Activate the same header again to reverse it. An arrow shows the active direction and the button’s accessible name announces it.
