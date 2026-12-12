@@ -258,19 +258,16 @@ async fn choose(
 
 pub(super) fn install(
     window: &gtk::ApplicationWindow,
-    list: &gtk::ListView,
+    actions: &gio::SimpleActionGroup,
     directory: &Directory,
     jobs: &Jobs,
     holding: Rc<Cell<bool>>,
 ) {
-    let actions = gio::SimpleActionGroup::new();
     for (name, extracting) in [("compress", false), ("extract", true)] {
         let action = gio::SimpleAction::new(name, None);
         action.connect_activate(glib::clone!(
             #[weak]
             window,
-            #[weak]
-            list,
             #[weak]
             directory,
             #[strong]
@@ -278,7 +275,7 @@ pub(super) fn install(
             #[strong]
             holding,
             move |_, _| {
-                let Some(model) = list.model() else { return };
+                let model = directory.selection_model();
                 let Some(paths) = directory.selected_paths(&model.selection()) else {
                     return;
                 };
@@ -322,7 +319,6 @@ pub(super) fn install(
         ));
         actions.add_action(&action);
     }
-    list.insert_action_group("archive", Some(&actions));
 }
 
 #[cfg(test)]

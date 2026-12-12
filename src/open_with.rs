@@ -2,6 +2,8 @@
 //! even if a file monitor edit reorders the rows while the chooser is open.
 use gtk::{gio, glib, prelude::*};
 
+pub(super) mod multiple;
+
 async fn regular_file(file: &gio::File) -> Result<gio::FileInfo, glib::Error> {
     let info = file
         .query_info_future(

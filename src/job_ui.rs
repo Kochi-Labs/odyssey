@@ -60,7 +60,7 @@ pub(super) fn install(
     let copy = gio::SimpleAction::new("copy-files-to", None);
     let holding = Rc::new(Cell::new(false));
     crate::trash_ui::install(window, actions, list, directory, jobs, holding.clone());
-    crate::archive::install(window, list, directory, jobs, holding.clone());
+    crate::archive::install(window, actions, directory, jobs, holding.clone());
     let jobs = jobs.clone();
     copy.connect_activate(glib::clone!(
         #[weak]
