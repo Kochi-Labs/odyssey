@@ -233,6 +233,31 @@ impl FileMenu {
                 ),
             );
         }
+        let terminal_folder = if target.is_none() {
+            directory.file()
+        } else if targets.size() == 1
+            && model
+                .item(targets.minimum())
+                .and_downcast::<gio::FileInfo>()
+                .is_some_and(|info| info.file_type() == gio::FileType::Directory)
+        {
+            directory.file_at(targets.minimum())
+        } else {
+            None
+        };
+        if let Some(folder) = terminal_folder {
+            add_action(
+                &actions,
+                &menu,
+                "terminal",
+                "Open in Terminal",
+                glib::clone!(
+                    #[weak]
+                    list,
+                    move || crate::terminal::open(&list, &folder)
+                ),
+            );
+        }
         if model.selection().size() < u64::from(model.n_items()) {
             menu.append(Some("Select All"), Some("list.select-all"));
         }

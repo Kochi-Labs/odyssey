@@ -412,6 +412,13 @@ fn browser_navigates_filters_and_preserves_filename_bytes() {
         .is_some()
     };
     assert!(!offers_choice(&menu));
+    let offers_terminal = |menu: &gtk::PopoverMenu| {
+        find(menu.upcast_ref(), &|label: &gtk::Label| {
+            label.text() == "Open in Terminal"
+        })
+        .is_some()
+    };
+    assert!(!offers_terminal(&menu));
     choose(&menu, "Copy Locations");
     let copied = glib::MainContext::default()
         .block_on(list.clipboard().read_text_future())
@@ -475,6 +482,7 @@ fn browser_navigates_filters_and_preserves_filename_bytes() {
 
     let menu = open_menu_at(x, y);
     assert!(model.is_selected(0));
+    assert!(offers_terminal(&menu));
     assert!(!offers_choice(&menu));
     choose(&menu, "Properties");
     let dialog = gtk::Window::list_toplevels()
@@ -497,7 +505,9 @@ fn browser_navigates_filters_and_preserves_filename_bytes() {
     wait_for(|| folder_bounds().is_some());
 
     let background_menu = || open_menu_at(4., f64::from(list.height() - 4));
-    choose(&background_menu(), "Select All");
+    let menu = background_menu();
+    assert!(offers_terminal(&menu));
+    choose(&menu, "Select All");
     assert_eq!(model.selection().size(), 2);
     let menu = background_menu();
     assert!(model.selection().is_empty());
