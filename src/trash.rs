@@ -89,7 +89,7 @@ impl Generation {
             let inode = gio::ffi::g_file_info_get_attribute_uint64(raw, INODE.as_ptr());
             (device, inode)
         };
-        let (_, record) = storage_paths(info).ok()?;
+        let record = record_path(&payload_path(info).ok()?).ok()?;
         Some(Self {
             device,
             inode,
@@ -121,9 +121,10 @@ impl Conflict {
     }
 }
 
-struct TrashItem {
+#[derive(Debug)]
+pub(crate) struct TrashItem {
     original: PathBuf,
-    payload: PathBuf,
+    pub(crate) payload: PathBuf,
     record: PathBuf,
     identity: Generation,
 }
@@ -145,13 +146,15 @@ pub(crate) fn original_path(info: &gio::FileInfo) -> Option<PathBuf> {
     }
 }
 
-fn storage_paths(info: &gio::FileInfo) -> io::Result<(PathBuf, PathBuf)> {
-    let payload = info
-        .attribute_string("standard::target-uri")
+fn payload_path(info: &gio::FileInfo) -> io::Result<PathBuf> {
+    info.attribute_string("standard::target-uri")
         .map(|uri| gio::File::for_uri(&uri))
         .filter(|file| file.is_native())
         .and_then(|file| file.path())
-        .ok_or_else(|| io::Error::other("Trash did not provide a local payload"))?;
+        .ok_or_else(|| io::Error::other("Trash did not provide a local payload"))
+}
+
+fn record_path(payload: &Path) -> io::Result<PathBuf> {
     // The root backend supplies the actual per-volume payload. Its name
     // can differ from both the display name and the opaque trash:/// key.
     let files = payload
@@ -163,8 +166,7 @@ fn storage_paths(info: &gio::FileInfo) -> io::Result<(PathBuf, PathBuf)> {
         .ok_or(io::ErrorKind::InvalidData)?
         .to_owned();
     record_name.push(".trashinfo");
-    let record = files.with_file_name("info").join(record_name);
-    Ok((payload, record))
+    Ok(files.with_file_name("info").join(record_name))
 }
 
 fn record_identity(record: &Path) -> io::Result<RecordIdentity> {
@@ -203,7 +205,11 @@ impl TrashItem {
                 "Trash returned an invalid original location",
             ));
         }
-        let (payload, record) = storage_paths(&info)?;
+        Self::from_payload(original, payload_path(&info)?)
+    }
+
+    pub(crate) fn from_payload(original: PathBuf, payload: PathBuf) -> io::Result<Self> {
+        let record = record_path(&payload)?;
         let meta = fs::symlink_metadata(&payload)?;
         let identity = Generation {
             device: meta.dev(),
@@ -218,7 +224,24 @@ impl TrashItem {
         })
     }
 
+    pub(crate) fn undo(&self, destination: &Path) -> io::Result<()> {
+        // The payload can be the same inode after an external restore and
+        // second move to Trash. The sidecar must still be the original one.
+        if record_identity(&self.record)? != self.identity.record {
+            return Err(io::Error::other("The Trash record has changed"));
+        }
+        self.publish_to(None, destination)
+            .map_err(|error| match error {
+                RestoreError::Other(error) => error,
+                RestoreError::Conflict(_) => io::ErrorKind::AlreadyExists.into(),
+            })
+    }
+
     fn publish(&self, key: &Path, destination: &Path) -> Result<(), RestoreError> {
+        self.publish_to(Some(key), destination)
+    }
+
+    fn publish_to(&self, key: Option<&Path>, destination: &Path) -> Result<(), RestoreError> {
         // If the sidecar cannot be removed, keep a recoverable pair in Trash.
         // Recheck the real removal result below in case permissions change.
         let info_dir = self
@@ -254,7 +277,9 @@ impl TrashItem {
         };
         if result != 0 {
             let error = io::Error::last_os_error();
-            if error.kind() == io::ErrorKind::AlreadyExists {
+            if error.kind() == io::ErrorKind::AlreadyExists
+                && let Some(key) = key
+            {
                 return Err(RestoreError::Conflict(Conflict {
                     occupied: destination.into(),
                     key: key.into(),

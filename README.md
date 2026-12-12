@@ -90,6 +90,12 @@ Opening Trash starts its GVfs monitor on demand. Additions and removals refresh 
 
 When a restore reaches the worker, it checks the selected file and its Trash record. A download can keep writing through an open file descriptor and still be restored. If another file manager has already restored the item and reused its Trash name, Odyssey reports the stale selection.
 
+### Undo a rename or a move to Trash
+
+Open **Operations** (**Ctrl+J**) when the queue is idle. Choose **Undo Rename** or **Undo Move to Trash**, review the full paths and confirm **Undo**. This works after you navigate away. Only successfully recorded items are listed, even if part of a batch failed or was cancelled.
+
+Odyssey keeps up to 16 operations and 64 items in memory for this session. For a larger Trash batch, Undo covers the last 64 recorded items. It checks the original item and parent folder, verifies the Trash record where applicable, and refuses to overwrite a destination. Each confirmed Undo uses its history entry. If an item changed, a name is occupied or you cancelled Undo, check **View Errors** and use **F2** or **Places → Trash → Restore** to recover remaining items.
+
 ### Background file operations
 
 Select local files or folders, press **Ctrl+C** to copy or **Ctrl+X** to cut, then open the destination and press **Ctrl+V** to paste. The same commands are in the context menu. You can also drag a selection onto a folder or drop it in the current folder, then choose **Copy Here** or **Move Here**. Odyssey accepts local file URIs and the GNOME copied-files clipboard format.

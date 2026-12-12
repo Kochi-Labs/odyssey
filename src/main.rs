@@ -21,6 +21,7 @@ mod transfer;
 mod transfer_ui;
 mod trash;
 mod trash_ui;
+mod undo;
 
 use std::{
     cell::{Cell, RefCell},
@@ -454,7 +455,7 @@ fn browser_page(
     content.add_controller(keys);
     app.set_accels_for_action("win.location", &["<Control>l"]);
     actions.add_action(&address.action());
-    edit::install(window, &actions, &list, &directory, &hidden, &rows);
+    edit::install(window, &actions, &list, &directory, &hidden, &rows, jobs);
     search::install(
         app,
         window,

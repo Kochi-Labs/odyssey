@@ -10,9 +10,8 @@ use std::{
 use futures_channel::mpsc;
 use futures_util::StreamExt;
 use gtk::{gio, glib, prelude::*};
-use rustix::fs::{CWD, RenameFlags, renameat_with};
 
-use crate::{Directory, context_menu::FileMenu, job_copy::CopyBatch};
+use crate::{Directory, context_menu::FileMenu, job_copy::CopyBatch, jobs::Jobs, undo::Batch};
 
 fn valid_name(name: &str) -> bool {
     !matches!(name, "" | "." | "..") && !name.contains(['/', '\0'])
@@ -30,22 +29,16 @@ fn result_name(original: &Path, text: &str, extension_only: bool) -> Option<Path
     (name != original && name.file_name().is_some()).then_some(name)
 }
 
-fn apply(folder: &Path, original: &Path, name: &Path, copy: bool) -> io::Result<()> {
+fn apply(folder: &Path, original: &Path, name: &Path, copy: bool) -> io::Result<Batch> {
     let target = folder.join(name);
     if original.as_os_str().is_empty() {
-        fs::create_dir(target)
+        fs::create_dir(target)?;
     } else if copy {
-        CopyBatch::copy_as(&folder.join(original), &target)
+        CopyBatch::copy_as(&folder.join(original), &target)?;
     } else {
-        renameat_with(
-            CWD,
-            folder.join(original),
-            CWD,
-            target,
-            RenameFlags::NOREPLACE,
-        )?;
-        Ok(())
+        return Batch::rename(folder.join(original), target);
     }
+    Ok(Batch::default())
 }
 
 // Observe the published snapshot instead of inserting a provisional row. The
@@ -113,6 +106,7 @@ async fn edit_name(
     folder: &Path,
     original: &Path,
     regular: bool,
+    jobs: &Jobs,
 ) -> Option<PathBuf> {
     let creating = original.as_os_str().is_empty();
     let dialog = gtk::Dialog::builder()
@@ -251,13 +245,17 @@ async fn edit_name(
         let result = gio::spawn_blocking(move || apply(&dir, &source, &target, save_copy))
             .await
             .expect("name edit worker panicked");
-        if result.is_ok() || !dialog.is_visible() {
-            dialog.close();
-            return result.ok().map(|_| name);
-        }
+        let error = match result {
+            Ok(batch) => {
+                jobs.remember(batch);
+                dialog.close();
+                return Some(name);
+            }
+            Err(_) if !dialog.is_visible() => return None,
+            Err(error) => error,
+        };
         dialog.set_sensitive(true);
         dialog.set_deletable(true);
-        let error = result.unwrap_err();
         preview.set_visible(true);
         preview.set_label(&if error.kind() == io::ErrorKind::AlreadyExists {
             format!(
@@ -278,6 +276,7 @@ pub(super) fn install(
     directory: &Directory,
     hidden: &gtk::ToggleButton,
     rows: &Rc<FileMenu>,
+    jobs: &Jobs,
 ) {
     for (name, accel, rename) in [
         ("new-folder", "<Control><Shift>n", false),
@@ -295,6 +294,8 @@ pub(super) fn install(
             hidden,
             #[strong]
             rows,
+            #[strong]
+            jobs,
             move |_, _| {
                 let Some(folder) = directory
                     .file()
@@ -317,8 +318,9 @@ pub(super) fn install(
                     (PathBuf::new(), false)
                 };
                 let rows = rows.clone();
+                let jobs = jobs.clone();
                 glib::spawn_future_local(async move {
-                    if let Some(name) = edit_name(&window, &folder, &original, regular).await
+                    if let Some(name) = edit_name(&window, &folder, &original, regular, &jobs).await
                         && directory.file().and_then(|f| f.path()).as_ref() == Some(&folder)
                     {
                         directory.refresh_if_unmonitored();
