@@ -305,5 +305,41 @@ fn check_round_trip(home: &Path) {
         fs::read(source.join("first-generation")).unwrap(),
         b"occupied"
     );
+    // Undo addresses the captured records, regardless of the current view.
+    directory.open(&gio::File::for_path(&source));
+    wait_for(|| index("restored.part").is_some());
+    select("restored.part", true);
+    WidgetExt::activate_action(&window, "win.move-to-trash", None).unwrap();
+    wait_for(|| jobs.is_idle() && !source.join("restored.part").exists());
+    close_operations();
+    directory.open(&gio::File::for_path(home));
+    ops.popup();
+    let undo = || {
+        find(
+            ops.popover().unwrap().upcast_ref(),
+            &|button: &gtk::Button| {
+                button.label().as_deref() == Some("Undo Move to Trash") && button.is_sensitive()
+            },
+        )
+    };
+    wait_for(|| undo().is_some());
+    undo().unwrap().emit_clicked();
+    let review = gtk::Window::list_toplevels()
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk::Dialog>().ok())
+        .find(|d| d.title().as_deref() == Some("Undo Move to Trash"))
+        .unwrap();
+    assert!(
+        find(review.upcast_ref(), &|label: &gtk::Label| {
+            label
+                .text()
+                .contains(source.join("restored.part").to_str().unwrap())
+        })
+        .is_some()
+    );
+    review.response(gtk::ResponseType::Accept);
+    wait_for(|| jobs.is_idle() && source.join("restored.part").exists());
+    assert_eq!(fs::read(source.join("restored.part")).unwrap(), b"original");
+    assert_eq!(directory.file().unwrap().path().as_deref(), Some(home));
     window.close();
 }

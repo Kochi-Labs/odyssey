@@ -142,6 +142,8 @@ fn panel(jobs: &Jobs) -> gtk::Popover {
     let heading = gtk::Label::new(Some("File Operations"));
     heading.add_css_class("heading");
     content.append(&heading);
+    let undo = crate::undo::button(jobs);
+    content.append(&undo.widget);
     let list = gtk::Box::new(gtk::Orientation::Vertical, 12);
     let empty = gtk::Label::new(Some("No file operations"));
     list.append(&empty);
@@ -163,11 +165,13 @@ fn panel(jobs: &Jobs) -> gtk::Popover {
         let queue = queue.clone();
         let list = list.clone();
         let empty = empty.clone();
+        let undo = undo.clone();
         let mut updates = queue.subscribe();
         let handle = glib::spawn_future_local(async move {
             let mut rows = Vec::<(JobId, JobRow)>::new();
             let mut focus_first = true;
             while updates.next().await.is_some() {
+                undo.update(&queue);
                 let snapshots = queue.snapshots();
                 empty.set_visible(snapshots.is_empty());
                 // Job IDs increase on submission. After dismissals, the old
@@ -233,6 +237,7 @@ impl JobRow {
             Operation::Extract(path) => format!("Extract to {}", glib::filename_display_name(path)),
             Operation::Trash => "Move to Trash".to_owned(),
             Operation::Restore => "Restore from Trash".to_owned(),
+            Operation::Undo => "Undo".to_owned(),
         };
         let title = gtk::Label::builder()
             .label(&heading)
@@ -294,6 +299,7 @@ impl JobRow {
             Operation::Extract(_) => "extracted",
             Operation::Trash => "trashed",
             Operation::Restore => "restored",
+            Operation::Undo => "undone",
         };
         let mut message = format!(
             "{state} · {} of {} {verb} · {} failed",
