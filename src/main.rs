@@ -342,7 +342,7 @@ fn browser_page(
         move |directory| hidden.set_sensitive(!directory.is_trash())
     ));
     controls.append(&hidden);
-    let view = files::View::new(&directory);
+    let view = files::View::new(&directory, &hidden, jobs);
     let factory = files::entry_rows(&view);
     let rows = context_menu::install(&list, &factory, &directory, &hidden, jobs);
     list.set_factory(Some(&factory));
