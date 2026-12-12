@@ -38,6 +38,10 @@ The footer shows free space on the current filesystem and totals the regular fil
 
 When folders are selected, use **Include folder contents** in the footer to count their files, including hidden ones. Odyssey skips symbolic links. Toggle the button off or change the selection to cancel. The footer updates in the background after a short pause in activity.
 
+### Open in Terminal
+
+Right-click empty space in a local folder or a single folder row and choose **Open in Terminal**. Odyssey sets the working directory directly. Set `TERMINAL` to an executable name or path to override the desktop choice. Otherwise Odyssey looks for `xdg-terminal-exec`, then `x-terminal-emulator`, then common installed terminals.
+
 ### Create folders and rename items
 
 Press **Ctrl+Shift+N** to create a folder or **F2** to rename one selected local item. Both commands are also available from the context menu. **Escape** cancels the edit. An occupied name leaves both items untouched. After success, Odyssey reveals and selects the resulting item.
