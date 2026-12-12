@@ -10,6 +10,7 @@ mod inspect;
 mod job_copy;
 mod job_ui;
 mod jobs;
+mod open_with;
 mod places;
 mod scan;
 mod search;
