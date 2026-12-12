@@ -12,6 +12,7 @@ use crate::{Directory, columns::Tab, history::FolderHistory, jobs::Jobs};
 const CLOSED_LIMIT: usize = 10;
 
 pub(super) struct Page {
+    pub hidden: gtk::ToggleButton,
     pub view: Rc<crate::files::View>,
     pub pane: gtk::Box,
     pub toolbar: gtk::Box,
@@ -209,6 +210,10 @@ pub(super) fn install(
 }
 
 impl Tabs {
+    pub(super) fn initial_page(&self) -> Rc<Page> {
+        self.pages.borrow()[0].active()
+    }
+
     fn selected_folder(&self, index: u32) -> Option<gio::File> {
         let pages = self.pages.borrow();
         let page = pages[index as usize].active();
