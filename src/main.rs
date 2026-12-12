@@ -342,7 +342,8 @@ fn browser_page(
         move |directory| hidden.set_sensitive(!directory.is_trash())
     ));
     controls.append(&hidden);
-    let factory = files::entry_rows();
+    let view = files::View::new(&directory);
+    let factory = files::entry_rows(&view);
     let rows = context_menu::install(&list, &factory, &directory, &hidden, jobs);
     list.set_factory(Some(&factory));
     directory.connect_local(
@@ -392,7 +393,7 @@ fn browser_page(
     heading.append(&title);
     address.append_to(&heading);
     body.append(&heading);
-    body.append(&files::column_headings(&directory));
+    body.append(&view.headings);
     body.append(&scroller);
     inspect::install(&body, &list, &directory);
     pane.append(&body);
@@ -472,6 +473,7 @@ fn browser_page(
     actions.add_action(&back);
     actions.add_action(&forward);
     actions.add_action(&focus_filter);
+    view.install(app, &actions, &controls, &list, &rows);
     job_ui::install(app, window, &actions, &controls, jobs, &list, &directory);
     controls.append(&tabs::menu());
     tabs::Page {
