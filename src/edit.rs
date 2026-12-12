@@ -13,7 +13,7 @@ use gtk::{gio, glib, prelude::*};
 
 use crate::{Directory, context_menu::FileMenu, job_copy::CopyBatch, jobs::Jobs, undo::Batch};
 
-fn valid_name(name: &str) -> bool {
+pub(super) fn valid_name(name: &str) -> bool {
     !matches!(name, "" | "." | "..") && !name.contains(['/', '\0'])
 }
 
@@ -46,7 +46,7 @@ fn apply(folder: &Path, original: &Path, name: &Path, copy: bool) -> io::Result<
 // emit items-changed, so check immediately and on each new status.
 pub(super) fn reveal(
     directory: &Directory,
-    list: &gtk::ListView,
+    list: &impl IsA<gtk::Widget>,
     hidden: &gtk::ToggleButton,
     rows: &Rc<FileMenu>,
     name: PathBuf,
@@ -58,7 +58,7 @@ pub(super) fn reveal(
         let _ = tx.borrow_mut().try_send(());
     });
     let directory = directory.downgrade();
-    let list = list.downgrade();
+    let list = list.as_ref().downgrade();
     let hidden = hidden.downgrade();
     let rows = rows.clone();
     glib::spawn_future_local(async move {

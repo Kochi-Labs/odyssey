@@ -26,6 +26,12 @@ Press **Ctrl+F** and type part of a filename to filter the current folder. Match
 
 Use **Ctrl-click** to toggle individual rows, **Shift-click** to select a range, **Ctrl+A** to select all visible entries, and **Escape** to clear the selection when the filter is empty. The footer shows how many items are selected. Right-click a row or press **Shift+F10** or the **Menu** key on the focused row to see its actions. Right-clicking a selected row keeps the group. **Copy Location(s)** copies one file URI per line. Right-click empty space for folder actions. Escape closes an open menu and keeps the selection.
 
+### Create documents
+
+Right-click empty space and choose **New Document…**, or press **Ctrl+Alt+N**. Choose **Empty File** or a desktop template, enter a filename and press **Enter**. Odyssey keeps existing files intact and selects the new file when it appears.
+
+Only opening this dialog reads the XDG Templates folder (by default `~/Templates`). It lists regular files in visible subfolders and skips hidden entries and links. **Empty File** is available even if templates are disabled or unavailable.
+
 ### Create folders and rename items
 
 Press **Ctrl+Shift+N** to create a folder or **F2** to rename one selected local item. Both commands are also available from the context menu. **Escape** cancels the edit. An occupied name leaves both items untouched. After success, Odyssey reveals and selects the resulting item.
