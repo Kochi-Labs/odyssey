@@ -62,6 +62,7 @@ pub(super) fn menu() -> gtk::MenuButton {
     let items = gio::Menu::new();
     for (title, action) in [
         ("Column View", "win.column-view"),
+        ("New Window", "win.new-window"),
         ("New Tab", "win.new-tab"),
         ("Reopen Closed Tab", "win.reopen-tab"),
         ("Previous Tab", "win.previous-tab"),
@@ -145,7 +146,9 @@ pub(super) fn install(
     ));
     app.set_accels_for_action("win.column-view", &["F4"]);
     for (name, shortcuts) in [
-        ("new-tab", &["<Control>t"][..]),
+        ("new-window", &["<Control>n"][..]),
+        ("open-folder-window", &["<Control><Shift>Return"]),
+        ("new-tab", &["<Control>t"]),
         ("reopen-tab", &["<Control><Shift>t"]),
         ("open-folder-tab", &["<Control>Return"]),
         ("next-tab", &["<Control>Page_Down", "<Control>Tab"]),
@@ -165,14 +168,31 @@ pub(super) fn install(
                 "previous-tab" => tabs.cycle(index, -1),
                 _ => {
                     let folder = match name {
-                        "new-tab" => tabs.pages.borrow()[index as usize]
+                        "new-tab" | "new-window" => tabs.pages.borrow()[index as usize]
                             .active()
                             .directory
                             .file(),
-                        "open-folder-tab" => tabs.selected_folder(index),
+                        "open-folder-tab" | "open-folder-window" => tabs.selected_folder(index),
                         _ => tabs.closed.borrow_mut().0.pop_back(),
                     };
                     if let Some(folder) = folder {
+                        if matches!(name, "new-window" | "open-folder-window") {
+                            if let Some(app) = tabs
+                                .book
+                                .root()
+                                .and_downcast::<gtk::ApplicationWindow>()
+                                .and_then(|window| window.application())
+                            {
+                                // Each window gets a new model and navigation history.
+                                // The operation queue belongs to the application.
+                                crate::show_browser(
+                                    &app,
+                                    Directory::for_folder(&folder),
+                                    &tabs.jobs,
+                                );
+                            }
+                            return;
+                        }
                         // A removed location gets the ordinary read-error view,
                         // leaving Up, Places and the surviving tab usable.
                         tabs.add(Directory::for_folder(&folder));
