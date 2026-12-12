@@ -1,0 +1,266 @@
+//! Local clipboard, chooser and drop transfers run only on the jobs worker.
+use std::{
+    cell::OnceCell,
+    ffi::OsString,
+    fs::{self, File, Metadata},
+    io,
+    os::{
+        fd::AsRawFd,
+        unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, symlink},
+    },
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
+};
+
+use rustix::fs::{CWD, RenameFlags, renameat_with};
+
+use crate::job_copy::CopyBatch;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Action {
+    Copy,
+    Move,
+}
+
+#[derive(Default)]
+pub(crate) struct Batch {
+    destination: OnceCell<io::Result<File>>,
+    files: CopyBatch,
+}
+
+fn directory(path: &Path, flags: i32) -> io::Result<File> {
+    File::options()
+        .read(true)
+        .custom_flags(libc::O_PATH | libc::O_DIRECTORY | flags)
+        .open(path)
+}
+
+fn pinned(directory: &File) -> PathBuf {
+    PathBuf::from(format!("/proc/self/fd/{}", directory.as_raw_fd()))
+}
+
+fn check(cancel: &AtomicBool) -> io::Result<()> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(io::ErrorKind::Interrupted.into());
+    }
+    Ok(())
+}
+
+fn publish(source: &Path, target: &Path) -> io::Result<()> {
+    Ok(renameat_with(
+        CWD,
+        source,
+        CWD,
+        target,
+        RenameFlags::NOREPLACE,
+    )?)
+}
+
+impl Batch {
+    pub(crate) fn transfer(
+        &self,
+        action: Action,
+        source: &Path,
+        destination: &Path,
+        cancel: &AtomicBool,
+        progress: &mut dyn FnMut(u64, u64),
+    ) -> io::Result<()> {
+        check(cancel)?;
+        let out = self
+            .destination
+            .get_or_init(|| directory(destination, 0))
+            .as_ref()
+            .map_err(|e| io::Error::new(e.kind(), e.to_string()))?;
+        let base = pinned(out);
+        let name = source.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+        let target = base.join(name);
+        match fs::symlink_metadata(&target) {
+            Ok(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "Destination already exists. Neither item was replaced.",
+                ));
+            }
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+
+        let parent = directory(source.parent().ok_or(io::ErrorKind::InvalidInput)?, 0)?;
+        let source = pinned(&parent).join(name);
+        let meta = fs::symlink_metadata(&source)?;
+        if meta.is_dir() && base.canonicalize()?.starts_with(source.canonicalize()?) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "A folder cannot be transferred into itself or a subfolder.",
+            ));
+        }
+        if action == Action::Move {
+            check(cancel)?;
+            match publish(&source, &target) {
+                Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {}
+                result => return result,
+            }
+        } else if meta.is_file() {
+            return self.files.copy_file(&source, &base, cancel, progress);
+        }
+
+        // A whole tree is one unit of publication, including on EXDEV.
+        // Keep the staging directory private and on the destination volume.
+        let stage = Stage::new(&base)?;
+        let staged = pinned(&stage.directory);
+        let mut copy = TreeCopy {
+            cancel,
+            progress,
+            moving: action == Action::Move,
+            destination: out.metadata()?,
+        };
+        let manifest = copy.copy(&source, &staged, 0)?;
+        if let Some(node) = &manifest {
+            node.visit(&source, Some(cancel))?;
+        }
+        check(cancel)?;
+        publish(&staged.join(name), &target)?;
+        if let Some(node) = manifest {
+            // Publication commits the move. Finish source cleanup rather than
+            // interrupting it half way through a directory.
+            node.visit(&source, None).map_err(|error| {
+                io::Error::new(
+                    error.kind(),
+                    format!(
+                        "Copied successfully, but could not finish removing the source: {error}"
+                    ),
+                )
+            })?;
+        }
+        Ok(())
+    }
+}
+
+struct Stage {
+    path: PathBuf,
+    directory: File,
+}
+
+impl Stage {
+    fn new(parent: &Path) -> io::Result<Self> {
+        let path = parent.join(format!(
+            ".odyssey-transfer-{}",
+            gtk::glib::uuid_string_random()
+        ));
+        fs::DirBuilder::new().mode(0o700).create(&path)?;
+        let directory = directory(&path, libc::O_NOFOLLOW)?;
+        let metadata = directory.metadata()?;
+        // SAFETY: geteuid takes no arguments.
+        if metadata.uid() != unsafe { libc::geteuid() } || metadata.mode() & 0o077 != 0 {
+            let _ = fs::remove_dir(&path);
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "Destination cannot provide private transfer staging",
+            ));
+        }
+        Ok(Self { path, directory })
+    }
+}
+
+impl Drop for Stage {
+    fn drop(&mut self) {
+        if let (Ok(named), Ok(open)) = (fs::symlink_metadata(&self.path), self.directory.metadata())
+            && same_file(&named, &open)
+        {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+}
+
+fn same_file(a: &Metadata, b: &Metadata) -> bool {
+    a.dev() == b.dev() && a.ino() == b.ino()
+}
+
+struct TreeCopy<'a> {
+    cancel: &'a AtomicBool,
+    progress: &'a mut dyn FnMut(u64, u64),
+    moving: bool,
+    destination: Metadata,
+}
+
+impl TreeCopy<'_> {
+    fn copy(&mut self, source: &Path, parent: &Path, depth: usize) -> io::Result<Option<Node>> {
+        check(self.cancel)?;
+        let metadata = fs::symlink_metadata(source)?;
+        let target = parent.join(source.file_name().ok_or(io::ErrorKind::InvalidInput)?);
+        let mut children = Vec::new();
+        if metadata.is_symlink() {
+            symlink(fs::read_link(source)?, target)?;
+        } else if metadata.is_dir() {
+            // Also catch bind-mount aliases missed by canonicalize. Bound the
+            // recursion before a mount cycle can exhaust the worker stack.
+            if same_file(&metadata, &self.destination) || depth >= 256 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "The directory tree contains its destination or is too deep",
+                ));
+            }
+            let dir = directory(source, libc::O_NOFOLLOW)?;
+            fs::DirBuilder::new()
+                .mode(metadata.mode() & 0o777 | 0o700)
+                .create(&target)?;
+            for item in fs::read_dir(pinned(&dir))? {
+                let item = item?;
+                if let Some(node) = self.copy(&item.path(), &target, depth + 1)? {
+                    children.push((item.file_name(), node));
+                }
+            }
+        } else if metadata.is_file() {
+            CopyBatch::default().copy_file(source, parent, self.cancel, self.progress)?;
+        } else {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Cannot copy a special file",
+            ));
+        }
+        Ok(self.moving.then_some(Node { metadata, children }))
+    }
+}
+
+// Only cross-volume moves retain a manifest. Never remove_dir_all a source:
+// an item added during copying or a modified file must not be discarded.
+struct Node {
+    metadata: Metadata,
+    children: Vec<(OsString, Node)>,
+}
+
+impl Node {
+    // First validate the complete tree (cancellable). After publication,
+    // recheck identities and remove only the names we actually copied.
+    fn visit(&self, path: &Path, verify: Option<&AtomicBool>) -> io::Result<()> {
+        if let Some(cancel) = verify {
+            check(cancel)?;
+        }
+        let current = fs::symlink_metadata(path)?;
+        if !same_file(&self.metadata, &current)
+            || current.len() != self.metadata.len()
+            || current.modified()? != self.metadata.modified()?
+            || (verify.is_some()
+                && (current.ctime(), current.ctime_nsec())
+                    != (self.metadata.ctime(), self.metadata.ctime_nsec()))
+        {
+            return Err(io::Error::other("The source changed during transfer"));
+        }
+        if current.is_dir() {
+            let dir = directory(path, libc::O_NOFOLLOW)?;
+            let base = pinned(&dir);
+            for (name, child) in &self.children {
+                child.visit(&base.join(name), verify)?;
+            }
+            if verify.is_none() {
+                fs::remove_dir(path)?;
+            }
+        } else if verify.is_none() {
+            fs::remove_file(path)?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests;

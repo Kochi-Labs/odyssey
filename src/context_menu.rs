@@ -120,6 +120,13 @@ impl FileMenu {
                 menu.append_item(&open);
             }
         }
+        if directory.file().is_some_and(|f| f.is_native()) {
+            if target.is_some() {
+                menu.append(Some("Copy"), Some("transfer.copy"));
+                menu.append(Some("Cut"), Some("transfer.cut"));
+            }
+            menu.append(Some("Paste"), Some("transfer.paste"));
+        }
         if target.is_some() {
             if let Some(folder) = directory.file() {
                 if folder.has_uri_scheme("trash") {
@@ -230,6 +237,7 @@ pub(super) fn install(
     factory: &gtk::SignalListItemFactory,
     directory: &Directory,
     hidden: &gtk::ToggleButton,
+    jobs: &crate::jobs::Jobs,
 ) -> Rc<FileMenu> {
     let menu = Rc::new(FileMenu::default());
     factory.connect_setup(glib::clone!(
@@ -245,6 +253,10 @@ pub(super) fn install(
             .borrow_mut()
             .retain(|row| row.upgrade().is_some_and(|row| row != *item))
     ));
+    crate::transfer_ui::install(list, directory, jobs, {
+        let menu = menu.clone();
+        move |widget| menu.row_at(widget).map(|row| row.0)
+    });
     // Capture the secondary button before GtkListView changes its selection.
     let click = gtk::GestureClick::new();
     click.set_button(gdk::BUTTON_SECONDARY);
