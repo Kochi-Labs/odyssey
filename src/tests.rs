@@ -421,7 +421,44 @@ fn browser_navigates_filters_and_preserves_filename_bytes() {
     hidden.set_active(false);
     wait_for(|| names() == initial);
 
+    let open_search = || {
+        gtk::prelude::WidgetExt::activate_action(&window, "win.search-subfolders", None).unwrap();
+        let dialog = gtk::Window::list_toplevels()
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Window>().ok())
+            .find(|w| w.is_visible() && w.title().as_deref() == Some("Search Subfolders"))
+            .unwrap();
+        let entry = find(dialog.upcast_ref(), &|_: &gtk::SearchEntry| true).unwrap();
+        (dialog, entry)
+    };
+    let (search, entry) = open_search();
+    let results = find(search.upcast_ref(), &|_: &gtk::ListView| true).unwrap();
+    entry.set_text("2");
+    entry.set_text("RENAMED");
+    wait_for(|| find(search.upcast_ref(), &|l: &gtk::Label| l.text() == "1 found").is_some());
+    assert!(filter.text().is_empty());
+    assert_eq!(names(), initial);
+    assert_eq!(results.model().unwrap().n_items(), 1);
+    results.emit_by_name::<()>("activate", &[&0u32]);
+    wait_for(|| !search.is_visible() && names().contains(&Path::new("renamed").to_owned()));
+    wait_for(|| {
+        model.selection().size() == 1
+            && directory
+                .file_at(model.selection().minimum())
+                .unwrap()
+                .path()
+                == Some(child.join("renamed"))
+    });
+    up.emit_clicked();
+    wait_for(|| names() == initial);
+
+    let (pending, entry) = open_search();
+    entry.set_text("1");
     list.emit_by_name::<()>("activate", &[&0u32]);
+    assert!(!pending.is_visible());
+    // Xvfb has no window manager to return focus from a transient window.
+    window.present();
+    wait_for(|| window.is_active());
     up.emit_clicked();
     wait_for(|| {
         find(widget, &|l: &gtk::Label| l.text() == "2 items").is_some() && names() == initial
