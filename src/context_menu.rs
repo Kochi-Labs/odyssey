@@ -123,6 +123,10 @@ impl FileMenu {
                 menu.append_item(&open);
                 if kind == Some(gio::FileType::Directory) {
                     menu.append(Some("Open in New Tab"), Some("win.open-folder-tab"));
+                    menu.append(
+                        Some("Open Folder in New Window"),
+                        Some("win.open-folder-window"),
+                    );
                 }
                 if directory.is_regular_file_at(pos)
                     && let Some(file) = directory.file_at(pos)

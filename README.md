@@ -78,6 +78,10 @@ Each tab keeps up to three columns open. **Back** and **Up** can return to earli
 
 Right-click a single regular file or press **Shift+F10** or **Menu** on its row, then choose **Open With…**. Select an installed application and press **Open** for this launch only. Cancelling keeps the file closed. **Open** still uses your desktop default.
 
+### Open another window
+
+Use **Tabs → New Window** (**Ctrl+N**) to open the current location in a new window. To open one selected folder instead, right-click it and choose **Open Folder in New Window** or press **Ctrl+Shift+Enter**. Each window keeps its own history, selection, focus and scroll position. File jobs continue when you close the window that started them. Check **Operations** (**Ctrl+J**) in any window.
+
 ### Sort the file list
 
 Click **Name**, **Size** or **Modified**, or focus the header with **Tab** and press **Enter** or **Space**. New windows open in ascending name order. Select **Size** to see the largest files first or **Modified** to see the newest entries first. Activate the same header again to reverse it. An arrow shows the active direction and the button’s accessible name announces it.
