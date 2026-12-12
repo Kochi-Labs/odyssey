@@ -26,6 +26,7 @@ pub(crate) enum Phase {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Operation {
     CopyTo(Arc<Path>),
+    MoveTo(Arc<Path>),
     Trash,
     Restore,
 }
@@ -127,17 +128,27 @@ impl Jobs {
         !self.0.lock().unwrap().worker_live
     }
 
-    pub fn enqueue<I>(&self, items: I, destination: PathBuf) -> io::Result<JobId>
+    pub fn enqueue_transfer<I>(
+        &self,
+        items: I,
+        destination: PathBuf,
+        action: crate::transfer::Action,
+    ) -> io::Result<JobId>
     where
         I: IntoIterator<Item = PathBuf>,
         I::IntoIter: ExactSizeIterator + Send + 'static,
     {
-        let batch = crate::job_copy::CopyBatch::default();
+        let batch = crate::transfer::Batch::default();
         let destination: Arc<Path> = destination.into();
         self.enqueue_operation(
-            Operation::CopyTo(destination.clone()),
+            match action {
+                crate::transfer::Action::Copy => Operation::CopyTo(destination.clone()),
+                crate::transfer::Action::Move => Operation::MoveTo(destination.clone()),
+            },
             items,
-            move |source, cancel, progress| batch.copy_file(source, &destination, cancel, progress),
+            move |source, cancel, progress| {
+                batch.transfer(action, source, &destination, cancel, progress)
+            },
         )
     }
 
