@@ -99,25 +99,26 @@ impl FileMenu {
         let actions = gio::SimpleActionGroup::new();
         if selected.size() == 1 && !directory.is_trash() {
             let pos = selected.minimum();
-            let supported = model
+            let kind = model
                 .item(pos)
                 .and_downcast::<gio::FileInfo>()
-                .is_some_and(|info| {
-                    matches!(
-                        info.file_type(),
-                        gio::FileType::Directory | gio::FileType::Regular
-                    )
-                });
+                .map(|info| info.file_type());
             if directory.file().is_some_and(|folder| folder.is_native()) {
                 menu.append(Some("Rename…"), Some("win.rename"));
             }
-            if supported {
+            if matches!(
+                kind,
+                Some(gio::FileType::Directory | gio::FileType::Regular)
+            ) {
                 let open = gio::MenuItem::new(Some("Open"), None);
                 open.set_action_and_target_value(
                     Some("list.activate-item"),
                     Some(&pos.to_variant()),
                 );
                 menu.append_item(&open);
+                if kind == Some(gio::FileType::Directory) {
+                    menu.append(Some("Open in New Tab"), Some("win.open-folder-tab"));
+                }
             }
         }
         if directory.file().is_some_and(|f| f.is_native()) {

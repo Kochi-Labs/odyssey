@@ -335,6 +335,7 @@ fn dialog(
 pub(super) fn install(
     app: &gtk::Application,
     window: &gtk::ApplicationWindow,
+    actions: &gio::SimpleActionGroup,
     controls: &gtk::Box,
     directory: &Directory,
     hidden: &gtk::ToggleButton,
@@ -379,7 +380,7 @@ pub(super) fn install(
             }
         }
     ));
-    window.add_action(&action);
+    actions.add_action(&action);
     app.set_accels_for_action("win.search-subfolders", &["<Control><Shift>f"]);
     let button: gtk::Button =
         crate::tool_button("Search Subfolders (Ctrl+Shift+F)", "system-search-symbolic");

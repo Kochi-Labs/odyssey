@@ -30,6 +30,7 @@ pub(super) fn track(app: &gtk::Application, jobs: &Jobs, holding: &Rc<Cell<bool>
 pub(super) fn install(
     app: &gtk::Application,
     window: &gtk::ApplicationWindow,
+    actions: &gio::SimpleActionGroup,
     controls: &gtk::Box,
     jobs: &Jobs,
     list: &gtk::ListView,
@@ -53,12 +54,12 @@ pub(super) fn install(
         button,
         move |_, _| button.popup()
     ));
-    window.add_action(&show);
+    actions.add_action(&show);
     app.set_accels_for_action("win.operations", &["<Control>j"]);
 
     let copy = gio::SimpleAction::new("copy-files-to", None);
     let holding = Rc::new(Cell::new(false));
-    crate::trash_ui::install(window, list, directory, jobs, holding.clone());
+    crate::trash_ui::install(window, actions, list, directory, jobs, holding.clone());
     let jobs = jobs.clone();
     copy.connect_activate(glib::clone!(
         #[weak]
@@ -125,7 +126,7 @@ pub(super) fn install(
             });
         }
     ));
-    window.add_action(&copy);
+    actions.add_action(&copy);
 }
 
 fn panel(jobs: &Jobs) -> gtk::Popover {

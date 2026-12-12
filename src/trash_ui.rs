@@ -194,6 +194,7 @@ async fn choose_name(window: &gtk::ApplicationWindow, original: &Path, remaining
 
 pub(super) fn install(
     window: &gtk::ApplicationWindow,
+    group: &gio::SimpleActionGroup,
     list: &gtk::ListView,
     directory: &Directory,
     jobs: &Jobs,
@@ -236,7 +237,7 @@ pub(super) fn install(
             ));
         }
     ));
-    window.add_action(&remove);
+    group.add_action(&remove);
     let restore = gio::SimpleAction::new("restore-trash", None);
     restore.connect_activate(glib::clone!(
         #[weak]
@@ -258,7 +259,7 @@ pub(super) fn install(
             }
         }
     ));
-    window.add_action(&restore);
+    group.add_action(&restore);
 }
 
 #[cfg(test)]

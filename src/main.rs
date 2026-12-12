@@ -12,6 +12,7 @@ mod scan;
 mod search;
 mod selection;
 mod style;
+mod tabs;
 mod transfer;
 mod transfer_ui;
 mod trash;
@@ -133,8 +134,27 @@ fn tool_button<T: IsA<gtk::Button> + IsA<glib::Object>>(label: &'static str, ico
     button
 }
 
-fn show_browser(app: &gtk::Application, directory: Directory, jobs: &jobs::Jobs) {
+fn show_browser(app: &gtk::Application, directory: Directory, jobs: &jobs::Jobs) -> Rc<tabs::Tabs> {
     style::install();
+    let window = gtk::ApplicationWindow::builder()
+        .application(app)
+        .default_width(960)
+        .default_height(620)
+        .css_classes(["odyssey-window"])
+        .build();
+    frame_probe::install(&window, &directory);
+    let tabs = tabs::install(app, &window, directory, jobs);
+    window.present();
+    tabs
+}
+
+fn browser_page(
+    app: &gtk::Application,
+    window: &gtk::ApplicationWindow,
+    directory: Directory,
+    jobs: &jobs::Jobs,
+) -> tabs::Page {
+    let actions = gio::SimpleActionGroup::new();
     let selection = selection::FileSelection::new(&directory);
     let list = gtk::ListView::new(Some(selection.clone()), None::<gtk::ListItemFactory>);
 
@@ -415,41 +435,13 @@ fn show_browser(app: &gtk::Application, directory: Directory, jobs: &jobs::Jobs)
         glib::Propagation::Proceed
     });
     content.add_controller(keys);
-    let window = gtk::ApplicationWindow::builder()
-        .application(app)
-        .default_width(960)
-        .default_height(620)
-        .css_classes(["odyssey-window"])
-        .child(&content)
-        .build();
-    title
-        .bind_property("label", &window, "title")
-        .sync_create()
-        .build();
-    window.connect_realize(glib::clone!(
-        #[weak]
-        places,
-        move |window| {
-            if let Some(surface) = window.surface() {
-                let previous = Cell::new(None);
-                surface.connect_layout(move |_, width, _| {
-                    let wide = width >= 700;
-                    if previous.replace(Some(wide)) != Some(wide) {
-                        places.set_active(wide);
-                    }
-                });
-            }
-        }
-    ));
     app.set_accels_for_action("win.location", &["<Control>l"]);
-    window.add_action(&address.action());
-    window.add_action(&back);
-    window.add_action(&forward);
-    window.add_action(&focus_filter);
-    edit::install(&window, &list, &directory, &hidden, &rows);
+    actions.add_action(&address.action());
+    edit::install(window, &actions, &list, &directory, &hidden, &rows);
     search::install(
         app,
-        &window,
+        window,
+        &actions,
         &controls,
         &directory,
         &hidden,
@@ -474,9 +466,19 @@ fn show_browser(app: &gtk::Application, directory: Directory, jobs: &jobs::Jobs)
             }
         ),
     );
-    job_ui::install(app, &window, &controls, jobs, &list, &directory);
-    frame_probe::install(&window, &directory);
-    window.present();
+    actions.add_action(&back);
+    actions.add_action(&forward);
+    actions.add_action(&focus_filter);
+    job_ui::install(app, window, &actions, &controls, jobs, &list, &directory);
+    controls.append(&tabs::menu());
+    tabs::Page {
+        content,
+        title,
+        places,
+        list,
+        directory,
+        actions,
+    }
 }
 
 #[cfg(test)]
