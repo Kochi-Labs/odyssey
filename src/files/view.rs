@@ -56,6 +56,10 @@ pub(crate) struct View {
 }
 
 impl View {
+    pub fn file_rows<'a>(&'a self, rows: &'a Rc<FileMenu>) -> &'a Rc<FileMenu> {
+        self.grid.visible_rows().unwrap_or(rows)
+    }
+
     pub fn file_widget<'a>(&'a self, list: &'a gtk::ListView) -> &'a gtk::Widget {
         self.grid
             .visible_widget()

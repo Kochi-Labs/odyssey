@@ -20,7 +20,7 @@ For the desktop Trash view and restore, install the GVfs GIO module and Trash se
 cargo run --release --locked -- ~/Downloads
 ```
 
-Omit the path to open your home directory. Use **Back** (Alt+Left), **Forward** (Alt+Right), or **Up** to navigate. **Places** opens Home, configured personal folders, or File System. **Show hidden** reveals dotfiles and entries named in a local folder’s `.hidden` file.
+Omit the path to open your home directory. Use **Back** (Alt+Left) or **Forward** (Alt+Right) to return to your previous position. Each tab remembers the focused item and scroll position for up to 128 visits. **Up** highlights the folder you just left. If an item disappeared or is hidden, Odyssey scrolls nearby without selecting a different file. **Places** opens Home, configured personal folders, or File System. **Show hidden** reveals dotfiles and entries named in a local folder’s `.hidden` file.
 
 Press **Ctrl+F** and type part of a filename to filter the current folder. Matching ignores case and treats punctuation literally. The filter uses the loaded list and respects **Show hidden**. Press **Escape** to restore the list. Opening another folder clears the filter.
 

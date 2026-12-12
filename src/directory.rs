@@ -228,9 +228,14 @@ mod imp {
     #[glib::derived_properties]
     impl ObjectImpl for Directory {
         fn signals() -> &'static [glib::subclass::Signal] {
-            static SIGNAL: std::sync::OnceLock<[glib::subclass::Signal; 1]> =
+            static SIGNAL: std::sync::OnceLock<[glib::subclass::Signal; 2]> =
                 std::sync::OnceLock::new();
-            SIGNAL.get_or_init(|| [glib::subclass::Signal::builder("sort-applied").build()])
+            SIGNAL.get_or_init(|| {
+                [
+                    glib::subclass::Signal::builder("sort-applied").build(),
+                    glib::subclass::Signal::builder("leaving").build(),
+                ]
+            })
         }
 
         fn dispose(&self) {
@@ -457,10 +462,15 @@ impl Directory {
         state.changes.take();
     }
 
+    pub(super) fn is_ready(&self) -> bool {
+        self.imp().ready.get()
+    }
+
     pub fn open(&self, folder: &gio::File) {
         if self.file().is_some_and(|current| current.equal(folder)) {
             return;
         }
+        self.emit_by_name::<()>("leaving", &[]);
         self.stop();
         let state = self.imp();
         state.sort_requested.set(false);

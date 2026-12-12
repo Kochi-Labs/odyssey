@@ -42,6 +42,13 @@ impl Grid {
             .map(|active| active.grid.upcast_ref())
     }
 
+    pub fn visible_rows(&self) -> Option<&Rc<context_menu::FileMenu>> {
+        self.active
+            .get()
+            .filter(|a| a.scroll.is_visible())
+            .map(|a| &a.rows)
+    }
+
     pub fn focused_position(&self) -> Option<u32> {
         let active = self.active.get()?;
         active.rows.focused_position(&active.grid)

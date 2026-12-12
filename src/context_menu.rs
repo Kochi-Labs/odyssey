@@ -28,6 +28,72 @@ impl FileMenu {
             .map(|(position, _)| position)
     }
 
+    pub(super) fn bound_row(&self, position: u32) -> Option<gtk::Widget> {
+        self.rows
+            .borrow()
+            .iter()
+            .filter_map(glib::WeakRef::upgrade)
+            .find(|item| item.position() == position)?
+            .child()?
+            .parent()
+    }
+
+    // Resolve against bound widgets only, even in a very large folder.
+    pub(super) fn viewport_anchor(
+        &self,
+        list: &gtk::Widget,
+        model: &crate::selection::FileSelection,
+        activated: Option<u32>,
+    ) -> Option<(u32, f32, bool)> {
+        let focus = list
+            .focus_child()
+            .and_then(|w| self.row_at(&w))
+            .map(|r| r.0);
+        let mut best = None;
+        for item in self.rows.borrow().iter().filter_map(glib::WeakRef::upgrade) {
+            let pos = item.position();
+            if pos == gtk::INVALID_LIST_POSITION {
+                continue;
+            }
+            let Some(row) = item.child().and_then(|child| child.parent()) else {
+                continue;
+            };
+            if !row.is_mapped() {
+                continue;
+            }
+            let Some(bounds) = row.compute_bounds(list) else {
+                continue;
+            };
+            if bounds.y() + bounds.height() <= 0. || bounds.y() >= list.height() as f32 {
+                continue;
+            }
+            let priority = if activated == Some(pos) {
+                3
+            } else if focus == Some(pos) {
+                2
+            } else if model.is_selected(pos) {
+                1
+            } else {
+                0
+            };
+            if best
+                .is_none_or(|(rank, index, _)| priority > rank || priority == rank && pos < index)
+            {
+                best = Some((priority, pos, bounds.y()));
+            }
+        }
+        if let Some(pos) = activated
+            && best.is_none_or(|(rank, _, _)| rank != 3)
+        {
+            return Some((pos, 0., true));
+        }
+        best.map(|(rank, pos, y)| (pos, y, rank > 0)).or_else(|| {
+            // Selection can precede the first frame after a model change.
+            let selected = model.selection();
+            (!selected.is_empty()).then(|| (selected.minimum(), 0., true))
+        })
+    }
+
     // GTK 4.0 has a scroll action, but no ListView::scroll_to with FOCUS.
     // Resolve the bound row only after GTK has scrolled it into view.
     pub(super) fn focus_position(self: &Rc<Self>, list: &impl IsA<gtk::Widget>, position: u32) {
@@ -35,13 +101,7 @@ impl FileMenu {
         let rows = self.clone();
         let frames = std::cell::Cell::new(0);
         list.add_tick_callback(move |list, _| {
-            if let Some(row) = rows
-                .rows
-                .borrow()
-                .iter()
-                .filter_map(glib::WeakRef::upgrade)
-                .find(|item| item.position() == position)
-                .and_then(|item| item.child()?.parent())
+            if let Some(row) = rows.bound_row(position)
                 && row.is_mapped()
             {
                 row.grab_focus();
