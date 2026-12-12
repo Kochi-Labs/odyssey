@@ -86,6 +86,12 @@ Press **Ctrl+Shift+F** or choose **Search Subfolders** in a local folder. Enter 
 
 Search respects **Show hidden**, including each folder’s `.hidden` list. It skips inaccessible items and never descends into directory symlinks. **Ctrl+F** still filters only the loaded folder.
 
+### ZIP archives
+
+Right-click a local selection and choose **Compress Selection…** to save a new ZIP. Select one ZIP and choose **Extract to Folder…** to create a folder named after the archive inside the chosen destination. Follow progress or cancel in **Operations**. Both actions require a new destination name. Odyssey stages output on the destination filesystem and publishes it only after the whole operation succeeds.
+
+ZIP creation accepts UTF-8 names, regular files and folders. Extraction supports stored and deflated files. Links, unsafe paths and unreadable entries stop the operation without publishing a partial result.
+
 ### How listing works
 
 Odyssey starts monitoring and scanning the initial folder during application startup. A background worker reads and sorts the entries. GTK receives the sorted list. Each row requests its size, modification time, and icon when GTK maps it for display. If GTK unmaps or reuses a row, Odyssey cancels its pending request. Navigating away cancels the previous scan.
