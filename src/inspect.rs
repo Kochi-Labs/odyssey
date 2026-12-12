@@ -1,6 +1,7 @@
 //! Properties and previews are both requested explicitly. Listing a directory
 //! does not inspect file contents or create preview widgets.
 mod preview;
+pub(crate) use preview::thumbnail;
 
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
@@ -80,7 +81,7 @@ fn properties(list: &gtk::ListView, file: gio::File) {
     let status = gtk::Label::new(Some("Reading properties…"));
     grid.attach(&status, 0, 0, 2, 1);
     let request = gio::Cancellable::new();
-    let row = list.focus_child().map(|row| row.downgrade());
+    let row = gtk::prelude::RootExt::focus(&parent).map(|row| row.downgrade());
     dialog.connect_response(glib::clone!(
         #[strong]
         request,
@@ -94,7 +95,7 @@ fn properties(list: &gtk::ListView, file: gio::File) {
                 parent.present();
             }
             if let Some(row) = row.as_ref().and_then(glib::WeakRef::upgrade)
-                && row.is_ancestor(&list)
+                && row.is_mapped()
                 && row.grab_focus()
             {
                 return;

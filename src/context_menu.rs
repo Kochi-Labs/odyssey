@@ -23,14 +23,14 @@ impl FileMenu {
         })
     }
 
-    pub(super) fn focused_position(&self, list: &gtk::ListView) -> Option<u32> {
+    pub(super) fn focused_position(&self, list: &impl IsA<gtk::Widget>) -> Option<u32> {
         self.row_at(&list.focus_child()?)
             .map(|(position, _)| position)
     }
 
     // GTK 4.0 has a scroll action, but no ListView::scroll_to with FOCUS.
     // Resolve the bound row only after GTK has scrolled it into view.
-    pub(super) fn focus_position(self: &Rc<Self>, list: &gtk::ListView, position: u32) {
+    pub(super) fn focus_position(self: &Rc<Self>, list: &impl IsA<gtk::Widget>, position: u32) {
         let _ = list.activate_action("list.scroll-to-item", Some(&position.to_variant()));
         let rows = self.clone();
         let frames = std::cell::Cell::new(0);
@@ -83,14 +83,14 @@ impl FileMenu {
 
     fn show(
         &self,
-        list: &gtk::ListView,
+        list: &gtk::Widget,
         directory: &Directory,
         hidden: &gtk::ToggleButton,
         target: Option<u32>,
         anchor: gdk::Rectangle,
     ) {
         self.dismiss();
-        let Some(model) = list.model() else { return };
+        let model = directory.selection_model();
         if let Some(pos) = target {
             if !model.is_selected(pos) {
                 model.select_item(pos, true);
@@ -250,12 +250,13 @@ fn add_action(
 }
 
 pub(super) fn install(
-    list: &gtk::ListView,
+    list: &impl IsA<gtk::Widget>,
     factory: &gtk::SignalListItemFactory,
     directory: &Directory,
     hidden: &gtk::ToggleButton,
     jobs: &crate::jobs::Jobs,
 ) -> Rc<FileMenu> {
+    let list: &gtk::Widget = list.as_ref();
     let menu = Rc::new(FileMenu::default());
     factory.connect_setup(glib::clone!(
         #[strong]
@@ -329,17 +330,13 @@ pub(super) fn install(
                 return glib::Propagation::Proceed;
             }
             if key == gdk::Key::Escape && directory.filter_text().is_empty() {
-                if let Some(model) = list.model() {
-                    model.unselect_all();
-                }
+                directory.selection_model().unselect_all();
                 return glib::Propagation::Stop;
             }
             if matches!(key, gdk::Key::Delete | gdk::Key::KP_Delete)
                 && (modifiers & gtk::accelerator_get_default_mod_mask()).is_empty()
                 && !directory.is_trash()
-                && list
-                    .model()
-                    .is_some_and(|model| !model.selection().is_empty())
+                && !directory.selection_model().selection().is_empty()
             {
                 let _ = list.activate_action("win.move-to-trash", None);
                 return glib::Propagation::Stop;
@@ -360,7 +357,7 @@ pub(super) fn install(
         }
     ));
     list.add_controller(keys);
-    let model = list.model().expect("file list has a selection model");
+    let model = directory.selection_model();
     model.connect_selection_changed(glib::clone!(
         #[strong]
         menu,

@@ -1,4 +1,5 @@
 mod fields;
+mod grid;
 mod view;
 use fields::{FIELDS, Field, Widths};
 pub(super) use view::View;
