@@ -22,7 +22,9 @@ cargo run --release --locked -- ~/Downloads
 
 Omit the path to open your home directory. Use **Back** (Alt+Left), **Forward** (Alt+Right), or **Up** to navigate. **Places** opens Home, configured personal folders, or File System. **Show hidden** reveals dotfiles and entries named in a local folder’s `.hidden` file.
 
-Use **Ctrl-click** to toggle individual rows, **Shift-click** to select a range, **Ctrl+A** to select all visible entries, and **Escape** to clear the selection. The footer shows how many items are selected. Right-click a row or press **Shift+F10** or the **Menu** key on the focused row to see its actions. Right-clicking a selected row keeps the group. **Copy Location(s)** copies one file URI per line. Right-click empty space for folder actions. Escape closes an open menu and keeps the selection.
+Press **Ctrl+F** and type part of a filename to filter the current folder. Matching ignores case and treats punctuation literally. The filter uses the loaded list and respects **Show hidden**. Press **Escape** to restore the list. Opening another folder clears the filter.
+
+Use **Ctrl-click** to toggle individual rows, **Shift-click** to select a range, **Ctrl+A** to select all visible entries, and **Escape** to clear the selection when the filter is empty. The footer shows how many items are selected. Right-click a row or press **Shift+F10** or the **Menu** key on the focused row to see its actions. Right-clicking a selected row keeps the group. **Copy Location(s)** copies one file URI per line. Right-click empty space for folder actions. Escape closes an open menu and keeps the selection.
 
 ### Sort the file list
 
