@@ -35,6 +35,13 @@ impl Grid {
         }
     }
 
+    pub fn visible_widget(&self) -> Option<&gtk::Widget> {
+        self.active
+            .get()
+            .filter(|active| active.scroll.is_visible())
+            .map(|active| active.grid.upcast_ref())
+    }
+
     pub fn focused_position(&self) -> Option<u32> {
         let active = self.active.get()?;
         active.rows.focused_position(&active.grid)

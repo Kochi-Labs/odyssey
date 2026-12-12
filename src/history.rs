@@ -1,6 +1,6 @@
 use gtk::{gio, prelude::*};
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct FolderHistory {
     folders: Vec<gio::File>,
     current: usize,

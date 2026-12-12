@@ -62,6 +62,12 @@ Choose **View → Icons** for a grid of files. Turn on **View → Image Thumbnai
 
 On GTK 4.18.6 under Xvfb, a launch with 100,000 PNG filenames (50,000 hard links to each of two files) produced zero inotify access events on either file through 500 ms after the first populated frame. Opening **Icons** kept the count at zero for another 800 ms. Enabling **Image Thumbnails** generated an access event within 800 ms.
 
+### Browse a folder hierarchy
+
+Press **F4** or choose **Tabs → Column View**. Selecting a folder shows its contents to the right. Press **Right** to enter it and **Left** to return to the previous column. Each column keeps its selection. Selecting a sibling replaces the columns to its right. The highlighted heading identifies which folder the toolbar and file commands act on.
+
+Each tab keeps up to three columns open. **Back** and **Up** can return to earlier folders. A directory symlink requires an explicit **Right** or double-click. An unavailable folder displays an error in its column. Press **F4** again to keep browsing the focused folder and release the other columns.
+
 ### Sort the file list
 
 Click **Name**, **Size** or **Modified**, or focus the header with **Tab** and press **Enter** or **Space**. New windows open in ascending name order. Select **Size** to see the largest files first or **Modified** to see the newest entries first. Activate the same header again to reverse it. An arrow shows the active direction and the button’s accessible name announces it.
