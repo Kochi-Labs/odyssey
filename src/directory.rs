@@ -418,7 +418,16 @@ impl Directory {
         order
     }
 
-    fn stop(&self) {
+    #[cfg(test)]
+    pub(super) fn pending_read(&self) -> (gio::Cancellable, gio::FileMonitor) {
+        let state = self.imp();
+        (
+            state.scan.borrow().clone().expect("pending scan"),
+            state.monitor.borrow().clone().expect("active monitor"),
+        )
+    }
+
+    pub(super) fn stop(&self) {
         let state = self.imp();
         if let Some(task) = state.refresh.take() {
             task.abort();
