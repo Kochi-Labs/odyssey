@@ -165,6 +165,7 @@ fn browser_page(
     history: FolderHistory,
 ) -> tabs::Page {
     let actions = gio::SimpleActionGroup::new();
+    let history = Rc::new(RefCell::new(history));
     let selection = selection::FileSelection::new(&directory);
     let list = gtk::ListView::new(Some(selection.clone()), None::<gtk::ListItemFactory>);
 
@@ -183,6 +184,8 @@ fn browser_page(
         directory,
         #[strong]
         status,
+        #[strong]
+        history,
         move |list, pos| {
             if let Some(info) = list
                 .model()
@@ -196,6 +199,9 @@ fn browser_page(
                         .is_ok()
                 {
                     return;
+                }
+                if info.file_type() == gio::FileType::Directory && !directory.is_trash() {
+                    history.borrow_mut().activated(pos);
                 }
                 activate_entry(&info, &directory, &status);
             }
@@ -234,7 +240,6 @@ fn browser_page(
     divider.set_margin_start(5);
     divider.set_margin_end(5);
     controls.append(&divider);
-    let history = Rc::new(RefCell::new(history));
     let back = history_action("back", history.clone(), &directory, FolderHistory::back);
     let forward = history_action(
         "forward",
@@ -256,8 +261,13 @@ fn browser_page(
     up.connect_clicked(glib::clone!(
         #[strong]
         directory,
+        #[strong]
+        history,
         move |_| {
-            if let Some(parent) = directory.file().and_then(|file| file.parent()) {
+            if let Some(folder) = directory.file()
+                && let Some(parent) = folder.parent()
+            {
+                history.borrow_mut().up(&folder);
                 directory.open(&parent);
             }
         }
@@ -363,6 +373,7 @@ fn browser_page(
     let view = files::View::new(&directory, &hidden, jobs);
     let factory = files::entry_rows(&view);
     let rows = context_menu::install(&list, &factory, &directory, &hidden, jobs);
+    history::install(&history, &directory, &list, &rows, &view);
     list.set_factory(Some(&factory));
     directory.connect_local(
         "sort-applied",
