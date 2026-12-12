@@ -44,6 +44,12 @@ Open the **Tabs** menu or press **Ctrl+T** to open the current location in anoth
 
 **Ctrl+W** closes the active tab and focuses the file list on the right, or the left if there is no tab to the right. Closing the only tab closes the window. **Tabs → Reopen Closed Tab** (**Ctrl+Shift+T**) opens the last closed location with a fresh listing. Each window remembers up to ten locations for the current session. If a folder has disappeared, the reopened tab displays a read error. Use **Up** or **Places** to choose another folder.
 
+### Properties and preview
+
+Select one item and press **Alt+Enter** for **Properties**, or open its menu with a right-click, **Shift+F10** or the **Menu** key. The dialog shows its type, size in bytes when available, location, modification time and any symbolic link target. A folder’s size describes the directory entry itself.
+
+Press **Alt+P** in the file list or choose **Preview** to toggle a pane that follows the selection. It reads local UTF-8 text up to 64 KiB and PNG or JPEG images up to 8 MiB and 8 million pixels. Selecting a different file or closing the pane cancels the previous request. Preview skips symbolic links, special files and remote locations.
+
 ### Sort the file list
 
 Click **Name**, **Size** or **Modified**, or focus the header with **Tab** and press **Enter** or **Space**. New windows open in ascending name order. Select **Size** to see the largest files first or **Modified** to see the newest entries first. Activate the same header again to reverse it. An arrow shows the active direction and the button’s accessible name announces it.
