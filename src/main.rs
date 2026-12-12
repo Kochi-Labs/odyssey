@@ -2,6 +2,7 @@ mod archive;
 mod columns;
 mod context_menu;
 mod directory;
+mod document;
 mod edit;
 mod files;
 mod frame_probe;
