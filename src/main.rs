@@ -9,6 +9,7 @@ mod job_ui;
 mod jobs;
 mod places;
 mod scan;
+mod search;
 mod selection;
 mod style;
 mod transfer;
@@ -446,6 +447,33 @@ fn show_browser(app: &gtk::Application, directory: Directory, jobs: &jobs::Jobs)
     window.add_action(&forward);
     window.add_action(&focus_filter);
     edit::install(&window, &list, &directory, &hidden, &rows);
+    search::install(
+        app,
+        &window,
+        &controls,
+        &directory,
+        &hidden,
+        glib::clone!(
+            #[weak]
+            directory,
+            #[weak]
+            list,
+            #[weak]
+            hidden,
+            #[strong]
+            rows,
+            move |path| {
+                directory.open(&gio::File::for_path(path.parent().unwrap()));
+                edit::reveal(
+                    &directory,
+                    &list,
+                    &hidden,
+                    &rows,
+                    path.file_name().unwrap().into(),
+                );
+            }
+        ),
+    );
     job_ui::install(app, &window, &controls, jobs, &list, &directory);
     frame_probe::install(&window, &directory);
     window.present();

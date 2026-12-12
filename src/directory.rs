@@ -162,7 +162,7 @@ impl VisibleRows {
 
 // Fold the query once per publication. Ordinary ASCII filenames can be
 // compared in place without allocating a second string for every entry.
-fn matches_filename(name: &str, folded: &str) -> bool {
+pub(super) fn matches_filename(name: &str, folded: &str) -> bool {
     if name.is_ascii() {
         name.as_bytes()
             .windows(folded.len())

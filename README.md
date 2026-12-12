@@ -68,6 +68,12 @@ Odyssey publishes each complete file or tree atomically. A move on the same file
 
 The Rust queue starts a single worker on demand and releases it when the queue drains. Selected files share one buffer of raw filenames until the worker needs their paths. The progress panel is created on first use and subscribes to changes only while visible. The design draws on Arke’s operation queue, KDE’s separation of jobs from progress views, and Nautilus’s coalesced progress signals. [Arke](https://github.com/Koimsurai/Arke#features) · [KDE KJob](https://api.kde.org/kjob.html) · [Nautilus progress implementation](https://github.com/GNOME/nautilus/blob/main/src/nautilus-progress-info.c)
 
+### Search subfolders
+
+Press **Ctrl+Shift+F** or choose **Search Subfolders** in a local folder. Enter part of a filename to search the folder and all its descendants. Results appear with their parent paths as the search runs. Double-click a result or choose **Show in Folder** to reveal it. **Cancel** stops the search and leaves the current results available. Changing folders closes the search.
+
+Search respects **Show hidden**, including each folder’s `.hidden` list. It skips inaccessible items and never descends into directory symlinks. **Ctrl+F** still filters only the loaded folder.
+
 ### How listing works
 
 Odyssey starts monitoring and scanning the initial folder during application startup. A background worker reads and sorts the entries. GTK receives the sorted list. Each row requests its size, modification time, and icon when GTK maps it for display. If GTK unmaps or reuses a row, Odyssey cancels its pending request. Navigating away cancels the previous scan.
