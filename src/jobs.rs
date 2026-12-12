@@ -13,6 +13,8 @@ use std::{
 use futures_channel::mpsc;
 use futures_util::StreamExt;
 
+use crate::undo::{Batch, History};
+
 pub(crate) type JobId = u64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,6 +33,7 @@ pub(crate) enum Operation {
     Extract(Arc<Path>),
     Trash,
     Restore,
+    Undo,
 }
 
 #[derive(Clone, Debug)]
@@ -53,8 +56,8 @@ struct Job {
 
 // Keep the queue and progress loop shared by all operations. The iterator
 // and its operation live together in one allocation per submitted batch.
-type NextItem =
-    dyn FnMut(&AtomicBool, &mut dyn FnMut(u64, u64)) -> Option<(PathBuf, io::Result<()>)> + Send;
+type NextItem = dyn FnMut(&AtomicBool, &mut dyn FnMut(u64, u64), &mut Batch) -> Option<(PathBuf, io::Result<()>)>
+    + Send;
 
 struct Work {
     id: JobId,
@@ -68,6 +71,7 @@ struct State {
     pending: VecDeque<Work>,
     worker_live: bool,
     listeners: Vec<mpsc::Sender<()>>,
+    undo: History,
 }
 
 impl State {
@@ -169,7 +173,7 @@ impl Jobs {
         self.submit(
             operation,
             items.len(),
-            Box::new(move |cancel, progress| {
+            Box::new(move |cancel, progress, _| {
                 let path = items.next()?;
                 if cancel.load(Ordering::Relaxed) {
                     return None;
@@ -180,8 +184,75 @@ impl Jobs {
         )
     }
 
-    fn submit(&self, operation: Operation, total: usize, next: Box<NextItem>) -> io::Result<JobId> {
+    pub fn enqueue_trash(
+        &self,
+        mut items: impl ExactSizeIterator<Item = PathBuf> + Send + 'static,
+    ) -> io::Result<JobId> {
+        self.submit(
+            Operation::Trash,
+            items.len(),
+            Box::new(move |cancel, _, batch| {
+                let path = items.next()?;
+                if cancel.load(Ordering::Relaxed) {
+                    return None;
+                }
+                let result = batch.trash(&path);
+                Some((path, result))
+            }),
+        )
+    }
+
+    pub fn remember(&self, batch: Batch) {
+        if batch.len() > 0 {
+            let mut state = self.0.lock().unwrap();
+            state.undo.push(batch);
+            state.notify();
+        }
+    }
+
+    pub fn latest_undo(&self) -> Option<Arc<Batch>> {
+        let state = self.0.lock().unwrap();
+        state.undo.latest().filter(|_| !state.worker_live).cloned()
+    }
+
+    pub fn undo(&self, expected: &Arc<Batch>) -> io::Result<JobId> {
         let mut state = self.0.lock().unwrap();
+        // Another window may have started an operation or changed the top
+        // of the history while the user was reviewing this confirmation.
+        if state.worker_live
+            || !state
+                .undo
+                .latest()
+                .is_some_and(|batch| Arc::ptr_eq(batch, expected))
+        {
+            return Err(io::Error::other(
+                "Operations changed. Review the latest Undo before retrying.",
+            ));
+        }
+        let batch = expected.clone();
+        let mut indices = 0..batch.len();
+        let next: Box<NextItem> = Box::new(move |cancel, _, _| {
+            if cancel.load(Ordering::Relaxed) {
+                return None;
+            }
+            Some(batch.reverse(indices.next()?))
+        });
+        let id = self.submit_locked(&mut state, Operation::Undo, expected.len(), next)?;
+        state.undo.pop();
+        Ok(id)
+    }
+
+    fn submit(&self, operation: Operation, total: usize, next: Box<NextItem>) -> io::Result<JobId> {
+        self.submit_locked(&mut self.0.lock().unwrap(), operation, total, next)
+    }
+
+    fn submit_locked(
+        &self,
+        state: &mut State,
+        operation: Operation,
+        total: usize,
+        next: Box<NextItem>,
+    ) -> io::Result<JobId> {
         // Start while holding the lock so a failed spawn never leaves an accepted
         // job stranded, and a worker cannot race the first insertion.
         if !state.worker_live {
@@ -268,6 +339,7 @@ impl Jobs {
 
     fn run(&self, mut work: Work, cancel: &AtomicBool) {
         let id = work.id;
+        let mut batch = Batch::default();
         let mut completed = 0;
         let mut errors = Vec::new();
         let mut next_update = Instant::now();
@@ -280,9 +352,13 @@ impl Jobs {
                 next_update = now + Duration::from_millis(100);
             }
         };
-        while let Some((path, result)) = (work.next)(cancel, &mut |bytes, total| {
-            publish_if_due(&mut completed, &mut errors, Some((bytes, total)));
-        }) {
+        while let Some((path, result)) = (work.next)(
+            cancel,
+            &mut |bytes, total| {
+                publish_if_due(&mut completed, &mut errors, Some((bytes, total)));
+            },
+            &mut batch,
+        ) {
             match result {
                 Ok(()) => completed += 1,
                 Err(e)
@@ -294,6 +370,7 @@ impl Jobs {
             }
             publish_if_due(&mut completed, &mut errors, None);
         }
+        self.remember(batch);
         self.progress(id, &mut completed, &mut errors, None, true);
     }
 

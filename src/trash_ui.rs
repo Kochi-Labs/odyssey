@@ -230,11 +230,7 @@ pub(super) fn install(
                 )));
                 return;
             };
-            actions.submitted(actions.jobs.enqueue_operation(
-                Operation::Trash,
-                paths,
-                |path, _, _| trash::move_to_trash(path),
-            ));
+            actions.submitted(actions.jobs.enqueue_trash(paths));
         }
     ));
     group.add_action(&remove);
