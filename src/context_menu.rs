@@ -23,6 +23,11 @@ impl FileMenu {
         })
     }
 
+    pub(super) fn focused_position(&self, list: &gtk::ListView) -> Option<u32> {
+        self.row_at(&list.focus_child()?)
+            .map(|(position, _)| position)
+    }
+
     // GTK 4.0 has a scroll action, but no ListView::scroll_to with FOCUS.
     // Resolve the bound row only after GTK has scrolled it into view.
     pub(super) fn focus_position(self: &Rc<Self>, list: &gtk::ListView, position: u32) {
