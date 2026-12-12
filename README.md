@@ -26,7 +26,9 @@ Press **Ctrl+F** and type part of a filename to filter the current folder. Match
 
 Choose **Select → Select by Pattern** (**Ctrl+S**) to match visible files and folders by their displayed names. Use `*` for any number of characters and `?` for one character. Spaces and punctuation are literal. For example, `*.png` matches both `holiday photo.png` and `map.PNG` unless you enable **Match case**. Check the live match count, then choose **Replace**, **Add**, or **Subtract**. Cancel and zero matches leave the selection unchanged. **Select → Invert Selection** (**Ctrl+I**) switches selected and unselected rows. Both commands respect the filename filter and **Show hidden**.
 
-Use **Ctrl-click** to toggle individual rows, **Shift-click** to select a range, **Ctrl+A** to select all visible entries, and **Escape** to clear the selection when the filter is empty. The footer shows how many items are selected. Right-click a row or press **Shift+F10** or the **Menu** key on the focused row to see its actions. Right-clicking a selected row keeps the group. **Copy Location(s)** copies one file URI per line. Right-click empty space for folder actions. Escape closes an open menu and keeps the selection.
+Use **Ctrl-click** to toggle individual rows, **Shift-click** to select a range, **Ctrl+A** to select all visible entries, and **Escape** to clear the selection when the filter is empty. The footer shows how many items are selected. Right-click a row or press **Shift+F10** or the **Menu** key on the focused row to see its actions. Right-clicking a selected row keeps the group. Right-click empty space for folder actions. Escape closes an open menu and keeps the selection.
+
+For local files and folders, choose **Copy Path** or **Copy Paths** to copy absolute paths as plain text, one per line in list order. Spaces, `#`, `%` and Unicode stay literal. A line break or invalid UTF-8 byte anywhere in the selection leaves the clipboard unchanged. Use **Copy Location (URI)** or **Copy Locations (URIs)** for percent-encoded URIs, including virtual locations such as Trash.
 
 ### Create documents
 
