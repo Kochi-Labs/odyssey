@@ -1,5 +1,6 @@
 //! Properties and previews are both requested explicitly. Listing a directory
 //! does not inspect file contents or create preview widgets.
+mod permissions;
 mod preview;
 pub(crate) use preview::thumbnail;
 
@@ -46,6 +47,12 @@ fn details(file: &gio::File, info: &gio::FileInfo) -> Vec<(&'static str, String)
             |path| glib::filename_display_name(path).to_string(),
         );
         rows.push(("Link target", target));
+        rows.push((
+            "Permissions",
+            "Symbolic links cannot be edited here. The target is never changed.".into(),
+        ));
+    } else if permissions::supported(file, info) {
+        rows.extend(permissions::ownership(info));
     }
     rows
 }
@@ -57,6 +64,7 @@ fn properties(list: &gtk::ListView, file: gio::File) {
     let dialog = gtk::Dialog::builder()
         .title("Properties")
         .default_width(460)
+        .default_height(if file.is_native() { 555 } else { 300 })
         .transient_for(&parent)
         .destroy_with_parent(true)
         .modal(true)
@@ -104,8 +112,13 @@ fn properties(list: &gtk::ListView, file: gio::File) {
         }
     ));
     dialog.present();
+    let attributes = if file.is_native() {
+        format!("{DETAILS},{}", permissions::ATTRIBUTES)
+    } else {
+        DETAILS.into()
+    };
     file.query_info_async(
-        DETAILS,
+        &attributes,
         gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS,
         glib::Priority::DEFAULT,
         Some(&request),
@@ -123,7 +136,11 @@ fn properties(list: &gtk::ListView, file: gio::File) {
                     }
                 };
                 grid.remove(&status);
-                for (i, (key, value)) in details(&file, &info).into_iter().enumerate() {
+                let rows = details(&file, &info);
+                if permissions::supported(&file, &info) {
+                    permissions::install(&grid, rows.len() as i32, &file, &info);
+                }
+                for (i, (key, value)) in rows.into_iter().enumerate() {
                     let label = gtk::Label::builder()
                         .label(key)
                         .xalign(1.)
