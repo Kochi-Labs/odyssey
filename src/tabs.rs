@@ -7,11 +7,15 @@ use std::{
     rc::Rc,
 };
 
-use crate::{Directory, jobs::Jobs};
+use crate::{Directory, columns::Tab, history::FolderHistory, jobs::Jobs};
 
 const CLOSED_LIMIT: usize = 10;
 
 pub(super) struct Page {
+    pub view: Rc<crate::files::View>,
+    pub pane: gtk::Box,
+    pub toolbar: gtk::Box,
+    pub history: Rc<RefCell<FolderHistory>>,
     pub content: gtk::Box,
     pub title: gtk::Label,
     pub places: gtk::ToggleButton,
@@ -20,6 +24,11 @@ pub(super) struct Page {
     pub actions: gio::SimpleActionGroup,
 }
 
+impl Page {
+    pub fn file_widget(&self) -> &gtk::Widget {
+        self.view.file_widget(&self.list)
+    }
+}
 impl Drop for Page {
     fn drop(&mut self) {
         // A controller or pending callback may briefly retain the view.
@@ -43,7 +52,7 @@ impl Closed {
 pub(super) struct Tabs {
     book: gtk::Notebook,
     jobs: Jobs,
-    pages: RefCell<Vec<Page>>,
+    pages: RefCell<Vec<Rc<Tab>>>,
     closed: RefCell<Closed>,
     title: RefCell<Option<glib::Binding>>,
     wide: Cell<Option<bool>>,
@@ -52,6 +61,7 @@ pub(super) struct Tabs {
 pub(super) fn menu() -> gtk::MenuButton {
     let items = gio::Menu::new();
     for (title, action) in [
+        ("Column View", "win.column-view"),
         ("New Tab", "win.new-tab"),
         ("Reopen Closed Tab", "win.reopen-tab"),
         ("Previous Tab", "win.previous-tab"),
@@ -109,11 +119,7 @@ pub(super) fn install(
                     .sync_create()
                     .build(),
             ));
-            for name in page.actions.list_actions() {
-                if let Some(action) = page.actions.lookup_action(&name) {
-                    window.add_action(&action);
-                }
-            }
+            page.install_actions(&window);
         }
     ));
     // A single surface listener serves all pages, including future ones.
@@ -129,7 +135,7 @@ pub(super) fn install(
                         let wide = width >= 700;
                         if tabs.wide.replace(Some(wide)) != Some(wide) {
                             for page in tabs.pages.borrow().iter() {
-                                page.places.set_active(wide);
+                                page.layout(wide);
                             }
                         }
                     }
@@ -137,6 +143,7 @@ pub(super) fn install(
             }
         }
     ));
+    app.set_accels_for_action("win.column-view", &["F4"]);
     for (name, shortcuts) in [
         ("new-tab", &["<Control>t"][..]),
         ("reopen-tab", &["<Control><Shift>t"]),
@@ -158,7 +165,10 @@ pub(super) fn install(
                 "previous-tab" => tabs.cycle(index, -1),
                 _ => {
                     let folder = match name {
-                        "new-tab" => tabs.pages.borrow()[index as usize].directory.file(),
+                        "new-tab" => tabs.pages.borrow()[index as usize]
+                            .active()
+                            .directory
+                            .file(),
                         "open-folder-tab" => tabs.selected_folder(index),
                         _ => tabs.closed.borrow_mut().0.pop_back(),
                     };
@@ -181,7 +191,7 @@ pub(super) fn install(
 impl Tabs {
     fn selected_folder(&self, index: u32) -> Option<gio::File> {
         let pages = self.pages.borrow();
-        let page = &pages[index as usize];
+        let page = pages[index as usize].active();
         let model = page.list.model()?;
         let selected = model.selection();
         if selected.size() != 1 || page.directory.is_trash() {
@@ -202,31 +212,12 @@ impl Tabs {
         let Some(app) = window.application() else {
             return;
         };
-        let page = crate::browser_page(&app, &window, directory, &self.jobs);
+        let page = Tab::new(&app, &window, directory, &self.jobs);
         if let Some(wide) = self.wide.get() {
-            page.places.set_active(wide);
+            page.layout(wide);
         }
         let tab = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        let label = gtk::Label::builder()
-            .ellipsize(gtk::pango::EllipsizeMode::Middle)
-            .xalign(0.)
-            .width_chars(14)
-            .max_width_chars(22)
-            .build();
-        page.title
-            .bind_property("label", &label, "label")
-            .sync_create()
-            .build();
-        page.directory.watch_folder(glib::clone!(
-            #[weak]
-            label,
-            move |directory| {
-                if let Some(folder) = directory.file() {
-                    label.set_tooltip_text(Some(&folder.parse_name()));
-                }
-            }
-        ));
-        tab.append(&label);
+        tab.append(&page.title);
         let close: gtk::Button = crate::tool_button("Close Tab", "window-close-symbolic");
         let content = page.content.clone();
         close.connect_clicked(glib::clone!(
@@ -263,7 +254,10 @@ impl Tabs {
 
     fn switch(&self, index: u32) {
         self.book.set_current_page(Some(index));
-        self.pages.borrow()[index as usize].list.grab_focus();
+        self.pages.borrow()[index as usize]
+            .active()
+            .file_widget()
+            .grab_focus();
     }
 
     fn cycle(&self, index: u32, step: i32) {
@@ -279,7 +273,11 @@ impl Tabs {
             }
             return;
         }
-        if let Some(folder) = self.pages.borrow()[index as usize].directory.file() {
+        if let Some(folder) = self.pages.borrow()[index as usize]
+            .active()
+            .directory
+            .file()
+        {
             self.closed.borrow_mut().remember(folder);
             self.update_reopen();
         }
@@ -330,6 +328,7 @@ pub(super) fn verify_tabs(
     let activate = |name| gtk::prelude::WidgetExt::activate_action(&window, name, None).unwrap();
     let active = || {
         tabs.pages.borrow()[tabs.book.current_page().unwrap() as usize]
+            .active()
             .directory
             .clone()
     };
@@ -341,7 +340,7 @@ pub(super) fn verify_tabs(
     second.open(&root);
     activate("win.back");
     wait_for(|| second.n_items() == 250);
-    let view = tabs.pages.borrow()[1].list.clone();
+    let view = tabs.pages.borrow()[1].active().list.clone();
     let scroll = view.vadjustment().unwrap();
     wait_for(|| scroll.page_size() > 0. && scroll.upper() > scroll.page_size());
     second.selection_model().select_item(249, true);
@@ -399,10 +398,11 @@ pub(super) fn verify_tabs(
     assert_eq!(active(), first);
     assert!(
         gtk::prelude::RootExt::focus(&window)
-            .is_some_and(|focus| focus == tabs.pages.borrow()[0].list
-                || focus.is_ancestor(&tabs.pages.borrow()[0].list))
+            .is_some_and(|focus| focus == tabs.pages.borrow()[0].active().list
+                || focus.is_ancestor(&tabs.pages.borrow()[0].active().list))
     );
     assert_eq!(first.n_items(), 1);
     assert!(first.selection_model().is_selected(0));
+    crate::columns::verify(&tabs.pages.borrow()[0], &window);
     window.close();
 }

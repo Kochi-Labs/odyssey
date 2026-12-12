@@ -15,6 +15,8 @@ const STYLESHEET: &str = r#"
     background-color: @od_surface;
     color: @od_ink;
 }
+.odyssey-columns { background-color: @od_line; }
+.odyssey-columns .focused-column .odyssey-folder-title { color: @od_accent; }
 .odyssey-sidebar {
     background-color: @od_rail;
     border-right: 1px solid @od_line;

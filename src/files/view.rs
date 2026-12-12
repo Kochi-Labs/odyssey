@@ -56,6 +56,12 @@ pub(crate) struct View {
 }
 
 impl View {
+    pub fn file_widget<'a>(&'a self, list: &'a gtk::ListView) -> &'a gtk::Widget {
+        self.grid
+            .visible_widget()
+            .unwrap_or_else(|| list.upcast_ref())
+    }
+
     pub fn new(
         directory: &Directory,
         hidden: &gtk::ToggleButton,
