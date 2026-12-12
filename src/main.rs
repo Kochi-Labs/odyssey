@@ -11,6 +11,8 @@ mod places;
 mod scan;
 mod selection;
 mod style;
+mod transfer;
+mod transfer_ui;
 mod trash;
 mod trash_ui;
 
@@ -323,7 +325,7 @@ fn show_browser(app: &gtk::Application, directory: Directory, jobs: &jobs::Jobs)
     ));
     controls.append(&hidden);
     let factory = files::entry_rows();
-    let rows = context_menu::install(&list, &factory, &directory, &hidden);
+    let rows = context_menu::install(&list, &factory, &directory, &hidden, jobs);
     list.set_factory(Some(&factory));
     directory.connect_local(
         "sort-applied",
@@ -405,6 +407,7 @@ fn show_browser(app: &gtk::Application, directory: Directory, jobs: &jobs::Jobs)
     let content = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     content.append(&sidebar);
     content.append(&pane);
+    transfer_ui::shortcuts(&content, &list);
     // Let popovers handle Escape first. A filter remains active when focus
     // moves to a row, a sort heading or the hidden-files toggle.
     let keys = gtk::EventControllerKey::new();
