@@ -44,6 +44,23 @@ When folders are selected, use **Include folder contents** in the footer to coun
 
 Right-click empty space in a local folder or a single folder row and choose **Open in Terminal**. Odyssey sets the working directory directly. Set `TERMINAL` to an executable name or path to override the desktop choice. Otherwise Odyssey looks for `xdg-terminal-exec`, then `x-terminal-emulator`, then common installed terminals.
 
+### Show in Folder from another app
+
+Run `odyssey --file-manager1` to handle **Show in Folder** requests on your desktop session bus. Keep it running while you need the service. Stop it with **Ctrl+C** after any background jobs finish. If another app already owns `org.freedesktop.FileManager1`, Odyssey exits and leaves that app in control. Ordinary launches do not claim the name. Odyssey leaves default applications and D-Bus activation settings unchanged.
+
+For example, create a test file and request it from a second terminal in the same session.
+
+```sh
+folder=$(mktemp -d /tmp/odyssey-demo-XXXXXX)
+touch "$folder/Example file.txt"
+gdbus call --session --dest org.freedesktop.FileManager1 \
+  --object-path /org/freedesktop/FileManager1 \
+  --method org.freedesktop.FileManager1.ShowItems \
+  "['file://$folder/Example%20file.txt']" ""
+```
+
+Each request opens a fresh window per parent folder. Once the listing loads, Odyssey selects the requested items, reveals hidden entries if needed, and scrolls to the first match. The footer reports missing items. Odyssey accepts local file URIs and never opens or executes the requested files.
+
 ### Create folders and rename items
 
 Press **Ctrl+Shift+N** to create a folder or **F2** to rename one selected local item. Both commands are also available from the context menu. **Escape** cancels the edit. An occupied name leaves both items untouched. After success, Odyssey reveals and selects the resulting item.
