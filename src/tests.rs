@@ -562,7 +562,7 @@ fn browser_navigates_filters_and_preserves_filename_bytes() {
             item.property::<gtk::AccessibleRole>("accessible-role") == gtk::AccessibleRole::MenuItem
                 && find(item, &|label: &gtk::Label| label.text() == name).is_some()
         })
-        .unwrap();
+        .unwrap_or_else(|| panic!("missing {name} menu item"));
         assert!(item.activate(), "could not activate the {name} menu item");
         wait_for(|| menu.parent().is_none());
     };
@@ -652,9 +652,37 @@ fn browser_navigates_filters_and_preserves_filename_bytes() {
         .find(|d| d.title().as_deref() == Some("Properties"))
         .unwrap();
     wait_for(|| find(dialog.upcast_ref(), &|l: &gtk::Label| l.text() == "Folder").is_some());
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = || fs::metadata(&child).unwrap().permissions().mode() & 0o7777;
+        let previous = mode();
+        let save = || {
+            find(dialog.upcast_ref(), &|button: &gtk::Button| {
+                button.label().as_deref() == Some("Apply Permissions")
+            })
+        };
+        wait_for(|| save().is_some());
+        let apply = save().unwrap();
+        assert!(!apply.is_sensitive());
+        let execute = find(dialog.upcast_ref(), &|check: &gtk::CheckButton| {
+            check.tooltip_text().as_deref() == Some("Group Execute")
+        })
+        .unwrap();
+        assert_eq!(execute.is_active(), previous & 0o010 != 0);
+        execute.set_active(!execute.is_active());
+        assert_eq!(mode(), previous);
+        assert!(apply.is_sensitive());
+        apply.emit_clicked();
+        wait_for(|| execute.is_sensitive() && !apply.is_sensitive());
+        assert_eq!(mode(), previous ^ 0o010);
+        execute.set_active(!execute.is_active());
+        apply.emit_clicked();
+        wait_for(|| execute.is_sensitive() && mode() == previous);
+    }
     dialog.response(gtk::ResponseType::Close);
     wait_for(|| gtk::prelude::RootExt::focus(&window).is_some_and(|w| w.is_ancestor(&list)));
     assert!(model.is_selected(0));
+    wait_for(|| folder_bounds().is_some());
     choose(&open_menu_at(x, y), "Open");
     wait_for(|| window.title().as_deref() == Some("folder with spaces"));
     assert_eq!(
