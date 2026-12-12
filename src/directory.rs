@@ -302,6 +302,28 @@ impl Directory {
         Some(self.file()?.child(rows.at(position as usize)?.name()))
     }
 
+    // A just-created child can be hidden by the filename filter or by .hidden.
+    // Search the compact snapshot directly without creating a GFile for each row.
+    pub(super) fn find_child(&self, name: &Path) -> Option<(bool, Option<u32>)> {
+        let rows = self.imp().rows.borrow();
+        let i = rows
+            .snapshot
+            .entries
+            .iter()
+            .position(|e| e.name() == name)?;
+        Some((
+            rows.snapshot.entries[i].hidden,
+            rows.visible.position(i).map(|p| p as u32),
+        ))
+    }
+
+    pub(super) fn refresh_if_unmonitored(&self) {
+        if self.imp().monitor.borrow().is_none() {
+            self.imp().changes.borrow_mut().rescan = true;
+            self.schedule_refresh();
+        }
+    }
+
     pub(super) fn is_regular_file_at(&self, position: u32) -> bool {
         self.imp()
             .rows

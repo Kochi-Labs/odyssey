@@ -498,6 +498,64 @@ fn browser_navigates_filters_and_preserves_filename_bytes() {
             && find(widget, &|label: &gtk::Label| label.text() == "Empty folder").is_some()
     });
     job_ui::verify_panel(&app, window.downcast_ref().unwrap(), &jobs, &directory);
+    wait_for(|| names().is_empty());
+    let edit = |action: &str, title: &str| {
+        list.activate_action(action, None).unwrap();
+        let current = || {
+            gtk::Window::list_toplevels()
+                .into_iter()
+                .filter_map(|w| w.downcast::<gtk::Dialog>().ok())
+                .find(|d| d.title().as_deref() == Some(title) && d.is_mapped())
+        };
+        wait_for(|| current().is_some());
+        let dialog = current().unwrap();
+        let entry = find(dialog.upcast_ref(), &|_: &gtk::Entry| true).unwrap();
+        (dialog, entry)
+    };
+    let focused = |name: &str| {
+        list.focus_child()
+            .is_some_and(|child| find(&child, &|label: &gtk::Label| label.text() == name).is_some())
+    };
+    let (dialog, entry) = edit("win.new-folder", "New Folder");
+    entry.set_text("New");
+    dialog.response(gtk::ResponseType::Accept);
+    wait_for(|| names() == [Path::new("New")] && focused("New") && model.is_selected(0));
+    assert!(
+        app.actions_for_accel("F2")
+            .iter()
+            .any(|a| a == "win.rename")
+    );
+    let (dialog, entry) = edit("win.rename", "Rename");
+    assert_eq!(entry.text(), "New");
+    entry.set_text("cancelled");
+    dialog.response(gtk::ResponseType::Cancel);
+    wait_for(|| !dialog.is_mapped());
+    assert!(!root.join("cancelled").exists());
+    let (dialog, entry) = edit("win.rename", "Rename");
+    entry.set_text("Renamed");
+    dialog.response(gtk::ResponseType::Accept);
+    wait_for(|| names() == [Path::new("Renamed")] && focused("Renamed") && model.is_selected(0));
+    fs::remove_dir(root.join("Renamed")).unwrap();
+    fs::write(root.join("notes.txt"), b"hello").unwrap();
+    wait_for(|| names() == [Path::new("notes.txt")]);
+    model.select_item(0, true);
+    let (dialog, entry) = edit("win.rename", "Rename");
+    let suffix = find(dialog.upcast_ref(), &|_: &gtk::CheckButton| true).unwrap();
+    suffix.set_active(true);
+    assert_eq!(entry.text(), "txt");
+    entry.set_text("md");
+    assert!(
+        find(dialog.upcast_ref(), &|l: &gtk::Label| l.is_visible()
+            && l.text().ends_with("notes.md"))
+        .is_some()
+    );
+    dialog.response(gtk::ResponseType::Apply);
+    wait_for(|| names() == [Path::new("notes.md"), Path::new("notes.txt")] && focused("notes.md"));
+    for name in ["notes.txt", "notes.md"] {
+        assert_eq!(fs::read(root.join(name)).unwrap(), b"hello");
+        fs::remove_file(root.join(name)).unwrap();
+    }
+    wait_for(|| names().is_empty());
     window.close();
     fs::remove_dir(root).unwrap();
 }

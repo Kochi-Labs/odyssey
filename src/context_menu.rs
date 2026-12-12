@@ -7,7 +7,7 @@ use crate::Directory;
 // ListItem positions can change during rebinding. Resolve them at the time of
 // the gesture, using only the widgets GTK has actually created.
 #[derive(Default)]
-struct FileMenu {
+pub(super) struct FileMenu {
     rows: RefCell<Vec<glib::WeakRef<gtk::ListItem>>>,
     popup: RefCell<Option<(glib::WeakRef<gtk::PopoverMenu>, gtk::Bitset)>>,
 }
@@ -21,6 +21,35 @@ impl FileMenu {
                 && (&parent == widget || widget.is_ancestor(&parent)))
             .then(|| (item.position(), parent))
         })
+    }
+
+    // GTK 4.0 has a scroll action, but no ListView::scroll_to with FOCUS.
+    // Resolve the bound row only after GTK has scrolled it into view.
+    pub(super) fn focus_position(self: &Rc<Self>, list: &gtk::ListView, position: u32) {
+        let _ = list.activate_action("list.scroll-to-item", Some(&position.to_variant()));
+        let rows = self.clone();
+        let frames = std::cell::Cell::new(0);
+        list.add_tick_callback(move |list, _| {
+            if let Some(row) = rows
+                .rows
+                .borrow()
+                .iter()
+                .filter_map(glib::WeakRef::upgrade)
+                .find(|item| item.position() == position)
+                .and_then(|item| item.child()?.parent())
+                && row.is_mapped()
+            {
+                row.grab_focus();
+                return glib::ControlFlow::Break;
+            }
+            frames.set(frames.get() + 1);
+            if frames.get() >= 5 {
+                list.grab_focus();
+                glib::ControlFlow::Break
+            } else {
+                glib::ControlFlow::Continue
+            }
+        });
     }
 
     fn dismiss(&self) {
@@ -79,6 +108,9 @@ impl FileMenu {
                         gio::FileType::Directory | gio::FileType::Regular
                     )
                 });
+            if directory.file().is_some_and(|folder| folder.is_native()) {
+                menu.append(Some("Rename…"), Some("win.rename"));
+            }
             if supported {
                 let open = gio::MenuItem::new(Some("Open"), None);
                 open.set_action_and_target_value(
@@ -137,6 +169,9 @@ impl FileMenu {
             );
             menu.append(Some("Clear Selection"), Some("list.unselect-all"));
         } else if !directory.is_trash() {
+            if directory.file().is_some_and(|folder| folder.is_native()) {
+                menu.append(Some("New Folder…"), Some("win.new-folder"));
+            }
             let label = if hidden.is_active() {
                 "Hide Hidden Files"
             } else {
@@ -195,7 +230,7 @@ pub(super) fn install(
     factory: &gtk::SignalListItemFactory,
     directory: &Directory,
     hidden: &gtk::ToggleButton,
-) {
+) -> Rc<FileMenu> {
     let menu = Rc::new(FileMenu::default());
     factory.connect_setup(glib::clone!(
         #[strong]
@@ -307,5 +342,9 @@ pub(super) fn install(
         menu,
         move |_, pos, removed, added| menu.items_changed(pos, removed, added)
     ));
-    list.connect_unrealize(move |_| menu.dismiss());
+    list.connect_unrealize({
+        let menu = menu.clone();
+        move |_| menu.dismiss()
+    });
+    menu
 }

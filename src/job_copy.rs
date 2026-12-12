@@ -50,6 +50,24 @@ impl CopyBatch {
         source: &Path,
         destination: &Path,
         progress: &mut dyn FnMut(u64, u64),
+        checkpoint: impl FnMut() -> io::Result<()>,
+    ) -> io::Result<()> {
+        let basename = source.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+        self.copy_named(source, destination, basename, progress, checkpoint)
+    }
+
+    pub(crate) fn copy_as(source: &Path, target: &Path) -> io::Result<()> {
+        let parent = target.parent().ok_or(io::ErrorKind::InvalidInput)?;
+        let basename = target.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+        Self::default().copy_named(source, parent, basename, &mut |_, _| {}, || Ok(()))
+    }
+
+    fn copy_named(
+        &self,
+        source: &Path,
+        destination: &Path,
+        basename: &OsStr,
+        progress: &mut dyn FnMut(u64, u64),
         mut checkpoint: impl FnMut() -> io::Result<()>,
     ) -> io::Result<()> {
         checkpoint()?;
@@ -70,7 +88,6 @@ impl CopyBatch {
                 Some(errno) => io::Error::from_raw_os_error(errno),
                 None => io::Error::new(error.kind(), error.to_string()),
             })?;
-        let basename = source.file_name().ok_or(io::ErrorKind::InvalidInput)?;
         let name = CString::new(basename.as_bytes())?;
         // Inspect the opened file so that a concurrent replacement by a FIFO or
         // symlink cannot block the worker or cause it to copy a different target.

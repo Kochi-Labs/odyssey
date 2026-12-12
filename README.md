@@ -26,6 +26,12 @@ Press **Ctrl+F** and type part of a filename to filter the current folder. Match
 
 Use **Ctrl-click** to toggle individual rows, **Shift-click** to select a range, **Ctrl+A** to select all visible entries, and **Escape** to clear the selection when the filter is empty. The footer shows how many items are selected. Right-click a row or press **Shift+F10** or the **Menu** key on the focused row to see its actions. Right-clicking a selected row keeps the group. **Copy Location(s)** copies one file URI per line. Right-click empty space for folder actions. Escape closes an open menu and keeps the selection.
 
+### Create folders and rename items
+
+Press **Ctrl+Shift+N** to create a folder or **F2** to rename one selected local item. Both commands are also available from the context menu. **Escape** cancels the edit. An occupied name leaves both items untouched. After success, Odyssey reveals and selects the resulting item.
+
+For a regular file, choose **Change only the extension** to preview the full name. **Rename original** replaces the name, while **Save a copy** keeps both files. Both preserve the bytes. The extension can change which app opens a file. Use **Convert Image** ([#53](https://github.com/Kochi-Labs/odyssey/issues/53)) for image format conversion.
+
 ### Sort the file list
 
 Click **Name**, **Size** or **Modified**, or focus the header with **Tab** and press **Enter** or **Space**. New windows open in ascending name order. Select **Size** to see the largest files first or **Modified** to see the newest entries first. Activate the same header again to reverse it. An arrow shows the active direction and the button’s accessible name announces it.
