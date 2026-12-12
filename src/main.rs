@@ -1,6 +1,7 @@
 mod archive;
 mod columns;
 mod context_menu;
+mod convert;
 mod directory;
 mod document;
 mod edit;
@@ -413,6 +414,7 @@ fn browser_page(
     body.append(&view.headings);
     body.append(&scroller);
     inspect::install(&body, &list, &directory);
+    convert::install(&body, &directory, jobs);
     pane.append(&body);
     pane.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     let selected = gtk::Label::builder()
