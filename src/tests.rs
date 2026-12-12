@@ -222,6 +222,8 @@ fn browser_navigates_filters_and_preserves_filename_bytes() {
     assert_eq!(button("Name ↓"), name);
     early_window.close();
 
+    tabs::verify_tabs(&app, &jobs, &root, &child);
+
     let missing = root.join("missing folder");
     let directory = Directory::for_folder(&gio::File::for_path(&missing));
     show_browser(&app, directory.clone(), &jobs);

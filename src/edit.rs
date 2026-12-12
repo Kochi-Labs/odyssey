@@ -273,6 +273,7 @@ async fn edit_name(
 
 pub(super) fn install(
     window: &gtk::ApplicationWindow,
+    actions: &gio::SimpleActionGroup,
     list: &gtk::ListView,
     directory: &Directory,
     hidden: &gtk::ToggleButton,
@@ -326,7 +327,7 @@ pub(super) fn install(
                 });
             }
         ));
-        window.add_action(&action);
+        actions.add_action(&action);
         window
             .application()
             .unwrap()

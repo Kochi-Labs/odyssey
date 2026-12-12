@@ -38,6 +38,12 @@ Press **Ctrl+L**, enter an absolute local path or one starting with `~/`, then p
 
 Open a folder and choose **Places → Pin Folder**. Use the pencil beside a bookmark to rename or remove it. A missing target stays pinned so you can retry after reconnecting a drive. Odyssey saves local bookmarks in `$XDG_CONFIG_HOME/odyssey/bookmarks.ini` (normally `~/.config/odyssey/bookmarks.ini`).
 
+### Browse in tabs
+
+Open the **Tabs** menu or press **Ctrl+T** to open the current location in another tab. Select a folder and press **Ctrl+Enter** or choose **Open in New Tab** from its context menu. Switch with **Ctrl+Tab** and **Ctrl+Shift+Tab**, or **Ctrl+Page Down** and **Ctrl+Page Up**. Each tab keeps its own history, selection, filter and scroll position.
+
+**Ctrl+W** closes the active tab and focuses the file list on the right, or the left if there is no tab to the right. Closing the only tab closes the window. **Tabs → Reopen Closed Tab** (**Ctrl+Shift+T**) opens the last closed location with a fresh listing. Each window remembers up to ten locations for the current session. If a folder has disappeared, the reopened tab displays a read error. Use **Up** or **Places** to choose another folder.
+
 ### Sort the file list
 
 Click **Name**, **Size** or **Modified**, or focus the header with **Tab** and press **Enter** or **Space**. New windows open in ascending name order. Select **Size** to see the largest files first or **Modified** to see the newest entries first. Activate the same header again to reverse it. An arrow shows the active direction and the button’s accessible name announces it.
