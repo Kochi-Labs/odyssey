@@ -1,3 +1,4 @@
+mod archive;
 mod context_menu;
 mod directory;
 mod edit;
