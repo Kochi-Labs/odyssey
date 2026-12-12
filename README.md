@@ -32,6 +32,12 @@ Right-click empty space and choose **New Document…**, or press **Ctrl+Alt+N**.
 
 Only opening this dialog reads the XDG Templates folder (by default `~/Templates`). It lists regular files in visible subfolders and skips hidden entries and links. **Empty File** is available even if templates are disabled or unavailable.
 
+### Free space and selection size
+
+The footer shows free space on the current filesystem and totals the regular files in your selection. Hover over the total for the exact byte count. A partial total excludes folders, links, special files or items Odyssey could not read. Unknown values are marked separately from zero.
+
+When folders are selected, use **Include folder contents** in the footer to count their files, including hidden ones. Odyssey skips symbolic links. Toggle the button off or change the selection to cancel. The footer updates in the background after a short pause in activity.
+
 ### Create folders and rename items
 
 Press **Ctrl+Shift+N** to create a folder or **F2** to rename one selected local item. Both commands are also available from the context menu. **Escape** cancels the edit. An occupied name leaves both items untouched. After success, Odyssey reveals and selects the resulting item.
