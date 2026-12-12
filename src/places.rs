@@ -1,5 +1,6 @@
 mod bookmarks;
 mod location;
+mod tree;
 
 pub(super) use location::Location;
 use std::{path::PathBuf, rc::Rc};
@@ -123,6 +124,7 @@ pub(super) fn sidebar(location: &Rc<Location>) -> gtk::Box {
         .child(&menu)
         .build();
     sidebar.append(&scroll);
+    tree::install(&sidebar, &scroll, location);
     sidebar
 }
 
