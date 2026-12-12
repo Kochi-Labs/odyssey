@@ -2,7 +2,7 @@ use std::{cell::RefCell, rc::Rc};
 
 use gtk::{gdk, gio, glib, prelude::*};
 
-use crate::Directory;
+use crate::{Directory, open_with::multiple::Documents};
 
 // ListItem positions can change during rebinding. Resolve them at the time of
 // the gesture, using only the widgets GTK has actually created.
@@ -204,6 +204,20 @@ impl FileMenu {
                     );
                 }
             }
+        } else if let Some(documents) = Documents::selected(directory, &selected)
+            && !matches!(documents, Documents::Mixed)
+        {
+            add_action(
+                &actions,
+                &menu,
+                "open-documents",
+                "Open",
+                glib::clone!(
+                    #[weak]
+                    list,
+                    move || documents.open(&list)
+                ),
+            );
         }
         if directory.file().is_some_and(|f| f.is_native()) {
             if target.is_some() {
@@ -225,10 +239,10 @@ impl FileMenu {
                         menu.append(Some("Copy Files To…"), Some("win.copy-files-to"));
                     }
                     if folder.is_native() {
-                        menu.append(Some("Compress Selection…"), Some("archive.compress"));
+                        menu.append(Some("Compress Selection…"), Some("win.compress"));
                         if selected.size() == 1 && directory.is_regular_file_at(selected.minimum())
                         {
-                            menu.append(Some("Extract to Folder…"), Some("archive.extract"));
+                            menu.append(Some("Extract to Folder…"), Some("win.extract"));
                         }
                     }
                     menu.append(Some("Move to Trash"), Some("win.move-to-trash"));
@@ -515,6 +529,14 @@ pub(super) fn install(
             }
             if key == gdk::Key::Escape && directory.filter_text().is_empty() {
                 directory.selection_model().unselect_all();
+                return glib::Propagation::Stop;
+            }
+            if matches!(key, gdk::Key::Return | gdk::Key::KP_Enter)
+                && (modifiers & gtk::accelerator_get_default_mod_mask()).is_empty()
+                && let Some(documents) =
+                    Documents::selected(&directory, &directory.selection_model().selection())
+            {
+                documents.open(&list);
                 return glib::Propagation::Stop;
             }
             if matches!(key, gdk::Key::Delete | gdk::Key::KP_Delete)
