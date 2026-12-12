@@ -102,7 +102,8 @@ pub(super) fn install(
                 let result = folder
                     .ok_or_else(|| "Choose a folder on the local filesystem.".to_owned())
                     .and_then(|destination| {
-                        jobs.enqueue(files, destination).map_err(|e| e.to_string())
+                        jobs.enqueue_transfer(files, destination, crate::transfer::Action::Copy)
+                            .map_err(|e| e.to_string())
                     });
                 match result {
                     Ok(_) => {
@@ -223,6 +224,7 @@ impl JobRow {
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 4);
         let heading = match &snapshot.operation {
             Operation::CopyTo(path) => format!("Copy to {}", glib::filename_display_name(path)),
+            Operation::MoveTo(path) => format!("Move to {}", glib::filename_display_name(path)),
             Operation::Trash => "Move to Trash".to_owned(),
             Operation::Restore => "Restore from Trash".to_owned(),
         };
@@ -281,6 +283,7 @@ impl JobRow {
         };
         let verb = match snapshot.operation {
             Operation::CopyTo(_) => "copied",
+            Operation::MoveTo(_) => "moved",
             Operation::Trash => "trashed",
             Operation::Restore => "restored",
         };

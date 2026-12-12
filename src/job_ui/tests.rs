@@ -157,6 +157,7 @@ pub(crate) fn verify_panel(
     button.popdown();
     wait_for(|| !popup.is_mapped());
     verify_chooser(window, jobs, directory);
+    verify_paste(window, jobs, directory);
 }
 
 /// Exercise GtkFileChooserNative's in-process GTK fallback on the test display.
@@ -251,4 +252,61 @@ fn verify_chooser(window: &gtk::ApplicationWindow, jobs: &Jobs, directory: &Dire
     fs::remove_file(target.join(raw)).unwrap();
     fs::remove_dir(target).unwrap();
     settings.set_gtk_recent_files_enabled(recent);
+}
+
+fn verify_paste(window: &gtk::ApplicationWindow, jobs: &Jobs, directory: &Directory) {
+    use std::fs;
+    let list = find(window.upcast_ref(), &|_: &gtk::ListView| true).unwrap();
+    let model = list.model().unwrap();
+    let folder = directory.file().unwrap();
+    let root = folder.path().unwrap();
+    let dest = root.join("paste here");
+    let source = root.join("copy me");
+    let moved = dest.join("move me");
+    fs::create_dir(&dest).unwrap();
+    fs::write(&source, b"copy").unwrap();
+    fs::write(&moved, b"move").unwrap();
+    let row = |path: &std::path::Path| {
+        (0..model.n_items())
+            .find(|&pos| directory.file_at(pos).and_then(|f| f.path()).as_deref() == Some(path))
+    };
+    let button = find(window.upcast_ref(), &|b: &gtk::MenuButton| {
+        b.tooltip_text().as_deref() == Some("File Operations (Ctrl+J)")
+    })
+    .unwrap();
+    for (action, from, to) in [
+        ("transfer.copy", &source, &dest),
+        ("transfer.cut", &moved, &root),
+    ] {
+        wait_for(|| row(from).is_some());
+        model.select_item(row(from).unwrap(), true);
+        list.activate_action(action, None).unwrap();
+        directory.open(&gio::File::for_path(to));
+        list.activate_action("transfer.paste", None).unwrap();
+        let result = to.join(from.file_name().unwrap());
+        wait_for(|| {
+            jobs.is_idle()
+                && row(&result).is_some()
+                && button.popover().is_some_and(|p| p.is_mapped())
+        });
+        assert_eq!(from.exists(), action == "transfer.copy");
+        assert_eq!(
+            fs::read(&result).unwrap(),
+            if action == "transfer.copy" {
+                b"copy"
+            } else {
+                b"move"
+            }
+        );
+        let snapshots = jobs.snapshots();
+        assert_eq!(snapshots.len(), 1);
+        assert_eq!(snapshots[0].completed, 1);
+        jobs.dismiss(snapshots[0].id);
+        button.popdown();
+        wait_for(|| !button.popover().unwrap().is_mapped());
+        fs::remove_file(result).unwrap();
+    }
+    fs::remove_file(source).unwrap();
+    fs::remove_dir(dest).unwrap();
+    wait_for(|| model.n_items() == 0);
 }
