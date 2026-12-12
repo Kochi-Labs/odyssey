@@ -124,6 +124,21 @@ impl FileMenu {
                 if kind == Some(gio::FileType::Directory) {
                     menu.append(Some("Open in New Tab"), Some("win.open-folder-tab"));
                 }
+                if directory.is_regular_file_at(pos)
+                    && let Some(file) = directory.file_at(pos)
+                {
+                    add_action(
+                        &actions,
+                        &menu,
+                        "open-with",
+                        "Open With…",
+                        glib::clone!(
+                            #[weak]
+                            list,
+                            move || crate::open_with::choose(&list, file.clone())
+                        ),
+                    );
+                }
             }
         }
         if directory.file().is_some_and(|f| f.is_native()) {

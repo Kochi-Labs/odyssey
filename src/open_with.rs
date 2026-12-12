@@ -1,0 +1,126 @@
+//! An explicit one-time launch. Keep the GFile captured by the context menu
+//! even if a file monitor edit reorders the rows while the chooser is open.
+use gtk::{gio, glib, prelude::*};
+
+async fn regular_file(file: &gio::File) -> Result<gio::FileInfo, glib::Error> {
+    let info = file
+        .query_info_future(
+            "standard::type,standard::content-type,id::file",
+            gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS,
+            glib::Priority::DEFAULT,
+        )
+        .await?;
+    if info.file_type() != gio::FileType::Regular {
+        return Err(glib::Error::new(
+            gio::IOErrorEnum::NotRegularFile,
+            "Select a regular file to open.",
+        ));
+    }
+    Ok(info)
+}
+
+async fn launch(
+    file: &gio::File,
+    original: &gio::FileInfo,
+    app: &gio::AppInfo,
+    context: &gio::AppLaunchContext,
+) -> Result<(), glib::Error> {
+    // A missing target must not cause an editor to create a new document.
+    let current = regular_file(file).await?;
+    if current.attribute_string("id::file") != original.attribute_string("id::file") {
+        return Err(glib::Error::new(
+            gio::IOErrorEnum::NotFound,
+            "This file was replaced. Select it again to open the new file.",
+        ));
+    }
+    app.launch_uris_future(&[&file.uri()], Some(context)).await
+}
+
+async fn prompt(parent: &gtk::Window, file: &gio::File) -> Result<(), glib::Error> {
+    let info = regular_file(file).await?;
+    if !parent.is_visible() {
+        return Ok(());
+    }
+
+    // Using the chooser widget directly lets the desktop supply its list
+    // without writing a default or last-used association on acceptance.
+    let chooser = gtk::AppChooserWidget::builder()
+        .content_type(
+            info.content_type()
+                .as_deref()
+                .unwrap_or("application/octet-stream"),
+        )
+        .show_recommended(true)
+        .show_fallback(true)
+        .show_other(true)
+        .default_text("No installed application can open this file.")
+        .vexpand(true)
+        .build();
+    let dialog = gtk::Dialog::builder()
+        .title("Open With")
+        .transient_for(parent)
+        .destroy_with_parent(true)
+        .modal(true)
+        .default_width(460)
+        .default_height(420)
+        .build();
+    let path = gtk::Label::builder()
+        .label(file.parse_name())
+        .ellipsize(gtk::pango::EllipsizeMode::Start)
+        .margin_top(10)
+        .margin_bottom(10)
+        .margin_start(12)
+        .margin_end(12)
+        .build();
+    dialog.content_area().append(&path);
+    dialog.content_area().append(&chooser);
+    dialog.add_button("Cancel", gtk::ResponseType::Cancel);
+    let open = dialog.add_button("Open", gtk::ResponseType::Accept);
+    dialog.set_default_response(gtk::ResponseType::Accept);
+    open.set_sensitive(chooser.app_info().is_some());
+    chooser.connect_application_selected(move |_, _| open.set_sensitive(true));
+    chooser.connect_application_activated(glib::clone!(
+        #[weak]
+        dialog,
+        move |_, _| dialog.response(gtk::ResponseType::Accept)
+    ));
+    let response = dialog.run_future().await;
+    let selected = chooser.app_info();
+    dialog.close();
+    if response == gtk::ResponseType::Accept {
+        let app = selected.ok_or_else(|| {
+            glib::Error::new(
+                gio::IOErrorEnum::NotFound,
+                "The selected application is no longer available.",
+            )
+        })?;
+        let context = gtk::prelude::WidgetExt::display(parent).app_launch_context();
+        launch(file, &info, &app, context.upcast_ref()).await?;
+    }
+    Ok(())
+}
+
+pub(super) fn choose(list: &gtk::Widget, file: gio::File) {
+    let Some(parent) = list.root().and_downcast::<gtk::Window>() else {
+        return;
+    };
+    glib::spawn_future_local(async move {
+        if let Err(error) = prompt(&parent, &file).await
+            && parent.is_visible()
+        {
+            let message = gtk::MessageDialog::builder()
+                .transient_for(&parent)
+                .modal(true)
+                .destroy_with_parent(true)
+                .text("Could not open file")
+                .secondary_text(format!("{}\n{error}", file.parse_name()))
+                .buttons(gtk::ButtonsType::Close)
+                .build();
+            message.connect_response(|message, _| message.close());
+            message.present();
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests;
