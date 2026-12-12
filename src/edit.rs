@@ -1,0 +1,396 @@
+//! Name edits always target one child of the current local folder.
+use std::{
+    cell::RefCell,
+    fs, io,
+    path::{Path, PathBuf},
+    rc::Rc,
+    time::Duration,
+};
+
+use futures_channel::mpsc;
+use futures_util::StreamExt;
+use gtk::{gio, glib, prelude::*};
+use rustix::fs::{CWD, RenameFlags, renameat_with};
+
+use crate::{Directory, context_menu::FileMenu, job_copy::CopyBatch};
+
+fn valid_name(name: &str) -> bool {
+    !matches!(name, "" | "." | "..") && !name.contains(['/', '\0'])
+}
+
+fn result_name(original: &Path, text: &str, extension_only: bool) -> Option<PathBuf> {
+    if !valid_name(text) {
+        return None;
+    }
+    let name = if extension_only {
+        original.with_extension(text.strip_prefix('.').unwrap_or(text))
+    } else {
+        PathBuf::from(text)
+    };
+    (name != original && name.file_name().is_some()).then_some(name)
+}
+
+fn apply(folder: &Path, original: &Path, name: &Path, copy: bool) -> io::Result<()> {
+    let target = folder.join(name);
+    if original.as_os_str().is_empty() {
+        fs::create_dir(target)
+    } else if copy {
+        CopyBatch::copy_as(&folder.join(original), &target)
+    } else {
+        renameat_with(
+            CWD,
+            folder.join(original),
+            CWD,
+            target,
+            RenameFlags::NOREPLACE,
+        )?;
+        Ok(())
+    }
+}
+
+// Observe the published snapshot instead of inserting a provisional row. The
+// monitor can finish before the worker callback, and hidden edits need not
+// emit items-changed, so check immediately and on each new status.
+pub(super) fn reveal(
+    directory: &Directory,
+    list: &gtk::ListView,
+    hidden: &gtk::ToggleButton,
+    rows: &Rc<FileMenu>,
+    name: PathBuf,
+) {
+    let folder = directory.file();
+    let (tx, mut updates) = mpsc::channel(1);
+    let tx = RefCell::new(tx);
+    let handler = directory.connect_status_notify(move |_| {
+        let _ = tx.borrow_mut().try_send(());
+    });
+    let directory = directory.downgrade();
+    let list = list.downgrade();
+    let hidden = hidden.downgrade();
+    let rows = rows.clone();
+    glib::spawn_future_local(async move {
+        let _ = glib::future_with_timeout(Duration::from_secs(10), async {
+            loop {
+                if let (Some(dir), Some(list), Some(hidden)) =
+                    (directory.upgrade(), list.upgrade(), hidden.upgrade())
+                {
+                    if dir.file() != folder || dir.has_error() {
+                        break;
+                    }
+                    if let Some((is_hidden, position)) = dir.find_child(&name) {
+                        if is_hidden {
+                            hidden.set_active(true);
+                        }
+                        if position.is_none()
+                            && !dir.filter_text().is_empty()
+                            && dir.find_child(&name).is_some_and(|(_, pos)| pos.is_none())
+                        {
+                            dir.set_filter_text("");
+                        }
+                        if let Some((_, Some(pos))) = dir.find_child(&name) {
+                            dir.selection_model().select_item(pos, true);
+                            rows.focus_position(&list, pos);
+                        }
+                        break;
+                    }
+                } else {
+                    break;
+                }
+                if updates.next().await.is_none() {
+                    break;
+                }
+            }
+        })
+        .await;
+        if let Some(directory) = directory.upgrade() {
+            directory.disconnect(handler);
+        }
+    });
+}
+
+async fn edit_name(
+    window: &gtk::ApplicationWindow,
+    folder: &Path,
+    original: &Path,
+    regular: bool,
+) -> Option<PathBuf> {
+    let creating = original.as_os_str().is_empty();
+    let dialog = gtk::Dialog::builder()
+        .title(if creating { "New Folder" } else { "Rename" })
+        .transient_for(window)
+        .destroy_with_parent(true)
+        .modal(true)
+        .build();
+    dialog.add_button("Cancel", gtk::ResponseType::Cancel);
+    let copy = dialog.add_button("Save a copy", gtk::ResponseType::Apply);
+    copy.set_visible(regular);
+    let accept = dialog.add_button(
+        if creating {
+            "Create"
+        } else if regular {
+            "Rename original"
+        } else {
+            "Rename"
+        },
+        gtk::ResponseType::Accept,
+    );
+    dialog.set_default_response(gtk::ResponseType::Accept);
+    let content = dialog.content_area();
+    content.set_spacing(10);
+    for margin in ["margin-top", "margin-start", "margin-end", "margin-bottom"] {
+        content.set_property(margin, 16);
+    }
+    let entry = gtk::Entry::builder()
+        .width_chars(38)
+        .activates_default(true)
+        .placeholder_text(if creating { "Folder name" } else { "New name" })
+        .build();
+    let suffix = gtk::CheckButton::with_mnemonic("Change only the _extension");
+    suffix.set_visible(regular);
+    let preview = gtk::Label::builder()
+        .xalign(0.)
+        .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
+        .max_width_chars(48)
+        .build();
+    let warning = gtk::Label::builder()
+        .label("Changing the extension may change the app that opens the file. The contents stay the same. For a different image format, use Convert Image.")
+        .xalign(0.)
+        .max_width_chars(48)
+        .wrap(true)
+        .build();
+    content.append(&entry);
+    content.append(&suffix);
+    content.append(&preview);
+    content.append(&warning);
+
+    let original_name = glib::filename_display_name(original);
+    entry.set_text(&original_name);
+    suffix.connect_toggled(glib::clone!(
+        #[weak]
+        entry,
+        #[strong]
+        original_name,
+        move |suffix| {
+            let text = if suffix.is_active() {
+                Path::new(original_name.as_str())
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+            } else {
+                original_name.as_str()
+            };
+            entry.set_text(text);
+            entry.grab_focus();
+            entry.select_region(0, -1);
+        }
+    ));
+    let update = glib::clone!(
+        #[strong(rename_to = original)]
+        original.to_owned(),
+        #[strong]
+        original_name,
+        #[strong]
+        preview,
+        #[strong]
+        suffix,
+        move |entry: &gtk::Entry| {
+            let text = entry.text();
+            let name = result_name(&original, &text, suffix.is_active());
+            let valid = name.is_some() && (suffix.is_active() || text != original_name);
+            accept.set_sensitive(valid);
+            copy.set_sensitive(valid);
+            warning.set_visible(
+                regular
+                    && name
+                        .as_ref()
+                        .is_some_and(|n| n.extension() != original.extension()),
+            );
+            preview.set_visible(!valid || suffix.is_active());
+            if !valid {
+                preview.set_label(if text.is_empty() || text == original_name {
+                    "Enter a new name."
+                } else {
+                    "Choose a different name without a slash, other than . or .."
+                });
+            } else if let Some(name) = name {
+                preview.set_label(&format!("New name: {}", glib::filename_display_name(name)));
+            }
+        }
+    );
+    update(&entry);
+    entry.connect_changed(update);
+    entry.grab_focus();
+    let end = if regular {
+        Path::new(original_name.as_str())
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .map_or(-1, |s| s.chars().count() as i32)
+    } else {
+        -1
+    };
+    entry.select_region(0, end);
+    loop {
+        let response = dialog.run_future().await;
+        if !matches!(
+            response,
+            gtk::ResponseType::Accept | gtk::ResponseType::Apply
+        ) {
+            dialog.close();
+            return None;
+        }
+        let Some(name) = result_name(original, &entry.text(), suffix.is_active()) else {
+            continue;
+        };
+        let save_copy = response == gtk::ResponseType::Apply;
+        dialog.set_sensitive(false);
+        dialog.set_deletable(false);
+        let dir = folder.to_owned();
+        let source = original.to_owned();
+        let target = name.clone();
+        let result = gio::spawn_blocking(move || apply(&dir, &source, &target, save_copy))
+            .await
+            .expect("name edit worker panicked");
+        if result.is_ok() || !dialog.is_visible() {
+            dialog.close();
+            return result.ok().map(|_| name);
+        }
+        dialog.set_sensitive(true);
+        dialog.set_deletable(true);
+        let error = result.unwrap_err();
+        preview.set_visible(true);
+        preview.set_label(&if error.kind() == io::ErrorKind::AlreadyExists {
+            format!(
+                "{} already exists. Choose another name.",
+                glib::filename_display_name(&name)
+            )
+        } else {
+            format!("Could not save the name: {error}")
+        });
+        entry.grab_focus();
+    }
+}
+
+pub(super) fn install(
+    window: &gtk::ApplicationWindow,
+    list: &gtk::ListView,
+    directory: &Directory,
+    hidden: &gtk::ToggleButton,
+    rows: &Rc<FileMenu>,
+) {
+    for (name, accel, rename) in [
+        ("new-folder", "<Control><Shift>n", false),
+        ("rename", "F2", true),
+    ] {
+        let action = gio::SimpleAction::new(name, None);
+        action.connect_activate(glib::clone!(
+            #[weak]
+            window,
+            #[weak]
+            list,
+            #[weak]
+            directory,
+            #[weak]
+            hidden,
+            #[strong]
+            rows,
+            move |_, _| {
+                let Some(folder) = directory
+                    .file()
+                    .filter(|f| f.is_native())
+                    .and_then(|f| f.path())
+                else {
+                    return;
+                };
+                let (original, regular) = if rename {
+                    let selected = directory.selection_model().selection();
+                    if selected.size() != 1 {
+                        return;
+                    }
+                    let pos = selected.minimum();
+                    let Some(name) = directory.file_at(pos).and_then(|f| f.basename()) else {
+                        return;
+                    };
+                    (name, directory.is_regular_file_at(pos))
+                } else {
+                    (PathBuf::new(), false)
+                };
+                let rows = rows.clone();
+                glib::spawn_future_local(async move {
+                    if let Some(name) = edit_name(&window, &folder, &original, regular).await
+                        && directory.file().and_then(|f| f.path()).as_ref() == Some(&folder)
+                    {
+                        directory.refresh_if_unmonitored();
+                        reveal(&directory, &list, &hidden, &rows, name);
+                    }
+                });
+            }
+        ));
+        window.add_action(&action);
+        window
+            .application()
+            .unwrap()
+            .set_accels_for_action(&format!("win.{name}"), &[accel]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn suffix_keeps_the_stem_and_rejects_invalid_components() {
+        let source = Path::new("résumé.1.txt");
+        for invalid in ["", ".", "..", "/", "foo/bar", "a\0b"] {
+            for extension in [false, true] {
+                assert!(result_name(source, invalid, extension).is_none());
+            }
+        }
+        for suffix in ["md", ".md"] {
+            assert_eq!(
+                result_name(source, suffix, true).unwrap(),
+                Path::new("résumé.1.md")
+            );
+        }
+        assert!(result_name(source, "txt", true).is_none());
+    }
+
+    #[test]
+    fn edits_refuse_collisions_and_read_only_sources_and_preserve_bytes() {
+        let dir = glib::mkdtemp(std::env::temp_dir().join("odyssey-edits-XXXXXX")).unwrap();
+        let source = Path::new("notes.txt");
+        let target = Path::new("notes.md");
+        let bytes = [8, 0, 255];
+        fs::write(dir.join(source), bytes).unwrap();
+        fs::write(dir.join(target), b"keep").unwrap();
+        for copy in [false, true] {
+            assert_eq!(
+                apply(&dir, source, target, copy).unwrap_err().kind(),
+                io::ErrorKind::AlreadyExists
+            );
+            assert_eq!(fs::read(dir.join(source)).unwrap(), bytes);
+            assert_eq!(fs::read(dir.join(target)).unwrap(), b"keep");
+        }
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+        // SAFETY: geteuid takes no arguments. Root bypasses directory permissions.
+        if unsafe { libc::geteuid() } != 0 {
+            for old in [source, Path::new("")] {
+                assert_eq!(
+                    apply(&dir, old, Path::new("new"), false)
+                        .unwrap_err()
+                        .kind(),
+                    io::ErrorKind::PermissionDenied
+                );
+            }
+        }
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::remove_file(dir.join(target)).unwrap();
+        apply(&dir, source, target, true).unwrap();
+        apply(&dir, source, Path::new("new.txt"), false).unwrap();
+        assert_eq!(fs::read(dir.join(target)).unwrap(), bytes);
+        assert_eq!(fs::read(dir.join("new.txt")).unwrap(), bytes);
+        assert!(!dir.join(source).exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
