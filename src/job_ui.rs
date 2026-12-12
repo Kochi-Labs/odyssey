@@ -235,6 +235,9 @@ impl JobRow {
                 format!("Compress to {}", glib::filename_display_name(path))
             }
             Operation::Extract(path) => format!("Extract to {}", glib::filename_display_name(path)),
+            Operation::ConvertTo(path) => {
+                format!("Convert image to {}", glib::filename_display_name(path))
+            }
             Operation::Trash => "Move to Trash".to_owned(),
             Operation::Restore => "Restore from Trash".to_owned(),
             Operation::Undo => "Undo".to_owned(),
@@ -297,6 +300,7 @@ impl JobRow {
             Operation::MoveTo(_) => "moved",
             Operation::Compress(_) => "compressed",
             Operation::Extract(_) => "extracted",
+            Operation::ConvertTo(_) => "converted",
             Operation::Trash => "trashed",
             Operation::Restore => "restored",
             Operation::Undo => "undone",
