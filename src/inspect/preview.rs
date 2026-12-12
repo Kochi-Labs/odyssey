@@ -19,6 +19,17 @@ pub(super) enum Content {
 }
 
 pub(super) fn read(path: &Path, cancel: &gio::Cancellable) -> io::Result<Content> {
+    load(path, cancel, false)
+}
+
+pub(crate) fn thumbnail(path: &Path, cancel: &gio::Cancellable) -> io::Result<gdk::Texture> {
+    match load(path, cancel, true)? {
+        Content::Image(texture) => Ok(texture),
+        Content::Text(_) => Err(io::ErrorKind::InvalidData.into()),
+    }
+}
+
+fn load(path: &Path, cancel: &gio::Cancellable, thumbnail: bool) -> io::Result<Content> {
     cancel.set_error_if_cancelled().map_err(io::Error::other)?;
     // Recheck the open descriptor. Between selection and preview the pathname
     // may have been replaced by a link or FIFO.
@@ -48,11 +59,11 @@ pub(super) fn read(path: &Path, cancel: &gio::Cancellable) -> io::Result<Content
         if u64::from(width) * u64::from(height) > PIXELS as u64 {
             return Err(io::Error::other("Image exceeds 8 million pixels."));
         }
-        decode(&mut input, "png", cancel)
+        decode(&mut input, "png", cancel, thumbnail)
     } else if header.starts_with(&[0xff, 0xd8, 0xff]) {
-        decode(&mut input, "jpeg", cancel)
+        decode(&mut input, "jpeg", cancel, thumbnail)
     } else {
-        if meta.len() > TEXT_BYTES {
+        if thumbnail || meta.len() > TEXT_BYTES {
             return Err(io::Error::other(
                 "Choose a PNG, JPEG or UTF-8 text file up to 64 KiB.",
             ));
@@ -73,6 +84,7 @@ fn decode(
     input: &mut impl BufRead,
     format: &str,
     cancel: &gio::Cancellable,
+    thumbnail: bool,
 ) -> io::Result<Content> {
     let loader = PixbufLoader::with_type(format).map_err(io::Error::other)?;
     let oversized = Rc::new(Cell::new(false));
@@ -82,6 +94,9 @@ fn decode(
             if i64::from(width) * i64::from(height) > PIXELS {
                 oversized.set(true);
                 loader.set_size(1, 1);
+            } else if thumbnail && width.max(height) > 128 {
+                let size = |d: i32| (d * 128 / width.max(height)).max(1);
+                loader.set_size(size(width), size(height));
             }
         }
     });
@@ -109,5 +124,10 @@ fn decode(
     let pixbuf = loader
         .pixbuf()
         .ok_or_else(|| io::Error::other("Invalid image."))?;
+    if thumbnail && pixbuf.width().max(pixbuf.height()) > 128 {
+        return Err(io::Error::other(
+            "Image decoder did not resize the thumbnail.",
+        ));
+    }
     Ok(Content::Image(gdk::Texture::for_pixbuf(&pixbuf)))
 }

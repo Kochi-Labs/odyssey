@@ -6,6 +6,7 @@ use std::{
 
 use gtk::{gio, glib, prelude::*};
 
+use super::grid::Grid;
 use super::{
     Columns, GUTTER, column_headings,
     fields::{self, Widths},
@@ -20,6 +21,8 @@ const MAX: i8 = 4;
 #[derive(Clone, Copy, Default)]
 pub(super) struct Layout {
     pub compact: bool,
+    icons: bool,
+    thumbnails: bool,
     zoom: i8,
 }
 
@@ -41,6 +44,7 @@ impl Layout {
 
 pub(crate) struct View {
     pub headings: gtk::Box,
+    grid: Grid,
     name: gtk::Label,
     layout: Cell<Layout>,
     rows: RefCell<Vec<Weak<Columns>>>,
@@ -52,15 +56,22 @@ pub(crate) struct View {
 }
 
 impl View {
-    pub fn new(directory: &Directory) -> Rc<Self> {
+    pub fn new(
+        directory: &Directory,
+        hidden: &gtk::ToggleButton,
+        jobs: &crate::jobs::Jobs,
+    ) -> Rc<Self> {
         let (headings, name) = column_headings(directory);
         let menu = gio::Menu::new();
         let modes = gio::Menu::new();
         modes.append(Some("Details"), Some("win.view::details"));
         modes.append(Some("Compact"), Some("win.view::compact"));
+        modes.append(Some("Icons"), Some("win.view::icons"));
         menu.append_section(None, &modes);
+        menu.append(Some("Image Thumbnails"), Some("win.thumbnails"));
         let view = Rc::new(Self {
             headings,
+            grid: Grid::new(directory, hidden, jobs),
             name,
             layout: Cell::default(),
             rows: RefCell::default(),
@@ -99,7 +110,7 @@ impl View {
         let Some(directory) = self.directory.upgrade() else {
             return;
         };
-        let widths = if layout.compact {
+        let widths = if layout.compact || layout.icons {
             Widths::NONE
         } else {
             self.preferences[directory.is_trash() as usize]
@@ -108,7 +119,7 @@ impl View {
         };
         self.visible.set(widths);
         self.layout.set(layout);
-        self.headings.set_visible(!layout.compact);
+        self.headings.set_visible(!layout.compact && !layout.icons);
         self.name.set_margin_start(layout.icon_size() + GUTTER);
         let headings =
             std::iter::successors(self.headings.first_child(), |child| child.next_sibling());
@@ -135,6 +146,8 @@ impl View {
             Some(glib::VariantTy::STRING),
             &"details".to_variant(),
         );
+        let thumbnails = gio::SimpleAction::new_stateful("thumbnails", None, &false.to_variant());
+        thumbnails.set_enabled(false);
         let zoom = gio::Menu::new();
         let smaller = gio::SimpleAction::new("zoom-out", None);
         let larger = gio::SimpleAction::new("zoom-in", None);
@@ -150,15 +163,27 @@ impl View {
             smaller,
             #[weak]
             larger,
+            #[weak]
+            thumbnails,
             move |layout: Layout| {
-                let focused = rows.focused_position(&list).or_else(|| {
-                    let selected = list.model()?.selection();
-                    (!selected.is_empty()).then(|| selected.minimum())
-                });
+                let focused = view
+                    .grid
+                    .focused_position()
+                    .or_else(|| rows.focused_position(&list))
+                    .or_else(|| {
+                        let selected = list.model()?.selection();
+                        (!selected.is_empty()).then(|| selected.minimum())
+                    });
                 view.apply(layout);
                 smaller.set_enabled(layout.zoom > MIN);
                 larger.set_enabled(layout.zoom < MAX);
-                if let Some(pos) = focused {
+                thumbnails.set_enabled(layout.icons);
+                let size = [48, 64, 80, 96, 112, 128][(layout.zoom - MIN) as usize];
+                view.grid
+                    .apply(&list, layout.icons, layout.thumbnails, size, focused);
+                if !layout.icons
+                    && let Some(pos) = focused
+                {
                     keep_visible(&list, pos);
                 }
             }
@@ -170,19 +195,34 @@ impl View {
             self,
             move |action, value| {
                 let Some(value) = value else { return };
-                let compact = match value.str() {
-                    Some("compact") => true,
-                    Some("details") => false,
+                let (compact, icons) = match value.str() {
+                    Some("compact") => (true, false),
+                    Some("details") => (false, false),
+                    Some("icons") => (false, true),
                     _ => return,
                 };
                 change(Layout {
                     compact,
+                    icons,
                     ..view.layout.get()
                 });
                 action.set_state(value);
             }
         ));
         actions.add_action(&mode);
+        thumbnails.connect_activate(glib::clone!(
+            #[strong]
+            change,
+            #[strong(rename_to=view)]
+            self,
+            move |action, _| {
+                let mut layout = view.layout.get();
+                layout.thumbnails = !layout.thumbnails;
+                change(layout);
+                action.set_state(&layout.thumbnails.to_variant());
+            }
+        ));
+        actions.add_action(&thumbnails);
         for (action, label, step, shortcuts) in [
             (
                 &larger,
@@ -320,7 +360,11 @@ pub(crate) fn verify_display(app: &gtk::Application, directory: &Directory) {
     let model = directory.selection_model();
     let selected = model.selection();
     let list = gtk::ListView::new(Some(model.clone()), None::<gtk::SignalListItemFactory>);
-    let view = View::new(directory);
+    let view = View::new(
+        directory,
+        &gtk::ToggleButton::new(),
+        &crate::jobs::Jobs::default(),
+    );
     let factory = super::entry_rows(&view);
     let rows = crate::context_menu::install(
         &list,
@@ -404,6 +448,14 @@ pub(crate) fn verify_display(app: &gtk::Application, directory: &Directory) {
         .unwrap();
     wait_for(|| visible() && view.headings.is_visible() && last().unwrap().icon.width() == 20);
     assert_eq!(rows.focused_position(&list), Some(99_999));
+    list.activate_action("win.view", Some(&"icons".to_variant()))
+        .unwrap();
+    wait_for(|| view.grid.focused_position() == Some(99_999));
+    assert!(!view.headings.is_visible());
+    assert!(selected.equals(&model.selection()));
+    list.activate_action("win.view", Some(&"details".to_variant()))
+        .unwrap();
+    wait_for(visible);
     assert!(selected.equals(&model.selection()));
     assert_eq!(model.n_items(), 100_000);
 
@@ -470,6 +522,7 @@ pub(crate) fn verify_display(app: &gtk::Application, directory: &Directory) {
     assert!(view.name.text().contains("Size ↓"));
     gtk::style_context_remove_provider_for_display(&display, &css);
     window.close();
+    super::grid::verify_thumbnails();
 }
 
 #[cfg(test)]
@@ -479,7 +532,10 @@ mod tests {
     #[test]
     fn zoom_is_bounded_and_reset_tracks_density() {
         for compact in [false, true] {
-            let initial = Layout { compact, zoom: 0 };
+            let initial = Layout {
+                compact,
+                ..Layout::default()
+            };
             let large = (0..10).fold(initial, |s, _| s.zoom_by(1));
             let small = (0..10).fold(initial, |s, _| s.zoom_by(-1));
             assert_eq!(large.zoom, MAX);

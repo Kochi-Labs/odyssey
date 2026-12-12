@@ -58,6 +58,10 @@ Choose **View → Details Columns…** to show or hide Size, Modified and Type. 
 
 Trash has its own column choices. **Date Deleted** shows when the item entered Trash and sorts by that timestamp. **Original Location** shows its former parent folder, so entries with the same name can be distinguished. A dash means the information is unavailable. Leaving a Trash view sorted by deletion date resets the order to Name.
 
+Choose **View → Icons** for a grid of files. Turn on **View → Image Thumbnails** to see local PNG and JPEG images up to 8 MiB and 8 million pixels. Themed icons appear immediately and stay in place for unsupported or unreadable images. Scrolling away, changing folders or switching off thumbnails cancels pending requests. Two workers decode images in the background. The in-memory cache holds up to 96 thumbnails of at most 128 × 128 pixels each (6 MiB of pixel data).
+
+On GTK 4.18.6 under Xvfb, a launch with 100,000 PNG filenames (50,000 hard links to each of two files) produced zero inotify access events on either file through 500 ms after the first populated frame. Opening **Icons** kept the count at zero for another 800 ms. Enabling **Image Thumbnails** generated an access event within 800 ms.
+
 ### Sort the file list
 
 Click **Name**, **Size** or **Modified**, or focus the header with **Tab** and press **Enter** or **Space**. New windows open in ascending name order. Select **Size** to see the largest files first or **Modified** to see the newest entries first. Activate the same header again to reverse it. An arrow shows the active direction and the button’s accessible name announces it.
