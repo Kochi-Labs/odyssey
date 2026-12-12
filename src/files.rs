@@ -1,3 +1,8 @@
+mod view;
+pub(super) use view::View;
+#[cfg(test)]
+pub(crate) use view::verify_display;
+
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -11,13 +16,13 @@ use crate::{
 };
 
 const GUTTER: i32 = 12;
-const ICON_WIDTH: i32 = 20;
 const SIZE_WIDTH: i32 = 76;
 const MODIFIED_WIDTH: i32 = 128;
 const DETAILS: &str = "standard::type,standard::size,standard::fast-content-type,time::modified";
 
 struct Columns {
     row: gtk::Box,
+    icon: gtk::Image,
     name: gtk::Label,
     size: gtk::Label,
     modified: gtk::Label,
@@ -47,18 +52,34 @@ impl Columns {
         };
         let size = detail(SIZE_WIDTH);
         let modified = detail(MODIFIED_WIDTH);
+        let icon = gtk::Image::builder()
+            .accessible_role(gtk::AccessibleRole::Presentation)
+            .css_classes(["odyssey-file-icon"])
+            .build();
+        row.append(&icon);
         row.append(&name);
         row.append(&size);
         row.append(&modified);
         Self {
             row,
+            icon,
             name,
             size,
             modified,
         }
     }
 
-    fn bind_details(&self, icon: &gtk::Image, info: &gio::FileInfo) {
+    fn apply_layout(&self, layout: view::Layout) {
+        let margin = if layout.compact { 2 } else { 7 };
+        self.row.set_margin_top(margin);
+        self.row.set_margin_bottom(margin);
+        self.icon.set_pixel_size(layout.icon_size());
+        self.size.set_visible(!layout.compact);
+        self.modified.set_visible(!layout.compact);
+    }
+
+    fn bind_details(&self, info: &gio::FileInfo) {
+        let icon = &self.icon;
         if info.file_type() == gio::FileType::Directory {
             icon.set_icon_name(Some("folder-symbolic"));
             icon.add_css_class("odyssey-folder-icon");
@@ -157,7 +178,8 @@ fn show_sort_order(row: &gtk::Box, order: SortOrder) {
     }
 }
 
-pub(super) fn column_headings(directory: &Directory) -> gtk::Box {
+fn column_headings(directory: &Directory) -> (gtk::Box, gtk::Label) {
+    let mut name = None;
     let row = gtk::Box::builder()
         .spacing(GUTTER)
         .margin_start(16)
@@ -168,7 +190,7 @@ pub(super) fn column_headings(directory: &Directory) -> gtk::Box {
     for (key, title, width) in HEADINGS {
         let label = gtk::Label::builder().label(title).xalign(0.0).build();
         if key == SortKey::Name {
-            label.set_margin_start(ICON_WIDTH + GUTTER);
+            name = Some(label.clone());
         }
         let button = gtk::Button::builder()
             .child(&label)
@@ -186,7 +208,7 @@ pub(super) fn column_headings(directory: &Directory) -> gtk::Box {
         row.append(&button);
     }
     show_sort_order(&row, directory.sort_order());
-    row
+    (row, name.expect("name heading"))
 }
 
 #[derive(Default)]
@@ -202,7 +224,7 @@ impl RowQuery {
         }
     }
 
-    fn load(self: &Rc<Self>, item: &gtk::ListItem, columns: &Rc<Columns>, icon: &gtk::Image) {
+    fn load(self: &Rc<Self>, item: &gtk::ListItem, columns: &Rc<Columns>) {
         if !columns.row.is_mapped() || self.loaded.get() || self.request.borrow().is_some() {
             return;
         }
@@ -237,8 +259,6 @@ impl RowQuery {
             glib::clone!(
                 #[weak]
                 columns,
-                #[weak]
-                icon,
                 #[strong]
                 request,
                 move |result| {
@@ -248,7 +268,7 @@ impl RowQuery {
                     state.request.take();
                     if let Ok(details) = result {
                         state.loaded.set(true);
-                        columns.bind_details(&icon, &details);
+                        columns.bind_details(&details);
                         if in_trash && let Some(path) = crate::trash::original_path(&details) {
                             columns
                                 .name
@@ -261,22 +281,16 @@ impl RowQuery {
     }
 }
 
-pub(super) fn entry_rows() -> gtk::SignalListItemFactory {
+pub(super) fn entry_rows(view: &Rc<View>) -> gtk::SignalListItemFactory {
     let factory = gtk::SignalListItemFactory::new();
-    factory.connect_setup(|_, item| {
+    let view = view.clone();
+    factory.connect_setup(move |_, item| {
         let columns = Rc::new(Columns::new());
+        view.track(&columns);
         columns.row.add_css_class("odyssey-file-row");
-        columns.row.set_margin_top(7);
-        columns.row.set_margin_bottom(7);
         columns.name.add_css_class("odyssey-file-name");
         columns.size.add_css_class("odyssey-file-detail");
         columns.modified.add_css_class("odyssey-file-detail");
-        let icon = gtk::Image::builder()
-            .accessible_role(gtk::AccessibleRole::Presentation)
-            .pixel_size(ICON_WIDTH)
-            .css_classes(["odyssey-file-icon"])
-            .build();
-        columns.row.prepend(&icon);
         item.set_child(Some(&columns.row));
         let query = Rc::new(RowQuery::default());
         columns.row.connect_map(glib::clone!(
@@ -284,11 +298,9 @@ pub(super) fn entry_rows() -> gtk::SignalListItemFactory {
             item,
             #[weak]
             columns,
-            #[weak]
-            icon,
             #[strong]
             query,
-            move |_| query.load(&item, &columns, &icon)
+            move |_| query.load(&item, &columns)
         ));
         columns.row.connect_unmap(glib::clone!(
             #[strong]
@@ -307,9 +319,9 @@ pub(super) fn entry_rows() -> gtk::SignalListItemFactory {
             let name = info.display_name();
             columns.name.set_label(&name);
             columns.name.set_tooltip_text(Some(&name));
-            columns.bind_details(&icon, &info);
+            columns.bind_details(&info);
 
-            query.load(item, &columns, &icon);
+            query.load(item, &columns);
         });
     });
     factory
