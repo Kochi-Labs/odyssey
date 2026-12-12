@@ -132,3 +132,113 @@ fn typed_path_history_and_missing_bookmarks() {
         },
     );
 }
+
+#[test]
+#[ignore = "requires GTK and a private D-Bus session"]
+fn folder_tree_expands_one_level_and_discards_collapsed_requests() {
+    crate::tests::in_private_trash_session(
+        "places::tests::folder_tree_expands_one_level_and_discards_collapsed_requests",
+        |home| {
+            gtk::init().unwrap();
+            let start = home.join("root");
+            let branch = start.join("branch");
+            let leaf = branch.join("leaf");
+            fs::create_dir_all(&leaf).unwrap();
+            fs::create_dir(start.join(".private")).unwrap();
+            fs::write(start.join("regular"), b"").unwrap();
+            std::os::unix::fs::symlink(&start, branch.join("loop")).unwrap();
+            let app = gtk::Application::builder()
+                .application_id("io.github.kochi_labs.Odyssey.FolderTreeTest")
+                .flags(gio::ApplicationFlags::NON_UNIQUE)
+                .build();
+            app.register(gio::Cancellable::NONE).unwrap();
+            let directory = crate::Directory::for_folder(&gio::File::for_path(&start));
+            crate::show_browser(&app, directory.clone(), &crate::jobs::Jobs::default());
+            let window = app.active_window().unwrap();
+            let root = window.upcast_ref::<gtk::Widget>();
+            let toggle = find(root, &|button: &gtk::ToggleButton| {
+                button.label().as_deref() == Some("Folder Tree")
+            })
+            .unwrap();
+            let view = || {
+                find(root, &|list: &gtk::ListView| {
+                    list.has_css_class("odyssey-tree")
+                })
+            };
+            assert!(view().is_none());
+            toggle.set_active(true);
+            let list = view().unwrap();
+            let selection = list.model().and_downcast::<gtk::SingleSelection>().unwrap();
+            let tree = selection
+                .model()
+                .and_downcast::<gtk::TreeListModel>()
+                .unwrap();
+            let row = tree.row(0).unwrap();
+            assert!(row.children().is_none());
+            let keys = list
+                .observe_controllers()
+                .iter::<glib::Object>()
+                .flatten()
+                .filter_map(|o| o.downcast::<gtk::EventControllerKey>().ok())
+                .find(|k| k.propagation_phase() == gtk::PropagationPhase::Capture)
+                .unwrap();
+            let press = |key: gtk::gdk::Key| {
+                assert!(keys.emit_by_name::<bool>(
+                    "key-pressed",
+                    &[&key, &0u32, &gtk::gdk::ModifierType::empty()]
+                ));
+            };
+            press(gtk::gdk::Key::Right);
+            assert!(row.is_expanded());
+            let placeholder = tree
+                .row(1)
+                .unwrap()
+                .item()
+                .and_downcast::<glib::BoxedAnyObject>()
+                .unwrap();
+            let tree::Node::Loading(cancel) = &*placeholder.borrow::<tree::Node>() else {
+                panic!()
+            };
+            press(gtk::gdk::Key::Left);
+            assert!(cancel.is_cancelled());
+            assert!(row.children().is_none());
+            press(gtk::gdk::Key::Right);
+            let child = |row: &gtk::TreeListRow, expected: &std::path::Path| {
+                row.child_row(0).and_then(|r| r.item()).and_downcast::<glib::BoxedAnyObject>()
+                    .is_some_and(|item| matches!(&*item.borrow::<tree::Node>(), tree::Node::Folder(p) if p == expected))
+            };
+            wait_for(|| child(&row, &branch));
+            assert_eq!(row.children().unwrap().n_items(), 1);
+            let sub = row.child_row(0).unwrap();
+            assert!(sub.children().is_none());
+            sub.set_expanded(true);
+            wait_for(|| child(&sub, &leaf));
+            assert_eq!(sub.children().unwrap().n_items(), 1);
+            assert_eq!(directory.file().unwrap().path().unwrap(), start);
+            list.emit_by_name::<()>("activate", &[&sub.position()]);
+            wait_for(|| directory.file().unwrap().path().unwrap() == branch);
+            root.activate_action("win.back", None).unwrap();
+            wait_for(|| directory.file().unwrap().path().unwrap() == start);
+            fs::remove_dir(&leaf).unwrap();
+            list.emit_by_name::<()>("activate", &[&sub.child_row(0).unwrap().position()]);
+            wait_for(|| {
+                find(root, &|l: &gtk::Label| {
+                    l.text().starts_with("Could not open ")
+                })
+                .is_some()
+            });
+            assert_eq!(directory.file().unwrap().path().unwrap(), start);
+            sub.set_expanded(false);
+            sub.set_expanded(true);
+            wait_for(|| {
+                find(list.upcast_ref(), &|l: &gtk::Label| {
+                    l.text() == "No subfolders"
+                })
+                .is_some()
+            });
+            toggle.set_active(false);
+            assert!(view().is_none());
+            window.close();
+        },
+    );
+}

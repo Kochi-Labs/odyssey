@@ -828,6 +828,10 @@ impl Directory {
         }
     }
 
+    pub(super) fn shows_hidden(&self) -> bool {
+        self.imp().hidden.get()
+    }
+
     pub fn show_hidden(&self, show: bool) {
         if self.imp().hidden.replace(show) != show && !self.is_trash() {
             self.refilter();
