@@ -58,7 +58,7 @@ Choose **Places → Recent** for the desktop's shared GTK recent-file list, or *
 Odyssey honors the desktop GTK recent-history setting and private entries. For remote addresses with login details, query parameters or fragments, Recent shows the public location. **Open** uses the original link for that request. Odyssey skips saving these addresses in Recent and Starred. **Clear Recent History…** asks before clearing the shared GTK list for all applications. Starred references are stored in the user data directory and persist across launches.
 
 
-Press **Ctrl+F** and type part of a filename to filter the current folder. Matching ignores case and treats punctuation literally. The filter uses the loaded list and respects **Show hidden**. Press **Escape** to restore the list. Opening another folder clears the filter.
+Press **Ctrl+F** and type part of a filename in the toolbar to filter the current folder. Turn on **Subfolders** to use the same query throughout the folder tree. Matching ignores case and treats punctuation literally. The filter uses the loaded list and respects **Show hidden**. Press **Escape** to restore the list. Opening another folder clears the filter.
 
 Choose **Select → Select by Pattern** (**Ctrl+S**) to match visible files and folders by their displayed names. Use `*` for any number of characters and `?` for one character. Spaces and punctuation are literal. For example, `*.png` matches both `holiday photo.png` and `map.PNG` unless you enable **Match case**. Check the live match count, then choose **Replace**, **Add**, or **Subtract**. Cancel and zero matches leave the selection unchanged. **Select → Invert Selection** (**Ctrl+I**) switches selected and unselected rows. Both commands respect the filename filter and **Show hidden**.
 
@@ -285,7 +285,7 @@ In a local folder, right-click the background and choose **Find Identical Files�
 
 ### Search subfolders
 
-Press **Ctrl+Shift+F** or choose **Search Subfolders** in a local folder. Enter part of a filename to search the folder and all its descendants. Results appear with their parent paths as the search runs. Double-click a result or choose **Show in Folder** to reveal it. **Cancel** stops the search and leaves the current results available. Changing folders closes the search.
+In a local folder, turn on **Subfolders** next to the search field, or press **Ctrl+Shift+F**. Matches appear in the active pane with their parent paths. Double-click a result or choose **Show in Folder** to reveal it. **Cancel** stops the walk and keeps the matches found so far. Turn off **Subfolders** to apply the same query to the current folder. **Escape** clears the query and returns to the folder.
 
 Search respects **Show hidden**, including each folder’s `.hidden` list. It skips inaccessible items and never descends into directory symlinks. **Ctrl+F** still filters only the loaded folder.
 
@@ -308,6 +308,20 @@ After a local folder opens, Odyssey batches creates, deletes, and renames. It lo
 Size and Modified collect the active sort field on a background worker. On Linux the worker opens the directory once and requests size or modification time with `statx`. Virtual folders such as Trash request that field during GIO enumeration. The worker keeps numeric keys alongside the sorted entries so a direction change can reuse them. Name order needs no numeric key storage. Common modification times use eight bytes per entry with full nanosecond precision. If a timestamp exceeds the packed range, the worker widens the column and preserves the original values. Dolphin also requests data for its active sort field, and GTK documents incremental sorting for large lists. Odyssey uses its existing worker so filesystem queries stay off the GTK thread. [Dolphin file-item model](https://github.com/KDE/dolphin/blob/master/src/kitemviews/kfileitemmodel.cpp) · [GTK sorting model](https://docs.gtk.org/gtk4/class.SortListModel.html) · [GIO attribute queries](https://docs.gtk.org/gio/method.File.query_info.html)
 
 ## Benchmark details
+
+### Filename search
+
+Seven alternating pairs of release-mode GTK runs searched a warm Btrfs/NVMe tree of 100 folders containing 1,000 files each. Each query followed a 250 ms pause. The clock ran from changing the toolbar or popup text to the result model containing the expected count and the completion status being set. These medians include input handling, traversal and model updates. They exclude the next frame paint.
+
+| Recursive filename query | Matches | Previous popup (`b04c1f7`) | Inline search | Previous / inline process CPU |
+| --- | ---: | ---: | ---: | ---: |
+| `unfindable.abc` | 0 | 184.2 ms | 10.0 ms | 24.6 / 11.7 ms |
+| `FiLe-0999` | 100 | 186.1 ms | 12.4 ms | 34.0 / 18.9 ms |
+| `FILE-` | 100,000 | 3,363.5 ms | 47.3 ms | 271.7 / 52.5 ms |
+
+For the 100-match query the first result entered the model after a median 1.0 ms, previously 168.6 ms. In twelve separate alternating pairs, traversal and matching alone took 8.0 ms for 100 hits, down from 17.0 ms. The previous popup also waited 150 ms before starting and delivered at most 512 results per 16 ms interval. Inline search dispatches a settled query immediately and wakes GTK when hits arrive. Closely spaced edits cancel obsolete work and debounce the replacement query for 75 ms.
+
+Current-folder search reuses the directory snapshot and can narrow an ungrouped query by searching its previous hits. Both scopes compile the case-insensitive matcher once per query and preserve Unicode case folding. Recursive search uses one worker, reads Linux directory entries in batches, and creates GTK row objects on demand. No background index is required.
 
 ### Startup with the full feature set
 

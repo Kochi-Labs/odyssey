@@ -175,18 +175,21 @@ impl Transfers {
     }
 }
 
-pub(super) fn shortcuts(content: &gtk::Box, list: &gtk::ListView) {
+pub(super) fn shortcuts(content: &gtk::Box, list: &gtk::ListView, files: &gtk::Box) {
     // Bubble so entries and selectable labels retain their own edit commands.
     // Paste also works when an empty list has no row to focus.
     let keys = gtk::EventControllerKey::new();
     keys.connect_key_pressed(glib::clone!(
         #[weak]
         list,
+        #[weak]
+        files,
         #[upgrade_or]
         glib::Propagation::Proceed,
         move |_, key, _, modifiers| {
-            if modifiers & gtk::accelerator_get_default_mod_mask()
-                != gdk::ModifierType::CONTROL_MASK
+            if !files.is_mapped()
+                || modifiers & gtk::accelerator_get_default_mod_mask()
+                    != gdk::ModifierType::CONTROL_MASK
             {
                 return glib::Propagation::Proceed;
             }

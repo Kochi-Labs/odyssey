@@ -875,26 +875,63 @@ fn browser_navigates_filters_and_preserves_filename_bytes() {
     fs::remove_file(path).unwrap();
     wait_for(|| names() == initial);
 
+    let scope = find(widget, &|b: &gtk::ToggleButton| {
+        b.label().as_deref() == Some("Subfolders")
+    })
+    .unwrap();
+    let results = || {
+        find(widget, &|v: &gtk::ListView| {
+            v.is_mapped() && v.widget_name() == "odyssey-search-results"
+        })
+    };
     let open_search = || {
         gtk::prelude::WidgetExt::activate_action(&window, "win.search-subfolders", None).unwrap();
-        let dialog = gtk::Window::list_toplevels()
-            .into_iter()
-            .filter_map(|w| w.downcast::<gtk::Window>().ok())
-            .find(|w| w.is_visible() && w.title().as_deref() == Some("Search Subfolders"))
-            .unwrap();
-        let entry = find(dialog.upcast_ref(), &|_: &gtk::SearchEntry| true).unwrap();
-        (dialog, entry)
+        assert!(scope.is_active());
+        assert!(
+            gtk::Window::list_toplevels()
+                .iter()
+                .all(|w| { !w.is_visible() || w == window.upcast_ref::<gtk::Widget>() })
+        );
     };
-    let (search, entry) = open_search();
-    let results = find(search.upcast_ref(), &|_: &gtk::ListView| true).unwrap();
-    entry.set_text("2");
-    entry.set_text("RENAMED");
-    wait_for(|| find(search.upcast_ref(), &|l: &gtk::Label| l.text() == "1 found").is_some());
-    assert!(filter.text().is_empty());
+    filter.set_text("WITH SPACES");
+    assert_eq!(names(), [folder]);
+    open_search();
+    assert_eq!(filter.text(), "WITH SPACES");
+    let actions = window.downcast_ref::<gtk::ApplicationWindow>().unwrap();
+    assert!(!actions.is_action_enabled("zoom-in"));
+    gtk::prelude::WidgetExt::activate_action(&window, "win.filter", None).unwrap();
+    assert!(actions.is_action_enabled("zoom-in"));
+    assert!(!actions.is_action_enabled("thumbnails"));
+    assert!(!scope.is_active() && results().is_none());
+    assert_eq!(names(), [folder]);
+    list.grab_focus();
+    scope.emit_clicked();
+    assert!(scope.is_active());
+    assert!(
+        gtk::prelude::RootExt::focus(&window).is_some_and(|focus| focus
+            == *filter.upcast_ref::<gtk::Widget>()
+            || focus.is_ancestor(&filter))
+    );
+    filter.set_text("2");
+    let cancel = find(widget, &|b: &gtk::Button| {
+        b.is_mapped() && b.label().as_deref() == Some("Cancel")
+    })
+    .unwrap();
+    cancel.emit_clicked();
+    assert!(!cancel.is_sensitive());
+    filter.set_text("RENAMED");
+    wait_for(|| {
+        find(widget, &|l: &gtk::Label| {
+            l.is_mapped() && l.text() == "1 found"
+        })
+        .is_some()
+    });
+    assert!(directory.filter_text().is_empty());
     assert_eq!(names(), initial);
-    assert_eq!(results.model().unwrap().n_items(), 1);
-    results.emit_by_name::<()>("activate", &[&0u32]);
-    wait_for(|| !search.is_visible() && names().contains(&Path::new("renamed").to_owned()));
+    let result_list = results().unwrap();
+    assert_eq!(result_list.model().unwrap().n_items(), 1);
+    result_list.emit_by_name::<()>("activate", &[&0u32]);
+    wait_for(|| results().is_none() && names().contains(&Path::new("renamed").to_owned()));
     wait_for(|| {
         model.selection().size() == 1
             && directory
@@ -906,13 +943,14 @@ fn browser_navigates_filters_and_preserves_filename_bytes() {
     up.emit_clicked();
     wait_for(|| names() == initial);
 
-    let (pending, entry) = open_search();
-    entry.set_text("1");
-    list.emit_by_name::<()>("activate", &[&0u32]);
-    assert!(!pending.is_visible());
-    // Xvfb has no window manager to return focus from a transient window.
-    window.present();
-    wait_for(|| window.is_active());
+    open_search();
+    filter.set_text("1");
+    filter.emit_stop_search();
+    wait_for(|| !scope.is_active() && filter.text().is_empty() && results().is_none());
+    scope.set_active(true);
+    filter.set_text("1");
+    directory.open(&gio::File::for_path(&child));
+    wait_for(|| !scope.is_active() && filter.text().is_empty() && results().is_none());
     up.emit_clicked();
     wait_for(|| {
         find(widget, &|l: &gtk::Label| l.text() == "2 items").is_some() && names() == initial

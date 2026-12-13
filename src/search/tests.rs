@@ -1,5 +1,8 @@
 use super::*;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::{
+    fs,
+    os::unix::fs::{PermissionsExt, symlink},
+};
 
 #[test]
 fn recursive_search_preserves_duplicate_names_and_skips_hidden_subtrees_and_links() {
@@ -63,4 +66,27 @@ fn recursive_search_preserves_duplicate_names_and_skips_hidden_subtrees_and_link
     }
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn search_wakes_on_sparse_hits_and_cancellation_releases_a_full_queue() {
+    use std::sync::Arc;
+    let matches = Arc::new(Matches::new());
+    let (send, mut receive) = mpsc::unbounded();
+    assert!(matches.push("one".into(), &send));
+    assert!(matches.push("two".into(), &send));
+    receive.try_recv().unwrap();
+    assert_eq!(matches.take(), [PathBuf::from("one"), PathBuf::from("two")]);
+    assert!(receive.try_recv().is_err());
+
+    for _ in 0..1024 {
+        assert!(matches.push("batch".into(), &send));
+    }
+    let worker = {
+        let matches = matches.clone();
+        std::thread::spawn(move || matches.push("pending".into(), &send))
+    };
+    matches.close();
+    assert!(!worker.join().unwrap());
+    assert!(matches.take().is_empty());
 }

@@ -1,179 +1,240 @@
-//! A recursive search has its own worker and result model. The ordinary
-//! filename filter never starts a walk or replaces the directory snapshot.
+//! Both scopes share a filename entry. Only recursive search creates a results
+//! model or starts a worker.
+mod results;
+mod walk;
+use results::Results;
+use walk::walk;
+
 use std::{
-    cell::RefCell,
-    collections::HashSet,
-    fs,
-    os::unix::{ffi::OsStrExt, fs::MetadataExt},
+    cell::{Cell, RefCell},
     path::{Path, PathBuf},
     rc::Rc,
-    sync::mpsc::{TryRecvError, sync_channel},
-    time::Duration,
+    sync::{Arc, Condvar, Mutex},
+    time::{Duration, Instant},
 };
 
+use futures_channel::mpsc;
+use futures_util::StreamExt;
 use gtk::{gio, glib, prelude::*};
 
-use crate::{Directory, directory::matches_filename, scan::hidden_names};
+use crate::Directory;
 
-/// Return the number of inaccessible entries. Keep paths rather than open
-/// directories on the stack so a deep tree cannot exhaust file descriptors.
-fn walk(
-    root: PathBuf,
-    text: &str,
-    show_hidden: bool,
-    cancel: &gio::Cancellable,
-    mut found: impl FnMut(PathBuf) -> bool,
-) -> usize {
-    let query = glib::casefold(text);
-    if query.is_empty() {
-        return 0;
-    }
-    let mut pending = vec![root];
-    let mut visited = HashSet::new();
-    let mut skipped = 0;
-    while let Some(folder) = pending.pop() {
-        if cancel.is_cancelled() {
-            break;
-        }
-        let Ok(metadata) = folder.metadata() else {
-            skipped += 1;
-            continue;
-        };
-        // Bind mounts can also point back to a previously visited ancestor.
-        if !visited.insert((metadata.dev(), metadata.ino())) {
-            continue;
-        }
-        let Ok(children) = fs::read_dir(&folder) else {
-            skipped += 1;
-            continue;
-        };
-        let hidden = if show_hidden {
-            HashSet::new()
-        } else if let Ok(names) = hidden_names(&folder, cancel) {
-            names
-        } else {
-            break; // cancelled while reading a manifest
-        };
-        for child in children {
-            if cancel.is_cancelled() {
-                return skipped;
-            }
-            let Ok(child) = child else {
-                skipped += 1;
-                continue;
-            };
-            let name = child.file_name();
-            if !show_hidden && (name.as_bytes().starts_with(b".") || hidden.contains(&name)) {
-                continue;
-            }
-            // DirEntry::file_type does not follow symlinks. A link can be a
-            // match itself, but cannot introduce an extra subtree.
-            match child.file_type() {
-                Ok(kind) if kind.is_dir() => pending.push(child.path()),
-                Err(_) => {
-                    skipped += 1;
-                    continue;
-                }
-                _ => {}
-            }
-            if matches_filename(&glib::filename_display_name(&name), &query) && !found(child.path())
-            {
-                return skipped;
-            }
-        }
-    }
-    skipped
+// The worker wakes GTK on the empty-to-nonempty transition. The UI takes
+// everything currently ready, so even a lone hit late in a slow walk appears
+// immediately. A full batch puts the producer to sleep until GTK consumes it.
+struct Matches {
+    pending: Mutex<Option<Vec<PathBuf>>>,
+    space: Condvar,
 }
 
-struct Search {
-    root: PathBuf,
-    active: RefCell<Option<gio::Cancellable>>,
-    results: gio::ListStore,
+impl Matches {
+    fn new() -> Self {
+        Self {
+            pending: Mutex::new(Some(Vec::new())),
+            space: Condvar::new(),
+        }
+    }
+
+    fn push(&self, path: PathBuf, wake: &mpsc::UnboundedSender<()>) -> bool {
+        let mut slot = self
+            .space
+            .wait_while(self.pending.lock().unwrap(), |slot| {
+                slot.as_ref().is_some_and(|paths| paths.len() >= 1024)
+            })
+            .unwrap();
+        let Some(paths) = &mut *slot else {
+            return false;
+        };
+        let notify = paths.is_empty();
+        paths.push(path);
+        !notify || wake.unbounded_send(()).is_ok()
+    }
+
+    fn take(&self) -> Vec<PathBuf> {
+        let paths = self
+            .pending
+            .lock()
+            .unwrap()
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default();
+        self.space.notify_one();
+        paths
+    }
+
+    fn close(&self) {
+        self.pending.lock().unwrap().take();
+        self.space.notify_one();
+    }
+}
+
+struct Run {
+    cancel: gio::Cancellable,
+    matches: Arc<Matches>,
+    task: glib::JoinHandle<()>,
+}
+
+struct Panel {
+    widget: gtk::Box,
+    list: gtk::ListView,
+    results: Results,
     status: gtk::Label,
-    stop: gtk::Button,
+    cancel: gtk::Button,
+    last_edit: Cell<Option<Instant>>,
+    active: RefCell<Option<Run>>,
 }
 
-impl Search {
-    fn cancel(&self) {
-        if let Some(cancel) = self.active.take() {
-            cancel.cancel();
-            self.stop.set_sensitive(false);
-            self.status.set_label("Search cancelled");
+impl Drop for Panel {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+impl Panel {
+    fn stop(&self) {
+        if let Some(run) = self.active.take() {
+            run.cancel.cancel();
+            run.matches.close();
+            run.task.abort();
         }
+        self.cancel.set_sensitive(false);
     }
 
-    fn start(self: &Rc<Self>, text: &str, show_hidden: bool) {
-        self.cancel();
-        self.results.remove_all();
-        if text.is_empty() {
+    fn start(self: &Rc<Self>, root: PathBuf, query: String, hidden: bool) {
+        self.stop();
+        self.results.clear();
+        if query.is_empty() {
+            self.last_edit.set(None);
             self.status.set_label("Enter part of a filename");
             return;
         }
         self.status.set_label("Searching…");
-        self.stop.set_sensitive(true);
+        self.cancel.set_sensitive(true);
         let cancel = gio::Cancellable::new();
-        self.active.replace(Some(cancel.clone()));
         let worker_cancel = cancel.clone();
-        let search = self.clone();
-        let root = self.root.clone();
-        let query = text.to_owned();
-        glib::spawn_future_local(async move {
-            // Invalidate the previous stream immediately, but let rapid edits
-            // settle before dispatching another filesystem walk.
-            glib::timeout_future(Duration::from_millis(150)).await;
-            if cancel.is_cancelled() {
-                return;
+        let now = Instant::now();
+        let debounce = Duration::from_millis(75);
+        let rapid_edit = self
+            .last_edit
+            .replace(Some(now))
+            .is_some_and(|last| now.duration_since(last) < debounce);
+        let matches = Arc::new(Matches::new());
+        let incoming = matches.clone();
+        let weak = Rc::downgrade(self);
+        let task = glib::spawn_future_local(async move {
+            if rapid_edit {
+                glib::timeout_future(debounce).await;
             }
-            let (send, receive) = sync_channel(1024);
+            let (wake, mut receiver) = mpsc::unbounded();
+            let outgoing = incoming.clone();
             let worker = gio::spawn_blocking(move || {
-                walk(root, &query, show_hidden, &worker_cancel, |path| {
-                    send.send(path).is_ok()
+                walk(root, &query, hidden, &worker_cancel, |path| {
+                    outgoing.push(path, &wake)
                 })
             });
-            // Limit GTK work per frame. Dropping this run's receiver also
-            // wakes a worker blocked by the bounded queue on cancellation.
-            loop {
-                glib::timeout_future(Duration::from_millis(16)).await;
-                if cancel.is_cancelled() {
-                    return;
-                }
-                let mut rows = Vec::new();
-                let mut finished = false;
-                for _ in 0..512 {
-                    match receive.try_recv() {
-                        Ok(path) => rows.push(glib::BoxedAnyObject::new(path)),
-                        Err(TryRecvError::Empty) => break,
-                        Err(TryRecvError::Disconnected) => {
-                            finished = true;
-                            break;
-                        }
-                    }
-                }
-                if !rows.is_empty() {
-                    search.results.extend_from_slice(&rows);
-                    search
-                        .status
-                        .set_label(&format!("Searching… {} found", search.results.n_items()));
-                }
-                if finished {
-                    break;
+            let mut slice = Instant::now();
+            while receiver.next().await.is_some() {
+                let Some(panel) = weak.upgrade() else { return };
+                panel.results.append(incoming.take());
+                let count = panel.results.n_items();
+                if count == 1 || slice.elapsed() >= Duration::from_millis(4) {
+                    panel.status.set_label(&format!("Searching… {count} found"));
+                    // Let GTK service input and render between bursts.
+                    glib::timeout_future_with_priority(
+                        glib::Priority::DEFAULT_IDLE,
+                        Duration::ZERO,
+                    )
+                    .await;
+                    slice = Instant::now();
                 }
             }
-            let skipped = worker.await;
-            if cancel.is_cancelled() {
-                return;
+            let finished = worker.await;
+            if let Some(panel) = weak.upgrade() {
+                panel.active.take();
+                panel.cancel.set_sensitive(false);
+                let count = panel.results.n_items();
+                panel.status.set_label(&match finished {
+                    Ok(0) if count == 0 => "No matches".into(),
+                    Ok(0) => format!("{count} found"),
+                    Ok(n) => format!("{count} found, {n} inaccessible items skipped"),
+                    Err(_) => "Search failed".into(),
+                });
             }
-            search.active.take();
-            search.stop.set_sensitive(false);
-            let count = search.results.n_items();
-            let message = match skipped {
-                Ok(0) if count == 0 => "No matches".to_string(),
-                Ok(0) => format!("{count} found"),
-                Ok(n) => format!("{count} found, {n} inaccessible items skipped"),
-                Err(_) => "Search failed".to_string(),
-            };
-            search.status.set_label(&message);
         });
+        self.active.replace(Some(Run {
+            cancel,
+            matches,
+            task,
+        }));
+    }
+
+    fn new(reveal: impl Fn(&Path) + 'static) -> Rc<Self> {
+        let results = Results::default();
+        let selection = gtk::SingleSelection::new(Some(results.clone()));
+        let list = gtk::ListView::new(Some(selection.clone()), Some(result_rows()));
+        list.set_widget_name("odyssey-search-results");
+        let widget = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        widget.set_vexpand(true);
+        widget.append(
+            &gtk::ScrolledWindow::builder()
+                .child(&list)
+                .vexpand(true)
+                .hscrollbar_policy(gtk::PolicyType::Never)
+                .build(),
+        );
+        let footer = gtk::Box::builder().spacing(8).margin_bottom(8).build();
+        let status = gtk::Label::builder()
+            .hexpand(true)
+            .xalign(0.)
+            .label("Enter part of a filename")
+            .build();
+        let show = gtk::Button::with_label("Show in Folder");
+        let cancel = gtk::Button::with_label("Cancel");
+        cancel.set_sensitive(false);
+        footer.append(&status);
+        footer.append(&cancel);
+        footer.append(&show);
+        widget.append(&footer);
+        let panel = Rc::new(Self {
+            widget,
+            list,
+            results,
+            status,
+            cancel,
+            last_edit: Cell::default(),
+            active: RefCell::default(),
+        });
+        panel.cancel.connect_clicked(glib::clone!(
+            #[weak]
+            panel,
+            move |_| {
+                panel.stop();
+                panel.last_edit.set(None);
+                panel.status.set_label("Search cancelled");
+            }
+        ));
+        selection
+            .bind_property("selected-item", &show, "sensitive")
+            .transform_to(|_, item: Option<glib::Object>| Some(item.is_some()))
+            .sync_create()
+            .build();
+        show.connect_clicked(glib::clone!(
+            #[weak]
+            selection,
+            move |_| {
+                if let Some(row) = selection
+                    .selected_item()
+                    .and_downcast::<glib::BoxedAnyObject>()
+                {
+                    reveal(&row.borrow::<PathBuf>());
+                }
+            }
+        ));
+        panel.list.connect_activate(move |_, position| {
+            selection.set_selected(position);
+            show.emit_clicked();
+        });
+        panel
     }
 }
 
@@ -202,190 +263,144 @@ fn result_rows() -> gtk::SignalListItemFactory {
     factory
 }
 
-fn dialog(
-    window: &gtk::ApplicationWindow,
-    root: PathBuf,
-    initial: &str,
-    hidden: &gtk::ToggleButton,
-    reveal: impl Fn(&Path) + 'static,
-) -> gtk::Window {
-    let dialog = gtk::Window::builder()
-        .title("Search Subfolders")
-        .transient_for(window)
-        .destroy_with_parent(true)
-        .default_width(580)
-        .default_height(440)
-        .build();
-    let content = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(10)
-        .margin_start(12)
-        .margin_end(12)
-        .margin_top(12)
-        .margin_bottom(12)
-        .build();
-    dialog.set_child(Some(&content));
-    let location = gtk::Label::builder()
-        .label(glib::filename_display_name(&root))
-        .xalign(0.)
-        .ellipsize(gtk::pango::EllipsizeMode::Start)
-        .build();
-    content.append(&location);
-    let controls = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    let entry = gtk::SearchEntry::builder()
-        .hexpand(true)
-        .placeholder_text("Search by name")
-        .build();
-    let show_hidden = gtk::CheckButton::with_label("Show hidden");
-    hidden
-        .bind_property("active", &show_hidden, "active")
-        .bidirectional()
-        .sync_create()
-        .build();
-    let stop = gtk::Button::with_label("Cancel");
-    stop.set_sensitive(false);
-    controls.append(&entry);
-    controls.append(&show_hidden);
-    controls.append(&stop);
-    content.append(&controls);
-    let results = gio::ListStore::new::<glib::BoxedAnyObject>();
-    let selection = gtk::SingleSelection::new(Some(results.clone()));
-    let list = gtk::ListView::new(Some(selection.clone()), Some(result_rows()));
-    let scroll = gtk::ScrolledWindow::builder()
-        .child(&list)
-        .vexpand(true)
-        .hscrollbar_policy(gtk::PolicyType::Never)
-        .build();
-    content.append(&scroll);
-    let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    let status = gtk::Label::builder()
-        .xalign(0.)
-        .hexpand(true)
-        .label("Enter part of a filename")
-        .build();
-    let show = gtk::Button::with_label("Show in Folder");
-    show.set_sensitive(false);
-    footer.append(&status);
-    footer.append(&show);
-    content.append(&footer);
-
-    let search = Rc::new(Search {
-        root,
-        active: RefCell::default(),
-        status,
-        stop,
-        results,
-    });
-    search.stop.connect_clicked(glib::clone!(
-        #[weak]
-        search,
-        move |_| search.cancel()
-    ));
-    dialog.connect_unrealize(glib::clone!(
-        #[strong]
-        search,
-        move |_| search.cancel()
-    ));
-    entry.connect_changed(glib::clone!(
-        #[strong]
-        search,
-        #[weak]
-        show_hidden,
-        move |entry| search.start(&entry.text(), show_hidden.is_active())
-    ));
-    show_hidden.connect_toggled(glib::clone!(
-        #[weak]
-        entry,
-        move |button| search.start(&entry.text(), button.is_active())
-    ));
-    entry.connect_stop_search(glib::clone!(
-        #[weak]
-        dialog,
-        move |_| dialog.close()
-    ));
-    selection.connect_selected_notify(glib::clone!(
-        #[weak]
-        show,
-        move |model| show.set_sensitive(model.selected_item().is_some())
-    ));
-    show.connect_clicked(glib::clone!(
-        #[weak]
-        dialog,
-        #[weak]
-        selection,
-        move |_| {
-            if let Some(row) = selection
-                .selected_item()
-                .and_downcast::<glib::BoxedAnyObject>()
-            {
-                dialog.close();
-                reveal(&row.borrow::<PathBuf>());
-            }
-        }
-    ));
-    list.connect_activate(move |_, position| {
-        selection.set_selected(position);
-        show.emit_clicked();
-    });
-    entry.set_text(initial);
-    gtk::prelude::GtkWindowExt::set_focus(&dialog, Some(&entry));
-    dialog
+pub(super) struct SearchBar {
+    pub entry: gtk::SearchEntry,
+    pub scope: gtk::ToggleButton,
+    panel: RefCell<Option<Rc<Panel>>>,
 }
 
-pub(super) fn install(
-    app: &gtk::Application,
-    window: &gtk::ApplicationWindow,
-    actions: &gio::SimpleActionGroup,
-    controls: &gtk::Box,
-    directory: &Directory,
-    hidden: &gtk::ToggleButton,
-    reveal: impl Fn(&Path) + 'static,
-) {
-    let action = gio::SimpleAction::new("search-subfolders", None);
-    let current = Rc::new(glib::WeakRef::<gtk::Window>::new());
-    directory.watch_folder(glib::clone!(
-        #[weak]
-        action,
-        #[strong]
-        current,
-        move |directory| {
-            if let Some(dialog) = current.upgrade().filter(|dialog| dialog.is_visible()) {
-                dialog.close();
+impl SearchBar {
+    pub fn new() -> Rc<Self> {
+        let entry = gtk::SearchEntry::builder()
+            .placeholder_text("Search by name")
+            .tooltip_text("Search this folder (Ctrl+F)")
+            .width_chars(8)
+            .max_width_chars(26)
+            .hexpand(true)
+            .halign(gtk::Align::Center)
+            .build();
+        let scope = gtk::ToggleButton::builder()
+            .label("Subfolders")
+            .tooltip_text("Include subfolders (Ctrl+Shift+F)")
+            .build();
+        scope.connect_clicked(glib::clone!(
+            #[weak]
+            entry,
+            move |_| {
+                entry.grab_focus();
             }
-            action.set_enabled(directory.file().is_some_and(|file| file.is_native()));
-        }
-    ));
-    let reveal = Rc::new(reveal);
-    action.connect_activate(glib::clone!(
-        #[weak]
-        window,
-        #[weak]
-        directory,
-        #[weak]
-        hidden,
-        move |_, _| {
-            if let Some(dialog) = current.upgrade().filter(|dialog| dialog.is_visible()) {
-                dialog.present();
-            } else if let Some(root) = directory.file().and_then(|folder| folder.path()) {
-                let reveal = reveal.clone();
-                let dialog = dialog(
-                    &window,
-                    root,
-                    &directory.filter_text(),
-                    &hidden,
-                    move |path| reveal(path),
-                );
-                current.set(Some(&dialog));
-                dialog.present();
+        ));
+        Rc::new(Self {
+            entry,
+            scope,
+            panel: RefCell::default(),
+        })
+    }
+
+    pub fn reset(&self) {
+        self.entry.set_text("");
+        self.scope.set_active(false);
+    }
+
+    pub fn focus(&self, recursive: bool) {
+        self.scope.set_active(recursive);
+        self.entry.grab_focus();
+        self.entry.select_region(0, -1);
+    }
+
+    pub fn result_list(&self) -> Option<gtk::ListView> {
+        self.panel.borrow().as_ref().map(|p| p.list.clone())
+    }
+
+    pub fn update(&self, directory: &Directory, hidden: &gtk::ToggleButton) {
+        let text = self.entry.text();
+        if self.scope.is_active() {
+            if let Some(panel) = self.panel.borrow().as_ref()
+                && let Some(root) = directory.file().and_then(|f| f.path())
+            {
+                panel.start(root, text.into(), hidden.is_active());
             }
+        } else if directory.filter_text() != text {
+            directory.set_filter_text(text.as_str());
         }
-    ));
-    actions.add_action(&action);
-    app.set_accels_for_action("win.search-subfolders", &["<Control><Shift>f"]);
-    let button: gtk::Button =
-        crate::tool_button("Search Subfolders (Ctrl+Shift+F)", "system-search-symbolic");
-    button.set_action_name(Some("win.search-subfolders"));
-    controls.insert_child_after(&button, Some(hidden));
+    }
+
+    pub fn install(
+        self: &Rc<Self>,
+        directory: &Directory,
+        body: &gtk::Box,
+        hidden: &gtk::ToggleButton,
+        show_files: impl Fn(bool) + 'static,
+        reveal: impl Fn(&Path) + 'static,
+    ) {
+        let reveal = Rc::new(reveal);
+        self.scope.connect_toggled(glib::clone!(
+            #[weak(rename_to = bar)]
+            self,
+            #[weak]
+            directory,
+            #[weak]
+            body,
+            #[weak]
+            hidden,
+            move |scope| {
+                if scope.is_active() {
+                    if !directory.filter_text().is_empty() {
+                        directory.set_filter_text("");
+                    }
+                    let panel = Panel::new(glib::clone!(
+                        #[weak]
+                        bar,
+                        #[strong]
+                        reveal,
+                        move |path| {
+                            bar.reset();
+                            reveal(path);
+                        }
+                    ));
+                    body.append(&panel.widget);
+                    bar.panel.replace(Some(panel));
+                } else if let Some(panel) = bar.panel.take() {
+                    panel.stop();
+                    body.remove(&panel.widget);
+                }
+                show_files(!scope.is_active() && !directory.is_library());
+                bar.update(&directory, &hidden);
+            }
+        ));
+        self.entry.connect_changed(glib::clone!(
+            #[weak(rename_to = bar)]
+            self,
+            #[weak]
+            directory,
+            #[weak]
+            hidden,
+            move |_| bar.update(&directory, &hidden)
+        ));
+        directory.connect_filter_text_notify(glib::clone!(
+            #[weak(rename_to = bar)]
+            self,
+            move |dir| {
+                if !bar.scope.is_active() && bar.entry.text() != dir.filter_text() {
+                    bar.entry.set_text(&dir.filter_text());
+                }
+            }
+        ));
+        hidden.connect_toggled(glib::clone!(
+            #[weak(rename_to = bar)]
+            self,
+            #[weak]
+            directory,
+            move |hidden| if bar.scope.is_active() {
+                bar.update(&directory, hidden);
+            }
+        ));
+        directory.watch_folder(glib::clone!(
+            #[weak(rename_to = bar)]
+            self,
+            move |_| bar.reset()
+        ));
+    }
 }
 
 #[cfg(test)]

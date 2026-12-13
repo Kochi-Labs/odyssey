@@ -2,6 +2,7 @@ mod changes;
 mod grouping;
 #[cfg(test)]
 mod grouping_tests;
+mod matcher;
 #[cfg(test)]
 mod sort_tests;
 
@@ -26,6 +27,7 @@ pub(super) use changes::NameEdit;
 use changes::{Changes, affected_hard_links, link_target_changed, linked_manifest, reconcile};
 pub(crate) use grouping::GroupBy;
 use grouping::Groups;
+pub(crate) use matcher::FilenameMatcher;
 
 pub(crate) const GROUP_HEADING: &str = "odyssey::group-heading";
 
@@ -186,18 +188,6 @@ impl VisibleRows {
     }
 }
 
-// Fold the query once per publication. Ordinary ASCII filenames can be
-// compared in place without allocating a second string for every entry.
-pub(super) fn matches_filename(name: &str, folded: &str) -> bool {
-    if name.is_ascii() {
-        name.as_bytes()
-            .windows(folded.len())
-            .any(|part| part.eq_ignore_ascii_case(folded.as_bytes()))
-    } else {
-        glib::casefold(name).contains(folded)
-    }
-}
-
 impl Rows {
     pub(super) fn at(&self, index: usize) -> Option<&Entry> {
         self.visible
@@ -223,6 +213,7 @@ mod imp {
         pub(super) hidden: Cell<bool>,
         #[property(get, set = Self::set_filter_text)]
         pub(super) filter_text: RefCell<String>,
+        pub(super) matcher: RefCell<Option<Box<FilenameMatcher>>>,
         pub(super) sort: Cell<SortOrder>,
         pub(super) group: Cell<GroupBy>,
         pub(super) sort_requested: Cell<bool>,
@@ -239,8 +230,16 @@ mod imp {
     impl Directory {
         fn set_filter_text(&self, text: String) {
             if *self.filter_text.borrow() != text {
+                let next = (!text.is_empty()).then(|| Box::new(FilenameMatcher::new(&text)));
+                let narrows = self
+                    .matcher
+                    .borrow()
+                    .as_ref()
+                    .zip(next.as_ref())
+                    .is_some_and(|(previous, next)| next.refines(previous));
+                self.matcher.replace(next);
                 self.filter_text.replace(text);
-                self.obj().refilter();
+                self.obj().refilter(narrows);
             }
         }
     }
@@ -1009,15 +1008,14 @@ impl Directory {
     fn rows_for(&self, snapshot: Arc<Snapshot>) -> Rows {
         let state = self.imp();
         let show_hidden = state.hidden.get() || self.is_trash();
-        let text = state.filter_text.borrow();
-        let query = (!text.is_empty()).then(|| glib::casefold(text.as_str()));
+        let query = state.matcher.borrow();
         let entries = &snapshot.entries;
         let include = |i: usize| {
             let entry = &entries[i];
             (show_hidden || !entry.hidden)
                 && query
                     .as_ref()
-                    .is_none_or(|q| matches_filename(entry.display_name(), q))
+                    .is_none_or(|q| q.matches(entry.display_name()))
         };
         let visible = if let Some(groups) = &snapshot.groups {
             groups.visible(entries.len(), include)
@@ -1029,11 +1027,26 @@ impl Directory {
         Rows { snapshot, visible }
     }
 
-    fn refilter(&self) {
+    fn refilter(&self, narrows: bool) {
         let state = self.imp();
         if state.ready.get() {
             let snapshot = state.rows.borrow().snapshot.clone();
-            self.publish(self.rows_for(snapshot), &HashSet::new());
+            let next = if narrows && snapshot.groups.is_none() {
+                // Previous hits are in snapshot order and already honor hidden files.
+                let old = state.rows.borrow();
+                let matcher = state.matcher.borrow();
+                let matcher = matcher.as_ref().expect("nonempty refined query");
+                let positions = (0..old.visible.len())
+                    .filter_map(|pos| old.visible.entry_index(pos))
+                    .filter(|&i| matcher.matches(snapshot.entries[i].display_name()));
+                Rows {
+                    visible: VisibleRows::from_positions(positions),
+                    snapshot,
+                }
+            } else {
+                self.rows_for(snapshot)
+            };
+            self.publish(next, &HashSet::new());
             self.update_count();
         }
     }
@@ -1044,7 +1057,7 @@ impl Directory {
 
     pub fn show_hidden(&self, show: bool) {
         if self.imp().hidden.replace(show) != show && !self.is_trash() {
-            self.refilter();
+            self.refilter(false);
         }
     }
 
@@ -1284,6 +1297,18 @@ mod tests {
                 Path::new(expected)
             );
         }
+        // Refinements operate on previous hits. A deletion, a replacement, or a
+        // hidden-file toggle must consult the whole snapshot again.
+        model.set_filter_text("r");
+        model.set_filter_text("REP");
+        assert_eq!(model.n_items(), 1);
+        model.show_hidden(true);
+        assert_eq!(model.n_items(), 2);
+        model.set_filter_text("hidden report");
+        assert_eq!(model.n_items(), 1);
+        model.set_filter_text("r");
+        assert_eq!(model.n_items(), 3);
+        model.show_hidden(false);
         model.set_filter_text("*.txt");
         assert_eq!(model.status(), "No matches");
         model.set_filter_text("REPORT");
