@@ -2,24 +2,13 @@
 
 Odyssey is a native Linux file explorer written in Rust with GTK4. It lists folders first, lets you sort by name, size or modification time, and opens files with your desktop’s default application.
 
-## Local folder launch
-
-| Private desktop | List a 1,000-file folder | List a 100,000-file folder | Peak RSS at 100,000 files | CPU to list 100,000 files |
-| --- | ---: | ---: | ---: | ---: |
-| Ready before launch | **145.7 ms** (152.5) | **138.9 ms** (146.2) | 61.19 MiB | 140 ms |
-| Starting with Odyssey | **503.5 ms** (513.4) | **544.1 ms** (584.0) | 61.34 MiB | 150 ms |
-
-Release build `d88a83e` on Fedora 44, Core Ultra 5 125H, Btrfs/NVMe, Rust 1.97.1, GTK 4.22.5 and KWin Wayland with Cairo. Each cell gives the median of five fresh launches, with the slowest time in parentheses. The two modes alternated on newly generated warm folders. CPU and peak resident memory cover the Odyssey process. All twenty runs recorded zero CPU ticks during the three-second idle sample.
-
-Both modes time process launch through the full sorted count observed over accessibility. All ten launches on a responsive desktop finished under 450 ms. The original benchmark starts Odyssey as soon as the private Wayland socket and accessibility registry exist. That mode includes time waiting for KWin to serve its first clients and missed the 450 ms target. [Reproduce the measurements](#reproduce-the-measurements)
-
-## Earlier comparison with Dolphin and Nautilus
+## Odyssey vs. Dolphin and Nautilus
 
 | List a 1,000-file folder | List a 100,000-file folder | Resident RAM at 100,000 files | CPU time to list 100,000 files |
 | :---: | :---: | :---: | :---: |
-| **0.48 s**<br>Dolphin 0.79 s<br>Nautilus 1.52 s | **0.48 s**<br>Dolphin 2.48 s<br>Nautilus 4.17 s | **60.78 MiB**<br>Dolphin 213.16 MiB<br>Nautilus 252.88 MiB | **0.130 s**<br>Dolphin 7.74 s<br>Nautilus 4.95 s |
+| **0.50 s**<br>Dolphin 0.79 s<br>Nautilus 1.52 s | **0.54 s**<br>Dolphin 2.48 s<br>Nautilus 4.17 s | **61.34 MiB**<br>Dolphin 213.16 MiB<br>Nautilus 252.88 MiB | **0.150 s**<br>Dolphin 7.74 s<br>Nautilus 4.95 s |
 
-**Odyssey** is shown in bold, followed by Dolphin 26.08.2 and GNOME Files (Nautilus) 50.4. All values are medians from fresh launches on the same Btrfs/NVMe volume. Odyssey (`e9b930c`) had ten warm launches per folder size. The Dolphin and Nautilus figures come from three earlier launches per folder size. [Benchmark details](#benchmark-details)
+**Odyssey** is shown in bold, followed by Dolphin 26.08.2 and GNOME Files (Nautilus) 50.4. All values are medians from fresh launches on the same Btrfs/NVMe volume. Odyssey (`d88a83e`) had five launches per folder size using the original benchmark with warm filesystem caches. The Dolphin and Nautilus figures come from three earlier launches per folder size. [Benchmark details](#benchmark-details)
 
 ## Run locally
 
@@ -361,6 +350,10 @@ After a local folder opens, Odyssey batches creates, deletes, and renames. It lo
 Size and Modified collect the active sort field on a background worker. On Linux the worker opens the directory once and requests size or modification time with `statx`. Virtual folders such as Trash request that field during GIO enumeration. The worker keeps numeric keys alongside the sorted entries so a direction change can reuse them. Local name order needs no numeric key storage. Remote rows retain available sizes and timestamps in shared chunks for later sorts. Common modification times use eight bytes per entry with full nanosecond precision. If a timestamp exceeds the packed range, the worker widens the column and preserves the original values. Dolphin also requests data for its active sort field, and GTK documents incremental sorting for large lists. Odyssey uses its existing worker so filesystem queries stay off the GTK thread. [Dolphin file-item model](https://github.com/KDE/dolphin/blob/master/src/kitemviews/kfileitemmodel.cpp) · [GTK sorting model](https://docs.gtk.org/gtk4/class.SortListModel.html) · [GIO attribute queries](https://docs.gtk.org/gio/method.File.query_info.html)
 
 ## Benchmark details
+
+Odyssey `d88a83e` ran on Fedora 44, Core Ultra 5 125H, Btrfs/NVMe, Rust 1.97.1, GTK 4.22.5 and KWin Wayland with Cairo. The comparison above measures launch through the full sorted count and includes waiting for KWin to respond. The slowest runs took 513.4 ms for 1,000 files and 584.0 ms for 100,000 files.
+
+In five alternating runs per size with `--ready-desktop`, KWin answered a Wayland request before launch. Median times were 145.7 ms and 138.9 ms respectively. All twenty runs recorded zero CPU ticks during the three-second idle sample.
 
 ### Delayed WebDAV listing
 
