@@ -127,6 +127,8 @@ Open a folder and choose **Places → Pin Folder**. Use the pencil beside a book
 
 For SFTP or WebDAV, install the matching GIO backend (for example, `gvfs-backends` on Ubuntu) and run Odyssey in a desktop D-Bus session. Press **Ctrl+L**, type an address such as `sftp://sam@host/reports`, `dav://host:8080/share` or `davs://host/share`, and press **Enter**. Use `davs` for HTTPS. Odyssey reads the directory before switching views and uses those entries for the first listing. Enter credentials in the sign-in prompt. Odyssey rejects addresses containing a password, query or fragment.
 
+In Details view, Odyssey reuses available sort values and keeps the last 128 remote row results available for scrolling and column changes. Each view allows up to 16 simultaneous detail requests. Rows that leave the viewport release their requests. Press **F5** or **Ctrl+R** to refresh cached details after changes on the server. Missing values stay unknown.
+
 Choose **Cancel connection** or press **Escape** in the address field to keep the previous folder. After connecting, **Back** and **Forward** retain the remote URI. If the connection drops, restore the network, press **Ctrl+L** and resubmit the address. Bookmarks, previews and file edits are available for local files and folders.
 
 #### Check WebDAV and offline recovery
@@ -277,7 +279,7 @@ For a single symbolic link, **Show Target** opens its containing folder and sele
 
 For a destination picker, right-click a regular file or a group of files and choose **Copy Files To…**. Press **Ctrl+J** or open **Operations** to see the destination, progress and any per-file errors. You can navigate away and return while the job continues.
 
-Copies of local regular files keep the source modification time to the precision supported by the destination filesystem. If setting that time fails, Operations reports the error and the file stays unpublished.
+The copy worker opens the destination folder once per batch. Each regular file uses that same directory handle for the conflict check, staging and publication. Copies of local regular files keep the source modification time to the precision supported by the destination filesystem. If setting that time fails, Operations reports the error and the file stays unpublished.
 
 Jobs run in submission order. Cancelling a queued job skips it entirely. Cancelling a running job keeps copies already published, discards the unfinished copy and skips the remaining files. If the destination name already exists, Odyssey leaves it untouched, reports that item and continues. Folder copies include hidden items and preserve symlinks without following them. A special file, a folder nested more than 256 levels deep or a destination inside the source prevents publication of that tree. A finished job stays in Operations until you dismiss it.
 
@@ -314,6 +316,33 @@ After a local folder opens, Odyssey batches creates, deletes, and renames. It lo
 Size and Modified collect the active sort field on a background worker. On Linux the worker opens the directory once and requests size or modification time with `statx`. Virtual folders such as Trash request that field during GIO enumeration. The worker keeps numeric keys alongside the sorted entries so a direction change can reuse them. Name order needs no numeric key storage. Common modification times use eight bytes per entry with full nanosecond precision. If a timestamp exceeds the packed range, the worker widens the column and preserves the original values. Dolphin also requests data for its active sort field, and GTK documents incremental sorting for large lists. Odyssey uses its existing worker so filesystem queries stay off the GTK thread. [Dolphin file-item model](https://github.com/KDE/dolphin/blob/master/src/kitemviews/kfileitemmodel.cpp) · [GTK sorting model](https://docs.gtk.org/gtk4/class.SortListModel.html) · [GIO attribute queries](https://docs.gtk.org/gio/method.File.query_info.html)
 
 ## Benchmark details
+
+### Remote browsing and regular file transfers
+
+[PR #145](https://github.com/Kochi-Labs/odyssey/pull/145) compares main (`643520b`) and `269d9e6` on Fedora 44, Core Ultra 5 125H, Btrfs/NVMe, Rust 1.97.1 and GTK 4.22.5. The release builds ran in alternating order. The 1,000-entry WebDAV case and local copy jobs each completed ten pairs. The 100,000-entry WebDAV case is preliminary, with two complete pairs. Values are medians with the slowest elapsed time in parentheses. The WebDAV and copy probes used logical CPUs 0–7.
+
+The read-only loopback WebDAV fixture used GVfs, a 10 ms delay per request and a private KWin Wayland session with Cairo. Each run opened the folder, scrolled to the end and back, enabled Type, sorted by Size, reversed it, sorted by Modified and grouped by month. CPU covers the Odyssey process through grouping. RSS was sampled 220 ms after the first visible size. A 10 ms GLib timer recorded the largest interval between callbacks in each run. These figures exclude the server and GVfs processes.
+
+| Entries | Build | Sorted count ms (slowest) | First paint ms | First visible size ms | Sequence CPU ms | Loaded RSS MiB | Largest GTK timer gap ms |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,000 | Main | 80.2 (84.3) | 99.1 | 153.2 | 152.2 | 58.95 | 18.4 |
+| 1,000 | Branch | 78.8 (94.9) | 96.9 | 151.0 | 134.6 | 59.13 | 18.8 |
+| 100,000 | Main | 2239.0 (2409.2) | 2256.9 | 2269.8 | 3019.6 | 62.92 | 18.0 |
+| 100,000 | Branch | 1906.7 (1988.5) | 1925.2 | 1938.5 | 2850.2 | 62.94 | 18.7 |
+
+Both sizes used one OPTIONS and four folder PROPFIND requests per run. Per-file PROPFIND requests fell from 52 to 27, reducing total requests from 57 to 32. Neither build issued GET or HEAD. At 1,000 entries, median CPU fell 11.6%, loaded RSS rose 0.18 MiB and the slowest count took 10.6 ms longer. The 100,000-entry sample is too small to establish a speedup. This pass did not repeat the local launch benchmark or measure live SFTP latency. The executable grew by 8,800 bytes (0.18%).
+
+| Same-volume Btrfs job | Main ms (slowest) | Branch ms (slowest) | Main CPU ms | Branch CPU ms |
+| --- | ---: | ---: | ---: | ---: |
+| 1,000 × 4 KiB | 27.789 (38.123) | 27.171 (32.181) | 27.608 | 26.542 |
+| 1 × 64 MiB | 0.430 (0.468) | 0.430 (0.459) | 0.122 | 0.095 |
+| Retry 100 × 4 KiB after conflicts | 2.665 (3.029) | 2.365 (2.825) | 2.408 | 2.240 |
+| Cancel after 1 MiB | 0.078 (1.245) | 0.066 (0.143) | — | — |
+| Retry interrupted and conflicted items | 0.305 (0.509) | 0.287 (0.699) | — | — |
+
+Copies used warm sources and fresh destinations on the same Btrfs volume. Timing covered queue submission through idle. The probe checked every output byte and modification time after timing. Cancellation started at the first 1 MiB progress callback of a 4 MiB file. Retry copied the interrupted file from the beginning and retried a conflict after the destination was cleared. Btrfs can share extents, so logical throughput can exceed physical disk bandwidth.
+
+For 1,000 small files, median CPU fell 3.9% and logical throughput rose from 140.6 to 143.8 MiB/s. The 64 MiB job was effectively unchanged at 0.430 ms in both builds. Median cancellation time fell 16%. The slowest retry of the interrupted and conflicted pair rose from 0.509 to 0.699 ms. The last two rows measure elapsed time only.
 
 ### Large selections and recursive search
 
