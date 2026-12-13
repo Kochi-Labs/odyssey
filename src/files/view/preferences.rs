@@ -120,6 +120,7 @@ pub(super) fn install(
     view: &Rc<View>,
     app: &gtk::Application,
     actions: &impl IsA<gio::ActionMap>,
+    body: &gtk::Box,
     change: impl Fn(Layout) + Clone + 'static,
 ) {
     let Some(directory) = view.directory.upgrade() else {
@@ -186,19 +187,37 @@ pub(super) fn install(
             });
         }
     );
-    directory.watch_folder(glib::clone!(
+    let update_actions = glib::clone!(
+        #[weak]
+        body,
         #[weak]
         folder,
         #[weak]
         reset,
+        #[weak]
+        default,
+        move |has_key| {
+            let visible = body.get_visible();
+            default.set_enabled(visible);
+            folder.set_enabled(visible && has_key);
+            reset.set_enabled(visible && has_key);
+        }
+    );
+    directory.watch_folder(glib::clone!(
+        #[strong]
+        update_actions,
         #[strong]
         restore,
         move |directory| {
             let key = directory.file().as_ref().and_then(folder_key);
-            folder.set_enabled(key.is_some());
-            reset.set_enabled(key.is_some());
+            update_actions(key.is_some());
             restore(key, None);
         }
+    ));
+    body.connect_visible_notify(glib::clone!(
+        #[weak]
+        directory,
+        move |_| update_actions(directory.file().as_ref().and_then(folder_key).is_some())
     ));
     reset.connect_activate(glib::clone!(
         #[weak]

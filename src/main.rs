@@ -272,13 +272,20 @@ fn browser_page(
     toolbar.append(&controls);
     let hidden: gtk::ToggleButton = tool_button("Show hidden", "view-reveal-symbolic");
     let view = files::View::new(&directory, &hidden, jobs);
+    let search = search::SearchBar::new();
     let focus_files = glib::clone!(
+        #[weak]
+        search,
         #[weak]
         view,
         #[weak]
         list,
         move || {
-            view.file_widget(&list).grab_focus();
+            if let Some(results) = search.result_list() {
+                results.grab_focus();
+            } else {
+                view.file_widget(&list).grab_focus();
+            }
         }
     );
     let address = places::Location::new(&directory, focus_files.clone());
@@ -379,37 +386,42 @@ fn browser_page(
             }
         }
     ));
-    let filter = gtk::SearchEntry::builder()
-        .placeholder_text("Filter by name")
-        .tooltip_text("Filter this folder by name (Ctrl+F)")
-        .width_chars(8)
-        .max_width_chars(26)
-        .hexpand(true)
-        .halign(gtk::Align::Center)
-        .build();
     let file_controls = gtk::Box::new(gtk::Orientation::Horizontal, 3);
     file_controls.set_hexpand(true);
     controls.append(&file_controls);
-    file_controls.append(&filter);
-    directory
-        .bind_property("filter-text", &filter, "text")
-        .bidirectional()
-        .sync_create()
-        .build();
-    filter.connect_stop_search(move |entry| {
-        entry.set_text("");
-        focus_files();
-    });
-    let focus_filter = gio::SimpleAction::new("filter", None);
-    focus_filter.connect_activate(glib::clone!(
+    file_controls.append(&search.entry);
+    file_controls.append(&search.scope);
+    search.entry.connect_stop_search(glib::clone!(
         #[weak]
-        filter,
-        move |_, _| {
-            filter.grab_focus();
-            filter.select_region(0, -1);
+        search,
+        move |_| {
+            search.reset();
+            focus_files();
+        }
+    ));
+    let focus_filter = gio::SimpleAction::new("filter", None);
+    let recursive = gio::SimpleAction::new("search-subfolders", None);
+    for (action, include_subfolders) in [(&focus_filter, false), (&recursive, true)] {
+        action.connect_activate(glib::clone!(
+            #[weak]
+            search,
+            move |_, _| search.focus(include_subfolders)
+        ));
+        actions.add_action(action);
+    }
+    directory.watch_folder(glib::clone!(
+        #[weak]
+        search,
+        #[weak]
+        recursive,
+        move |dir| {
+            let native = dir.file().is_some_and(|f| f.is_native());
+            search.scope.set_sensitive(native);
+            recursive.set_enabled(native);
         }
     ));
     app.set_accels_for_action("win.filter", &["<Control>f"]);
+    app.set_accels_for_action("win.search-subfolders", &["<Control><Shift>f"]);
     // The toolbar, contextual actions, and reveal operations all toggle this
     // page's button. A shortcut on the active pane uses the same transition.
     let show_hidden = gio::SimpleAction::new("show-hidden", None);
@@ -440,7 +452,17 @@ fn browser_page(
     refresh.connect_activate(glib::clone!(
         #[weak]
         directory,
-        move |_, _| directory.refresh()
+        #[weak]
+        search,
+        #[weak]
+        hidden,
+        move |_, _| {
+            if search.scope.is_active() {
+                search.update(&directory, &hidden);
+            } else {
+                directory.refresh();
+            }
+        }
     ));
     actions.add_action(&refresh);
     app.set_accels_for_action("win.refresh", &["F5", "<Control>r"]);
@@ -535,17 +557,25 @@ fn browser_page(
     let content = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     content.append(&sidebar);
     content.append(&pane);
-    transfer_ui::shortcuts(&content, &list);
+    transfer_ui::shortcuts(&content, &list, &files);
     // Let popovers handle Escape first. A filter remains active when focus
     // moves to a row, a sort heading or the hidden-files toggle.
     let keys = gtk::EventControllerKey::new();
-    keys.connect_key_pressed(move |_, key, _, _| {
-        if key == gtk::gdk::Key::Escape && !filter.text().is_empty() {
-            filter.emit_stop_search();
-            return glib::Propagation::Stop;
+    keys.connect_key_pressed(glib::clone!(
+        #[weak]
+        search,
+        #[upgrade_or]
+        glib::Propagation::Proceed,
+        move |_, key, _, _| {
+            if key == gtk::gdk::Key::Escape
+                && (search.scope.is_active() || !search.entry.text().is_empty())
+            {
+                search.entry.emit_stop_search();
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
         }
-        glib::Propagation::Proceed
-    });
+    ));
     content.add_controller(keys);
     app.set_accels_for_action("win.location", &["<Control>l"]);
     actions.add_action(&address.action());
@@ -587,21 +617,48 @@ fn browser_page(
     );
     siblings::install(&files, &directory, jobs, reveal.clone());
     duplicates::install(window, &actions, &directory, reveal.clone());
-    search::install(
-        app,
-        window,
-        &actions,
-        &file_controls,
-        &directory,
-        &hidden,
-        reveal.clone(),
-    );
     actions.add_action(&back);
     actions.add_action(&forward);
-    actions.add_action(&focus_filter);
     view.install(app, &actions, &file_controls, &files, &list, &rows);
     job_ui::install(app, window, &actions, &controls, jobs, &list, &directory);
     controls.append(&tabs::menu());
+    let show_folder = glib::clone!(
+        #[weak]
+        files,
+        #[weak]
+        footer,
+        #[weak]
+        footer_line,
+        #[weak]
+        actions,
+        move |visible: bool| {
+            files.set_visible(visible);
+            footer.set_visible(visible);
+            footer_line.set_visible(visible);
+            // Accelerators must never act on the concealed folder selection.
+            for name in [
+                "rename",
+                "new-folder",
+                "select-pattern",
+                "invert-selection",
+                "copy-files-to",
+            ] {
+                if let Some(action) = actions
+                    .lookup_action(name)
+                    .and_downcast::<gio::SimpleAction>()
+                {
+                    action.set_enabled(visible);
+                }
+            }
+        }
+    );
+    search.install(
+        &directory,
+        &body,
+        &hidden,
+        show_folder.clone(),
+        reveal.clone(),
+    );
     let library = places::library::install(
         window,
         &actions,
@@ -610,25 +667,18 @@ fn browser_page(
         &body,
         glib::clone!(
             #[weak]
-            files,
-            #[weak]
             file_controls,
             #[weak]
             focus_filter,
-            #[weak]
-            footer_line,
-            #[weak]
-            footer,
             move |open| {
-                files.set_visible(!open);
+                show_folder(!open);
                 file_controls.set_visible(!open);
                 focus_filter.set_enabled(!open);
-                footer_line.set_visible(!open);
-                footer.set_visible(!open);
             }
         ),
     );
     tabs::Page {
+        search,
         library,
         hidden,
         view,

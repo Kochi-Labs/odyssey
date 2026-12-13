@@ -219,7 +219,25 @@ impl View {
         let smaller = gio::SimpleAction::new("zoom-out", None);
         let larger = gio::SimpleAction::new("zoom-in", None);
         let reset = gio::SimpleAction::new("zoom-reset", None);
+        let controls_enabled = glib::clone!(
+            #[weak]
+            body,
+            #[weak]
+            smaller,
+            #[weak]
+            larger,
+            #[weak]
+            thumbnails,
+            move |layout: Layout| {
+                let visible = body.get_visible();
+                smaller.set_enabled(visible && layout.zoom > MIN);
+                larger.set_enabled(visible && layout.zoom < MAX);
+                thumbnails.set_enabled(visible && layout.mode == Mode::Icons);
+            }
+        );
         let change = glib::clone!(
+            #[strong]
+            controls_enabled,
             #[weak(rename_to = view)]
             self,
             #[weak]
@@ -228,12 +246,6 @@ impl View {
             rows,
             #[weak]
             mode,
-            #[weak]
-            smaller,
-            #[weak]
-            larger,
-            #[weak]
-            thumbnails,
             move |layout: Layout, restoring: bool| {
                 // A late restore must not pull focus from the filter or another pane.
                 let widget = view.file_widget(&list);
@@ -252,9 +264,7 @@ impl View {
                     });
                 view.revision.set(view.revision.get() + 1);
                 view.apply(layout);
-                smaller.set_enabled(layout.zoom > MIN);
-                larger.set_enabled(layout.zoom < MAX);
-                thumbnails.set_enabled(layout.mode == Mode::Icons);
+                controls_enabled(layout);
                 let size = [48, 64, 80, 96, 112, 128][(layout.zoom - MIN) as usize];
                 view.grid.apply(
                     &list,
@@ -332,7 +342,9 @@ impl View {
             app.set_accels_for_action(&name, shortcuts);
         }
         self.menu.append_section(None, &zoom);
-        preferences::install(self, app, actions, move |layout| restore(layout, true));
+        preferences::install(self, app, actions, body, move |layout| {
+            restore(layout, true)
+        });
         let columns = gio::SimpleAction::new("columns", None);
         columns.connect_activate(glib::clone!(
             #[strong(rename_to = view)]
@@ -364,7 +376,30 @@ impl View {
         self.menu.append_section(None, &navigation);
         let button = gtk::MenuButton::builder().label("View").build();
         let menu = self.menu.clone();
-        controls.append(&crate::menu_on_open(button, move || menu.clone()));
+        let button = crate::menu_on_open(button, move || menu.clone());
+        controls.append(&button);
+        let update = glib::clone!(
+            #[weak(rename_to = view)]
+            self,
+            #[weak]
+            mode,
+            #[weak]
+            reset,
+            #[weak]
+            columns,
+            #[weak]
+            button,
+            move |body: &gtk::Box| {
+                let visible = body.get_visible();
+                button.set_visible(visible);
+                mode.set_enabled(visible);
+                reset.set_enabled(visible);
+                columns.set_enabled(visible);
+                controls_enabled(view.layout.get());
+            }
+        );
+        update(body);
+        body.connect_visible_notify(update);
 
         // Use the actual viewport width, excluding the vertical scrollbar.
         // Defer width changes until GTK finishes allocating its children.

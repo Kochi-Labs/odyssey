@@ -12,6 +12,7 @@ use crate::{Directory, columns::Tab, history::FolderHistory, jobs::Jobs};
 const CLOSED_LIMIT: usize = 10;
 
 pub(super) struct Page {
+    pub search: Rc<crate::search::SearchBar>,
     pub library: crate::places::library::LibraryPane,
     pub hidden: gtk::ToggleButton,
     pub view: Rc<crate::files::View>,
@@ -28,7 +29,11 @@ pub(super) struct Page {
 
 impl Page {
     pub fn focus_files(&self) {
-        if let Some(list) = self.library.focus_widget() {
+        if let Some(list) = self
+            .search
+            .result_list()
+            .or_else(|| self.library.focus_widget())
+        {
             list.grab_focus();
         } else {
             self.file_widget().grab_focus();
@@ -234,7 +239,7 @@ impl Tabs {
         let page = pages[index as usize].active();
         let model = page.list.model()?;
         let selected = model.selection();
-        if selected.size() != 1 || page.directory.is_trash() {
+        if selected.size() != 1 || page.directory.is_trash() || page.search.scope.is_active() {
             return None;
         }
         let pos = selected.minimum();
