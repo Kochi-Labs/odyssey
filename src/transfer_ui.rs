@@ -5,8 +5,8 @@ use gtk::{gdk, gio, glib, prelude::*};
 
 use crate::{Directory, job_ui, jobs::Jobs, transfer::Action};
 
-const COPIED: &str = "x-special/gnome-copied-files";
-const URIS: &str = "text/uri-list";
+pub(crate) const COPIED: &str = "x-special/gnome-copied-files";
+pub(crate) const URIS: &str = "text/uri-list";
 const MAX_BYTES: usize = 32 * 1024 * 1024;
 
 fn provider(directory: &Directory, action: Action) -> Option<gdk::ContentProvider> {

@@ -34,7 +34,9 @@ For local files and folders, choose **Copy Path** or **Copy Paths** to copy abso
 
 Right-click empty space and choose **New Document…**, or press **Ctrl+Alt+N**. Choose **Empty File** or a desktop template, enter a filename and press **Enter**. Odyssey keeps existing files intact and selects the new file when it appears.
 
-Only opening this dialog reads the XDG Templates folder (by default `~/Templates`). It lists regular files in visible subfolders and skips hidden entries and links. **Empty File** is available even if templates are disabled or unavailable.
+To save copied text or a PNG screenshot, right-click the background of a writable local folder and choose **Paste as New File…**. Confirm the file format and name, then choose **Save**. Existing files are kept, and cancelling discards the staged data.
+
+Only opening the New Document dialog reads the XDG Templates folder (by default `~/Templates`). It lists regular files in visible subfolders and skips hidden entries and links. **Empty File** is available even if templates are disabled or unavailable.
 
 ### Free space and selection size
 

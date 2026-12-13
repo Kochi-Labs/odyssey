@@ -6,6 +6,7 @@ license = "GPL-3.0-only"
 description = "A native Linux directory browser"
 
 [dependencies]
+crc32fast = "1"
 futures-channel = "0.3"
 futures-util = { version = "0.3", default-features = false }
 libc = "0.2"

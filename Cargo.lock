@@ -519,6 +519,7 @@ dependencies = [
 name = "odyssey"
 version = "0.1.0"
 dependencies = [
+ "crc32fast",
  "futures-channel",
  "futures-util",
  "gtk4",

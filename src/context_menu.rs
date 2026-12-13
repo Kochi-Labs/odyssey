@@ -255,6 +255,11 @@ impl FileMenu {
                 }
             }
             menu.append(Some("Paste"), Some("transfer.paste"));
+            if target.is_none()
+                && let Some(folder) = directory.file().and_then(|file| file.path())
+            {
+                crate::clipboard_file::offer(&actions, &menu, list, folder);
+            }
         }
         if target.is_some() {
             if let Some(folder) = directory.file() {
