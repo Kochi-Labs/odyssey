@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Odyssey
+GenericName=File Manager
+Comment=Browse files and folders
+Icon=io.github.kochi_labs.Odyssey
+Exec=odyssey %f
+Terminal=false
+Categories=System;FileTools;FileManager;
+MimeType=inode/directory;

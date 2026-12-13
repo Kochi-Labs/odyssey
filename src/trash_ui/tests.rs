@@ -155,6 +155,17 @@ fn check_round_trip(home: &Path) {
     });
     focus_row(&download);
     select(&download, true);
+    gtk::prelude::WidgetExt::activate_action(&window, "win.restore-trash-to", None).unwrap();
+    let chooser = || {
+        gtk::Window::list_toplevels()
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::FileChooserDialog>().ok())
+            .find(|d| d.is_visible() && d.title().is_some_and(|t| t.contains(&download)))
+    };
+    wait_for(|| chooser().is_some());
+    chooser().unwrap().response(gtk::ResponseType::Cancel);
+    wait_for(|| chooser().is_none());
+    assert!(jobs.is_idle() && index(&download).is_some());
     for (action, title) in [
         ("win.discard-trash", "Delete from Trash"),
         ("win.empty-trash", "Empty Trash"),

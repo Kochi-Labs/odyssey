@@ -192,6 +192,57 @@ async fn choose_name(window: &gtk::ApplicationWindow, original: &Path, remaining
     }
 }
 
+async fn choose_restore_folder(actions: Rc<Actions>, key: PathBuf, generation: trash::Generation) {
+    let original = gio::File::for_uri("trash:///")
+        .child(&key)
+        .query_info_future(
+            "trash::orig-path",
+            gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS,
+            glib::Priority::DEFAULT,
+        )
+        .await;
+    let Some(window) = actions.window.upgrade().filter(|w| w.is_visible()) else {
+        return;
+    };
+    let name = original.map_err(io::Error::other).and_then(|info| {
+        trash::original_path(&info)
+            .and_then(|path| path.file_name().map(glib::filename_display_name))
+            .ok_or_else(|| io::Error::other("Trash has no original filename for this item"))
+    });
+    let name = match name {
+        Ok(name) => name,
+        Err(error) => {
+            actions.submitted(Err(error));
+            return;
+        }
+    };
+    let chooser = gtk::FileChooserNative::new(
+        Some(&format!("Restore “{name}” to Folder")),
+        Some(&window),
+        gtk::FileChooserAction::SelectFolder,
+        Some("Restore Here"),
+        Some("Cancel"),
+    );
+    chooser.set_modal(true);
+    let answer = chooser.run_future().await;
+    let folder = chooser
+        .file()
+        .filter(|f| f.is_native())
+        .and_then(|f| f.path());
+    chooser.destroy();
+    if answer == gtk::ResponseType::Accept {
+        if let Some(folder) = folder {
+            actions.restore([key], move |key| {
+                trash::restore_to(key, generation, &folder)
+            });
+        } else {
+            actions.submitted(Err(io::Error::other(
+                "Choose a local folder on the same filesystem as the trashed item.",
+            )));
+        }
+    }
+}
+
 pub(super) fn install(
     window: &gtk::ApplicationWindow,
     group: &gio::SimpleActionGroup,
@@ -235,6 +286,37 @@ pub(super) fn install(
         }
     ));
     group.add_action(&remove);
+    let restore_to = gio::SimpleAction::new("restore-trash-to", None);
+    restore_to.connect_activate(glib::clone!(
+        #[weak]
+        list,
+        #[weak]
+        directory,
+        #[strong]
+        actions,
+        move |_, _| {
+            let Some((mut keys, generations)) = list
+                .model()
+                .and_then(|m| directory.selected_trash_keys(&m.selection()))
+            else {
+                return;
+            };
+            if let [generation] = generations.as_slice() {
+                if let (Some(key), Some(generation)) = (keys.next(), *generation) {
+                    glib::spawn_future_local(choose_restore_folder(
+                        actions.clone(),
+                        key,
+                        generation,
+                    ));
+                } else {
+                    actions.submitted(Err(io::Error::other(
+                        "Could not verify the selected Trash item",
+                    )));
+                }
+            }
+        }
+    ));
+    group.add_action(&restore_to);
     let restore = gio::SimpleAction::new("restore-trash", None);
     restore.connect_activate(glib::clone!(
         #[weak]

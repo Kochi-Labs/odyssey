@@ -268,6 +268,9 @@ impl FileMenu {
                 if folder.has_uri_scheme("trash") {
                     if folder.parent().is_none() {
                         menu.append(Some("Restore"), Some("win.restore-trash"));
+                        if selected.size() == 1 {
+                            menu.append(Some("Restore To…"), Some("win.restore-trash-to"));
+                        }
                         menu.append(Some("Delete Permanently…"), Some("win.discard-trash"));
                     }
                 } else {

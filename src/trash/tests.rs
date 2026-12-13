@@ -50,6 +50,67 @@ fn wait_for_rows(home: &Path, count: usize) -> BTreeMap<PathBuf, (PathBuf, Gener
 
 #[test]
 #[ignore = "requires a private desktop Trash (D-Bus and GVfs)"]
+fn restore_to_after_original_parent_disappears() {
+    crate::tests::in_private_trash_session(
+        "trash::tests::restore_to_after_original_parent_disappears",
+        |home| {
+            let parent = home.join("Downloads");
+            let recovery = home.join("Recovered Files");
+            fs::create_dir(&parent).unwrap();
+            fs::create_dir(&recovery).unwrap();
+            let name = OsStr::from_bytes(b"download-\xff");
+            let original = parent.join(name);
+            fs::write(&original, b"first").unwrap();
+            move_to_trash(&original).unwrap();
+            let (key, (_, generation)) = wait_for_rows(home, 1).pop_first().unwrap();
+            let item = TrashItem::resolve(&key).unwrap();
+            fs::rename(&parent, home.join("Moved Downloads")).unwrap();
+            assert!(restore_selected(&key, generation).is_err());
+            assert!(restore_to(&key, generation, &parent).is_err());
+            assert!(restore_to(&key, generation, item.record.parent().unwrap()).is_err());
+            let destination = recovery.join(name);
+            fs::write(&destination, b"keep").unwrap();
+            let Err(RestoreError::Conflict(collision)) = restore_to(&key, generation, &recovery)
+            else {
+                panic!("expected a conflict at the chosen destination")
+            };
+            assert_eq!(collision.occupied, destination);
+            let moved = home.join("Renamed Recovery Folder");
+            fs::rename(&recovery, &moved).unwrap();
+            symlink(item.payload.parent().unwrap(), &recovery).unwrap();
+            assert!(collision.retry_as(OsStr::new("unexpected")).is_err());
+            assert!(!recovery.join("unexpected").exists());
+            assert!(item.record.is_file() && item.payload.is_file());
+            fs::remove_file(&recovery).unwrap();
+            fs::rename(&moved, &recovery).unwrap();
+            assert_eq!(fs::read(&destination).unwrap(), b"keep");
+            assert_eq!(fs::read(&item.payload).unwrap(), b"first");
+            assert!(item.record.is_file());
+            fs::remove_file(&destination).unwrap();
+            restore_to(&key, generation, &recovery).unwrap();
+            assert_eq!(fs::read(&destination).unwrap(), b"first");
+            assert!(!item.record.exists());
+            wait_for_rows(home, 0);
+
+            move_to_trash(&destination).unwrap();
+            let (new_key, (_, next)) = wait_for_rows(home, 1).pop_first().unwrap();
+            assert_eq!(new_key, key);
+            assert!(restore_to(&key, generation, &recovery).is_err());
+            assert!(collision.retry_as(OsStr::new("stale")).is_err());
+            fs::write(&destination, b"keep again").unwrap();
+            let Err(RestoreError::Conflict(retry)) = restore_to(&key, next, &recovery) else {
+                panic!("expected conflict with new generation")
+            };
+            retry.retry_as(OsStr::new("alternate")).unwrap();
+            assert_eq!(fs::read(recovery.join("alternate")).unwrap(), b"first");
+            assert_eq!(fs::read(destination).unwrap(), b"keep again");
+            wait_for_rows(home, 0);
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires a private desktop Trash (D-Bus and GVfs)"]
 fn discard_uses_confirmed_generations_and_leaves_new_arrivals() {
     crate::tests::in_private_trash_session(
         "trash::tests::discard_uses_confirmed_generations_and_leaves_new_arrivals",
