@@ -232,6 +232,9 @@ impl FileMenu {
         }
         if directory.file().is_some_and(|f| f.is_native()) {
             if target.is_some() {
+                if selected.size() > 1 {
+                    menu.append(Some("Bulk Rename…"), Some("win.rename"));
+                }
                 menu.append(Some("Copy"), Some("transfer.copy"));
                 menu.append(Some("Cut"), Some("transfer.cut"));
             }

@@ -34,6 +34,7 @@ pub(crate) enum Operation {
     ConvertTo(Arc<Path>),
     Trash,
     Restore,
+    Rename,
     Undo,
 }
 
@@ -181,6 +182,24 @@ impl Jobs {
                 }
                 let result = execute(&path, cancel, progress);
                 Some((path, result))
+            }),
+        )
+    }
+
+    pub fn enqueue_renames(
+        &self,
+        mut items: impl ExactSizeIterator<Item = (crate::undo::RenameSource, PathBuf)> + Send + 'static,
+    ) -> io::Result<JobId> {
+        self.submit(
+            Operation::Rename,
+            items.len(),
+            Box::new(move |cancel, _, batch| {
+                let (source, target) = items.next()?;
+                if cancel.load(Ordering::Relaxed) {
+                    return None;
+                }
+                let result = batch.rename_checked(&source, target);
+                Some((source.path, result))
             }),
         )
     }
