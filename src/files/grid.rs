@@ -61,6 +61,7 @@ impl Grid {
         thumbnails: bool,
         size: i32,
         focus: Option<u32>,
+        take_focus: bool,
     ) {
         let Some(details) = list.parent().and_downcast::<gtk::ScrolledWindow>() else {
             return;
@@ -72,7 +73,9 @@ impl Grid {
                 active.scroll.set_visible(false);
                 active.grid.set_model(gtk::SelectionModel::NONE);
                 details.set_visible(true);
-                list.grab_focus();
+                if take_focus {
+                    list.grab_focus();
+                }
             }
             return;
         }
@@ -113,6 +116,9 @@ impl Grid {
             details.set_visible(false);
             active.grid.set_model(list.model().as_ref());
             active.scroll.set_visible(true);
+        }
+        if !take_focus {
+            return;
         }
         if let Some(pos) = focus {
             active.rows.focus_position(&active.grid, pos);
@@ -309,7 +315,7 @@ pub(super) fn verify_thumbnails() {
         .build();
     let grid = Grid::new(&directory, &gtk::ToggleButton::new(), &Jobs::default());
     window.present();
-    grid.apply(&list, true, false, 64, None);
+    grid.apply(&list, true, false, 64, None, true);
     let active = grid.active.get().unwrap();
     let tile = |name: &str| {
         active
@@ -333,7 +339,7 @@ pub(super) fn verify_thumbnails() {
         rustix::io::read(&reads, &mut events),
         Err(rustix::io::Errno::WOULDBLOCK)
     );
-    grid.apply(&list, true, true, 64, None);
+    grid.apply(&list, true, true, 64, None, true);
     wait_for(|| width("000.png") == Some(11));
     assert!(rustix::io::read(&reads, &mut events).unwrap() > 0);
     fs::write(&first, png(17)).unwrap();
@@ -345,7 +351,7 @@ pub(super) fn verify_thumbnails() {
         glib::MainContext::default().block_on(glib::timeout_future(Duration::from_millis(25)));
     }
     wait_for(|| old.is_cancelled() && width("499.png") == Some(11));
-    grid.apply(&list, true, false, 64, None);
+    grid.apply(&list, true, false, 64, None, true);
     wait_for(|| tile("499.png").is_some_and(|t| t.icon.gicon().is_some()));
     window.close();
     fs::remove_dir_all(folder).unwrap();

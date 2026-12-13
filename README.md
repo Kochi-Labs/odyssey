@@ -118,6 +118,10 @@ Press **Alt+P** in the file list or choose **Preview** to toggle a pane that fol
 
 Open **View** with the keyboard or mouse. **Details** shows metadata beside each name. **Compact** gives each name the full row with a smaller icon and closer spacing. **Ctrl++** and **Ctrl+−** change icon size, and **Ctrl+0** restores the default size for the chosen layout. Switching layouts keeps the current folder, sort order and selection.
 
+Set the mode and zoom, then choose **View → Use as Default View** for new windows and folder visits. **Save View for This Folder** saves a separate choice for the current local folder. **Reset Folder to Default** removes that choice and applies the current default. Other open windows keep their current view until you change folders.
+
+Odyssey stores these choices under `$XDG_CONFIG_HOME/odyssey/views` (normally `~/.config/odyssey/views`). Folder settings use a hash of the local path, so a renamed folder uses the default at its new path. Missing, unreadable or unsupported settings fall back to the default. Image thumbnails remain a temporary choice.
+
 Choose **View → Details Columns…** to show or hide Size, Modified and Type. Use **Tab** to reach each checkbox and width field, **Space** to toggle a column and the arrow keys to adjust its width. Name fills the remaining space. Widths adapt to narrower windows, returning to your choices when space permits. If the active sort column is hidden, Name shows the sort field and direction.
 
 Trash has its own column choices. **Date Deleted** shows when the item entered Trash and sorts by that timestamp. **Original Location** shows its former parent folder, so entries with the same name can be distinguished. A dash means the information is unavailable. Leaving a Trash view sorted by deletion date resets the order to Name.

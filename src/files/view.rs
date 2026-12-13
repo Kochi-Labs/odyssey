@@ -1,4 +1,6 @@
 //! Display changes update only GTK's bounded set of recycled rows.
+mod preferences;
+
 use std::{
     cell::{Cell, RefCell},
     rc::{Rc, Weak},
@@ -18,7 +20,7 @@ const ICON_SIZES: [i32; 7] = [12, 16, 20, 24, 32, 48, 64];
 const MIN: i8 = -1;
 const MAX: i8 = 4;
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Layout {
     pub compact: bool,
     icons: bool,
@@ -30,6 +32,30 @@ impl Layout {
     pub fn icon_size(self) -> i32 {
         let normal = if self.compact { 1 } else { 2 };
         ICON_SIZES[(normal + self.zoom) as usize]
+    }
+
+    fn mode(self) -> &'static str {
+        if self.icons {
+            "icons"
+        } else if self.compact {
+            "compact"
+        } else {
+            "details"
+        }
+    }
+
+    fn with_mode(self, mode: &str) -> Option<Self> {
+        let (compact, icons) = match mode {
+            "compact" => (true, false),
+            "details" => (false, false),
+            "icons" => (false, true),
+            _ => return None,
+        };
+        Some(Self {
+            compact,
+            icons,
+            ..self
+        })
     }
 
     fn zoom_by(self, step: i8) -> Self {
@@ -47,6 +73,7 @@ pub(crate) struct View {
     grid: Grid,
     name: gtk::Label,
     layout: Cell<Layout>,
+    revision: Cell<u64>,
     rows: RefCell<Vec<Weak<Columns>>>,
     pub menu: gio::Menu,
     directory: glib::WeakRef<Directory>,
@@ -84,6 +111,7 @@ impl View {
             grid: Grid::new(directory, hidden, jobs),
             name,
             layout: Cell::default(),
+            revision: Cell::default(),
             rows: RefCell::default(),
             menu,
             directory: directory.downgrade(),
@@ -163,19 +191,28 @@ impl View {
         let larger = gio::SimpleAction::new("zoom-in", None);
         let reset = gio::SimpleAction::new("zoom-reset", None);
         let change = glib::clone!(
-            #[strong(rename_to = view)]
+            #[weak(rename_to = view)]
             self,
             #[weak]
             list,
-            #[strong]
+            #[weak]
             rows,
+            #[weak]
+            mode,
             #[weak]
             smaller,
             #[weak]
             larger,
             #[weak]
             thumbnails,
-            move |layout: Layout| {
+            move |layout: Layout, restoring: bool| {
+                // A late restore must not pull focus from the filter or another pane.
+                let widget = view.file_widget(&list);
+                let take_focus = !restoring
+                    || list
+                        .root()
+                        .and_then(|root| root.focus())
+                        .is_some_and(|focus| focus == *widget || focus.is_ancestor(widget));
                 let focused = view
                     .grid
                     .focused_position()
@@ -184,13 +221,21 @@ impl View {
                         let selected = list.model()?.selection();
                         (!selected.is_empty()).then(|| selected.minimum())
                     });
+                view.revision.set(view.revision.get() + 1);
                 view.apply(layout);
+                mode.set_state(&layout.mode().to_variant());
                 smaller.set_enabled(layout.zoom > MIN);
                 larger.set_enabled(layout.zoom < MAX);
                 thumbnails.set_enabled(layout.icons);
                 let size = [48, 64, 80, 96, 112, 128][(layout.zoom - MIN) as usize];
-                view.grid
-                    .apply(&list, layout.icons, layout.thumbnails, size, focused);
+                view.grid.apply(
+                    &list,
+                    layout.icons,
+                    layout.thumbnails,
+                    size,
+                    focused,
+                    take_focus,
+                );
                 if !layout.icons
                     && let Some(pos) = focused
                 {
@@ -198,25 +243,17 @@ impl View {
                 }
             }
         );
+        let restore = change.clone();
+        let change = move |layout| change(layout, false);
         mode.connect_activate(glib::clone!(
             #[strong]
             change,
             #[strong(rename_to = view)]
             self,
-            move |action, value| {
-                let Some(value) = value else { return };
-                let (compact, icons) = match value.str() {
-                    Some("compact") => (true, false),
-                    Some("details") => (false, false),
-                    Some("icons") => (false, true),
-                    _ => return,
-                };
-                change(Layout {
-                    compact,
-                    icons,
-                    ..view.layout.get()
-                });
-                action.set_state(value);
+            move |_, value| {
+                if let Some(layout) = value.and_then(|v| view.layout.get().with_mode(v.str()?)) {
+                    change(layout);
+                }
             }
         ));
         actions.add_action(&mode);
@@ -266,6 +303,7 @@ impl View {
             app.set_accels_for_action(&name, shortcuts);
         }
         self.menu.append_section(None, &zoom);
+        preferences::install(self, app, actions, move |layout| restore(layout, true));
         let columns = gio::SimpleAction::new("columns", None);
         columns.connect_activate(glib::clone!(
             #[strong(rename_to = view)]
