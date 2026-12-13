@@ -125,7 +125,7 @@ Open a folder and choose **Places → Pin Folder**. Use the pencil beside a book
 
 **Places** lists volumes mounted in your desktop session. Select a volume to browse it. If the active volume is removed, Odyssey returns to **Home**. Reconnect the drive and select it in **Places** to resume.
 
-For SFTP or WebDAV, install the matching GIO backend (for example, `gvfs-backends` on Ubuntu) and run Odyssey in a desktop D-Bus session. Press **Ctrl+L**, type an address such as `sftp://sam@host/reports`, `dav://host:8080/share` or `davs://host/share`, and press **Enter**. Use `davs` for HTTPS. Enter credentials in the sign-in prompt. Odyssey rejects addresses containing a password, query or fragment.
+For SFTP or WebDAV, install the matching GIO backend (for example, `gvfs-backends` on Ubuntu) and run Odyssey in a desktop D-Bus session. Press **Ctrl+L**, type an address such as `sftp://sam@host/reports`, `dav://host:8080/share` or `davs://host/share`, and press **Enter**. Use `davs` for HTTPS. Odyssey reads the directory before switching views and uses those entries for the first listing. Enter credentials in the sign-in prompt. Odyssey rejects addresses containing a password, query or fragment.
 
 Choose **Cancel connection** or press **Escape** in the address field to keep the previous folder. After connecting, **Back** and **Forward** retain the remote URI. If the connection drops, restore the network, press **Ctrl+L** and resubmit the address. Bookmarks, previews and file edits are available for local files and folders.
 
@@ -143,6 +143,12 @@ rclone serve webdav "$share" --addr 127.0.0.1:18765 --read-only --config /dev/nu
 2. Press **Alt+Left**, **Alt+Right**, then **Alt+Left**. The same address should appear on the forward visit and the last step should return to the local folder.
 3. Stop rclone with **Ctrl+C** and enter the address again. Check that the connection error leaves the local files visible. Press **Escape** to return focus to the local folder.
 4. Restart the server with the same command and retry the address. While the share is open, run `gio mount -u dav://127.0.0.1:18765/` in another terminal. The row should disappear from **Places** and Odyssey should return to **Home**. Stop rclone when finished.
+
+With the loopback server running and a GTK display available, the integration test opens the share twice, checks a missing folder and tries an unreachable address. The previous local folder stays visible on failure.
+
+```sh
+ODYSSEY_TEST_WEBDAV_PORT=18765 cargo test --locked --bin odyssey places::location::tests::loopback_webdav_location -- --ignored --exact
+```
 
 ### Browse in tabs
 
@@ -261,7 +267,7 @@ Odyssey keeps up to 16 operations and 64 items in memory for this session. For a
 
 ### Background file operations
 
-For a finished copy job, **Operations** shows its destination and failed count. After fixing the destination, choose **Retry Failed** to start a new job for those paths. Each attempt keeps its own errors. If the source was replaced or unavailable when first copied, select it again to copy the current file.
+For a finished copy job, **Operations** shows its destination and failed count. After fixing the destination, choose **Retry Failed** to start a new job for those paths. If you cancel during a copy, **Retry Interrupted Item** restarts that item from the beginning. If earlier items also failed, **Retry Failed and Interrupted** includes them in the same attempt. The skipped count tells you how many unstarted items to select again. Each attempt keeps its own errors. If the source was replaced or unavailable when first copied, select it again to copy the current file.
 
 Select local files or folders, press **Ctrl+C** to copy or **Ctrl+X** to cut, then open the destination and press **Ctrl+V** to paste. The same commands are in the context menu. You can also drag a selection onto a folder or drop it in the current folder, then choose **Copy Here** or **Move Here**. Odyssey accepts local file URIs and the GNOME copied-files clipboard format.
 
@@ -308,6 +314,19 @@ After a local folder opens, Odyssey batches creates, deletes, and renames. It lo
 Size and Modified collect the active sort field on a background worker. On Linux the worker opens the directory once and requests size or modification time with `statx`. Virtual folders such as Trash request that field during GIO enumeration. The worker keeps numeric keys alongside the sorted entries so a direction change can reuse them. Name order needs no numeric key storage. Common modification times use eight bytes per entry with full nanosecond precision. If a timestamp exceeds the packed range, the worker widens the column and preserves the original values. Dolphin also requests data for its active sort field, and GTK documents incremental sorting for large lists. Odyssey uses its existing worker so filesystem queries stay off the GTK thread. [Dolphin file-item model](https://github.com/KDE/dolphin/blob/master/src/kitemviews/kfileitemmodel.cpp) · [GTK sorting model](https://docs.gtk.org/gtk4/class.SortListModel.html) · [GIO attribute queries](https://docs.gtk.org/gio/method.File.query_info.html)
 
 ## Benchmark details
+
+### First visit to 100,000 files
+
+We compared the remote-listing and copy-retry changes with their parent on Fedora 44 (Core Ultra 5 125H, GTK 4.22.5, private KWin Wayland session, Cairo renderer, NVMe). Each build had three fresh launches on generated Btrfs folders and six on fresh read-only ext4 mounts through fuse2fs 1.47.3. The table reports medians and the slowest observed count. CPU and RSS cover the Odyssey process. All launches recorded zero idle CPU ticks over three seconds.
+
+| Fixture | Revision | First populated frame | Observed count | Slowest count | CPU to count | RSS after 4 s | Under 700 ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Warm Btrfs | `5e9f820` | 443.5 ms | 475.9 ms | 497.3 ms | 150 ms | 62.69 MiB | 3/3 |
+| Warm Btrfs | `130e4a4` | 455.9 ms | 488.2 ms | 599.2 ms | 150 ms | 62.64 MiB | 3/3 |
+| Fresh ext4/FUSE mount | `5e9f820` | 435.7 ms | 466.8 ms | 502.9 ms | 135 ms | 62.62 MiB | 6/6 |
+| Fresh ext4/FUSE mount | `130e4a4` | 437.1 ms | 470.1 ms | 713.8 ms | 130 ms | 62.69 MiB | 5/6 |
+
+For the ext4 runs we unmounted between launches, evicted the 384 MiB backing image from the Linux page cache with `POSIX_FADV_DONTNEED`, and verified zero resident pages with `mincore` before each mount. Desktop libraries and the NVMe controller retained their normal cache state. These runs include FUSE overhead. The warm benchmark creates its fixture immediately before launch.
 
 ### Filename search
 
@@ -474,6 +493,12 @@ bench=target/release/examples/smoke-linux
 ```
 
 The fixture lives on the filesystem containing `TMPDIR`. Repeat with `--files 1000` for the smaller workload. Add `--navigation` to the 100,000-file Odyssey command to measure the first populated frame, returning to the folder with **Back**, and memory after scrolling. The 700 ms check applies to launch through the observed count. To verify live updates against a fresh scan after a burst of edits, run `cargo test --locked monitor_burst_matches_a_fresh_scan`.
+
+For a first visit to a prepared directory, pass its known visible count. The benchmark opens the directory as supplied and records the first populated frame, observed count, CPU and RSS. It leaves the folder contents alone. The cache state depends on how you prepared the filesystem.
+
+```sh
+"$bench" --existing-folder /mnt/fixture/listing --files 100000 target/release/odyssey
+```
 
 For the sort measurements, add `--sorting` to the 100,000-file Odyssey command. The harness creates varied sparse files and checks the spoken header direction and the first reordered filename after each activation.
 
