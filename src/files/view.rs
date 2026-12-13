@@ -362,11 +362,9 @@ impl View {
         navigation.append(Some("Refresh Folder"), Some("win.refresh"));
         navigation.append(Some("Keyboard Shortcuts"), Some("win.shortcut-guide"));
         self.menu.append_section(None, &navigation);
-        let button = gtk::MenuButton::builder()
-            .label("View")
-            .menu_model(&self.menu)
-            .build();
-        controls.append(&button);
+        let button = gtk::MenuButton::builder().label("View").build();
+        let menu = self.menu.clone();
+        controls.append(&crate::menu_on_open(button, move || menu.clone()));
 
         // Use the actual viewport width, excluding the vertical scrollbar.
         // Defer width changes until GTK finishes allocating its children.
@@ -498,6 +496,13 @@ pub(crate) fn verify_display(app: &gtk::Application, directory: &Directory) {
     };
     adjustment.set_value(adjustment.upper() - adjustment.page_size());
     wait_for(visible);
+    {
+        let columns = last().unwrap();
+        assert_eq!(
+            columns.item.upgrade().unwrap().child().as_ref(),
+            Some(columns.row.upcast_ref())
+        );
+    }
     rows.focus_position(&list, 99_999);
     wait_for(|| rows.focused_position(&list) == Some(99_999));
     assert!(last().unwrap().name.layout().is_ellipsized());

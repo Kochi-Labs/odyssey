@@ -197,16 +197,18 @@ pub(super) fn menu(
     actions.add_action(&inverse);
     app.set_accels_for_action("win.select-pattern", &["<Control>s"]);
     app.set_accels_for_action("win.invert-selection", &["<Control>i"]);
-    let menu = gio::Menu::new();
-    menu.append(Some("Select by Pattern…"), Some("win.select-pattern"));
-    menu.append(Some("Invert Selection"), Some("win.invert-selection"));
-    gtk::MenuButton::builder()
+    let button = gtk::MenuButton::builder()
         .label("Select")
-        .menu_model(&menu)
         .margin_end(12)
         .valign(gtk::Align::Center)
         .css_classes(["flat"])
-        .build()
+        .build();
+    crate::menu_on_open(button, || {
+        let menu = gio::Menu::new();
+        menu.append(Some("Select by Pattern…"), Some("win.select-pattern"));
+        menu.append(Some("Invert Selection"), Some("win.invert-selection"));
+        menu
+    })
 }
 
 #[cfg(test)]

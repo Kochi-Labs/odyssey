@@ -233,8 +233,10 @@ impl Tile {
             .build();
         tile.append(&icon);
         tile.append(&name);
-        super::group_heading(item, &tile);
         item.set_child(Some(&tile));
+        super::group_heading(item, |item| {
+            item.child().and_downcast::<gtk::Box>().expect("grid tile")
+        });
         Self {
             item: item.downgrade(),
             icon,
