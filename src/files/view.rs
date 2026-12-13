@@ -21,41 +21,55 @@ const MIN: i8 = -1;
 const MAX: i8 = 4;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Mode {
+    #[default]
+    Details,
+    Compact,
+    Icons,
+    Gallery,
+}
+
+impl Mode {
+    pub fn uses_grid(self) -> bool {
+        matches!(self, Self::Icons | Self::Gallery)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Layout {
-    pub compact: bool,
-    icons: bool,
+    mode: Mode,
     thumbnails: bool,
     zoom: i8,
 }
 
 impl Layout {
+    pub fn compact(self) -> bool {
+        self.mode == Mode::Compact
+    }
+
     pub fn icon_size(self) -> i32 {
-        let normal = if self.compact { 1 } else { 2 };
+        let normal = if self.compact() { 1 } else { 2 };
         ICON_SIZES[(normal + self.zoom) as usize]
     }
 
     fn mode(self) -> &'static str {
-        if self.icons {
-            "icons"
-        } else if self.compact {
-            "compact"
-        } else {
-            "details"
+        match self.mode {
+            Mode::Icons => "icons",
+            Mode::Compact => "compact",
+            Mode::Gallery => "gallery",
+            Mode::Details => "details",
         }
     }
 
-    fn with_mode(self, mode: &str) -> Option<Self> {
-        let (compact, icons) = match mode {
-            "compact" => (true, false),
-            "details" => (false, false),
-            "icons" => (false, true),
+    fn with_mode(self, value: &str) -> Option<Self> {
+        let mode = match value {
+            "compact" => Mode::Compact,
+            "details" => Mode::Details,
+            "icons" => Mode::Icons,
+            "gallery" => Mode::Gallery,
             _ => return None,
         };
-        Some(Self {
-            compact,
-            icons,
-            ..self
-        })
+        Some(Self { mode, ..self })
     }
 
     fn zoom_by(self, step: i8) -> Self {
@@ -104,6 +118,7 @@ impl View {
         modes.append(Some("Details"), Some("win.view::details"));
         modes.append(Some("Compact"), Some("win.view::compact"));
         modes.append(Some("Icons"), Some("win.view::icons"));
+        modes.append(Some("Gallery"), Some("win.view::gallery"));
         menu.append_section(None, &modes);
         menu.append(Some("Image Thumbnails"), Some("win.thumbnails"));
         let view = Rc::new(Self {
@@ -148,7 +163,7 @@ impl View {
         let Some(directory) = self.directory.upgrade() else {
             return;
         };
-        let widths = if layout.compact || layout.icons {
+        let widths = if layout.mode != Mode::Details {
             Widths::NONE
         } else {
             self.preferences[directory.is_trash() as usize]
@@ -157,7 +172,7 @@ impl View {
         };
         self.visible.set(widths);
         self.layout.set(layout);
-        self.headings.set_visible(!layout.compact && !layout.icons);
+        self.headings.set_visible(layout.mode == Mode::Details);
         self.name.set_margin_start(layout.icon_size() + GUTTER);
         let headings =
             std::iter::successors(self.headings.first_child(), |child| child.next_sibling());
@@ -176,6 +191,7 @@ impl View {
         app: &gtk::Application,
         actions: &impl IsA<gio::ActionMap>,
         controls: &gtk::Box,
+        body: &gtk::Box,
         list: &gtk::ListView,
         rows: &Rc<FileMenu>,
     ) {
@@ -184,6 +200,9 @@ impl View {
             Some(glib::VariantTy::STRING),
             &"details".to_variant(),
         );
+        if let Some(directory) = self.directory.upgrade() {
+            crate::inspect::install(body, list, &directory, &mode);
+        }
         let thumbnails = gio::SimpleAction::new_stateful("thumbnails", None, &false.to_variant());
         thumbnails.set_enabled(false);
         let zoom = gio::Menu::new();
@@ -223,20 +242,20 @@ impl View {
                     });
                 view.revision.set(view.revision.get() + 1);
                 view.apply(layout);
-                mode.set_state(&layout.mode().to_variant());
                 smaller.set_enabled(layout.zoom > MIN);
                 larger.set_enabled(layout.zoom < MAX);
-                thumbnails.set_enabled(layout.icons);
+                thumbnails.set_enabled(layout.mode == Mode::Icons);
                 let size = [48, 64, 80, 96, 112, 128][(layout.zoom - MIN) as usize];
                 view.grid.apply(
                     &list,
-                    layout.icons,
+                    layout.mode,
                     layout.thumbnails,
                     size,
                     focused,
                     take_focus,
                 );
-                if !layout.icons
+                mode.set_state(&layout.mode().to_variant());
+                if !layout.mode.uses_grid()
                     && let Some(pos) = focused
                 {
                     keep_visible(&list, pos);
@@ -440,7 +459,7 @@ pub(crate) fn verify_display(app: &gtk::Application, directory: &Directory) {
         .default_height(380)
         .child(&content)
         .build();
-    view.install(app, &window, &controls, &list, &rows);
+    view.install(app, &window, &controls, &content, &list, &rows);
     let css = gtk::CssProvider::new();
     css.load_from_data(".large-test-name .odyssey-file-name { font-size: 24px; }");
     list.add_css_class("large-test-name");
@@ -579,9 +598,9 @@ mod tests {
 
     #[test]
     fn zoom_is_bounded_and_reset_tracks_density() {
-        for compact in [false, true] {
+        for mode in [Mode::Details, Mode::Compact] {
             let initial = Layout {
-                compact,
+                mode,
                 ..Layout::default()
             };
             let large = (0..10).fold(initial, |s, _| s.zoom_by(1));
@@ -594,3 +613,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod gallery_tests;

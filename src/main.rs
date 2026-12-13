@@ -247,7 +247,18 @@ fn browser_page(
         .hexpand(true)
         .build();
     toolbar.append(&controls);
-    let address = places::Location::new(&directory, &list);
+    let hidden: gtk::ToggleButton = tool_button("Show hidden", "view-reveal-symbolic");
+    let view = files::View::new(&directory, &hidden, jobs);
+    let focus_files = glib::clone!(
+        #[weak]
+        view,
+        #[weak]
+        list,
+        move || {
+            view.file_widget(&list).grab_focus();
+        }
+    );
+    let address = places::Location::new(&directory, focus_files.clone());
     let sidebar = places::sidebar(&address);
     let places: gtk::ToggleButton = tool_button("Places", "sidebar-show-symbolic");
     places.set_active(true);
@@ -373,14 +384,10 @@ fn browser_page(
         .bidirectional()
         .sync_create()
         .build();
-    filter.connect_stop_search(glib::clone!(
-        #[weak]
-        list,
-        move |entry| {
-            entry.set_text("");
-            list.grab_focus();
-        }
-    ));
+    filter.connect_stop_search(move |entry| {
+        entry.set_text("");
+        focus_files();
+    });
     let focus_filter = gio::SimpleAction::new("filter", None);
     focus_filter.connect_activate(glib::clone!(
         #[weak]
@@ -391,7 +398,6 @@ fn browser_page(
         }
     ));
     app.set_accels_for_action("win.filter", &["<Control>f"]);
-    let hidden: gtk::ToggleButton = tool_button("Show hidden", "view-reveal-symbolic");
     hidden.connect_toggled(glib::clone!(
         #[weak]
         directory,
@@ -403,7 +409,6 @@ fn browser_page(
         move |directory| hidden.set_sensitive(!directory.is_trash())
     ));
     controls.append(&hidden);
-    let view = files::View::new(&directory, &hidden, jobs);
     let factory = files::entry_rows(&view);
     let rows = context_menu::install(&list, &factory, &directory, &hidden, jobs);
     history::install(&history, &directory, &list, &rows, &view);
@@ -457,7 +462,6 @@ fn browser_page(
     body.append(&heading);
     body.append(&view.headings);
     body.append(&scroller);
-    inspect::install(&body, &list, &directory);
     convert::install(&body, &directory, jobs);
     pane.append(&body);
     pane.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
@@ -538,7 +542,7 @@ fn browser_page(
     actions.add_action(&back);
     actions.add_action(&forward);
     actions.add_action(&focus_filter);
-    view.install(app, &actions, &controls, &list, &rows);
+    view.install(app, &actions, &controls, &body, &list, &rows);
     job_ui::install(app, window, &actions, &controls, jobs, &list, &directory);
     controls.append(&tabs::menu());
     tabs::Page {

@@ -49,6 +49,7 @@ impl FileMenu {
             .focus_child()
             .and_then(|w| self.row_at(&w))
             .map(|r| r.0);
+        let horizontal = crate::files::is_filmstrip(list);
         let mut best = None;
         for item in self.rows.borrow().iter().filter_map(glib::WeakRef::upgrade) {
             let pos = item.position();
@@ -64,7 +65,12 @@ impl FileMenu {
             let Some(bounds) = row.compute_bounds(list) else {
                 continue;
             };
-            if bounds.y() + bounds.height() <= 0. || bounds.y() >= list.height() as f32 {
+            let (start, size, viewport) = if horizontal {
+                (bounds.x(), bounds.width(), list.width())
+            } else {
+                (bounds.y(), bounds.height(), list.height())
+            };
+            if start + size <= 0. || start >= viewport as f32 {
                 continue;
             }
             let priority = if activated == Some(pos) {
@@ -79,7 +85,7 @@ impl FileMenu {
             if best
                 .is_none_or(|(rank, index, _)| priority > rank || priority == rank && pos < index)
             {
-                best = Some((priority, pos, bounds.y()));
+                best = Some((priority, pos, start));
             }
         }
         if let Some(pos) = activated
@@ -87,11 +93,12 @@ impl FileMenu {
         {
             return Some((pos, 0., true));
         }
-        best.map(|(rank, pos, y)| (pos, y, rank > 0)).or_else(|| {
-            // Selection can precede the first frame after a model change.
-            let selected = model.selection();
-            (!selected.is_empty()).then(|| (selected.minimum(), 0., true))
-        })
+        best.map(|(rank, pos, offset)| (pos, offset, rank > 0))
+            .or_else(|| {
+                // Selection can precede the first frame after a model change.
+                let selected = model.selection();
+                (!selected.is_empty()).then(|| (selected.minimum(), 0., true))
+            })
     }
 
     // GTK 4.0 has a scroll action, but no ListView::scroll_to with FOCUS.

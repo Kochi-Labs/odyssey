@@ -94,7 +94,7 @@ pub(crate) struct Location {
     pub label: gtk::Label,
     entry: gtk::Entry,
     error: gtk::Label,
-    list: gtk::ListView,
+    focus_files: Box<dyn Fn()>,
     pub directory: Directory,
     cancel_button: gtk::Button,
     pending: RefCell<Option<(gio::File, glib::JoinHandle<()>)>>,
@@ -107,7 +107,7 @@ impl Drop for Location {
 }
 
 impl Location {
-    pub fn new(directory: &Directory, list: &gtk::ListView) -> Rc<Self> {
+    pub fn new(directory: &Directory, focus_files: impl Fn() + 'static) -> Rc<Self> {
         let location = Rc::new(Self {
             label: gtk::Label::builder()
                 .xalign(0.0)
@@ -129,7 +129,7 @@ impl Location {
                 .css_classes(["error"])
                 .build(),
             directory: directory.clone(),
-            list: list.clone(),
+            focus_files: Box::new(focus_files),
             cancel_button: gtk::Button::builder()
                 .label("Cancel connection")
                 .halign(gtk::Align::Start)
@@ -142,7 +142,7 @@ impl Location {
             location,
             move |_| {
                 location.dismiss();
-                location.list.grab_focus();
+                (location.focus_files)();
             }
         ));
         directory.connect_file_notify(glib::clone!(
@@ -186,7 +186,7 @@ impl Location {
                     return glib::Propagation::Proceed;
                 }
                 location.dismiss();
-                location.list.grab_focus();
+                (location.focus_files)();
                 glib::Propagation::Stop
             }
         ));
@@ -276,14 +276,14 @@ impl Location {
                 Ok(()) => {
                     location.dismiss();
                     location.directory.open(&file);
-                    location.list.grab_focus();
+                    (location.focus_files)();
                 }
                 Err(error)
                     if error.matches(gio::IOErrorEnum::Cancelled)
                         || error.matches(gio::IOErrorEnum::FailedHandled) =>
                 {
                     location.dismiss();
-                    location.list.grab_focus();
+                    (location.focus_files)();
                 }
                 Err(error) if file.is_native() => {
                     location.show_error(&format!("Could not open {}. {error}", file.parse_name()));
@@ -357,7 +357,7 @@ mod tests {
                 gtk::init().unwrap();
                 let local = gio::File::for_path(home);
                 let directory = Directory::for_folder(&local);
-                let location = Location::new(&directory, &gtk::ListView::builder().build());
+                let location = Location::new(&directory, || {});
                 let history = Rc::new(RefCell::new(crate::FolderHistory::default()));
                 directory.watch_folder(glib::clone!(
                     #[strong]
