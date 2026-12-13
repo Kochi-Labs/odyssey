@@ -1,5 +1,6 @@
 mod bookmarks;
 mod location;
+mod mounts;
 mod tree;
 
 pub(super) use location::Location;
@@ -116,6 +117,7 @@ pub(super) fn sidebar(location: &Rc<Location>) -> gtk::Box {
         }
     ));
     menu.append(&trash);
+    mounts::install(&menu, location);
     bookmarks::install(&menu, location);
 
     let scroll = gtk::ScrolledWindow::builder()

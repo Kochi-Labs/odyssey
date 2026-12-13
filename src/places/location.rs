@@ -17,6 +17,63 @@ fn local_path(text: &str, home: &Path) -> Option<PathBuf> {
     }
 }
 
+fn remote_folder(text: &str) -> Result<gio::File, &'static str> {
+    const INVALID: &str =
+        "Enter a folder path or an sftp://, dav:// or davs:// address with a host.";
+    let flags = glib::UriFlags::HAS_PASSWORD
+        | glib::UriFlags::HAS_AUTH_PARAMS
+        | glib::UriFlags::ENCODED_PATH;
+    let uri = glib::Uri::parse(text, flags).map_err(|_| INVALID)?;
+    if !matches!(uri.scheme().as_str(), "sftp" | "dav" | "davs")
+        || uri.host().is_none_or(|host| host.is_empty())
+    {
+        return Err(INVALID);
+    }
+    // The location is displayed, copied and retained in history. Credentials
+    // belong in the mount operation, never in the GFile.
+    if uri.password().is_some()
+        || uri.auth_params().is_some()
+        || uri.user().is_some_and(|user| user.contains([':', ';']))
+        || uri.query().is_some()
+        || uri.fragment().is_some()
+    {
+        return Err("Omit passwords, queries and fragments. Sign in when prompted.");
+    }
+    Ok(gio::File::for_uri(text))
+}
+
+async fn check_folder(
+    file: gio::File,
+    owner: glib::WeakRef<gtk::Entry>,
+) -> Result<(), glib::Error> {
+    let probe = || {
+        file.enumerate_children_future(
+            gio::FILE_ATTRIBUTE_STANDARD_NAME,
+            gio::FileQueryInfoFlags::NONE,
+            glib::Priority::DEFAULT,
+        )
+    };
+    let children = match probe().await {
+        Err(error) if !file.is_native() && error.matches(gio::IOErrorEnum::NotMounted) => {
+            let window = owner
+                .upgrade()
+                .and_then(|entry| entry.root())
+                .and_downcast::<gtk::Window>();
+            let prompt = gtk::MountOperation::new(window.as_ref());
+            if let Err(error) = file
+                .mount_enclosing_volume_future(gio::MountMountFlags::NONE, Some(&prompt))
+                .await
+                && !error.matches(gio::IOErrorEnum::AlreadyMounted)
+            {
+                return Err(error);
+            }
+            probe().await?
+        }
+        result => result?,
+    };
+    children.close_future(glib::Priority::DEFAULT).await
+}
+
 // Typed locations and bookmarks use the same check. Only a successful
 // open reaches Directory (and therefore the existing navigation history).
 pub(crate) struct Location {
@@ -25,14 +82,13 @@ pub(crate) struct Location {
     error: gtk::Label,
     list: gtk::ListView,
     pub directory: Directory,
-    pending: RefCell<Option<gio::Cancellable>>,
+    cancel_button: gtk::Button,
+    pending: RefCell<Option<(gio::File, glib::JoinHandle<()>)>>,
 }
 
 impl Drop for Location {
     fn drop(&mut self) {
-        if let Some(task) = self.pending.take() {
-            task.cancel();
-        }
+        self.cancel();
     }
 }
 
@@ -47,7 +103,7 @@ impl Location {
                 .ellipsize(gtk::pango::EllipsizeMode::Start)
                 .build(),
             entry: gtk::Entry::builder()
-                .placeholder_text("Enter a folder path, e.g. ~/Downloads")
+                .placeholder_text("Folder path or SFTP / WebDAV address")
                 .tooltip_text("Folder location (Ctrl+L)")
                 .visible(false)
                 .build(),
@@ -60,8 +116,21 @@ impl Location {
                 .build(),
             directory: directory.clone(),
             list: list.clone(),
+            cancel_button: gtk::Button::builder()
+                .label("Cancel connection")
+                .halign(gtk::Align::Start)
+                .visible(false)
+                .build(),
             pending: RefCell::default(),
         });
+        location.cancel_button.connect_clicked(glib::clone!(
+            #[weak]
+            location,
+            move |_| {
+                location.dismiss();
+                location.list.grab_focus();
+            }
+        ));
         directory.connect_file_notify(glib::clone!(
             #[weak]
             location,
@@ -79,8 +148,15 @@ impl Location {
                 if let Some(path) = local_path(&entry.text(), &glib::home_dir()) {
                     location.open(&path);
                 } else {
-                    location
-                        .show_error("Use an absolute path or start with ~/ for your home folder.");
+                    match remote_folder(&entry.text()) {
+                        Ok(file) => location.open_file(file),
+                        Err(message) => {
+                            if entry.text().contains("://") {
+                                entry.set_text("");
+                            }
+                            location.show_error(message);
+                        }
+                    }
                 }
             }
         ));
@@ -107,6 +183,7 @@ impl Location {
     pub fn append_to(&self, heading: &gtk::Box) {
         heading.append(&self.label);
         heading.append(&self.entry);
+        heading.append(&self.cancel_button);
         heading.append(&self.error);
     }
 
@@ -116,10 +193,16 @@ impl Location {
         edit.connect_activate(move |_, _| {
             location.cancel();
             // Never submit a lossy display name as an actual path.
-            let path = location.directory.file().and_then(|f| f.path());
-            location
-                .entry
-                .set_text(path.as_deref().and_then(Path::to_str).unwrap_or(""));
+            let text = location.directory.file().and_then(|file| {
+                if file.is_native() {
+                    file.path()?.to_str().map(String::from)
+                } else if !file.has_uri_scheme("trash") {
+                    Some(file.uri().into())
+                } else {
+                    None
+                }
+            });
+            location.entry.set_text(text.as_deref().unwrap_or(""));
             location.label.hide();
             location.entry.set_visible(true);
             location.entry.grab_focus();
@@ -129,9 +212,12 @@ impl Location {
     }
 
     fn cancel(&self) {
-        if let Some(task) = self.pending.take() {
-            task.cancel();
+        if let Some((_, task)) = self.pending.take() {
+            // Dropping the active GIO future cancels its GCancellable and
+            // prevents a late reply from navigating away from a newer visit.
+            task.abort();
         }
+        self.cancel_button.hide();
         self.error.hide();
     }
 
@@ -147,45 +233,180 @@ impl Location {
     }
 
     pub fn open(self: &Rc<Self>, path: &Path) {
+        self.open_file(gio::File::for_path(path));
+    }
+
+    pub(super) fn open_file(self: &Rc<Self>, file: gio::File) {
+        let check = check_folder(file.clone(), self.entry.downgrade());
+        self.request(file, check);
+    }
+
+    fn request(
+        self: &Rc<Self>,
+        file: gio::File,
+        check: impl Future<Output = Result<(), glib::Error>> + 'static,
+    ) {
         self.cancel();
-        let file = gio::File::for_path(path);
-        let task = gio::Cancellable::new();
-        self.pending.replace(Some(task.clone()));
-        // Open the directory asynchronously without iterating its entries.
-        file.enumerate_children_async(
-            gio::FILE_ATTRIBUTE_STANDARD_NAME,
-            gio::FileQueryInfoFlags::NONE,
-            glib::Priority::DEFAULT,
-            Some(&task),
-            glib::clone!(
-                #[weak(rename_to = location)]
-                self,
-                #[strong]
-                task,
-                #[strong]
-                file,
-                move |result| {
-                    if task.is_cancelled() {
-                        return;
-                    }
-                    location.pending.take();
-                    if let Err(error) = result {
-                        location
-                            .show_error(&format!("Could not open {}. {error}", file.parse_name()));
-                        return;
-                    }
+        self.cancel_button.set_visible(!file.is_native());
+        let location = Rc::downgrade(self);
+        let task = glib::spawn_future_local(async move {
+            let result = check.await;
+            let Some(location) = location.upgrade() else {
+                return;
+            };
+            let Some((file, _)) = location.pending.take() else {
+                return;
+            };
+            location.cancel_button.hide();
+            match result {
+                Ok(()) => {
                     location.dismiss();
                     location.directory.open(&file);
                     location.list.grab_focus();
                 }
-            ),
-        );
+                Err(error)
+                    if error.matches(gio::IOErrorEnum::Cancelled)
+                        || error.matches(gio::IOErrorEnum::FailedHandled) =>
+                {
+                    location.dismiss()
+                }
+                Err(error) if file.is_native() => {
+                    location.show_error(&format!("Could not open {}. {error}", file.parse_name()));
+                }
+                Err(error) if error.matches(gio::IOErrorEnum::NotSupported) => {
+                    location.show_error("Could not open this location. Check that the matching GVfs backend is installed.");
+                }
+                Err(error) => {
+                    location.show_error(&format!(
+                        "Could not open this location. {error} Check the connection and try again with Enter or Ctrl+L."
+                    ));
+                }
+            }
+        });
+        self.pending.replace(Some((file, task)));
+    }
+
+    pub(super) fn removed(&self, root: &gio::File) {
+        let on_mount = |file: &gio::File| file.equal(root) || file.has_prefix(root);
+        if self.directory.file().as_ref().is_some_and(on_mount) {
+            self.directory.open(&gio::File::for_path(glib::home_dir()));
+            self.show_error("Volume disconnected. Reconnect it in Places or use Ctrl+L to open its address again.");
+        } else if self
+            .pending
+            .borrow()
+            .as_ref()
+            .is_some_and(|(file, _)| on_mount(file))
+        {
+            self.cancel();
+            self.show_error("Volume disconnected. Reconnect it and try again.");
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_addresses_reject_secrets_and_missing_hosts() {
+        for input in [
+            "sftp://sam@example.invalid/a%20b",
+            "dav://localhost:8080/team/",
+            "davs://[::1]/reports",
+        ] {
+            let file = remote_folder(input).unwrap();
+            assert!(!file.is_native());
+            assert!(file.has_uri_scheme(input.split_once(':').unwrap().0));
+        }
+        for input in [
+            "sftp:///missing-host",
+            "sftp://sam:secret@example.invalid/",
+            "sftp://sam%3Asecret@example.invalid/",
+            "dav://sam;secret@example.invalid/",
+            "davs://example.invalid/share?token=secret",
+            "davs://example.invalid/share#secret",
+            "file:///tmp",
+            "https://example.invalid/",
+        ] {
+            assert!(remote_folder(input).is_err());
+        }
+    }
+
+    #[test]
+    #[ignore = "requires GTK and a private D-Bus session"]
+    fn remote_history_cancel_and_disconnect() {
+        use crate::places::tests::wait_for;
+        crate::tests::in_private_trash_session(
+            "places::location::tests::remote_history_cancel_and_disconnect",
+            |home| {
+                gtk::init().unwrap();
+                let local = gio::File::for_path(home);
+                let directory = Directory::for_folder(&local);
+                let location = Location::new(&directory, &gtk::ListView::builder().build());
+                let history = Rc::new(RefCell::new(crate::FolderHistory::default()));
+                directory.watch_folder(glib::clone!(
+                    #[strong]
+                    history,
+                    move |dir| history.borrow_mut().visit(&dir.file().unwrap())
+                ));
+                // Use a dummy GFile so the simulated connection can never
+                // reach a server, even if the real GVfs backend is installed.
+                let uri = "sftp://sam@example.invalid/reports%20folder";
+                let remote = gio::Vfs::local().file_for_uri(uri);
+                let (reply, received) = futures_channel::oneshot::channel();
+                let started = Rc::new(std::cell::Cell::new(false));
+                let ready = started.clone();
+                location.request(remote.clone(), async move {
+                    ready.set(true);
+                    received.await.unwrap()
+                });
+                wait_for(|| started.get());
+                assert!(location.cancel_button.is_visible());
+                location.cancel_button.emit_clicked();
+                assert!(reply.send(Ok(())).is_err());
+                assert!(directory.file().unwrap().equal(&local));
+                assert!(!history.borrow().can_go_back());
+
+                location.request(remote.clone(), async {
+                    Err(glib::Error::new(
+                        gio::IOErrorEnum::HostUnreachable,
+                        "Offline",
+                    ))
+                });
+                wait_for(|| location.error.is_visible());
+                assert!(location.error.text().contains("Ctrl+L"));
+                assert!(!history.borrow().can_go_back());
+
+                // Connection succeeds, then the listing loses the backend.
+                location.request(remote.clone(), async { Ok(()) });
+                wait_for(|| directory.has_error());
+                assert!(directory.status().contains("Ctrl+L"));
+                location.action().activate(None);
+                assert_eq!(location.entry.text(), uri);
+                let back = history.borrow_mut().back().unwrap().clone();
+                directory.open(&back);
+                assert!(back.equal(&local));
+                let forward = history.borrow_mut().forward().unwrap().clone();
+                directory.open(&forward);
+                assert_eq!(forward.uri(), uri);
+                location.removed(&remote);
+                assert!(directory.file().unwrap().equal(&local));
+                assert!(location.error.text().contains("disconnected"));
+
+                let mount = local.child("drive");
+                let folder = mount.child("reports");
+                directory.open(&folder);
+                location.removed(&local.child("drive-2"));
+                assert!(directory.file().unwrap().equal(&folder));
+                location.removed(&mount);
+                assert!(directory.file().unwrap().equal(&local));
+                location.request(mount.child("other"), std::future::pending());
+                location.removed(&mount);
+                assert!(location.pending.borrow().is_none());
+                directory.stop();
+            },
+        );
+    }
 
     #[test]
     fn typed_paths_preserve_spaces_and_expand_only_a_leading_tilde_component() {

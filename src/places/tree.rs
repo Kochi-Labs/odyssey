@@ -93,7 +93,12 @@ fn roots(location: &Location) -> gio::ListStore {
     // Direct shortcuts to the starting location and its siblings avoid an
     // eager series of reads through every ancestor from the filesystem root.
     let mut paths = Vec::new();
-    if let Some(path) = location.directory.file().and_then(|f| f.path()) {
+    if let Some(path) = location
+        .directory
+        .file()
+        .filter(|f| f.is_native())
+        .and_then(|f| f.path())
+    {
         paths.push(path.clone());
         if let Some(parent) = path.parent() {
             paths.push(parent.to_owned());

@@ -22,7 +22,10 @@ type Lookup = Shared<LocalBoxFuture<'static, Option<Identity>>>;
 // Check one raw path on the worker, never every filename on the GTK thread.
 // Creation time distinguishes a replacement that reuses a just-freed inode.
 fn identify(file: &gio::File) -> Option<Lookup> {
-    let path = file.path().filter(|_| file.is_native())?;
+    if !file.is_native() {
+        return None;
+    }
+    let path = file.path()?;
     Some(
         gio::spawn_blocking(move || {
             let meta = std::fs::symlink_metadata(path).ok()?;

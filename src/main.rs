@@ -318,10 +318,21 @@ fn browser_page(
         forward,
         move |directory| {
             if let Some(folder) = directory.file() {
-                let full_path = folder.parse_name();
+                let full_path = if folder.is_native() {
+                    folder.parse_name()
+                } else {
+                    folder.uri()
+                };
                 let mut displayed = full_path.clone();
                 if folder.has_uri_scheme("trash") {
                     title.set_label("Trash");
+                } else if !folder.is_native() {
+                    let name = folder
+                        .basename()
+                        .filter(|name| name.file_name().is_some())
+                        .map(glib::filename_display_name)
+                        .unwrap_or_else(|| full_path.clone());
+                    title.set_label(&name);
                 } else if let Some(path) = folder.path() {
                     if let Ok(relative) = path.strip_prefix(&home) {
                         displayed = if relative.as_os_str().is_empty() {

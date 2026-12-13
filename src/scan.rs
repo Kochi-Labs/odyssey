@@ -148,11 +148,29 @@ pub(super) struct Entry {
 
 impl Entry {
     pub(super) fn from_info(info: &gio::FileInfo) -> Self {
+        // WebDAV and other virtual backends can omit requested attributes.
+        // GFileInfo's typed getters require them to be present.
+        let name = info.name();
+        let display = info
+            .attribute_string(gio::FILE_ATTRIBUTE_STANDARD_DISPLAY_NAME)
+            .unwrap_or_else(|| glib::filename_display_name(&name));
+        let kind = if info.has_attribute(gio::FILE_ATTRIBUTE_STANDARD_TYPE) {
+            info.file_type()
+        } else {
+            gio::FileType::Unknown
+        };
+        let hidden = if info.has_attribute(gio::FILE_ATTRIBUTE_STANDARD_IS_HIDDEN) {
+            info.is_hidden()
+        } else {
+            name.as_os_str().as_bytes().starts_with(b".")
+        };
         Self {
-            filename: Filename::with_display_name(info.name(), info.display_name().to_string()),
-            kind: info.file_type().into(),
-            hidden: info.is_hidden(),
-            is_symlink: info.is_symlink(),
+            filename: Filename::with_display_name(name, display.into()),
+            kind: kind.into(),
+            hidden,
+            is_symlink: kind == gio::FileType::SymbolicLink
+                || (info.has_attribute(gio::FILE_ATTRIBUTE_STANDARD_IS_SYMLINK)
+                    && info.is_symlink()),
         }
     }
 
@@ -529,6 +547,27 @@ mod tests {
     use super::*;
     use std::ffi::OsStr;
     use std::os::unix::{ffi::OsStrExt, fs::symlink};
+
+    #[test]
+    fn remote_rows_handle_missing_optional_attributes() {
+        let info = gio::FileInfo::new();
+        info.set_name("reports");
+        let row = Entry::from_info(&info);
+        assert_eq!(row.display_name(), "reports");
+        assert_eq!(row.file_type(), gio::FileType::Unknown);
+        assert!(!row.hidden && !row.is_symlink);
+
+        info.set_name(".config");
+        info.set_file_type(gio::FileType::Directory);
+        let row = Entry::from_info(&info);
+        assert!(row.hidden && !row.is_symlink);
+        assert_eq!(row.file_type(), gio::FileType::Directory);
+
+        info.set_is_hidden(false);
+        info.set_is_symlink(true);
+        let row = Entry::from_info(&info);
+        assert!(!row.hidden && row.is_symlink);
+    }
 
     #[test]
     fn file_type_round_trips_unknown_provider_values() {
