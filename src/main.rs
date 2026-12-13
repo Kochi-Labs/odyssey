@@ -21,6 +21,7 @@ mod places;
 mod scan;
 mod search;
 mod selection;
+mod shortcuts;
 mod siblings;
 mod style;
 mod tabs;
@@ -180,6 +181,7 @@ fn show_browser_with_id(
         window.set_startup_id(startup_id);
     }
     frame_probe::install(&window, &directory);
+    shortcuts::install(app, &window);
     let tabs = tabs::install(app, &window, directory, jobs);
     window.present();
     tabs
@@ -289,6 +291,7 @@ fn browser_page(
     for (label, icon, name, accel) in [
         ("Back", "go-previous-symbolic", "win.back", "<Alt>Left"),
         ("Forward", "go-next-symbolic", "win.forward", "<Alt>Right"),
+        ("Up", "go-up-symbolic", "win.up", "<Alt>Up"),
     ] {
         app.set_accels_for_action(name, &[accel]);
         let button: gtk::Button = tool_button(label, icon);
@@ -296,13 +299,13 @@ fn browser_page(
         controls.append(&button);
     }
 
-    let up: gtk::Button = tool_button("Up", "go-up-symbolic");
-    up.connect_clicked(glib::clone!(
+    let up = gio::SimpleAction::new("up", None);
+    up.connect_activate(glib::clone!(
         #[strong]
         directory,
         #[strong]
         history,
-        move |_| {
+        move |_, _| {
             if let Some(folder) = directory.file()
                 && let Some(parent) = folder.parent()
             {
@@ -311,7 +314,7 @@ fn browser_page(
             }
         }
     ));
-    controls.append(&up);
+    actions.add_action(&up);
     let title = gtk::Label::builder()
         .xalign(0.0)
         .single_line_mode(true)
@@ -354,7 +357,7 @@ fn browser_page(
                 history.visit(&folder);
                 back.set_enabled(history.can_go_back());
                 forward.set_enabled(history.can_go_forward());
-                up.set_sensitive(folder.parent().is_some());
+                up.set_enabled(folder.parent().is_some());
             }
         }
     ));
@@ -386,6 +389,14 @@ fn browser_page(
         }
     ));
     app.set_accels_for_action("win.filter", &["<Control>f"]);
+    // The toolbar, contextual actions, and reveal operations all toggle this
+    // page's button. A shortcut on the active pane uses the same transition.
+    let show_hidden = gio::SimpleAction::new("show-hidden", None);
+    show_hidden.connect_activate(glib::clone!(
+        #[weak]
+        hidden,
+        move |_, _| hidden.set_active(!hidden.is_active())
+    ));
     hidden.connect_toggled(glib::clone!(
         #[weak]
         directory,
@@ -394,8 +405,24 @@ fn browser_page(
     directory.watch_folder(glib::clone!(
         #[weak]
         hidden,
-        move |directory| hidden.set_sensitive(!directory.is_trash())
+        #[weak]
+        show_hidden,
+        move |directory| {
+            let enabled = !directory.is_trash();
+            hidden.set_sensitive(enabled);
+            show_hidden.set_enabled(enabled);
+        }
     ));
+    actions.add_action(&show_hidden);
+    app.set_accels_for_action("win.show-hidden", &["<Control>h"]);
+    let refresh = gio::SimpleAction::new("refresh", None);
+    refresh.connect_activate(glib::clone!(
+        #[weak]
+        directory,
+        move |_, _| directory.refresh()
+    ));
+    actions.add_action(&refresh);
+    app.set_accels_for_action("win.refresh", &["F5", "<Control>r"]);
     controls.append(&hidden);
     let factory = files::entry_rows(&view);
     let rows = context_menu::install(&list, &factory, &directory, &hidden, jobs);

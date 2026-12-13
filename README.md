@@ -49,7 +49,9 @@ update-desktop-database "$data_home/applications"
 
 ### Browse a folder
 
-Omit the path to open your home directory. Use **Back** (Alt+Left) or **Forward** (Alt+Right) to return to your previous position. Each tab remembers the focused item and scroll position for up to 128 visits. **Up** highlights the folder you just left. If an item disappeared or is hidden, Odyssey scrolls nearby without selecting a different file. **Places** opens Home, configured personal folders, or File System. **Show hidden** reveals dotfiles and entries named in a local folder’s `.hidden` file.
+Omit the path to open your home directory. Use **Back** (Alt+Left) or **Forward** (Alt+Right) to return to your previous position. Each tab remembers the focused item and scroll position for up to 128 visits. **Up** (Alt+Up) highlights the folder you just left. If an item disappeared or is hidden, Odyssey scrolls nearby without selecting a different file. **Places** opens Home, configured personal folders, or File System. **Show hidden** (Ctrl+H) reveals dotfiles and entries named in a local folder’s `.hidden` file.
+
+Press **F5** or **Ctrl+R**, or choose **View → Refresh Folder**, to reread the active folder. Refresh keeps the current filter and surviving selections. It also retries a folder that failed to open. Press **F1** or choose **View → Keyboard Shortcuts** to search commands by name or key.
 
 Choose **Places → Recent** for the desktop's shared GTK recent-file list, or **Places → Starred** for files saved in Odyssey. Right-click a regular file and choose **Star File**. Both views offer **Open** and **Show in Folder**. If a document has moved or its volume is offline, Odyssey reports the unavailable location. **Unstar** removes the saved reference.
 
