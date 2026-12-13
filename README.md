@@ -116,6 +116,8 @@ Open the **Tabs** menu or press **Ctrl+T** to open the current location in anoth
 
 Select one item and press **Alt+Enter** for **Properties**, or open its menu with a right-click, **Shift+F10** or the **Menu** key. The dialog shows its type, size in bytes when available, location, modification time and any symbolic link target. A folder’s size describes the directory entry itself.
 
+For a regular file, choose **Calculate** under **SHA-256** to read it on a background worker. Use **Copy Digest**, or paste a published checksum into **Expected digest** and choose **Compare**. You can cancel a calculation or close Properties. Remote locations must provide a verifiable file version.
+
 **Properties** shows the owner, group and Unix permission bits for local files and folders. To run your own script, select **Execute** in the **Owner** row and choose **Apply Permissions**. For a folder, **Read** lists names and **Execute** allows entering the folder and accessing items by name. Changes affect the selected item, including any hard links to it. Its children keep their existing permissions.
 
 Closing the dialog discards unapplied edits. Only the owner or an administrator can edit permissions. Odyssey checks the item’s identity again before saving and reports any failure in the dialog. Symbolic links show their target without offering permission edits.
