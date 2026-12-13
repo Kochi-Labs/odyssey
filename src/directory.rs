@@ -504,7 +504,7 @@ impl Directory {
     }
 
     pub fn open(&self, folder: &gio::File) {
-        if self.file().is_some_and(|current| current.equal(folder)) {
+        if !self.has_error() && self.file().is_some_and(|current| current.equal(folder)) {
             return;
         }
         self.emit_by_name::<()>("leaving", &[]);
@@ -559,8 +559,12 @@ impl Directory {
                     }
                 ),
             );
-        } else {
+        } else if folder.is_native() {
             self.monitor_then_scan(folder);
+        } else {
+            // GIO only offers synchronous monitor creation. A disconnected
+            // network mount must never make the UI wait for its server.
+            self.start_scan();
         }
     }
 
@@ -796,7 +800,15 @@ impl Directory {
                 }
                 Err(error) => {
                     directory.publish(Rows::default(), &changed.names);
-                    directory.set_status_text(&format!("Could not read folder: {error}"));
+                    let hint = if directory
+                        .file()
+                        .is_some_and(|f| !f.is_native() && !f.has_uri_scheme("trash"))
+                    {
+                        "Check the connection and retry with Ctrl+L. "
+                    } else {
+                        ""
+                    };
+                    directory.set_status_text(&format!("Could not read folder: {hint}{error}"));
                 }
             }
             if state.changes.borrow().pending() {

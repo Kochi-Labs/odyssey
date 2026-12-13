@@ -75,6 +75,29 @@ Press **Ctrl+L**, enter an absolute local path or one starting with `~/`, then p
 
 Open a folder and choose **Places → Pin Folder**. Use the pencil beside a bookmark to rename or remove it. A missing target stays pinned so you can retry after reconnecting a drive. Odyssey saves local bookmarks in `$XDG_CONFIG_HOME/odyssey/bookmarks.ini` (normally `~/.config/odyssey/bookmarks.ini`).
 
+### Browse mounted volumes and network folders
+
+**Places** lists volumes mounted in your desktop session. Select a volume to browse it. If the active volume is removed, Odyssey returns to **Home**. Reconnect the drive and select it in **Places** to resume.
+
+For SFTP or WebDAV, install the matching GIO backend (for example, `gvfs-backends` on Ubuntu) and run Odyssey in a desktop D-Bus session. Press **Ctrl+L**, type an address such as `sftp://sam@host/reports`, `dav://host:8080/share` or `davs://host/share`, and press **Enter**. Use `davs` for HTTPS. Enter credentials in the sign-in prompt. Odyssey rejects addresses containing a password, query or fragment.
+
+Choose **Cancel connection** or press **Escape** in the address field to keep the previous folder. After connecting, **Back** and **Forward** retain the remote URI. If the connection drops, restore the network, press **Ctrl+L** and resubmit the address. Bookmarks, previews and file edits are available for local files and folders.
+
+#### Check WebDAV and offline recovery
+
+With the GVfs WebDAV backend and rclone installed, run a read-only server on the loopback interface.
+
+```sh
+share=$(mktemp -d)
+printf 'sample\n' > "$share/Quarter Notes.txt"
+rclone serve webdav "$share" --addr 127.0.0.1:18765 --read-only --config /dev/null
+```
+
+1. Open a local folder. Press **Ctrl+L** and enter `dav://127.0.0.1:18765/`. Check that **Places** shows the mount and the listing includes `Quarter Notes.txt`.
+2. Press **Alt+Left**, **Alt+Right**, then **Alt+Left**. The same address should appear on the forward visit and the last step should return to the local folder.
+3. Stop rclone with **Ctrl+C** and enter the address again. Check that the connection error leaves the local files visible. Press **Escape** to return focus to the local folder.
+4. Restart the server with the same command and retry the address. While the share is open, run `gio mount -u dav://127.0.0.1:18765/` in another terminal. The row should disappear from **Places** and Odyssey should return to **Home**. Stop rclone when finished.
+
 ### Browse in tabs
 
 Open the **Tabs** menu or press **Ctrl+T** to open the current location in another tab. Select a folder and press **Ctrl+Enter** or choose **Open in New Tab** from its context menu. Switch with **Ctrl+Tab** and **Ctrl+Shift+Tab**, or **Ctrl+Page Down** and **Ctrl+Page Up**. Each tab keeps its own history, selection, filter and scroll position.

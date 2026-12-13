@@ -21,7 +21,7 @@ fn find<T: IsA<gtk::Widget>>(widget: &gtk::Widget, matches: &impl Fn(&T) -> bool
 }
 
 #[track_caller]
-fn wait_for(ready: impl Fn() -> bool) {
+pub(super) fn wait_for(ready: impl Fn() -> bool) {
     let end = Instant::now() + Duration::from_secs(5);
     while !ready() {
         assert!(Instant::now() < end, "timed out waiting for Places");
