@@ -307,13 +307,38 @@ Odyssey starts monitoring and scanning the initial folder during application sta
 
 On Linux the scanner reads directory entries into a reusable buffer. Ordinary UTF-8 names up to 14 bytes fit inside the entry itself. Longer names share chunks of up to 256 entries and 65,535 bytes. Both representations use the same bytes for display and opening the file. Entries with a different display name retain their original filename bytes. The model represents one or two runs of visible entries with ranges and builds a row index only for more fragmented views. [Directory scanner](src/scan.rs) · [GTK list model](src/directory.rs) · [Arke’s directory service](https://github.com/Koimsurai/Arke/blob/5b5261e9eb49b39b8fbd8acf46c46f1031a909b2/crates/core/src/service.rs)
 
-Selection uses a compressed set of row positions. Selecting all entries does not create a GTK file object for every file. During live updates, Odyssey remaps selected rows by their original filename bytes and follows renames reported by the directory monitor.
+Selection uses a compressed set of row positions. When a filter changes, Odyssey uses each entry’s position in the same directory snapshot to retain the matching selection. For a local selection, the size worker opens the containing folder once and reads metadata using packed filenames, avoiding a full path allocation per file. During live updates, Odyssey remaps selected rows by their original filename bytes and follows renames reported by the directory monitor.
 
 After a local folder opens, Odyssey batches creates, deletes, and renames. It looks up the affected names, sorts the replacements, and merges them with the existing list in memory. A large batch, an ambiguous event, or a change to the folder’s hidden-file rules triggers a fresh scan.
 
 Size and Modified collect the active sort field on a background worker. On Linux the worker opens the directory once and requests size or modification time with `statx`. Virtual folders such as Trash request that field during GIO enumeration. The worker keeps numeric keys alongside the sorted entries so a direction change can reuse them. Name order needs no numeric key storage. Common modification times use eight bytes per entry with full nanosecond precision. If a timestamp exceeds the packed range, the worker widens the column and preserves the original values. Dolphin also requests data for its active sort field, and GTK documents incremental sorting for large lists. Odyssey uses its existing worker so filesystem queries stay off the GTK thread. [Dolphin file-item model](https://github.com/KDE/dolphin/blob/master/src/kitemviews/kfileitemmodel.cpp) · [GTK sorting model](https://docs.gtk.org/gtk4/class.SortListModel.html) · [GIO attribute queries](https://docs.gtk.org/gio/method.File.query_info.html)
 
 ## Benchmark details
+
+### Large selections and recursive search
+
+[PR #144](https://github.com/Kochi-Labs/odyssey/pull/144) compares main (`5f7d03e`) with `b67e067` on Fedora 44, Core Ultra 5 125H, Btrfs/NVMe, GTK 4.22.5 and Rust 1.97.1. Each comparison used ten alternating pairs of warm release builds under private KWin Wayland sessions with Cairo. The selection probes ran before the last recursive search changes. The PR includes repeat measurements on the final code. Values are medians. Parentheses give the slowest elapsed time.
+
+| Workload | Main ms (slowest) | Branch ms (slowest) | Main CPU ms | Branch CPU ms |
+| --- | ---: | ---: | ---: | ---: |
+| Select All to size total | 206.01 (319.47) | 174.49 (179.98) | 144.04 | 107.71 |
+| Filter 100,000 selected to 300 | 26.08 (31.64) | 19.38 (25.39) | 25.99 | 19.20 |
+| Search, 0 hits | 10.64 (13.73) | 10.19 (11.37) | 12.03 | 11.79 |
+| Search, 100 hits | 10.82 (26.78) | 9.46 (16.05) | 16.08 | 13.51 |
+| Search, 100,000 hits | 41.20 (52.43) | 41.86 (55.00) | 38.69 | 37.15 |
+
+The selection test waited for the exact total of 100,000 zero-byte files, including the 100 ms delay for rapid selection changes. The filter test timed the synchronous model update with 300 scattered matches still selected. Recursive search covered 100 folders of 1,000 files each, from editing the toolbar query until the model and status agreed, before the next paint. CPU covers the whole process.
+
+Median CPU fell 25% for the size total, 26% for filtering the selection and 16% for 100 search hits. At 100,000 hits, median GTK insert notifications fell from 238.5 to 137.5. CPU fell 4%, while elapsed time rose 0.66 ms. In ten more alternating pairs on logical CPUs 0–7, this same search took 39.79 ms on main and 38.94 ms on the branch. CPU fell from 36.85 to 34.20 ms. The CPU savings repeated. The small elapsed-time difference changed direction.
+
+| Files | Build | Count ms (slowest) | CPU ms at count / 4 s later | RSS MiB at 4 s / max peak | Over 700 ms |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 1,000 | 5f7d03e | 475.6 (494.8) | 100 / 100 | 58.24 / 58.96 | 0 |
+| 1,000 | b67e067 | 483.8 (545.6) | 100 / 105 | 58.30 / 58.68 | 0 |
+| 100,000 | 5f7d03e | 489.5 (631.8) | 140 / 145 | 60.74 / 61.29 | 0 |
+| 100,000 | b67e067 | 480.6 (556.8) | 140 / 140 | 60.47 / 61.55 | 0 |
+
+The launch check used fresh generated folders with one extra hidden file. The large case included `--navigation`. Launch CPU has 10 ms resolution. At 100,000 files the median first populated frame improved from 449.4 to 441.4 ms. Back reached the count in 313.0 ms, down from 323.4 ms. The smaller folder took about 8 ms longer to launch. All 40 three-second idle checks recorded zero CPU ticks. The release binary grew by 46,624 bytes (0.94%).
 
 ### Metadata for visible rows
 
@@ -402,7 +427,7 @@ Seven alternating pairs of release-mode GTK runs searched a warm Btrfs/NVMe tree
 
 For the 100-match query the first result entered the model after a median 1.0 ms, previously 168.6 ms. In twelve separate alternating pairs, traversal and matching alone took 8.0 ms for 100 hits, down from 17.0 ms. The previous popup also waited 150 ms before starting and delivered at most 512 results per 16 ms interval. Inline search dispatches a settled query immediately and wakes GTK when hits arrive. Closely spaced edits cancel obsolete work and debounce the replacement query for 75 ms.
 
-Current-folder search reuses the directory snapshot and can narrow an ungrouped query by searching its previous hits. Both scopes compile the case-insensitive matcher once per query and preserve Unicode case folding. Recursive search uses one worker, reads Linux directory entries in batches, and creates GTK row objects on demand. No background index is required.
+Current-folder search reuses the directory snapshot and can narrow an ungrouped query by searching its previous hits. Both scopes compile the case-insensitive matcher once per query and preserve Unicode case folding. Recursive search sends the first match immediately. On Linux the worker then packs up to 512 matches at a time and flushes partial batches before reading more directory entries. Up to 1,024 matches can wait in the queue. GTK creates result rows on demand. No background index is required.
 
 ### Startup with the full feature set
 
