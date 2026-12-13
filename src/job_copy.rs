@@ -1,10 +1,11 @@
+use rustix::fs::{AtFlags, CWD, Mode, OFlags, openat, statat};
 use std::{
     cell::OnceCell,
     ffi::{CStr, CString, OsStr},
     fs::{self, File, OpenOptions},
     io::{self, Read},
     os::{
-        fd::AsRawFd,
+        fd::{AsFd, AsRawFd},
         unix::{
             ffi::OsStrExt,
             fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
@@ -16,16 +17,11 @@ use std::{
 
 const COPY_CHUNK: u64 = 1024 * 1024;
 
-struct Destination {
-    directory: File,
-    path: PathBuf,
-}
-
 #[derive(Default)]
 pub(crate) struct CopyBatch {
     // Open from the worker only once. A failed open stays failed; retargeting
     // a symlink during the job must never redirect later items.
-    destination: OnceCell<io::Result<Destination>>,
+    destination: OnceCell<io::Result<File>>,
 }
 
 impl CopyBatch {
@@ -53,50 +49,31 @@ impl CopyBatch {
         checkpoint: impl FnMut() -> io::Result<()>,
     ) -> io::Result<()> {
         let basename = source.file_name().ok_or(io::ErrorKind::InvalidInput)?;
-        self.copy_named(
-            source,
-            destination,
-            basename,
-            progress,
-            checkpoint,
-            &mut |_| Ok(()),
-        )
+        self.copy_named(source, destination, basename, progress, checkpoint)
     }
 
     pub(crate) fn copy_as(source: &Path, target: &Path) -> io::Result<()> {
         let parent = target.parent().ok_or(io::ErrorKind::InvalidInput)?;
         let basename = target.file_name().ok_or(io::ErrorKind::InvalidInput)?;
-        Self::default().copy_named(
-            source,
-            parent,
-            basename,
-            &mut |_, _| {},
-            || Ok(()),
-            &mut |_| Ok(()),
-        )
+        Self::default().copy_named(source, parent, basename, &mut |_, _| {}, || Ok(()))
     }
 
-    pub(crate) fn copy_named(
+    fn copy_named(
         &self,
         source: &Path,
         destination: &Path,
         basename: &OsStr,
         progress: &mut dyn FnMut(u64, u64),
         mut checkpoint: impl FnMut() -> io::Result<()>,
-        verify: &mut dyn FnMut(&fs::Metadata) -> io::Result<()>,
     ) -> io::Result<()> {
         checkpoint()?;
         let pinned = self
             .destination
             .get_or_init(|| {
-                let directory = File::options()
+                File::options()
                     .read(true)
                     .custom_flags(libc::O_PATH | libc::O_DIRECTORY)
-                    .open(destination)?;
-                Ok(Destination {
-                    path: fd_path(&directory),
-                    directory,
-                })
+                    .open(destination)
             })
             .as_ref()
             .map_err(|error| match error.raw_os_error() {
@@ -104,12 +81,28 @@ impl CopyBatch {
                 None => io::Error::new(error.kind(), error.to_string()),
             })?;
         let name = CString::new(basename.as_bytes())?;
-        // Inspect the opened file so that a concurrent replacement by a FIFO or
-        // symlink cannot block the worker or cause it to copy a different target.
-        let mut input = File::options()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
-            .open(source)?;
+        let (input, metadata) = Self::open_source(CWD, source, &mut |_| Ok(()))?;
+        match statat(pinned, name.as_c_str(), AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(_) => return Err(io::ErrorKind::AlreadyExists.into()),
+            Err(rustix::io::Errno::NOENT) => {}
+            Err(error) => return Err(error.into()),
+        }
+        Self::copy_opened(input, &metadata, pinned, &name, progress, checkpoint)
+    }
+
+    // Check the actual opened file again after an earlier lookup. A
+    // replacement symlink or FIFO must neither redirect nor stall the worker.
+    pub(crate) fn open_source(
+        parent: impl AsFd,
+        source: &Path,
+        verify: &mut dyn FnMut(&fs::Metadata) -> io::Result<()>,
+    ) -> io::Result<(File, fs::Metadata)> {
+        let input = File::from(openat(
+            parent,
+            source,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?);
         let metadata = input.metadata()?;
         verify(&metadata)?;
         if !metadata.is_file() {
@@ -118,14 +111,35 @@ impl CopyBatch {
                 "Only regular files can be copied",
             ));
         }
-        // Avoid copying a large file just to discover an existing destination.
-        // The atomic publish below also covers destinations created after this check.
-        match fs::symlink_metadata(pinned.path.join(basename)) {
-            Ok(_) => return Err(io::ErrorKind::AlreadyExists.into()),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e),
-        }
-        let (mut output, stage) = Stage::create(&pinned.path, basename, metadata.mode() & 0o777)?;
+        Ok((input, metadata))
+    }
+
+    // The caller has verified this opened source and checked the pinned
+    // destination. Atomic publication still guards against a racing creator.
+    pub(crate) fn copy_opened(
+        mut input: File,
+        metadata: &fs::Metadata,
+        directory: &File,
+        name: &CStr,
+        progress: &mut dyn FnMut(u64, u64),
+        mut checkpoint: impl FnMut() -> io::Result<()>,
+    ) -> io::Result<()> {
+        let mode = metadata.mode() & 0o777;
+        let anonymous = openat(
+            directory,
+            c".",
+            OFlags::WRONLY | OFlags::TMPFILE | OFlags::CLOEXEC,
+            Mode::from_raw_mode(mode),
+        )
+        .map(File::from)
+        .map_err(io::Error::from);
+        let (mut output, stage) = Stage::with_fallback(anonymous, || {
+            Stage::create_named(
+                &fd_path(directory),
+                OsStr::from_bytes(name.to_bytes()),
+                mode,
+            )
+        })?;
         let mut copied = 0;
         progress(0, metadata.len());
         loop {
@@ -151,7 +165,7 @@ impl CopyBatch {
                 )
             })?;
         checkpoint()?;
-        stage.publish(&output, &pinned.directory, &name)
+        stage.publish(&output, directory, name)
     }
 }
 
@@ -177,12 +191,19 @@ impl Stage {
         target_name: &OsStr,
         mode: u32,
     ) -> io::Result<(File, Self)> {
-        match File::options()
+        let anonymous = File::options()
             .write(true)
             .custom_flags(libc::O_TMPFILE)
             .mode(mode)
-            .open(parent)
-        {
+            .open(parent);
+        Self::with_fallback(anonymous, || Self::create_named(parent, target_name, mode))
+    }
+
+    fn with_fallback(
+        anonymous: io::Result<File>,
+        named: impl FnOnce() -> io::Result<(File, Self)>,
+    ) -> io::Result<(File, Self)> {
+        match anonymous {
             Ok(file) => Ok((file, Self::Anonymous)),
             Err(error)
                 if matches!(
@@ -190,7 +211,7 @@ impl Stage {
                     Some(libc::EOPNOTSUPP | libc::EISDIR | libc::EINVAL)
                 ) =>
             {
-                Self::create_named(parent, target_name, mode)
+                named()
             }
             Err(error) => Err(error),
         }

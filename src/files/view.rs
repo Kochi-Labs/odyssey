@@ -452,12 +452,22 @@ impl View {
         adjustment.connect_value_changed(move |_| dirty.set(true));
         let dirty = self.details_dirty.clone();
         adjustment.connect_changed(move |_| dirty.set(true));
+        let reads = Rc::new(super::RemoteReads::default());
+        if let Some(directory) = self.directory.upgrade() {
+            directory.connect_file_notify(glib::clone!(
+                #[weak]
+                reads,
+                move |_| reads.recent.borrow_mut().clear()
+            ));
+        }
         let handler = Rc::new(RefCell::new(None));
         list.connect_realize(glib::clone!(
             #[weak(rename_to = view)]
             self,
             #[strong]
             handler,
+            #[strong]
+            reads,
             move |list| {
                 let Some(clock) = list.frame_clock() else {
                     return;
@@ -467,10 +477,12 @@ impl View {
                     list,
                     #[weak]
                     view,
+                    #[strong]
+                    reads,
                     move |_| {
                         if list.is_mapped() && view.details_dirty.replace(false) {
                             for row in view.rows.borrow().iter().filter_map(Weak::upgrade) {
-                                row.query.load(&list, &row);
+                                row.query.load(&list, &row, &reads);
                             }
                         }
                     }

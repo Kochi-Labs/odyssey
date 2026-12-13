@@ -316,6 +316,98 @@ fn column_headings(directory: &Directory) -> (gtk::Box, gtk::Label) {
     (row, name.expect("name heading"))
 }
 
+const MAX_REMOTE_READS: u8 = 16;
+const REMOTE_HISTORY: usize = 128;
+
+// The view already tracks mapped rows. Revisit that bounded set when a
+// slot opens instead of queuing file objects for rows that may be recycled.
+#[derive(Default)]
+struct RemoteReads {
+    active: Cell<u8>,
+    waiting: Cell<bool>,
+    // Directory stores weak row identities. Keep a few pages alive, never
+    // an extra attribute vector proportional to the entire remote folder.
+    recent: RefCell<std::collections::VecDeque<gio::FileInfo>>,
+}
+
+impl RemoteReads {
+    fn remember(&self, info: &gio::FileInfo) {
+        let mut recent = self.recent.borrow_mut();
+        if recent.len() == REMOTE_HISTORY {
+            recent.pop_front();
+        }
+        recent.push_back(info.clone());
+    }
+
+    fn acquire(&self) -> bool {
+        if self.active.get() >= MAX_REMOTE_READS {
+            self.waiting.set(true);
+            return false;
+        }
+        self.active.set(self.active.get() + 1);
+        true
+    }
+
+    fn release(&self) -> bool {
+        self.active.set(self.active.get() - 1);
+        self.waiting.take()
+    }
+}
+
+fn merge_details(listed: &gio::FileInfo, details: &gio::FileInfo) -> gio::FileInfo {
+    // The model uses the listed type as part of item identity. If only
+    // the fallback knows the type, resolve it for display on a private copy.
+    let listed = if listed.file_type() == gio::FileType::Unknown
+        && details.has_attribute(gio::FILE_ATTRIBUTE_STANDARD_TYPE)
+    {
+        let copy = listed.dup();
+        copy.set_file_type(details.file_type());
+        copy
+    } else {
+        listed.clone()
+    };
+    if !listed.has_attribute(gio::FILE_ATTRIBUTE_STANDARD_SIZE)
+        && details.has_attribute(gio::FILE_ATTRIBUTE_STANDARD_SIZE)
+        && details.size() >= 0
+    {
+        listed.set_size(details.size());
+    }
+    if !listed.has_attribute(gio::FILE_ATTRIBUTE_TIME_MODIFIED)
+        && details.has_attribute(gio::FILE_ATTRIBUTE_TIME_MODIFIED)
+    {
+        listed.set_attribute_uint64(
+            gio::FILE_ATTRIBUTE_TIME_MODIFIED,
+            details.attribute_uint64(gio::FILE_ATTRIBUTE_TIME_MODIFIED),
+        );
+        for key in [
+            "time::modified-nsec",
+            gio::FILE_ATTRIBUTE_TIME_MODIFIED_USEC.as_str(),
+        ] {
+            if details.has_attribute(key) {
+                listed.set_attribute_uint32(key, details.attribute_uint32(key));
+            }
+        }
+    }
+    if !listed.has_attribute(gio::FILE_ATTRIBUTE_STANDARD_FAST_CONTENT_TYPE)
+        && let Some(kind) = details.attribute_string(gio::FILE_ATTRIBUTE_STANDARD_FAST_CONTENT_TYPE)
+    {
+        listed.set_attribute_string(gio::FILE_ATTRIBUTE_STANDARD_FAST_CONTENT_TYPE, &kind);
+    }
+    listed
+}
+
+fn listed_details_cover(info: &gio::FileInfo, widths: Widths) -> bool {
+    let kind = info.file_type();
+    kind != gio::FileType::Unknown
+        && (kind == gio::FileType::Directory
+            || info.has_attribute(gio::FILE_ATTRIBUTE_STANDARD_FAST_CONTENT_TYPE))
+        && (!widths.visible(Field::Size)
+            || kind != gio::FileType::Regular
+            || info.has_attribute(gio::FILE_ATTRIBUTE_STANDARD_SIZE))
+        && (!widths.visible(Field::Modified)
+            || info.has_attribute(gio::FILE_ATTRIBUTE_TIME_MODIFIED))
+}
+
 #[derive(Default)]
 struct RowQuery {
     request: RefCell<Option<gio::Cancellable>>,
@@ -331,14 +423,26 @@ impl RowQuery {
         }
     }
 
-    fn load(self: &Rc<Self>, list: &gtk::ListView, columns: &Rc<Columns>) {
-        if !columns.row.is_mapped() || self.finished.get() || self.request.borrow().is_some() {
+    fn load(self: &Rc<Self>, list: &gtk::ListView, columns: &Rc<Columns>, reads: &Rc<RemoteReads>) {
+        if !columns.row.is_mapped() || self.finished.get() {
+            return;
+        }
+        let busy = self.request.borrow().is_some();
+        if busy && reads.active.get() == 0 {
             return;
         }
         let Some(bounds) = columns.row.compute_bounds(list) else {
             return;
         };
         if bounds.y() >= list.height() as f32 || bounds.y() + bounds.height() <= 0. {
+            // GTK keeps some offscreen rows mapped. Release their remote
+            // slots on completion so a new page can make progress.
+            if busy {
+                self.cancel();
+            }
+            return;
+        }
+        if busy {
             return;
         }
         let Some(item) = columns.item.upgrade() else {
@@ -354,18 +458,50 @@ impl RowQuery {
             return;
         };
         let widths = columns.widths.get();
-        if widths != Widths::NONE && !columns.has_fields() {
+        let had_fields = columns.has_fields();
+        if widths != Widths::NONE && !had_fields {
             columns.name.set_margin_end(0);
             columns.layout_fields(widths);
             columns.bind_fields(&info);
         }
+        let remote = if info.has_attribute(crate::directory::REMOTE_DETAILS) {
+            if !info.boolean(crate::directory::REMOTE_DETAILS) {
+                info.set_attribute_boolean(crate::directory::REMOTE_DETAILS, true);
+                // A sort may have filled a field after this row was bound.
+                if had_fields
+                    && (info.has_attribute(gio::FILE_ATTRIBUTE_STANDARD_SIZE)
+                        || info.has_attribute(gio::FILE_ATTRIBUTE_TIME_MODIFIED))
+                {
+                    columns.bind_fields(&info);
+                }
+            }
+            if listed_details_cover(&info, widths) {
+                self.finished.set(true);
+                return;
+            }
+            if !reads.acquire() {
+                return;
+            }
+            Some((
+                reads.clone(),
+                list.downgrade(),
+                columns.details_dirty.clone(),
+                info,
+            ))
+        } else {
+            None
+        };
         let request = gio::Cancellable::new();
         self.request.replace(Some(request.clone()));
         let state = self.clone();
         // The stored name is an opaque key. Show the original location for
         // visible Trash rows so identical display names can be distinguished.
         let in_trash = file.has_uri_scheme("trash");
-        let attributes = widths.attributes(in_trash);
+        let mut attributes = widths.attributes(in_trash);
+        if remote.is_some() && widths.visible(Field::Modified) {
+            // Match the precision of the sort and grouping keys.
+            attributes.push_str(",time::modified-nsec,time::modified-usec");
+        }
         let flags = if in_trash {
             gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS
         } else {
@@ -378,12 +514,20 @@ impl RowQuery {
             flags,
             glib::Priority::DEFAULT,
             Some(&request),
-            glib::clone!(
-                #[weak]
-                columns,
-                #[strong]
-                request,
+            {
+                let columns = Rc::downgrade(columns);
+                let request = request.clone();
                 move |result| {
+                    if let Some((reads, list, dirty, _)) = &remote
+                        && reads.release()
+                        && let Some(list) = list.upgrade()
+                    {
+                        dirty.set(true);
+                        list.queue_draw();
+                    }
+                    let Some(columns) = columns.upgrade() else {
+                        return;
+                    };
                     if request.is_cancelled() {
                         return;
                     }
@@ -392,7 +536,14 @@ impl RowQuery {
                     // binding (including refresh) permits another attempt.
                     state.finished.set(true);
                     if let Ok(details) = result {
-                        columns.bind_details(&details);
+                        if let Some((reads, _, _, listed)) = remote {
+                            // A partial response must not erase values that
+                            // were present in the directory listing.
+                            columns.bind_details(&merge_details(&listed, &details));
+                            reads.remember(&listed);
+                        } else {
+                            columns.bind_details(&details);
+                        }
                         if in_trash && let Some(path) = crate::trash::original_path(&details) {
                             columns
                                 .name
@@ -400,7 +551,7 @@ impl RowQuery {
                         }
                     }
                 }
-            ),
+            },
         );
     }
 }
@@ -471,6 +622,61 @@ pub(super) fn entry_rows(view: &Rc<View>) -> gtk::SignalListItemFactory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn partial_remote_fields_preserve_known_values_and_limit_requests() {
+        let reads = RemoteReads::default();
+        for _ in 0..MAX_REMOTE_READS {
+            assert!(reads.acquire());
+        }
+        assert!(!reads.acquire());
+        assert!(reads.release());
+        assert!(!reads.release());
+        let info = gio::FileInfo::new();
+        info.set_file_type(gio::FileType::Regular);
+        info.set_size(0);
+        info.set_attribute_string(gio::FILE_ATTRIBUTE_STANDARD_FAST_CONTENT_TYPE, "text/plain");
+        assert!(listed_details_cover(&info, Widths::NONE));
+        assert!(!listed_details_cover(&info, Widths::defaults(false)));
+        let partial = gio::FileInfo::new();
+        partial.set_attribute_uint64("time::modified", 42);
+        partial.set_attribute_uint32("time::modified-usec", 123);
+        merge_details(&info, &partial);
+        assert!(listed_details_cover(&info, Widths::defaults(false)));
+        assert_eq!(info.size(), 0);
+        assert_eq!(info.attribute_uint64("time::modified"), 42);
+        assert_eq!(
+            crate::scan::SortKey::Modified.value_from_info(&info, info.file_type()),
+            Some((42, 123_000))
+        );
+    }
+
+    #[test]
+    fn remote_history_keeps_only_recent_row_objects_alive() {
+        let reads = RemoteReads::default();
+        let first = gio::FileInfo::new();
+        let weak = first.downgrade();
+        reads.remember(&first);
+        drop(first);
+        assert!(weak.upgrade().is_some());
+        for _ in 0..REMOTE_HISTORY {
+            reads.remember(&gio::FileInfo::new());
+        }
+        assert!(weak.upgrade().is_none());
+        assert_eq!(reads.recent.borrow().len(), REMOTE_HISTORY);
+    }
+
+    #[test]
+    fn missing_remote_kind_can_be_resolved_without_changing_the_model() {
+        let row = gio::FileInfo::new();
+        row.set_file_type(gio::FileType::Unknown);
+        let details = gio::FileInfo::new();
+        details.set_file_type(gio::FileType::Regular);
+        details.set_size(13);
+        let resolved = merge_details(&row, &details);
+        assert_eq!(file_size(&resolved), Some(glib::format_size(13)));
+        assert_eq!(row.file_type(), gio::FileType::Unknown);
+    }
 
     #[test]
     fn sizes_require_a_regular_file_and_known_metadata() {
