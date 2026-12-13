@@ -1,3 +1,5 @@
+mod disposal;
+
 use std::{
     ffi::{CStr, CString, OsStr},
     fmt, fs, io,
@@ -385,6 +387,38 @@ pub(crate) fn restore_to(
         .file_name()
         .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?;
     item.publish_to(Some(key), &folder.join(name), Some(&Arc::new(pinned)))
+}
+
+/// Capture precisely the top-level records covered by the upcoming confirmation,
+/// including items hidden by the current view. A later arrival needs a new confirmation.
+pub(crate) fn disposal_snapshot() -> io::Result<Vec<(PathBuf, Option<Generation>)>> {
+    let entries = gio::File::for_uri("trash:///")
+        .enumerate_children(
+            "standard::name,standard::target-uri,unix::device,unix::inode",
+            gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS,
+            gio::Cancellable::NONE,
+        )
+        .map_err(io::Error::other)?;
+    let mut items = Vec::new();
+    while let Some(info) = entries
+        .next_file(gio::Cancellable::NONE)
+        .map_err(io::Error::other)?
+    {
+        items.push((info.name(), Generation::from_info(&info)));
+    }
+    Ok(items)
+}
+
+pub(crate) fn discard(key: &Path, expected: Option<Generation>) -> io::Result<()> {
+    let expected =
+        expected.ok_or_else(|| io::Error::other("Could not verify the selected Trash record"))?;
+    let item = TrashItem::resolve(key)?;
+    if item.identity != expected {
+        return Err(io::Error::other(
+            "The Trash record changed. Select it again.",
+        ));
+    }
+    disposal::Confirmed::pin(item)?.discard()
 }
 
 #[cfg(test)]

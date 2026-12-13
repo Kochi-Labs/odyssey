@@ -246,6 +246,7 @@ impl JobRow {
             }
             Operation::Trash => "Move to Trash".to_owned(),
             Operation::Restore => "Restore from Trash".to_owned(),
+            Operation::DiscardTrash => "Delete from Trash".to_owned(),
             Operation::Rename => "Bulk Rename".to_owned(),
             Operation::Undo => "Undo".to_owned(),
         };
@@ -343,6 +344,7 @@ impl JobRow {
             Operation::ConvertTo(_) => "converted",
             Operation::Trash => "trashed",
             Operation::Restore => "restored",
+            Operation::DiscardTrash => "deleted",
             Operation::Rename => "renamed",
             Operation::Undo => "undone",
         };

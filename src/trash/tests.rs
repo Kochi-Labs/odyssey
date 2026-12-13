@@ -111,6 +111,74 @@ fn restore_to_after_original_parent_disappears() {
 
 #[test]
 #[ignore = "requires a private desktop Trash (D-Bus and GVfs)"]
+fn discard_uses_confirmed_generations_and_leaves_new_arrivals() {
+    crate::tests::in_private_trash_session(
+        "trash::tests::discard_uses_confirmed_generations_and_leaves_new_arrivals",
+        |home| {
+            let gone = home.join("remove-me");
+            let stale = home.join("same-name");
+            let late = home.join("arrived-later");
+            fs::create_dir(&gone).unwrap();
+            fs::write(gone.join("nested"), b"old").unwrap();
+            fs::write(&stale, b"original").unwrap();
+            move_to_trash(&gone).unwrap();
+            move_to_trash(&stale).unwrap();
+            let expected = wait_for_rows(home, 2);
+            // Only discard keys from our private fixture, even if the desktop
+            // has also mounted another volume with its own Trash.
+            let confirmed: Vec<_> = disposal_snapshot()
+                .unwrap()
+                .into_iter()
+                .filter(|(key, generation)| {
+                    expected
+                        .get(key)
+                        .is_some_and(|(_, id)| Some(*id) == *generation)
+                })
+                .collect();
+            assert_eq!(confirmed.len(), 2);
+            let stale_key = expected
+                .iter()
+                .find(|(_, (path, _))| path == &stale)
+                .unwrap()
+                .0;
+            let pinned = disposal::Confirmed::pin(TrashItem::resolve(stale_key).unwrap()).unwrap();
+            restore_selected(stale_key, expected[stale_key].1).unwrap();
+            fs::write(&stale, b"replacement").unwrap();
+            move_to_trash(&stale).unwrap();
+            // Restore + re-trash reused the payload inode and public key. The
+            // confirmation still holds the old .trashinfo, so deletion must fail.
+            assert!(pinned.discard().is_err());
+            fs::write(&late, b"keep").unwrap();
+            move_to_trash(&late).unwrap();
+            wait_for_rows(home, 3);
+            let mut failed = Vec::new();
+            for (key, generation) in confirmed {
+                if discard(&key, generation).is_err() {
+                    failed.push(key);
+                }
+            }
+            assert_eq!(failed.as_slice(), std::slice::from_ref(stale_key));
+            let remaining = wait_for_rows(home, 2);
+            for (key, (path, generation)) in remaining {
+                restore_selected(&key, generation).unwrap();
+                let content = fs::read(&path).unwrap();
+                assert_eq!(
+                    content,
+                    if path == stale {
+                        b"replacement".as_slice()
+                    } else {
+                        b"keep"
+                    }
+                );
+            }
+            assert!(!gone.exists());
+            wait_for_rows(home, 0);
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires a private desktop Trash (D-Bus and GVfs)"]
 fn desktop_trash_round_trip() {
     crate::tests::in_private_trash_session("trash::tests::desktop_trash_round_trip", |home| {
         let work = home.join("downloads");

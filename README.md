@@ -241,6 +241,8 @@ Open **Places → Trash**, select items, then choose **Restore** from the contex
 
 For one item, choose **Restore To…** to pick another local folder on the same filesystem, including when its original folder has been removed. The chooser shows the original filename. If that name is occupied, you can keep the item in Trash or rename it in the chosen folder.
 
+In **Places → Trash**, select items and choose **Delete Permanently…**, or right-click empty space and choose **Empty Trash…**. Empty Trash includes hidden entries and items omitted by filters. Review the count before confirming. Items arriving afterward stay in Trash. Check **Operations → View Errors** for items that could not be removed. Permanent deletion cannot be undone. Odyssey verifies the captured file and its Trash record before deletion. If another operation prevents returning them to Trash, View Errors shows the private recovery directory on that volume.
+
 Odyssey uses the desktop’s Trash locations and recorded original paths. Restore publishes each file, folder or symlink with a single no-overwrite rename. A missing original parent, inaccessible volume or unsupported move leaves the item in Trash. [Desktop Trash specification](https://specifications.freedesktop.org/trash/latest/) · [GIO Trash](https://docs.gtk.org/gio/method.File.trash.html) · [GVfs restore implementation](https://github.com/GNOME/gvfs/blob/master/daemon/trashlib/trashitem.c)
 
 Opening Trash starts its GVfs monitor on demand. Additions and removals refresh the affected rows. Ordinary folder entries use the existing compact filename storage, and the Trash view shares the file-operation worker used for copies.

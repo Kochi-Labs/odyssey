@@ -257,6 +257,7 @@ pub(super) fn install(
         holding,
         prompts: OnceCell::new(),
     });
+    disposal::install(group, list, directory, &actions);
     let remove = gio::SimpleAction::new("move-to-trash", None);
     remove.connect_activate(glib::clone!(
         #[weak]
@@ -339,6 +340,8 @@ pub(super) fn install(
     ));
     group.add_action(&restore);
 }
+
+mod disposal;
 
 #[cfg(test)]
 mod tests;
