@@ -315,6 +315,23 @@ Size and Modified collect the active sort field on a background worker. On Linux
 
 ## Benchmark details
 
+### Metadata for visible rows
+
+In Details and Compact views, GTK can map hundreds of rows beyond the visible area. Odyssey checks row bounds after layout and requests extra details for rows that intersect the viewport. Names appear immediately. Size, date and content icons can fill in after the first paint. A failed request waits for a fresh binding or refresh before trying again.
+
+We compared `c3c1152` with `698fb2c` in ten alternating release pairs per folder size on Fedora 44, Core Ultra 5 125H, Btrfs/NVMe, GTK 4.22.5 and Rust 1.97.1. Each launch used a fresh warm fixture and private KWin Wayland session with Cairo. The 100,000-file runs included `--navigation`. Values are medians except for the slowest count and maximum RSS. CPU covers the Odyssey process. The harness samples cumulative CPU again four seconds after the observed count, alongside RSS.
+
+| Files | Build | Count | Slowest count | CPU at count | CPU after 4 s | RSS after 4 s | Maximum peak RSS |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,000 | Main | 492.3 ms | 629.7 ms | 120 ms | 120 ms | 60.21 MiB | 60.41 MiB |
+| 1,000 | Visible rows | 495.8 ms | 533.4 ms | 120 ms | 120 ms | 60.26 MiB | 60.97 MiB |
+| 100,000 | Main | 528.8 ms | 625.4 ms | 160 ms | 165 ms | 62.95 MiB | 63.35 MiB |
+| 100,000 | Visible rows | 516.4 ms | 621.6 ms | 165 ms | 170 ms | 63.05 MiB | 63.18 MiB |
+
+All ten large-folder launches on each build finished under 700 ms. Every idle window recorded zero CPU ticks over three seconds. The first populated frame moved from 493.7 to 480.5 ms. Returning with Back took 316.9 and 341.2 ms to the count, respectively. Median CPU at launch missed the 150 ms target by 15 ms on the new build. A separate trace counted 205 and 12 asynchronous row metadata requests through 1.5 seconds after the first populated frame. The reduction in requests did not translate into lower median launch CPU or RSS in this series.
+
+Five separate alternating pairs of instrumented GTK runs scrolled a 100,000-file list to the bottom. Median time through the next paint fell from 15.51 to 8.33 ms. CPU through 200 ms after paint fell from 21.87 to 13.18 ms. Median RSS after scrolling was 62.32 and 62.41 MiB, respectively. On a separate warm tree, recursive search for 100 matches took 10.57 and 12.76 ms. Searching for 100,000 matches took 43.79 and 40.72 ms.
+
 ### Large-folder search, grouping and live updates
 
 Release builds from `6c5dca2` and `259de0b` ran on the same Fedora 44 system (Core Ultra 5 125H, Rust 1.97.1, GTK 4.22.5). Each workload used 100,000 entries. The worker measurements below exclude directory enumeration and GTK painting.
