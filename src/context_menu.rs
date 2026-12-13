@@ -608,12 +608,20 @@ pub(super) fn install(
                 return glib::Propagation::Proceed;
             }
             let row = list.focus_child().and_then(|child| menu.row_at(&child));
+            // After a modal dialog GTK can focus a list child that is not a
+            // bound file row. The keyboard menu still belongs to the user's
+            // selection. Pointer clicks on the background keep their own path.
+            let target = row.as_ref().map(|(pos, _)| *pos).or_else(|| {
+                let selected = directory.selection_model().selection();
+                (!selected.is_empty()).then(|| selected.minimum())
+            });
             let anchor = row
-                .as_ref()
-                .and_then(|(_, widget)| widget.compute_bounds(&list))
+                .map(|(_, widget)| widget)
+                .or_else(|| target.and_then(|pos| menu.bound_row(pos)))
+                .and_then(|widget| widget.compute_bounds(&list))
                 .map(|r| gdk::Rectangle::new(r.x() as i32 + 8, (r.y() + r.height()) as i32, 1, 1))
                 .unwrap_or(gdk::Rectangle::new(8, 8, 1, 1));
-            menu.show(&list, &directory, &hidden, row.map(|r| r.0), anchor);
+            menu.show(&list, &directory, &hidden, target, anchor);
             glib::Propagation::Stop
         }
     ));

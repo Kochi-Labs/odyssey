@@ -198,21 +198,8 @@ fn check_round_trip(home: &Path) {
             w.property::<gtk::AccessibleRole>("accessible-role") == gtk::AccessibleRole::MenuItem
                 && find(w, &|l: &gtk::Label| l.text() == "Restore").is_some()
         })
-        .unwrap_or_else(|| {
-            let mut widgets = Vec::new();
-            let mut pending = vec![menu.clone().upcast::<gtk::Widget>()];
-            while let Some(widget) = pending.pop() {
-                if let Some(label) = widget.downcast_ref::<gtk::Label>() {
-                    widgets.push(label.text().to_string());
-                }
-                let mut child = widget.first_child();
-                while let Some(current) = child {
-                    child = current.next_sibling();
-                    pending.push(current);
-                }
-            }
-            panic!("Restore missing from keyboard menu (multi={both}, selected={}, row focus={}, labels={widgets:?})", model.selection().size(), view.focus_child().is_some())
-        });
+        .expect("Restore is in the keyboard menu after returning from a Trash confirmation");
+        assert_eq!(model.selection().size(), if both { 2 } else { 1 });
         assert!(item.activate());
         wait_for(|| menu.parent().is_none());
     };
