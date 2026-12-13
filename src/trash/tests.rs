@@ -80,9 +80,13 @@ fn discard_uses_confirmed_generations_and_leaves_new_arrivals() {
                 .find(|(_, (path, _))| path == &stale)
                 .unwrap()
                 .0;
+            let pinned = disposal::Confirmed::pin(TrashItem::resolve(stale_key).unwrap()).unwrap();
             restore_selected(stale_key, expected[stale_key].1).unwrap();
             fs::write(&stale, b"replacement").unwrap();
             move_to_trash(&stale).unwrap();
+            // Restore + re-trash reused the payload inode and public key. The
+            // confirmation still holds the old .trashinfo, so deletion must fail.
+            assert!(pinned.discard().is_err());
             fs::write(&late, b"keep").unwrap();
             move_to_trash(&late).unwrap();
             wait_for_rows(home, 3);

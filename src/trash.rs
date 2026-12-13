@@ -1,3 +1,5 @@
+mod disposal;
+
 use std::{
     ffi::{CStr, CString, OsStr},
     fmt, fs, io,
@@ -344,15 +346,13 @@ pub(crate) fn disposal_snapshot() -> io::Result<Vec<(PathBuf, Option<Generation>
 pub(crate) fn discard(key: &Path, expected: Option<Generation>) -> io::Result<()> {
     let expected =
         expected.ok_or_else(|| io::Error::other("Could not verify the selected Trash record"))?;
-    if TrashItem::resolve(key)?.identity != expected {
+    let item = TrashItem::resolve(key)?;
+    if item.identity != expected {
         return Err(io::Error::other(
             "The Trash record changed. Select it again.",
         ));
     }
-    gio::File::for_uri("trash:///")
-        .child(key)
-        .delete(gio::Cancellable::NONE)
-        .map_err(io::Error::other)
+    disposal::Confirmed::pin(item)?.discard()
 }
 
 #[cfg(test)]
