@@ -6,9 +6,9 @@ Odyssey is a native Linux file explorer written in Rust with GTK4. It lists fold
 
 | List a 1,000-file folder | List a 100,000-file folder | Resident RAM at 100,000 files | CPU time to list 100,000 files |
 | :---: | :---: | :---: | :---: |
-| **0.41 s**<br>Dolphin 0.79 s<br>Nautilus 1.52 s | **0.42 s**<br>Dolphin 2.48 s<br>Nautilus 4.17 s | **62.95 MiB**<br>Dolphin 213.16 MiB<br>Nautilus 252.88 MiB | **0.150 s**<br>Dolphin 7.74 s<br>Nautilus 4.95 s |
+| **0.48 s**<br>Dolphin 0.79 s<br>Nautilus 1.52 s | **0.48 s**<br>Dolphin 2.48 s<br>Nautilus 4.17 s | **60.78 MiB**<br>Dolphin 213.16 MiB<br>Nautilus 252.88 MiB | **0.130 s**<br>Dolphin 7.74 s<br>Nautilus 4.95 s |
 
-**Odyssey** is shown in bold, followed by Dolphin 26.08.2 and GNOME Files (Nautilus) 50.4. All values are medians from fresh launches on the same Btrfs/NVMe volume. Odyssey (`3e70b70`) had 12 launches at 100,000 files and 9 at 1,000. The Dolphin and Nautilus figures come from three earlier launches per folder size. [Benchmark details](#benchmark-details)
+**Odyssey** is shown in bold, followed by Dolphin 26.08.2 and GNOME Files (Nautilus) 50.4. All values are medians from fresh launches on the same Btrfs/NVMe volume. Odyssey (`e9b930c`) had ten warm launches per folder size. The Dolphin and Nautilus figures come from three earlier launches per folder size. [Benchmark details](#benchmark-details)
 
 ## Run locally
 
@@ -314,6 +314,49 @@ After a local folder opens, Odyssey batches creates, deletes, and renames. It lo
 Size and Modified collect the active sort field on a background worker. On Linux the worker opens the directory once and requests size or modification time with `statx`. Virtual folders such as Trash request that field during GIO enumeration. The worker keeps numeric keys alongside the sorted entries so a direction change can reuse them. Name order needs no numeric key storage. Common modification times use eight bytes per entry with full nanosecond precision. If a timestamp exceeds the packed range, the worker widens the column and preserves the original values. Dolphin also requests data for its active sort field, and GTK documents incremental sorting for large lists. Odyssey uses its existing worker so filesystem queries stay off the GTK thread. [Dolphin file-item model](https://github.com/KDE/dolphin/blob/master/src/kitemviews/kfileitemmodel.cpp) · [GTK sorting model](https://docs.gtk.org/gtk4/class.SortListModel.html) · [GIO attribute queries](https://docs.gtk.org/gio/method.File.query_info.html)
 
 ## Benchmark details
+
+### Metadata for visible rows
+
+GTK prepares extra rows above and below the visible list. Odyssey reserves space for the selected columns immediately and creates their labels when a row first enters view. The filename keeps the same width as the details appear. Recycled rows reuse their labels. A separate 100,000-file run counted 265 GTK labels in the window after startup, down from 651. Detail reads run asynchronously for visible rows. A failed read waits for a new binding or refresh before retrying.
+
+We compared the release code of `261c288` and `e9b930c` in ten alternating release pairs per folder size on Fedora 44, Core Ultra 5 125H, Btrfs/NVMe, GTK 4.22.5 and Rust 1.97.1. Each launch used a fresh warm fixture and private KWin Wayland session with Cairo. Both builds already limited metadata reads to visible rows. The 100,000-file runs included `--navigation`. Values are medians except for the slowest count and maximum peak RSS. CPU covers the Odyssey process and has 10 ms resolution. The second sample includes all CPU through four seconds after the observed count.
+
+| Files | Detail labels | Count | Slowest count | CPU at count | CPU after 4 s | RSS after 4 s | Maximum peak RSS |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,000 | All mapped rows | 506.5 ms | 681.6 ms | 120 ms | 120 ms | 60.46 MiB | 60.69 MiB |
+| 1,000 | On first view | 481.7 ms | 701.4 ms | 95 ms | 100 ms | 58.39 MiB | 58.77 MiB |
+| 100,000 | All mapped rows | 509.4 ms | 615.3 ms | 165 ms | 165 ms | 63.34 MiB | 63.56 MiB |
+| 100,000 | On first view | 481.5 ms | 551.7 ms | 130 ms | 135 ms | 60.78 MiB | 61.47 MiB |
+
+| 100,000 files | Previous | On first view |
+| --- | ---: | ---: |
+| First populated frame, ms | 467.7 | 439.9 |
+| Back to observed count, ms | 320.0 | 317.5 |
+| Back to populated frame, ms | 339.8 | 322.6 |
+| Back CPU to count, ms | 150 | 150 |
+| Back RSS, MiB | 64.30 | 61.64 |
+| Show hidden, ms | 257.3 | 257.1 |
+| Up to parent, ms | 293.1 | 291.0 |
+
+At 100,000 files, median startup CPU fell 21% and median RSS fell about 2.6 MiB. All ten new launches finished within 700 ms. The 1,000-file median also improved, though its slowest run took 701.4 ms. All 40 three-second idle samples recorded zero CPU ticks. The release executable grew by 5,616 bytes. The [PR measurements](https://github.com/Kochi-Labs/odyssey/pull/143) include raw runs and separate browsing checks.
+
+<details>
+<summary>Earlier comparison of metadata reads on main and the first viewport build</summary>
+
+We compared `c3c1152` with `698fb2c` in ten alternating release pairs per folder size on Fedora 44, Core Ultra 5 125H, Btrfs/NVMe, GTK 4.22.5 and Rust 1.97.1. Each launch used a fresh warm fixture and private KWin Wayland session with Cairo. The 100,000-file runs included `--navigation`. Values are medians except for the slowest count and maximum RSS. CPU covers the Odyssey process. The harness samples cumulative CPU again four seconds after the observed count, alongside RSS.
+
+| Files | Build | Count | Slowest count | CPU at count | CPU after 4 s | RSS after 4 s | Maximum peak RSS |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,000 | Main | 492.3 ms | 629.7 ms | 120 ms | 120 ms | 60.21 MiB | 60.41 MiB |
+| 1,000 | Visible rows | 495.8 ms | 533.4 ms | 120 ms | 120 ms | 60.26 MiB | 60.97 MiB |
+| 100,000 | Main | 528.8 ms | 625.4 ms | 160 ms | 165 ms | 62.95 MiB | 63.35 MiB |
+| 100,000 | Visible rows | 516.4 ms | 621.6 ms | 165 ms | 170 ms | 63.05 MiB | 63.18 MiB |
+
+All ten large-folder launches on each build finished under 700 ms. Every idle window recorded zero CPU ticks over three seconds. The first populated frame moved from 493.7 to 480.5 ms. Returning with Back took 316.9 and 341.2 ms to the count, respectively. Median CPU at launch missed the 150 ms target by 15 ms on the new build. A separate trace counted 205 and 12 asynchronous row metadata requests through 1.5 seconds after the first populated frame. The reduction in requests did not translate into lower median launch CPU or RSS in this series.
+
+Five separate alternating pairs of instrumented GTK runs scrolled a 100,000-file list to the bottom. Median time through the next paint fell from 15.51 to 8.33 ms. CPU through 200 ms after paint fell from 21.87 to 13.18 ms. Median RSS after scrolling was 62.32 and 62.41 MiB, respectively. On a separate warm tree, recursive search for 100 matches took 10.57 and 12.76 ms. Searching for 100,000 matches took 43.79 and 40.72 ms.
+
+</details>
 
 ### Large-folder search, grouping and live updates
 

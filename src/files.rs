@@ -34,10 +34,11 @@ struct Columns {
     widths: Cell<Widths>,
     item: glib::WeakRef<gtk::ListItem>,
     query: Rc<RowQuery>,
+    details_dirty: Rc<Cell<bool>>,
 }
 
 impl Columns {
-    fn new(item: &gtk::ListItem) -> Self {
+    fn new(item: &gtk::ListItem, details_dirty: Rc<Cell<bool>>) -> Self {
         let row = gtk::Box::builder()
             .spacing(GUTTER)
             .margin_start(16)
@@ -63,6 +64,7 @@ impl Columns {
             widths: Cell::new(Widths::NONE),
             item: item.downgrade(),
             query: Rc::default(),
+            details_dirty,
         }
     }
 
@@ -75,11 +77,37 @@ impl Columns {
         if previous == widths {
             return;
         }
+        if self.has_fields() {
+            self.layout_fields(widths);
+        } else {
+            // GTK maps a large buffer of offscreen rows. Reserve the exact
+            // column space so the filename does not move on the next paint.
+            self.name.set_margin_end(
+                widths
+                    .0
+                    .into_iter()
+                    .filter(|&width| width > 0)
+                    .map(|width| width + GUTTER)
+                    .sum(),
+            );
+        }
+        if FIELDS
+            .iter()
+            .any(|&field| widths.visible(field) != previous.visible(field))
+            && let Some(item) = self.item.upgrade()
+        {
+            self.bind_item(&item);
+        }
+    }
+
+    fn has_fields(&self) -> bool {
+        self.fields.iter().any(|cell| cell.get().is_some())
+    }
+
+    fn layout_fields(&self, widths: Widths) {
         let mut after = &self.name;
-        let mut refresh = false;
         for field in FIELDS {
             let cell = &self.fields[field as usize];
-            refresh |= widths.visible(field) != previous.visible(field);
             if !widths.visible(field) {
                 if let Some(label) = cell.get() {
                     label.set_visible(false);
@@ -97,21 +125,20 @@ impl Columns {
                 self.row.insert_child_after(&label, Some(after));
                 label
             });
-            if !previous.visible(field) {
+            if !label.get_visible() {
                 self.row.reorder_child_after(label, Some(after));
+                label.set_visible(true);
             }
-            label.set_visible(true);
             label.set_width_request(widths.0[field as usize]);
             after = label;
-        }
-        if refresh && let Some(item) = self.item.upgrade() {
-            self.bind_item(&item);
         }
     }
 
     fn bind_item(self: &Rc<Self>, item: &gtk::ListItem) {
         self.query.cancel();
-        self.query.loaded.set(false);
+        self.query.finished.set(false);
+        #[cfg(test)]
+        self.query.requests.set(0);
         let Some(info) = item.item().and_downcast::<gio::FileInfo>() else {
             self.row.set_visible(false);
             return;
@@ -121,7 +148,7 @@ impl Columns {
         self.name.set_label(&name);
         self.name.set_tooltip_text(Some(&name));
         self.bind_details(&info);
-        self.query.load(item, self);
+        self.details_dirty.set(true);
     }
 
     fn bind_details(&self, info: &gio::FileInfo) {
@@ -140,6 +167,12 @@ impl Columns {
             }
         }
 
+        if self.has_fields() {
+            self.bind_fields(info);
+        }
+    }
+
+    fn bind_fields(&self, info: &gio::FileInfo) {
         for field in FIELDS.into_iter().filter(|f| self.widths.get().visible(*f)) {
             let label = self.fields[field as usize].get().expect("visible detail");
             let value = field.format(info);
@@ -286,7 +319,9 @@ fn column_headings(directory: &Directory) -> (gtk::Box, gtk::Label) {
 #[derive(Default)]
 struct RowQuery {
     request: RefCell<Option<gio::Cancellable>>,
-    loaded: Cell<bool>,
+    finished: Cell<bool>,
+    #[cfg(test)]
+    requests: Cell<usize>,
 }
 
 impl RowQuery {
@@ -296,10 +331,19 @@ impl RowQuery {
         }
     }
 
-    fn load(self: &Rc<Self>, item: &gtk::ListItem, columns: &Rc<Columns>) {
-        if !columns.row.is_mapped() || self.loaded.get() || self.request.borrow().is_some() {
+    fn load(self: &Rc<Self>, list: &gtk::ListView, columns: &Rc<Columns>) {
+        if !columns.row.is_mapped() || self.finished.get() || self.request.borrow().is_some() {
             return;
         }
+        let Some(bounds) = columns.row.compute_bounds(list) else {
+            return;
+        };
+        if bounds.y() >= list.height() as f32 || bounds.y() + bounds.height() <= 0. {
+            return;
+        }
+        let Some(item) = columns.item.upgrade() else {
+            return;
+        };
         let Some(info) = item.item().and_downcast::<gio::FileInfo>() else {
             return;
         };
@@ -309,18 +353,26 @@ impl RowQuery {
         else {
             return;
         };
+        let widths = columns.widths.get();
+        if widths != Widths::NONE && !columns.has_fields() {
+            columns.name.set_margin_end(0);
+            columns.layout_fields(widths);
+            columns.bind_fields(&info);
+        }
         let request = gio::Cancellable::new();
         self.request.replace(Some(request.clone()));
         let state = self.clone();
         // The stored name is an opaque key. Show the original location for
         // visible Trash rows so identical display names can be distinguished.
         let in_trash = file.has_uri_scheme("trash");
-        let attributes = columns.widths.get().attributes(in_trash);
+        let attributes = widths.attributes(in_trash);
         let flags = if in_trash {
             gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS
         } else {
             gio::FileQueryInfoFlags::NONE
         };
+        #[cfg(test)]
+        self.requests.set(self.requests.get() + 1);
         file.query_info_async(
             &attributes,
             flags,
@@ -336,8 +388,10 @@ impl RowQuery {
                         return;
                     }
                     state.request.take();
+                    // A failed read must not retry on every scroll. A fresh
+                    // binding (including refresh) permits another attempt.
+                    state.finished.set(true);
                     if let Ok(details) = result {
-                        state.loaded.set(true);
                         columns.bind_details(&details);
                         if in_trash && let Some(path) = crate::trash::original_path(&details) {
                             columns
@@ -386,7 +440,7 @@ pub(super) fn entry_rows(view: &Rc<View>) -> gtk::SignalListItemFactory {
     let factory = gtk::SignalListItemFactory::new();
     let view = view.clone();
     factory.connect_setup(move |_, item| {
-        let columns = Rc::new(Columns::new(item));
+        let columns = Rc::new(Columns::new(item, view.details_dirty.clone()));
         view.track(&columns);
         columns.row.add_css_class("odyssey-file-row");
         columns.name.add_css_class("odyssey-file-name");
@@ -402,15 +456,8 @@ pub(super) fn entry_rows(view: &Rc<View>) -> gtk::SignalListItemFactory {
             container
         });
         let query = columns.query.clone();
-        columns.row.connect_map(glib::clone!(
-            #[weak]
-            item,
-            #[weak]
-            columns,
-            #[strong]
-            query,
-            move |_| query.load(&item, &columns)
-        ));
+        let dirty = view.details_dirty.clone();
+        columns.row.connect_map(move |_| dirty.set(true));
         columns.row.connect_unmap(glib::clone!(
             #[strong]
             query,

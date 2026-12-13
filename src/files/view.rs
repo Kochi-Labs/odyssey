@@ -89,6 +89,7 @@ pub(crate) struct View {
     layout: Cell<Layout>,
     revision: Cell<u64>,
     rows: RefCell<Vec<Weak<Columns>>>,
+    pub(super) details_dirty: Rc<Cell<bool>>,
     pub menu: gio::Menu,
     directory: glib::WeakRef<Directory>,
     preferences: [Cell<Widths>; 2],
@@ -138,6 +139,7 @@ impl View {
             layout: Cell::default(),
             revision: Cell::default(),
             rows: RefCell::default(),
+            details_dirty: Rc::default(),
             menu,
             directory: directory.downgrade(),
             preferences: [
@@ -422,24 +424,65 @@ impl View {
                 }
             ));
 
+        let adjustment = list.vadjustment().expect("file scroller");
+        self.watch_details(list, &adjustment);
+
         // Avoid reacting to ordinary scrolling and to row height estimates.
         let size = Cell::new(0.);
-        list.vadjustment()
-            .expect("file scroller")
-            .connect_changed(glib::clone!(
-                #[weak]
-                list,
-                #[strong]
-                rows,
-                move |adjustment| {
-                    if size.replace(adjustment.page_size()) != adjustment.page_size()
-                        && list.is_mapped()
-                        && let Some(pos) = rows.focused_position(&list)
-                    {
-                        keep_visible(&list, pos);
-                    }
+        adjustment.connect_changed(glib::clone!(
+            #[weak]
+            list,
+            #[strong]
+            rows,
+            move |adjustment| {
+                if size.replace(adjustment.page_size()) != adjustment.page_size()
+                    && list.is_mapped()
+                    && let Some(pos) = rows.focused_position(&list)
+                {
+                    keep_visible(&list, pos);
                 }
-            ));
+            }
+        ));
+    }
+
+    fn watch_details(self: &Rc<Self>, list: &gtk::ListView, adjustment: &gtk::Adjustment) {
+        // GTK maps a buffer of rows far beyond the viewport. Wait for the
+        // final allocation and coalesce all binds and scrolls in this frame.
+        let dirty = self.details_dirty.clone();
+        adjustment.connect_value_changed(move |_| dirty.set(true));
+        let dirty = self.details_dirty.clone();
+        adjustment.connect_changed(move |_| dirty.set(true));
+        let handler = Rc::new(RefCell::new(None));
+        list.connect_realize(glib::clone!(
+            #[weak(rename_to = view)]
+            self,
+            #[strong]
+            handler,
+            move |list| {
+                let Some(clock) = list.frame_clock() else {
+                    return;
+                };
+                let id = clock.connect_after_paint(glib::clone!(
+                    #[weak]
+                    list,
+                    #[weak]
+                    view,
+                    move |_| {
+                        if list.is_mapped() && view.details_dirty.replace(false) {
+                            for row in view.rows.borrow().iter().filter_map(Weak::upgrade) {
+                                row.query.load(&list, &row);
+                            }
+                        }
+                    }
+                ));
+                handler.replace(Some((clock, id)));
+            }
+        ));
+        list.connect_unrealize(move |_| {
+            if let Some((clock, id)) = handler.take() {
+                clock.disconnect(id);
+            }
+        });
     }
 }
 
@@ -515,6 +558,71 @@ pub(crate) fn verify_display(app: &gtk::Application, directory: &Directory) {
     window.present();
     let adjustment = scroll.vadjustment();
     wait_for(|| adjustment.page_size() > 0. && adjustment.upper() > 100_000.);
+    // GTK may map hundreds of rows beyond the viewport. These synthetic
+    // files do not exist, so count requests independently of successful reads.
+    let requests = || {
+        view.rows
+            .borrow()
+            .iter()
+            .filter_map(Weak::upgrade)
+            .map(|row| row.query.requests.get())
+            .sum::<usize>()
+    };
+    wait_for(|| requests() > 0);
+    let first_page = requests();
+    let visible_limit = (adjustment.page_size() / 12.).ceil() as usize + 2;
+    assert!(
+        first_page <= visible_limit,
+        "{first_page} detail requests for a {}px viewport",
+        adjustment.page_size()
+    );
+    let first = view
+        .rows
+        .borrow()
+        .iter()
+        .filter_map(Weak::upgrade)
+        .find(|row| row.item.upgrade().is_some_and(|item| item.position() == 0))
+        .expect("first visible row");
+    let detail_rows = view
+        .rows
+        .borrow()
+        .iter()
+        .filter_map(Weak::upgrade)
+        .filter(|row| row.fields.iter().any(|cell| cell.get().is_some()))
+        .count();
+    assert!(
+        detail_rows <= visible_limit,
+        "{detail_rows} rows allocated detail labels for a {}px viewport",
+        adjustment.page_size()
+    );
+    wait_for(|| first.query.request.borrow().is_none());
+    let size = first.fields[super::Field::Size as usize]
+        .get()
+        .expect("visible size column");
+    assert_eq!(size.text(), "—");
+    assert_eq!(size.tooltip_text().as_deref(), Some("Size unavailable"));
+    wait_for(|| size.width() > 0);
+    assert_eq!(first.name.margin_end(), 0);
+    // Compare against a row still in GTK's overscan buffer, if present.
+    // Loading Size and Modified must leave the same space for Name.
+    if let Some(buffered) = view
+        .rows
+        .borrow()
+        .iter()
+        .filter_map(Weak::upgrade)
+        .find(|row| row.row.is_mapped() && !row.has_fields() && row.name.width() > 0)
+    {
+        let [size, modified, ..] = first.widths.get().0;
+        assert_eq!(
+            buffered.name.margin_end(),
+            size + modified + 2 * super::GUTTER
+        );
+        assert_eq!(buffered.name.width(), first.name.width());
+    }
+    adjustment.set_value(1.);
+    wait_for(|| !view.details_dirty.get());
+    assert_eq!(first.query.requests.get(), 1, "retry on a one-pixel scroll");
+    drop(first);
     let last = || {
         view.rows
             .borrow()
@@ -531,6 +639,7 @@ pub(crate) fn verify_display(app: &gtk::Application, directory: &Directory) {
     };
     adjustment.set_value(adjustment.upper() - adjustment.page_size());
     wait_for(visible);
+    wait_for(|| last().is_some_and(|row| row.query.requests.get() > 0));
     {
         let columns = last().unwrap();
         assert_eq!(
