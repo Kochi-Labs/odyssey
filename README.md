@@ -225,6 +225,8 @@ For a single symbolic link, **Show Target** opens its containing folder and sele
 
 For a destination picker, right-click a regular file or a group of files and choose **Copy Files To…**. Press **Ctrl+J** or open **Operations** to see the destination, progress and any per-file errors. You can navigate away and return while the job continues.
 
+Copies of local regular files keep the source modification time to the precision supported by the destination filesystem. If setting that time fails, Operations reports the error and the file stays unpublished.
+
 Jobs run in submission order. Cancelling a queued job skips it entirely. Cancelling a running job keeps copies already published, discards the unfinished copy and skips the remaining files. If the destination name already exists, Odyssey leaves it untouched, reports that item and continues. Folder copies include hidden items and preserve symlinks without following them. A special file, a folder nested more than 256 levels deep or a destination inside the source prevents publication of that tree. A finished job stays in Operations until you dismiss it.
 
 Odyssey publishes each complete file or tree atomically. A move on the same filesystem uses a single rename. Across filesystems, Odyssey checks for source changes and publishes the staged copy before removing the original entries. Cancellation before publication leaves the source intact. On filesystems that require a named temporary file, the destination must allow Odyssey to protect the staging area from other writers. If it cannot, the operation reports the error for that file.
