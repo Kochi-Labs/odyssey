@@ -118,3 +118,82 @@ fn cancelled_and_completed_cross_volume_moves() {
     fs::remove_dir_all(root).unwrap();
     fs::remove_dir_all(dest).unwrap();
 }
+
+#[test]
+fn checked_copy_rejects_a_replaced_directory_before_traversing_it() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    let source = root.join("source");
+    let other = root.join("other");
+    let parked = root.join("parked");
+    let destination = root.join("destination");
+    for dir in [&source, &other, &destination] {
+        fs::create_dir(dir).unwrap();
+    }
+    fs::write(source.join("note"), b"original").unwrap();
+    fs::write(other.join("note"), b"replacement").unwrap();
+    let expected = fs::metadata(&source).unwrap();
+    let mut first_check = true;
+    let result = Batch::default().transfer_checked(
+        Action::Copy,
+        &source,
+        (&destination, OsStr::new("source")),
+        &AtomicBool::new(false),
+        &mut |_, _| {
+            if parked.exists() {
+                fs::rename(&source, &other).unwrap();
+                fs::rename(&parked, &source).unwrap();
+            }
+        },
+        Some(&mut |actual| {
+            if !same_file(&expected, actual) {
+                return Err(io::Error::other("source changed"));
+            }
+            if first_check {
+                first_check = false;
+                fs::rename(&source, &parked).unwrap();
+                fs::rename(&other, &source).unwrap();
+            }
+            Ok(())
+        }),
+    );
+    assert!(result.is_err());
+    assert_eq!(fs::read_dir(&destination).unwrap().count(), 0);
+}
+
+#[test]
+fn checked_copy_reads_the_verified_symlink_even_if_renamed() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    let source = root.join("link");
+    let destination = root.join("out");
+    fs::create_dir(&destination).unwrap();
+    let original = OsStr::from_bytes(b"original-\xff");
+    symlink(original, &source).unwrap();
+    let expected = fs::symlink_metadata(&source).unwrap();
+    let mut checks = 0;
+    Batch::default()
+        .transfer_checked(
+            Action::Copy,
+            &source,
+            (&destination, OsStr::new("copied")),
+            &AtomicBool::new(false),
+            &mut |_, _| {},
+            Some(&mut |metadata| {
+                assert!(same_file(&expected, metadata));
+                checks += 1;
+                if checks == 2 {
+                    fs::rename(&source, root.join("parked")).unwrap();
+                    symlink("replacement", &source).unwrap();
+                }
+                Ok(())
+            }),
+        )
+        .unwrap();
+    assert_eq!(checks, 2);
+    assert_eq!(
+        fs::read_link(destination.join("copied")).unwrap(),
+        Path::new(original)
+    );
+    assert_eq!(fs::read_link(source).unwrap(), Path::new("replacement"));
+}

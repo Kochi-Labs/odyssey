@@ -263,7 +263,7 @@ impl Jobs {
                     (&destination, name),
                     cancel,
                     progress,
-                    &mut verify,
+                    Some(&mut verify),
                 ),
                 None => Err(io::ErrorKind::InvalidInput.into()),
             };

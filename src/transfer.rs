@@ -7,7 +7,10 @@ use std::{
     io,
     os::{
         fd::AsRawFd,
-        unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, symlink},
+        unix::{
+            ffi::OsStrExt,
+            fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, symlink},
+        },
     },
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
@@ -57,6 +60,8 @@ fn publish(source: &Path, target: &Path) -> io::Result<()> {
     )?)
 }
 
+type VerifySource<'a> = &'a mut dyn FnMut(&Metadata) -> io::Result<()>;
+
 impl Batch {
     pub(crate) fn transfer(
         &self,
@@ -85,7 +90,7 @@ impl Batch {
             (destination, target_name),
             cancel,
             progress,
-            &mut |_| Ok(()),
+            None,
         )
     }
 
@@ -96,14 +101,16 @@ impl Batch {
         (destination, target_name): (&Path, &OsStr),
         cancel: &AtomicBool,
         progress: &mut dyn FnMut(u64, u64),
-        verify: &mut dyn FnMut(&Metadata) -> io::Result<()>,
+        mut verify: Option<VerifySource<'_>>,
     ) -> io::Result<()> {
         check(cancel)?;
         let name = source.file_name().ok_or(io::ErrorKind::InvalidInput)?;
         let parent = directory(source.parent().ok_or(io::ErrorKind::InvalidInput)?, 0)?;
         let source = pinned(&parent).join(name);
         let meta = fs::symlink_metadata(&source)?;
-        verify(&meta)?;
+        if let Some(check_source) = &mut verify {
+            check_source(&meta)?;
+        }
         let out = self
             .destination
             .get_or_init(|| directory(destination, 0))
@@ -141,7 +148,7 @@ impl Batch {
                 target_name,
                 progress,
                 || check(cancel),
-                verify,
+                verify.unwrap_or(&mut |_| Ok(())),
             );
         }
 
@@ -155,14 +162,11 @@ impl Batch {
             moving: action == Action::Move,
             destination: out.metadata()?,
         };
-        let manifest = copy.copy(&source, &staged, 0)?;
+        let manifest = copy.copy(&source, &staged, 0, verify)?;
         if let Some(node) = &manifest {
             node.visit(&source, Some(cancel))?;
         }
         check(cancel)?;
-        if action == Action::Copy {
-            verify(&fs::symlink_metadata(&source)?)?;
-        }
         publish(&staged.join(name), &target)?;
         if let Some(node) = manifest {
             // Publication commits the move. Finish source cleanup rather than
@@ -228,13 +232,36 @@ struct TreeCopy<'a> {
 }
 
 impl TreeCopy<'_> {
-    fn copy(&mut self, source: &Path, parent: &Path, depth: usize) -> io::Result<Option<Node>> {
+    fn copy(
+        &mut self,
+        source: &Path,
+        parent: &Path,
+        depth: usize,
+        verify: Option<VerifySource<'_>>,
+    ) -> io::Result<Option<Node>> {
         check(self.cancel)?;
-        let metadata = fs::symlink_metadata(source)?;
+        // Read a checked root through the *same* descriptor whose identity was
+        // verified. A name can refer to a different object during traversal.
+        let (handle, metadata) = if let Some(verify) = verify {
+            let file = File::options()
+                .read(true)
+                .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
+                .open(source)?;
+            let meta = file.metadata()?;
+            verify(&meta)?;
+            (Some(file), meta)
+        } else {
+            (None, fs::symlink_metadata(source)?)
+        };
         let target = parent.join(source.file_name().ok_or(io::ErrorKind::InvalidInput)?);
         let mut children = Vec::new();
         if metadata.is_symlink() {
-            symlink(fs::read_link(source)?, target)?;
+            if let Some(file) = handle {
+                let contents = rustix::fs::readlinkat(file, c"", Vec::new())?;
+                symlink(OsStr::from_bytes(contents.to_bytes()), target)?;
+            } else {
+                symlink(fs::read_link(source)?, target)?;
+            }
         } else if metadata.is_dir() {
             // Also catch bind-mount aliases missed by canonicalize. Bound the
             // recursion before a mount cycle can exhaust the worker stack.
@@ -244,13 +271,16 @@ impl TreeCopy<'_> {
                     "The directory tree contains its destination or is too deep",
                 ));
             }
-            let dir = directory(source, libc::O_NOFOLLOW)?;
+            let dir = match handle {
+                Some(file) => file,
+                None => directory(source, libc::O_NOFOLLOW)?,
+            };
             fs::DirBuilder::new()
                 .mode(metadata.mode() & 0o777 | 0o700)
                 .create(&target)?;
             for item in fs::read_dir(pinned(&dir))? {
                 let item = item?;
-                if let Some(node) = self.copy(&item.path(), &target, depth + 1)? {
+                if let Some(node) = self.copy(&item.path(), &target, depth + 1, None)? {
                     children.push((item.file_name(), node));
                 }
             }
