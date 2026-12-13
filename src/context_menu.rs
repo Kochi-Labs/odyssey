@@ -114,11 +114,13 @@ impl FileMenu {
         list.add_tick_callback(move |list, _| {
             if let Some(row) = rows.bound_row(position)
                 && row.is_mapped()
-                && row.width() > 0
-                && row.height() > 0
-                && row.grab_focus()
             {
-                return glib::ControlFlow::Break;
+                // The filmstrip needs its keyboard cursor as soon as the
+                // preview appears, even before the first size allocation.
+                row.grab_focus();
+                if row.width() > 0 && row.height() > 0 {
+                    return glib::ControlFlow::Break;
+                }
             }
             // GTK 4.14 can map a recycled row before allocating the new
             // grid. A scroll at zero size leaves the focused row offscreen.
