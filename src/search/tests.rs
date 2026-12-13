@@ -27,8 +27,8 @@ fn recursive_search_preserves_duplicate_names_and_skips_hidden_subtrees_and_link
             "port",
             hidden,
             &gio::Cancellable::new(),
-            |path| {
-                hits.push(path);
+            |folder, name| {
+                hits.push(folder.join(name));
                 true
             },
         );
@@ -40,7 +40,7 @@ fn recursive_search_preserves_duplicate_names_and_skips_hidden_subtrees_and_link
 
     let cancel = gio::Cancellable::new();
     let mut count = 0;
-    walk(root.clone(), "port", true, &cancel, |_| {
+    walk(root.clone(), "port", true, &cancel, |_, _| {
         count += 1;
         cancel.cancel();
         true
@@ -57,7 +57,7 @@ fn recursive_search_preserves_duplicate_names_and_skips_hidden_subtrees_and_link
             "port",
             false,
             &gio::Cancellable::new(),
-            |_| {
+            |_, _| {
                 count += 1;
                 true
             },
@@ -73,20 +73,22 @@ fn search_wakes_on_sparse_hits_and_cancellation_releases_a_full_queue() {
     use std::sync::Arc;
     let matches = Arc::new(Matches::new());
     let (send, mut receive) = mpsc::unbounded();
-    assert!(matches.push("one".into(), &send));
-    assert!(matches.push("two".into(), &send));
+    assert!(matches.push(Path::new(""), "one".as_ref(), &send));
+    assert!(matches.push(Path::new(""), "two".as_ref(), &send));
     receive.try_recv().unwrap();
-    assert_eq!(matches.take(), [PathBuf::from("one"), PathBuf::from("two")]);
+    let paths = matches.take();
+    assert_eq!(paths.get(0), Some("one".into()));
+    assert_eq!(paths.get(1), Some("two".into()));
     assert!(receive.try_recv().is_err());
 
     for _ in 0..1024 {
-        assert!(matches.push("batch".into(), &send));
+        assert!(matches.push(Path::new(""), "batch".as_ref(), &send));
     }
     let worker = {
         let matches = matches.clone();
-        std::thread::spawn(move || matches.push("pending".into(), &send))
+        std::thread::spawn(move || matches.push(Path::new(""), "pending".as_ref(), &send))
     };
     matches.close();
     assert!(!worker.join().unwrap());
-    assert!(matches.take().is_empty());
+    assert_eq!(matches.take().len(), 0);
 }

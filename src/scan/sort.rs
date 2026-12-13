@@ -392,6 +392,11 @@ pub(crate) fn merge_sorted(
 ) -> Result<(Vec<Entry>, SortValues), glib::Error> {
     let (entries, old_values) = previous;
     let (new_entries, new_values) = updates;
+    // Both sides contain basenames. Compare the bytes directly for the common
+    // single-child event, and hash basename bytes for larger monitor bursts.
+    let mut changed = names.iter().map(|path| path.as_os_str());
+    let first = changed.next();
+    let remaining: HashSet<_> = changed.collect();
     let cap = entries.len() + new_entries.len();
     let mut result = Vec::with_capacity(cap);
     let mut values = SortValues::with_capacity(order.key, cap);
@@ -400,7 +405,8 @@ pub(crate) fn merge_sorted(
         if i % 256 == 0 {
             cancel.set_error_if_cancelled()?;
         }
-        if names.contains(entry.name()) {
+        let name = entry.name().as_os_str();
+        if first == Some(name) || remaining.contains(name) {
             continue;
         }
         let old = old_values.get(i);

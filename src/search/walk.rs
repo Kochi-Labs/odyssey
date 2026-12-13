@@ -17,7 +17,7 @@ pub(super) fn walk(
     text: &str,
     show_hidden: bool,
     cancel: &gio::Cancellable,
-    mut found: impl FnMut(PathBuf) -> bool,
+    mut found: impl FnMut(&std::path::Path, &OsStr) -> bool,
 ) -> usize {
     if text.is_empty() || cancel.is_cancelled() {
         return 0;
@@ -101,7 +101,7 @@ pub(super) fn walk(
             } else {
                 query.matches(&glib::filename_display_name(name))
             };
-            if matches && !found(folder.join(name)) {
+            if matches && !found(&folder, name) {
                 return skipped;
             }
         }
@@ -130,8 +130,8 @@ mod tests {
             "TRACE",
             true,
             &gio::Cancellable::new(),
-            |path| {
-                hits.push(path);
+            |folder, name| {
+                hits.push(folder.join(name));
                 true
             },
         );

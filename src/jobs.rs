@@ -50,6 +50,7 @@ pub(crate) struct JobSnapshot {
     pub total: usize,
     pub completed: usize,
     pub failed: usize,
+    pub interrupted_copy: bool,
     pub current_bytes: Option<(u64, u64)>,
 }
 
@@ -84,10 +85,16 @@ impl CopyIdentity {
     }
 }
 
+enum Publication {
+    Progress(Option<(u64, u64)>),
+    Finished(Option<(PathBuf, CopyIdentity)>),
+}
+
 struct Job {
     view: JobSnapshot,
     cancel: Arc<AtomicBool>,
     errors: Vec<Failure>,
+    interrupted: Option<Box<(PathBuf, CopyIdentity)>>,
 }
 
 // Keep the queue and progress loop shared by all operations. The iterator
@@ -201,7 +208,7 @@ impl Jobs {
         )
     }
 
-    pub fn retry_failed_copy(&self, id: JobId) -> io::Result<JobId> {
+    pub fn retry_copy(&self, id: JobId) -> io::Result<JobId> {
         let (destination, items) = {
             let state = self.0.lock().unwrap();
             let Some(job) = state.jobs.get(&id) else {
@@ -210,15 +217,25 @@ impl Jobs {
             let Operation::CopyTo(destination) = &job.view.operation else {
                 return Err(io::Error::other("Only copy jobs can be retried."));
             };
-            if job.view.phase != Phase::Finished || job.errors.is_empty() {
+            if job.view.phase != Phase::Finished
+                || (job.errors.is_empty() && job.interrupted.is_none())
+            {
                 return Err(io::Error::other(
-                    "Wait for a copy job with failures to finish.",
+                    "There are no failed or interrupted copies to retry.",
                 ));
             }
             let items: Vec<_> = job
                 .errors
                 .iter()
                 .map(|f| (f.path.clone(), CopyAttempt::Retry(f.source)))
+                .chain(
+                    job.interrupted
+                        .as_deref()
+                        .into_iter()
+                        .map(|(path, identity)| {
+                            (path.clone(), CopyAttempt::Retry(Some(*identity)))
+                        }),
+                )
                 .collect();
             (destination.clone(), items)
         };
@@ -408,11 +425,13 @@ impl Jobs {
                     total,
                     completed: 0,
                     failed: 0,
+                    interrupted_copy: false,
                     current_bytes: None,
                     cancelled: false,
                 },
                 cancel: Arc::new(AtomicBool::new(false)),
                 errors: Vec::new(),
+                interrupted: None,
             },
         );
         state.pending.push_back(Work { id, next });
@@ -476,13 +495,14 @@ impl Jobs {
         let mut batch = Batch::default();
         let mut completed = 0;
         let mut errors = Vec::new();
+        let mut interrupted = None;
         let mut next_update = Instant::now();
         // Small batches always flush at completion. Long batches share one
         // publication deadline for file counts and individual-file byte reports.
         let mut publish_if_due = |completed: &mut usize, errors: &mut Vec<_>, current_bytes| {
             let now = Instant::now();
             if now >= next_update {
-                self.progress(id, completed, errors, current_bytes, false);
+                self.progress(id, completed, errors, Publication::Progress(current_bytes));
                 next_update = now + Duration::from_millis(100);
             }
         };
@@ -498,6 +518,7 @@ impl Jobs {
                 Err(e)
                     if e.kind() == io::ErrorKind::Interrupted && cancel.load(Ordering::Relaxed) =>
                 {
+                    interrupted = source.map(|identity| (path, identity));
                     break;
                 }
                 Err(e) => errors.push(Failure {
@@ -509,7 +530,12 @@ impl Jobs {
             publish_if_due(&mut completed, &mut errors, None);
         }
         self.remember(batch);
-        self.progress(id, &mut completed, &mut errors, None, true);
+        self.progress(
+            id,
+            &mut completed,
+            &mut errors,
+            Publication::Finished(interrupted),
+        );
     }
 
     fn progress(
@@ -517,21 +543,25 @@ impl Jobs {
         id: JobId,
         completed: &mut usize,
         errors: &mut Vec<Failure>,
-        current_bytes: Option<(u64, u64)>,
-        finished: bool,
+        publication: Publication,
     ) {
         let mut state = self.0.lock().unwrap();
         let job = state.jobs.get_mut(&id).unwrap();
         job.view.completed += std::mem::take(completed);
         job.errors.append(errors);
         job.view.failed = job.errors.len();
-        job.view.current_bytes = current_bytes;
-        if finished {
-            // A successful operation has already committed. A late cancellation
-            // never turns an already committed last item into a cancelled one.
-            job.view.cancelled = job.view.phase == Phase::Cancelling
-                && job.view.completed + job.view.failed < job.view.total;
-            job.view.phase = Phase::Finished;
+        match publication {
+            Publication::Progress(bytes) => job.view.current_bytes = bytes,
+            Publication::Finished(interrupted) => {
+                job.view.current_bytes = None;
+                job.view.interrupted_copy = interrupted.is_some();
+                job.interrupted = interrupted.map(Box::new);
+                // A successful operation has already committed. A late cancellation
+                // never turns an already committed last item into a cancelled one.
+                job.view.cancelled = job.view.phase == Phase::Cancelling
+                    && job.view.completed + job.view.failed < job.view.total;
+                job.view.phase = Phase::Finished;
+            }
         }
         state.notify();
     }

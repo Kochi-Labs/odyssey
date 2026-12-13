@@ -524,6 +524,49 @@ fn gio_entries(
     Ok((entries.finish(), values))
 }
 
+// A typed remote location must be readable before navigation commits. Keep
+// that enumeration for the directory model rather than listing it twice.
+pub(crate) struct RemoteListing {
+    key: SortKey,
+    entries: Vec<Entry>,
+    values: SortValues,
+}
+
+impl RemoteListing {
+    pub(crate) async fn read(folder: &gio::File, key: SortKey) -> Result<Self, glib::Error> {
+        gio::GioFuture::new(folder, move |folder, cancel, reply| {
+            let folder = folder.clone();
+            let cancel = cancel.clone();
+            drop(gio::spawn_blocking(move || {
+                reply.resolve(
+                    gio_entries(&folder, key, &cancel).map(|(entries, values)| Self {
+                        key,
+                        entries,
+                        values,
+                    }),
+                );
+            }));
+        })
+        .await
+    }
+
+    pub(crate) fn sort(
+        mut self,
+        folder: &gio::File,
+        order: SortOrder,
+        cancel: &gio::Cancellable,
+    ) -> Result<(Vec<Entry>, SortValues), glib::Error> {
+        if order.key == SortKey::Name {
+            self.values = SortValues::Names;
+        } else if order.key != self.key {
+            // A different metadata column was selected while connecting.
+            return scan_sorted(folder, order, cancel);
+        }
+        self.values.arrange(&mut self.entries, order, cancel)?;
+        Ok((self.entries, self.values))
+    }
+}
+
 // The sort and grouping keys can be different. Preserve sort order while
 // collecting modification times in one worker pass, including on GIO mounts.
 pub(crate) fn modified_values(

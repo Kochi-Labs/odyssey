@@ -15,7 +15,7 @@ use std::{
 };
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
-const HELP: &str = "Usage: smoke-linux [--files N] [--dolphin | --nautilus] [--max-load-ms N] [--navigation] [--sorting] BINARY\n\nObserve the completed file count on a private Linux desktop and print main-process measurements as JSON.\n\n  BINARY      Path to the file manager executable\n  --dolphin   Measure KDE Dolphin (skip Odyssey navigation checks)\n  --nautilus  Measure GNOME Files (Nautilus, at least one visible file)\n  --files N   Number of visible empty files (default 1000, plus one hidden file)\n  --max-load-ms N  Require launch to observed count in under N milliseconds\n  --navigation  Also measure first populated frames, in-window navigation and post-scroll memory (Odyssey, at least one visible file)\n  --sorting  Measure Size, reversed Size and Modified through the first reordered row (Odyssey, at least three files)\n  -h, --help  Show this help";
+const HELP: &str = "Usage: smoke-linux [--files N] [--existing-folder PATH] [--dolphin | --nautilus] [--max-load-ms N] [--navigation] [--sorting] BINARY\n\nObserve the completed file count on a private Linux desktop and print main-process measurements as JSON.\n\n  BINARY      Path to the file manager executable\n  --dolphin   Measure KDE Dolphin (skip Odyssey navigation checks)\n  --nautilus  Measure GNOME Files (Nautilus, at least one visible file)\n  --files N   Number of visible empty files (default 1000, plus one hidden file)\n  --existing-folder PATH  Measure an existing folder without creating files (Odyssey, requires --files N with the known nonzero visible count)\n  --max-load-ms N  Require launch to observed count in under N milliseconds\n  --navigation  Also measure first populated frames, in-window navigation and post-scroll memory (Odyssey, at least one visible file)\n  --sorting  Measure Size, reversed Size and Modified through the first reordered row (Odyssey, at least three files)\n  -h, --help  Show this help";
 const REGISTRY: &str = "org.a11y.atspi.Registry";
 const ACCESSIBLE: &str = "org.a11y.atspi.Accessible";
 const DISPLAY: &str = "odyssey-headless";
@@ -30,6 +30,7 @@ enum Application {
 struct Options {
     binary: PathBuf,
     files: usize,
+    existing_folder: Option<PathBuf>,
     session: bool,
     application: Application,
     navigation: bool,
@@ -40,7 +41,8 @@ struct Options {
 fn options() -> Result<Option<Options>> {
     let mut args = env::args_os().skip(1);
     let mut binary = None;
-    let mut files = 1000;
+    let mut files = None;
+    let mut existing_folder = None;
     let mut session = false;
     let mut application = Application::Odyssey;
     let mut navigation = false;
@@ -86,16 +88,30 @@ fn options() -> Result<Option<Options>> {
             Some(s) if s.starts_with("--max-load-ms=") => {
                 max_load_ms = Some(parse_limit(&s["--max-load-ms=".len()..])?);
             }
+            Some("--existing-folder") => {
+                existing_folder = Some(PathBuf::from(
+                    args.next().ok_or("--existing-folder requires a path")?,
+                ));
+            }
             Some("--files") => {
                 let value = args.next().ok_or("--files requires an integer")?;
-                files = parse_files(value.to_str().ok_or("invalid file count")?)?;
+                files = Some(parse_files(value.to_str().ok_or("invalid file count")?)?);
             }
-            Some(s) if s.starts_with("--files=") => files = parse_files(&s[8..])?,
+            Some(s) if s.starts_with("--files=") => files = Some(parse_files(&s[8..])?),
             Some(s) if s.starts_with('-') => return Err(format!("unknown option {s}").into()),
             _ if binary.is_none() => binary = Some(PathBuf::from(arg)),
             _ => return Err("expected one executable".into()),
         }
     }
+    if existing_folder.is_some() {
+        if files.unwrap_or(0) == 0 {
+            return Err("--existing-folder requires --files with a known positive count".into());
+        }
+        if application != Application::Odyssey || navigation || sorting {
+            return Err("--existing-folder supports Odyssey launch measurements only".into());
+        }
+    }
+    let files = files.unwrap_or(1000);
     if application == Application::Nautilus && files == 0 {
         return Err("--nautilus requires at least one visible file".into());
     }
@@ -108,6 +124,7 @@ fn options() -> Result<Option<Options>> {
     Ok(Some(Options {
         binary: binary.ok_or("missing executable")?,
         files,
+        existing_folder,
         session,
         application,
         navigation,
@@ -570,7 +587,7 @@ fn measure(
         .arg(folder)
         .env("AT_SPI_BUS_ADDRESS", address)
         .env_remove("ODYSSEY_FRAME_LOG");
-    let frame_log = if opts.navigation {
+    let frame_log = if opts.navigation || opts.existing_folder.is_some() {
         let runtime = env::var_os("XDG_RUNTIME_DIR").ok_or("missing private runtime directory")?;
         let path = PathBuf::from(runtime).join("frames.log");
         fs::OpenOptions::new()
@@ -604,12 +621,19 @@ fn measure(
     let resident_mib = memory_mib(&status, "VmRSS:")?;
     let peak_resident_mib = memory_mib(&status, "VmHWM:")?;
 
+    let launch_frame = if let Some(log) = &frame_log {
+        let uri = gio::File::for_path(folder).uri();
+        let elapsed = first_frame_ms(&mut app, log, &uri, launch_us)?;
+        format!(",\n  \"launch_to_first_populated_frame_ms\": {elapsed:.1}")
+    } else {
+        String::new()
+    };
     let sort_fields = if opts.sorting {
         measure_sorts(&mut app, bus, opts.files)?
     } else {
         String::new()
     };
-    let actions = if opts.application != Application::Odyssey {
+    let actions = if opts.application != Application::Odyssey || opts.existing_folder.is_some() {
         None
     } else {
         Some(odyssey_actions(
@@ -633,9 +657,8 @@ fn measure(
     let hz: u64 = std::str::from_utf8(&clock.stdout)?.trim().parse()?;
     let idle_cpu = 100. * ticks as f64 / hz as f64 / idle_s;
     let launch_cpu_ms = 1000. * launch_ticks as f64 / hz as f64;
-    let extra = if let Some(frame_log) = frame_log {
+    let extra = if let Some(frame_log) = frame_log.filter(|_| opts.navigation) {
         let uri = gio::File::for_path(folder).uri();
-        let launch_frame_ms = first_frame_ms(&mut app, &frame_log, &uri, launch_us)?;
         let back = lookup(&mut app, bus, BUTTON, "Back")?;
         let before = cpu_ticks(pid)?;
         let navigation_us = glib::monotonic_time();
@@ -667,7 +690,6 @@ fn measure(
         };
         format!(
             r#",
-  "launch_to_first_populated_frame_ms": {launch_frame_ms:.1},
   "navigation_to_observed_count_ms": {navigation_ms:.1},
   "navigation_to_first_populated_frame_ms": {navigation_frame_ms:.1},
   "navigation_cpu_s": {navigation_cpu_s:.2},
@@ -683,12 +705,18 @@ fn measure(
             .ok_or("SHA256 unavailable")?;
     let files = opts.files;
     let app_name = opts.application;
+    let fixture_source = if opts.existing_folder.is_some() {
+        "existing"
+    } else {
+        "generated"
+    };
     println!(
         r#"{{
   "application": "{app_name:?}",
   "observed_count_label": "{count_text}",
   "binary_sha256": "{digest}",
   "visible_files": {files},
+  "fixture_source": "{fixture_source}",
   "launch_to_observed_count_ms": {elapsed_ms:.1},
   "launch_cpu_ticks": {launch_ticks},
   "launch_cpu_ms": {launch_cpu_ms:.1},
@@ -700,7 +728,7 @@ fn measure(
   "idle_cpu_ticks": {ticks},
   "ticks_per_second": {hz},
   "idle_window_s": {idle_s:.3},
-  "idle_cpu_percent_one_core": {idle_cpu:.2}{sort_fields}{extra}
+  "idle_cpu_percent_one_core": {idle_cpu:.2}{launch_frame}{sort_fields}{extra}
 }}"#
     );
     if let Some(limit) = opts.max_load_ms
@@ -713,9 +741,7 @@ fn measure(
     Ok(())
 }
 
-fn session(opts: &Options) -> Result<()> {
-    let runtime = PathBuf::from(env::var_os("XDG_RUNTIME_DIR").ok_or("missing runtime directory")?);
-    let address = env::var_os("DBUS_SESSION_BUS_ADDRESS").ok_or("missing session bus")?;
+fn generated_folder(runtime: &Path, opts: &Options) -> Result<PathBuf> {
     let folder = runtime.join("fixture/listing");
     fs::create_dir(runtime.join("fixture"))?;
     fs::create_dir(&folder)?;
@@ -742,7 +768,16 @@ fn session(opts: &Options) -> Result<()> {
         }
     }
     fs::File::create_new(folder.join(".hidden"))?;
+    Ok(folder)
+}
 
+fn session(opts: &Options) -> Result<()> {
+    let runtime = PathBuf::from(env::var_os("XDG_RUNTIME_DIR").ok_or("missing runtime directory")?);
+    let address = env::var_os("DBUS_SESSION_BUS_ADDRESS").ok_or("missing session bus")?;
+    let folder = match &opts.existing_folder {
+        Some(folder) => folder.clone(),
+        None => generated_folder(&runtime, opts)?,
+    };
     let mut compositor = Process::start(
         Command::new("kwin_wayland")
             .args([
@@ -811,6 +846,11 @@ fn isolate(opts: &Options) -> Result<()> {
         .arg(&binary)
         .arg("--files")
         .arg(opts.files.to_string());
+    if let Some(folder) = &opts.existing_folder {
+        command
+            .arg("--existing-folder")
+            .arg(std::path::absolute(folder)?);
+    }
     if let Some(limit) = opts.max_load_ms {
         command.arg("--max-load-ms").arg(limit.to_string());
     }

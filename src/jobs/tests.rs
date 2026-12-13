@@ -282,7 +282,7 @@ fn retry_copy_keeps_completed_outputs_and_previous_failures() {
     fs::rename(&paths[2], root.path().join("previous inode")).unwrap();
     fs::write(&paths[2], b"new file").unwrap();
     fs::remove_file(&paths[3]).unwrap();
-    let second = jobs.retry_failed_copy(first).unwrap();
+    let second = jobs.retry_copy(first).unwrap();
     wait_idle(&jobs);
     let retry = snapshot(second);
     assert_eq!((retry.total, retry.completed, retry.failed), (3, 1, 2));
@@ -295,8 +295,85 @@ fn retry_copy_keeps_completed_outputs_and_previous_failures() {
     );
     assert_eq!(jobs.errors(first, 0, 10), original_errors);
     assert_eq!(jobs.errors(second, 0, 10)[0].0, paths[2]);
-    let third = jobs.retry_failed_copy(second).unwrap();
+    let third = jobs.retry_copy(second).unwrap();
     wait_idle(&jobs);
     assert_eq!((snapshot(third).total, snapshot(third).failed), (2, 2));
     assert!(!out.join("replaced").exists());
+}
+
+#[test]
+fn retry_after_cancellation_copies_only_failed_and_identified_interrupted_items() {
+    use std::{ffi::OsStr, fs, os::unix::ffi::OsStrExt};
+
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    let out = root.join("out");
+    fs::create_dir(&out).unwrap();
+    let raw_name = OsStr::from_bytes(b"interrupted-\xff");
+    let paths = [
+        root.join("published"),
+        root.join("conflict"),
+        root.join(raw_name),
+        root.join("unvisited"),
+    ];
+    for (i, p) in paths.iter().enumerate() {
+        fs::write(p, vec![b'a'; i + 1]).unwrap();
+    }
+    fs::write(out.join("conflict"), b"busy").unwrap();
+
+    let jobs = Jobs::default();
+    let (proceed, pause) = gate();
+    // Hold the worker so the copy can be instrumented at its real byte-progress callback.
+    jobs.enqueue_operation(Operation::Duplicate, [root.join("gate")], move |_, _, _| {
+        pause.recv_timeout(DEADLINE).unwrap();
+        Ok(())
+    })
+    .unwrap();
+    let id = jobs
+        .enqueue_transfer(paths.clone(), out.clone(), crate::transfer::Action::Copy)
+        .unwrap();
+    let (reached, waiting) = gate();
+    let (resume, paused) = gate();
+    {
+        let mut state = jobs.0.lock().unwrap();
+        let work = state.pending.iter_mut().find(|work| work.id == id).unwrap();
+        let mut next = std::mem::replace(&mut work.next, Box::new(|_, _, _| unreachable!()));
+        work.next = Box::new(move |cancel, progress, batch| {
+            next(
+                cancel,
+                &mut |bytes, size| {
+                    progress(bytes, size);
+                    if bytes == 0 && size == 3 {
+                        reached.send(()).unwrap();
+                        paused.recv_timeout(DEADLINE).unwrap();
+                    }
+                },
+                batch,
+            )
+        });
+    }
+    proceed.send(()).unwrap();
+    waiting.recv_timeout(DEADLINE).unwrap();
+    jobs.cancel(id);
+    resume.send(()).unwrap();
+    wait_idle(&jobs);
+    let original = &jobs.snapshots()[1];
+    assert!(original.cancelled && original.interrupted_copy);
+    assert_eq!(
+        (original.completed, original.failed, original.total),
+        (1, 1, 4)
+    );
+    assert_eq!(jobs.errors(id, 0, 10)[0].0, paths[1]);
+    assert!(!out.join(raw_name).exists());
+    // Removing a published output makes an erroneous replay observable.
+    fs::remove_file(out.join("published")).unwrap();
+    fs::remove_file(out.join("conflict")).unwrap();
+
+    jobs.retry_copy(id).unwrap();
+    wait_idle(&jobs);
+    let retry = &jobs.snapshots()[2];
+    assert_eq!((retry.completed, retry.failed, retry.total), (2, 0, 2));
+    assert_eq!(fs::read(out.join(raw_name)).unwrap(), b"aaa");
+    assert!(!out.join("published").exists());
+    assert!(!out.join("unvisited").exists());
 }

@@ -6,7 +6,10 @@ use std::{
 
 use gtk::{gdk, gio, glib, prelude::*};
 
-use crate::Directory;
+use crate::{
+    Directory,
+    scan::{RemoteListing, SortKey},
+};
 
 fn local_path(text: &str, home: &Path) -> Option<PathBuf> {
     let path = Path::new(text);
@@ -45,16 +48,21 @@ fn remote_folder(text: &str) -> Result<gio::File, &'static str> {
 async fn check_folder(
     file: gio::File,
     owner: glib::WeakRef<gtk::Entry>,
-) -> Result<(), glib::Error> {
-    let probe = || {
-        file.enumerate_children_future(
-            gio::FILE_ATTRIBUTE_STANDARD_NAME,
-            gio::FileQueryInfoFlags::NONE,
-            glib::Priority::DEFAULT,
-        )
-    };
-    let children = match probe().await {
-        Err(error) if !file.is_native() && error.matches(gio::IOErrorEnum::NotMounted) => {
+    key: SortKey,
+) -> Result<Option<RemoteListing>, glib::Error> {
+    if file.is_native() || file.has_uri_scheme("trash") || super::library::title(&file).is_some() {
+        let children = file
+            .enumerate_children_future(
+                gio::FILE_ATTRIBUTE_STANDARD_NAME,
+                gio::FileQueryInfoFlags::NONE,
+                glib::Priority::DEFAULT,
+            )
+            .await?;
+        children.close_future(glib::Priority::DEFAULT).await?;
+        return Ok(None);
+    }
+    match RemoteListing::read(&file, key).await {
+        Err(error) if error.matches(gio::IOErrorEnum::NotMounted) => {
             let window = owner
                 .upgrade()
                 .and_then(|entry| entry.root())
@@ -81,11 +89,10 @@ async fn check_folder(
             {
                 return Err(error);
             }
-            probe().await?
+            RemoteListing::read(&file, key).await.map(Some)
         }
-        result => result?,
-    };
-    children.close_future(glib::Priority::DEFAULT).await
+        result => result.map(Some),
+    }
 }
 
 // Typed locations and bookmarks use the same check. Only a successful
@@ -246,14 +253,15 @@ impl Location {
     }
 
     pub(super) fn open_file(self: &Rc<Self>, file: gio::File) {
-        let check = check_folder(file.clone(), self.entry.downgrade());
+        let key = self.directory.sort_order().key;
+        let check = check_folder(file.clone(), self.entry.downgrade(), key);
         self.request(file, check);
     }
 
     fn request(
         self: &Rc<Self>,
         file: gio::File,
-        check: impl Future<Output = Result<(), glib::Error>> + 'static,
+        check: impl Future<Output = Result<Option<RemoteListing>, glib::Error>> + 'static,
     ) {
         self.cancel();
         self.cancel_button.set_visible(!file.is_native());
@@ -268,9 +276,9 @@ impl Location {
             };
             location.cancel_button.hide();
             match result {
-                Ok(()) => {
+                Ok(listing) => {
                     location.dismiss();
-                    location.directory.open(&file);
+                    location.directory.open_with_listing(&file, listing);
                     (location.focus_files)();
                 }
                 Err(error)
@@ -373,7 +381,7 @@ mod tests {
                 wait_for(|| started.get());
                 assert!(location.cancel_button.is_visible());
                 location.cancel_button.emit_clicked();
-                assert!(reply.send(Ok(())).is_err());
+                assert!(reply.send(Ok(None)).is_err());
                 assert!(directory.file().unwrap().equal(&local));
                 assert!(!history.borrow().can_go_back());
 
@@ -402,8 +410,46 @@ mod tests {
                 assert!(location.error.text().contains("Ctrl+L"));
                 assert!(!history.borrow().can_go_back());
 
+                // The backend need not be reachable a second time to display a
+                // completed enumeration. Change the sort direction in flight.
+                let share = tempfile::tempdir().unwrap();
+                std::fs::write(share.path().join("alpha"), b"a").unwrap();
+                std::fs::write(share.path().join("zeta"), b"zeta").unwrap();
+                let listing = glib::MainContext::default()
+                    .block_on(RemoteListing::read(
+                        &gio::File::for_path(share.path()),
+                        SortKey::Size,
+                    ))
+                    .unwrap();
+                directory.sort_by(SortKey::Size);
+                directory.sort_by(SortKey::Size);
+                location.request(remote.clone(), async { Ok(Some(listing)) });
+                wait_for(|| directory.n_items() == 2 && directory.is_ready());
+                assert_eq!(
+                    directory.file_at(0).unwrap().basename().unwrap(),
+                    Path::new("alpha")
+                );
+                assert_eq!(
+                    directory.file_at(1).unwrap().basename().unwrap(),
+                    Path::new("zeta")
+                );
+                std::fs::write(share.path().join("new"), b"new").unwrap();
+                let listing = glib::MainContext::default()
+                    .block_on(RemoteListing::read(
+                        &gio::File::for_path(share.path()),
+                        SortKey::Size,
+                    ))
+                    .unwrap();
+                location.request(remote.clone(), async { Ok(Some(listing)) });
+                wait_for(|| directory.n_items() == 3);
+                assert_eq!(
+                    directory.file_at(1).unwrap().basename().unwrap(),
+                    Path::new("new")
+                );
+                directory.open(&local);
+
                 // Connection succeeds, then the listing loses the backend.
-                location.request(remote.clone(), async { Ok(()) });
+                location.request(remote.clone(), async { Ok(None) });
                 wait_for(|| directory.has_error());
                 assert!(directory.status().contains("Ctrl+L"));
                 location.action().activate(None);
@@ -428,6 +474,77 @@ mod tests {
                 location.request(mount.child("other"), std::future::pending());
                 location.removed(&mount);
                 assert!(location.pending.borrow().is_none());
+                directory.stop();
+            },
+        );
+    }
+
+    #[test]
+    #[ignore = "requires GTK, GVfs and a loopback WebDAV fixture containing Quarter Notes.txt"]
+    fn loopback_webdav_location() {
+        use crate::places::tests::wait_for;
+        let Some(port) = std::env::var_os("ODYSSEY_TEST_WEBDAV_PORT") else {
+            eprintln!("Set ODYSSEY_TEST_WEBDAV_PORT to exercise the loopback WebDAV fixture");
+            return;
+        };
+        let port: u16 = port.to_str().unwrap().parse().unwrap();
+        crate::tests::in_private_trash_session(
+            "places::location::tests::loopback_webdav_location",
+            |home| {
+                gtk::init().unwrap();
+                let root = format!("dav://127.0.0.1:{port}/");
+                let directory = Directory::for_folder(&gio::File::for_path(home));
+                let local = directory.file().unwrap();
+                let location = Location::new(&directory, || {});
+                location.action().activate(None);
+                location.entry.set_text(&root);
+                location.entry.emit_activate();
+                wait_for(|| {
+                    directory
+                        .file()
+                        .is_some_and(|file| file.has_uri_scheme("dav"))
+                        && directory.is_ready()
+                        || location.error.is_visible()
+                });
+                assert!(!location.error.is_visible(), "{}", location.error.text());
+                assert!((0..directory.n_items()).any(|i| {
+                    directory
+                        .file_at(i)
+                        .and_then(|file| file.basename())
+                        .as_deref()
+                        == Some(Path::new("Quarter Notes.txt"))
+                }));
+                // A warm revisit only needs one collection listing.
+                directory.open(&local);
+                location.action().activate(None);
+                location.entry.set_text(&root);
+                location.entry.emit_activate();
+                wait_for(|| {
+                    directory
+                        .file()
+                        .is_some_and(|file| file.has_uri_scheme("dav"))
+                        && directory.n_items() > 0
+                        || location.error.is_visible()
+                });
+                assert!(!location.error.is_visible(), "{}", location.error.text());
+                directory.open(&local);
+                location.action().activate(None);
+                location.entry.set_text(&format!("{root}missing-folder"));
+                location.entry.emit_activate();
+                wait_for(|| location.error.is_visible());
+                assert!(directory.file().unwrap().equal(&local));
+                // An unreachable server must leave the previous folder usable.
+                let unused_port = std::net::TcpListener::bind(("127.0.0.1", 0))
+                    .unwrap()
+                    .local_addr()
+                    .unwrap()
+                    .port();
+                location
+                    .entry
+                    .set_text(&format!("dav://127.0.0.1:{unused_port}/"));
+                location.entry.emit_activate();
+                wait_for(|| location.error.is_visible());
+                assert!(directory.file().unwrap().equal(&local));
                 directory.stop();
             },
         );

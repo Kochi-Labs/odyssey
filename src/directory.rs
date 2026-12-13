@@ -21,7 +21,7 @@ use gtk::{gio, glib, prelude::*, subclass::prelude::*};
 
 #[cfg(test)]
 use crate::scan::scan;
-use crate::scan::{Entry, SortKey, SortOrder, SortValues, resort, scan_sorted};
+use crate::scan::{Entry, RemoteListing, SortKey, SortOrder, SortValues, resort, scan_sorted};
 use crate::selection::FileSelection;
 pub(super) use changes::NameEdit;
 use changes::{Changes, affected_hard_links, link_target_changed, linked_manifest, reconcile};
@@ -401,6 +401,13 @@ impl Directory {
             self.open(&folder);
             return;
         }
+        self.mark_rescan();
+        if self.imp().warmup.borrow().is_none() {
+            self.schedule_refresh();
+        }
+    }
+
+    fn mark_rescan(&self) {
         let state = self.imp();
         let mut changes = state.changes.borrow_mut();
         changes.rescan = true;
@@ -412,10 +419,6 @@ impl Directory {
                 .iter()
                 .filter_map(|(name, info)| info.upgrade().map(|_| name.clone())),
         );
-        drop(changes);
-        if state.warmup.borrow().is_none() {
-            self.schedule_refresh();
-        }
     }
 
     pub(super) fn refresh_if_unmonitored(&self) {
@@ -611,7 +614,18 @@ impl Directory {
     }
 
     pub fn open(&self, folder: &gio::File) {
+        self.open_with_listing(folder, None);
+    }
+
+    pub(super) fn open_with_listing(&self, folder: &gio::File, listing: Option<RemoteListing>) {
         if !self.has_error() && self.file().is_some_and(|current| current.equal(folder)) {
+            if listing.is_some() {
+                // Resubmitting an unmonitored remote address refreshes its
+                // rows in place without resetting history, filter or selection.
+                self.stop();
+                self.mark_rescan();
+                self.start_scan_with_listing(listing);
+            }
             return;
         }
         self.emit_by_name::<()>("leaving", &[]);
@@ -680,7 +694,7 @@ impl Directory {
         } else {
             // GIO only offers synchronous monitor creation. A disconnected
             // network mount must never make the UI wait for its server.
-            self.start_scan();
+            self.start_scan_with_listing(listing);
         }
     }
 
@@ -783,6 +797,10 @@ impl Directory {
     }
 
     fn start_scan(&self) {
+        self.start_scan_with_listing(None);
+    }
+
+    fn start_scan_with_listing(&self, listing: Option<RemoteListing>) {
         let Some(folder) = self.file() else { return };
         let cancel = gio::Cancellable::new();
         self.imp().scan.replace(Some(cancel.clone()));
@@ -886,7 +904,10 @@ impl Directory {
                         Err(_) => scan_sorted(&folder, order, &worker_cancel),
                     }
                 }
-                _ => scan_sorted(&folder, order, &worker_cancel),
+                _ => match listing {
+                    Some(listing) => listing.sort(&folder, order, &worker_cancel),
+                    None => scan_sorted(&folder, order, &worker_cancel),
+                },
             };
             let result = result.and_then(|(entries, values)| {
                 let groups = Groups::build(
