@@ -19,44 +19,47 @@ use gtk::{gio, glib, prelude::*};
 
 use crate::Directory;
 
-// The worker wakes GTK on the empty-to-nonempty transition. The UI takes
-// everything currently ready, so even a lone hit late in a slow walk appears
-// immediately. A full batch puts the producer to sleep until GTK consumes it.
+const PACKET_SIZE: usize = 512;
+
+#[derive(Default)]
+struct Pending {
+    packets: Vec<Paths>,
+    hits: usize,
+}
+
+// Limit the queue by hits, not packet count. A single sparse result
+// in each of several directories must not stall the walker behind GTK.
 struct Matches {
-    pending: Mutex<Option<Paths>>,
+    pending: Mutex<Option<Pending>>,
     space: Condvar,
 }
 
 impl Matches {
     fn new() -> Self {
         Self {
-            pending: Mutex::new(Some(Paths::default())),
+            pending: Mutex::new(Some(Pending::default())),
             space: Condvar::new(),
         }
     }
 
-    fn push(
-        &self,
-        folder: &Path,
-        name: &std::ffi::OsStr,
-        wake: &mpsc::UnboundedSender<()>,
-    ) -> bool {
+    fn push(&self, paths: Paths, wake: &mpsc::UnboundedSender<()>) -> bool {
         let mut slot = self
             .space
             .wait_while(self.pending.lock().unwrap(), |slot| {
-                slot.as_ref().is_some_and(|paths| paths.len() >= 1024)
+                slot.as_ref()
+                    .is_some_and(|pending| pending.hits + paths.len() > 2 * PACKET_SIZE)
             })
             .unwrap();
-        let Some(paths) = &mut *slot else {
+        let Some(pending) = &mut *slot else {
             return false;
         };
-        let notify = paths.len() == 0;
-        paths.push(folder, name);
-        !notify || wake.unbounded_send(()).is_ok()
+        pending.hits += paths.len();
+        pending.packets.push(paths);
+        pending.packets.len() > 1 || wake.unbounded_send(()).is_ok()
     }
 
-    fn take(&self) -> Paths {
-        let paths = self
+    fn take(&self) -> Vec<Paths> {
+        let pending = self
             .pending
             .lock()
             .unwrap()
@@ -64,7 +67,7 @@ impl Matches {
             .map(std::mem::take)
             .unwrap_or_default();
         self.space.notify_one();
-        paths
+        pending.packets
     }
 
     fn close(&self) {
@@ -133,8 +136,8 @@ impl Panel {
             let (wake, mut receiver) = mpsc::unbounded();
             let outgoing = incoming.clone();
             let worker = gio::spawn_blocking(move || {
-                walk(root, &query, hidden, &worker_cancel, |folder, name| {
-                    outgoing.push(folder, name, &wake)
+                walk(root, &query, hidden, &worker_cancel, |paths| {
+                    outgoing.push(paths, &wake)
                 })
             });
             let mut slice = Instant::now();
@@ -144,6 +147,7 @@ impl Panel {
                 let count = panel.results.n_items();
                 if count == 1 || slice.elapsed() >= Duration::from_millis(4) {
                     panel.status.set_label(&format!("Searching… {count} found"));
+                    drop(panel);
                     // Let GTK service input and render between bursts.
                     glib::timeout_future_with_priority(
                         glib::Priority::DEFAULT_IDLE,

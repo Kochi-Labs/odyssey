@@ -137,6 +137,41 @@ impl FileSelection {
         model
     }
 
+    // Only the replaced interval needs work. Probe the smaller side so
+    // narrowing a large selection and clearing a narrow filter both stay cheap.
+    fn remap_filter(bits: &gtk::Bitset, old: &Rows, new: &Rows, replaced: Range<u32>, added: u32) {
+        let start = replaced.start;
+        let removed = replaced.end - start;
+        if removed == 0 || added == 0 {
+            bits.splice(start, removed, added);
+            return;
+        }
+        let selected = bits.size_in_range(start, replaced.end - 1);
+        if selected == 0 {
+            bits.splice(start, removed, added);
+            return;
+        }
+        let retained = gtk::Bitset::new_empty();
+        if selected >= u64::from(added) {
+            for i in start..start + added {
+                if new.position_in(i, old).is_some_and(|j| bits.contains(j)) {
+                    retained.add(i);
+                }
+            }
+        } else if let Some((iter, first)) = gtk::BitsetIter::init_at(bits, start) {
+            for i in std::iter::once(first)
+                .chain(iter)
+                .take_while(|&i| i < replaced.end)
+            {
+                if let Some(j) = old.position_in(i, new) {
+                    retained.add(j);
+                }
+            }
+        }
+        bits.splice(start, removed, added);
+        bits.union(&retained);
+    }
+
     pub(super) fn remap(
         &self,
         old: &Rows,
@@ -154,6 +189,10 @@ impl FileSelection {
             self.imp().awaiting_rename.take()
         };
         if bits.is_empty() && deferred.is_empty() {
+            return;
+        }
+        if edits.is_empty() && upcoming.is_empty() && old.shares_snapshot(new) {
+            Self::remap_filter(bits, old, new, replaced, added);
             return;
         }
         let mut names: HashSet<&Path> = deferred.iter().map(PathBuf::as_path).collect();

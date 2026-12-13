@@ -9,7 +9,7 @@ mod sort_tests;
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
-    ffi::OsStr,
+    ffi::{CStr, OsStr},
     ops::Range,
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
@@ -67,6 +67,19 @@ pub(super) struct SelectedPaths {
     names: Vec<u8>,
     cursor: usize,
     remaining: usize,
+}
+
+impl SelectedPaths {
+    // Borrow the packed names directly for directory-relative metadata reads.
+    pub(super) fn basenames(&self) -> (&Path, impl Iterator<Item = &CStr>) {
+        let mut bytes = &self.names[self.cursor..];
+        let names = std::iter::from_fn(move || {
+            let name = CStr::from_bytes_until_nul(bytes).ok()?;
+            bytes = &bytes[name.to_bytes_with_nul().len()..];
+            Some(name)
+        });
+        (&self.folder, names)
+    }
 }
 
 impl Iterator for SelectedPaths {
@@ -189,6 +202,17 @@ impl VisibleRows {
 }
 
 impl Rows {
+    pub(super) fn shares_snapshot(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.snapshot, &other.snapshot)
+    }
+
+    // Filters can change order and visibility, but the snapshot index stays stable.
+    pub(super) fn position_in(&self, position: u32, other: &Self) -> Option<u32> {
+        debug_assert!(self.shares_snapshot(other));
+        let index = self.visible.entry_index(position as usize)?;
+        other.visible.position(index).map(|i| i as u32)
+    }
+
     pub(super) fn at(&self, index: usize) -> Option<&Entry> {
         self.visible
             .entry_index(index)
@@ -994,7 +1018,12 @@ impl Directory {
         let old = state.rows.replace(next);
         let new = state.rows.borrow();
         let common = old.visible.len().min(new.visible.len());
+        let same_snapshot = changed.is_empty() && old.shares_snapshot(&new);
         let same = |a: usize, b: usize| {
+            if same_snapshot {
+                return old.visible.entry_index(a) == new.visible.entry_index(b)
+                    && old.visible.heading(a) == new.visible.heading(b);
+            }
             let entry = old.at(a).expect("old visible position");
             Some(entry) == new.at(b)
                 && !changed.contains(entry.name())
@@ -1143,6 +1172,7 @@ pub(crate) fn verify_selection_model(app: &gtk::Application) {
     assert_eq!(paths.len(), 100_000);
     assert_eq!(paths.names.len(), 100_000 * b"file-00000\0".len());
     assert!(paths.next().unwrap().ends_with("file-00000"));
+    assert_eq!(paths.basenames().1.next(), Some(c"file-00001"));
     assert!(paths.last().unwrap().ends_with("file-99999"));
     directory.imp().ready.set(true);
     directory.set_filter_text("FILE-9999");
@@ -1173,6 +1203,33 @@ pub(crate) fn verify_selection_model(app: &gtk::Application) {
     let d = Path::new("date");
     let raw = Path::new(OsStr::from_bytes(b"invalid-\xff"));
     let renamed = Path::new(OsStr::from_bytes(b"z-\xfe"));
+    // Interleaved hidden rows leave a stable prefix and suffix. Only the
+    // selected middle row should move, even with identical display labels.
+    directory.show_hidden(true);
+    let entries = [a, b, raw, c, d]
+        .into_iter()
+        .map(|path| {
+            info.set_is_hidden(path == b || path == c);
+            entry(path, "same label")
+        })
+        .collect();
+    directory.publish(
+        directory.rows_for(Snapshot::names(entries)),
+        &HashSet::new(),
+    );
+    selection.select_all();
+    directory.show_hidden(false);
+    assert_eq!(selection.selection().size(), 3);
+    assert_eq!(
+        directory.file_at(1).unwrap().basename().as_deref(),
+        Some(raw)
+    );
+    directory.show_hidden(true);
+    assert_eq!(selection.selection().size(), 3);
+    assert!([0, 2, 4].into_iter().all(|i| selection.is_selected(i)));
+    selection.unselect_all();
+    directory.show_hidden(false);
+
     let rows = |paths: &[(&Path, &str)]| {
         directory.rows_for(Snapshot::names(
             paths
@@ -1430,6 +1487,43 @@ mod tests {
                 wait_for_count(0);
             },
         );
+    }
+
+    #[test]
+    fn filter_positions_use_snapshot_indices_even_in_group_order() {
+        let info = gio::FileInfo::new();
+        info.set_file_type(gio::FileType::Regular);
+        info.set_is_symlink(false);
+        info.set_is_hidden(false);
+        let snapshot = Snapshot::names(
+            (0..6)
+                .map(|i| {
+                    info.set_name(i.to_string());
+                    info.set_display_name("same label");
+                    Entry::from_info(&info)
+                })
+                .collect(),
+        );
+        let grouped = Rows {
+            snapshot: snapshot.clone(),
+            visible: VisibleRows::Grouped {
+                indices: vec![5, 2, 3, 1, 4, 0],
+                positions: vec![5, 3, 1, 2, 4, 0],
+                headings: HashMap::new(),
+            },
+        };
+        let filtered = Rows {
+            snapshot,
+            visible: VisibleRows::Grouped {
+                indices: vec![5, 3, 4, 0],
+                positions: vec![3, usize::MAX, usize::MAX, 1, 2, 0],
+                headings: HashMap::new(),
+            },
+        };
+        assert_eq!(grouped.position_in(1, &filtered), None);
+        assert_eq!(grouped.position_in(2, &filtered), Some(1));
+        assert_eq!(filtered.position_in(2, &grouped), Some(4));
+        assert_eq!(filtered.position_in(3, &grouped), Some(5));
     }
 
     #[test]

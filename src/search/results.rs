@@ -34,6 +34,25 @@ impl Paths {
         self.ends.push(self.names.len());
     }
 
+    // A slow filesystem can force a flush before every metadata lookup.
+    // Compact those tiny packets without rebuilding any full filenames.
+    fn extend(&mut self, other: Self) {
+        let offset = self.len();
+        for (index, dir) in other.directories {
+            if self
+                .directories
+                .last()
+                .is_none_or(|(_, last)| last.as_os_str() != dir.as_os_str())
+            {
+                self.directories.push((offset + index, dir));
+            }
+        }
+        let bytes = self.names.len();
+        self.ends
+            .extend(other.ends.into_iter().map(|end| bytes + end));
+        self.names.extend(other.names);
+    }
+
     pub(super) fn get(&self, position: usize) -> Option<PathBuf> {
         let &end = self.ends.get(position)?;
         let start = position.checked_sub(1).map_or(0, |i| self.ends[i]);
@@ -113,13 +132,28 @@ impl Default for Results {
 }
 
 impl Results {
-    pub(super) fn append(&self, paths: Paths) {
-        let count = paths.len() as u32;
-        if count != 0 {
-            let start = self.n_items();
-            self.imp().batches.borrow_mut().push((start, paths));
-            self.imp().count.set(start + count);
-            self.items_changed(start, 0, count);
+    // One GTK notification covers all the packets ready on this wake.
+    pub(super) fn append(&self, packets: impl IntoIterator<Item = Paths>) {
+        let start = self.n_items();
+        let mut end = start;
+        let mut batches = self.imp().batches.borrow_mut();
+        for paths in packets {
+            if paths.len() > 0 {
+                let count = paths.len() as u32;
+                if let Some((_, last)) = batches.last_mut()
+                    && last.len() + paths.len() <= super::PACKET_SIZE
+                {
+                    last.extend(paths);
+                } else {
+                    batches.push((end, paths));
+                }
+                end += count;
+            }
+        }
+        drop(batches);
+        if end != start {
+            self.imp().count.set(end);
+            self.items_changed(start, 0, end - start);
         }
     }
 
@@ -138,6 +172,51 @@ impl Results {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_notification_covers_multiple_packets_in_order() {
+        let model = Results::default();
+        let packet = |name: &str| {
+            let mut paths = Paths::default();
+            paths.push(Path::new(""), OsStr::new(name));
+            paths
+        };
+        model.connect_items_changed(|model, start, removed, added| {
+            assert_eq!((start, removed, added), (0, 0, 2));
+            let last = model
+                .item(1)
+                .and_downcast::<glib::BoxedAnyObject>()
+                .unwrap();
+            assert_eq!(*last.borrow::<PathBuf>(), Path::new("b"));
+        });
+        model.append([packet("a"), Paths::default(), packet("b")]);
+        assert_eq!(model.n_items(), 2);
+    }
+
+    #[test]
+    fn sparse_packets_do_not_keep_one_allocation_per_hit() {
+        let model = Results::default();
+        let raw = OsStr::from_bytes(b"raw-\xff");
+        for i in 0..100_000 {
+            let mut packet = Paths::default();
+            packet.push(Path::new(if i < 50_000 { "a" } else { "b" }), raw);
+            model.append([packet]);
+        }
+        let batches = model.imp().batches.borrow();
+        assert!(batches.len() <= 100_000usize.div_ceil(super::super::PACKET_SIZE));
+        assert!(
+            batches
+                .iter()
+                .all(|(_, batch)| batch.directories.len() <= 2)
+        );
+        for (i, dir) in [(0, "a"), (49_999, "a"), (50_000, "b"), (99_999, "b")] {
+            let row = model
+                .item(i)
+                .and_downcast::<glib::BoxedAnyObject>()
+                .unwrap();
+            assert_eq!(*row.borrow::<PathBuf>(), Path::new(dir).join(raw));
+        }
+    }
 
     #[test]
     fn packed_hits_preserve_raw_names_across_directory_changes() {
@@ -170,7 +249,7 @@ mod tests {
                     OsStr::new(&(batch * 1000 + n).to_string()),
                 );
             }
-            model.append(paths);
+            model.append([paths]);
         }
         assert!(model.imp().objects.borrow().is_empty());
         let last = model
@@ -183,7 +262,7 @@ mod tests {
         model.clear();
         let mut paths = Paths::default();
         paths.push(Path::new(""), OsStr::new("next"));
-        model.append(paths);
+        model.append([paths]);
         assert!(model.item(42).is_none());
         let next = model
             .item(0)
