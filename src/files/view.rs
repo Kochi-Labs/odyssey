@@ -358,6 +358,10 @@ impl View {
         actions.add_action(&columns);
         self.menu
             .append(Some("Details Columns…"), Some("win.columns"));
+        let navigation = gio::Menu::new();
+        navigation.append(Some("Refresh Folder"), Some("win.refresh"));
+        navigation.append(Some("Keyboard Shortcuts"), Some("win.shortcut-guide"));
+        self.menu.append_section(None, &navigation);
         let button = gtk::MenuButton::builder()
             .label("View")
             .menu_model(&self.menu)

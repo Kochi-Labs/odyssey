@@ -391,6 +391,30 @@ impl Directory {
         (positions, hidden)
     }
 
+    pub(super) fn refresh(&self) {
+        let Some(folder) = self.file() else { return };
+        if self.has_error() {
+            // Reopen the location to retry monitor setup as well as enumeration.
+            self.open(&folder);
+            return;
+        }
+        let state = self.imp();
+        let mut changes = state.changes.borrow_mut();
+        changes.rescan = true;
+        // Rebind live rows even if only their size or timestamp changed.
+        changes.names.extend(
+            state
+                .objects
+                .borrow()
+                .iter()
+                .filter_map(|(name, info)| info.upgrade().map(|_| name.clone())),
+        );
+        drop(changes);
+        if state.warmup.borrow().is_none() {
+            self.schedule_refresh();
+        }
+    }
+
     pub(super) fn refresh_if_unmonitored(&self) {
         if self.imp().monitor.borrow().is_none() {
             self.imp().changes.borrow_mut().rescan = true;
