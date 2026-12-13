@@ -115,8 +115,17 @@ impl FileMenu {
             if let Some(row) = rows.bound_row(position)
                 && row.is_mapped()
             {
+                // The filmstrip needs its keyboard cursor as soon as the
+                // preview appears, even before the first size allocation.
                 row.grab_focus();
-                return glib::ControlFlow::Break;
+                if row.width() > 0 && row.height() > 0 {
+                    return glib::ControlFlow::Break;
+                }
+            }
+            // GTK 4.14 can map a recycled row before allocating the new
+            // grid. A scroll at zero size leaves the focused row offscreen.
+            if list.width() > 0 && list.height() > 0 {
+                let _ = list.activate_action("list.scroll-to-item", Some(&position.to_variant()));
             }
             frames.set(frames.get() + 1);
             if frames.get() >= 5 {
@@ -237,6 +246,13 @@ impl FileMenu {
                 }
                 menu.append(Some("Copy"), Some("transfer.copy"));
                 menu.append(Some("Cut"), Some("transfer.cut"));
+                if directory.can_duplicate(&selected) {
+                    menu.append(Some("Duplicate"), Some("siblings.duplicate"));
+                    menu.append(Some("Create Symbolic Link"), Some("siblings.link"));
+                }
+                if selected.size() == 1 && directory.is_symlink_at(selected.minimum()) {
+                    menu.append(Some("Show Target"), Some("siblings.show-target"));
+                }
             }
             menu.append(Some("Paste"), Some("transfer.paste"));
         }

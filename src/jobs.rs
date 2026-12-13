@@ -29,6 +29,8 @@ pub(crate) enum Phase {
 pub(crate) enum Operation {
     CopyTo(Arc<Path>),
     MoveTo(Arc<Path>),
+    Duplicate,
+    CreateLinks,
     Compress(Arc<Path>),
     Extract(Arc<Path>),
     ConvertTo(Arc<Path>),

@@ -219,6 +219,10 @@ Odyssey keeps up to 16 operations and 64 items in memory for this session. For a
 
 Select local files or folders, press **Ctrl+C** to copy or **Ctrl+X** to cut, then open the destination and press **Ctrl+V** to paste. The same commands are in the context menu. You can also drag a selection onto a folder or drop it in the current folder, then choose **Copy Here** or **Move Here**. Odyssey accepts local file URIs and the GNOME copied-files clipboard format.
 
+To work in the same folder, select local files, folders or symbolic links and right-click or press **Shift+F10**. Choose **Duplicate** for an independent copy or **Create Symbolic Link** for a relative link to each selected name. Review the generated names before confirming. For example, if `Copy of notes.txt` is taken, the preview offers `Copy 2 of notes.txt`. A name taken after the preview is skipped and reported in **Operations**. Duplicating a symbolic link copies the link itself, including a broken link.
+
+For a single symbolic link, **Show Target** opens its containing folder and selects the resolved target without launching it. Relative targets are resolved from the link’s folder. A missing target or loop leaves the current folder open and displays the error in the status bar.
+
 For a destination picker, right-click a regular file or a group of files and choose **Copy Files To…**. Press **Ctrl+J** or open **Operations** to see the destination, progress and any per-file errors. You can navigate away and return while the job continues.
 
 Jobs run in submission order. Cancelling a queued job skips it entirely. Cancelling a running job keeps copies already published, discards the unfinished copy and skips the remaining files. If the destination name already exists, Odyssey leaves it untouched, reports that item and continues. Folder copies include hidden items and preserve symlinks without following them. A special file, a folder nested more than 256 levels deep or a destination inside the source prevents publication of that tree. A finished job stays in Operations until you dismiss it.

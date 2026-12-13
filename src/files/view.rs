@@ -107,6 +107,16 @@ impl View {
             .unwrap_or_else(|| list.upcast_ref())
     }
 
+    // Folder scans can finish before the queued layout and grouping reads.
+    // Let both preferences start applying before revealing a requested file.
+    pub async fn wait_for_preferences() {
+        let (done, ready) = futures_channel::oneshot::channel();
+        preferences::enqueue(async move {
+            let _ = done.send(());
+        });
+        let _ = ready.await;
+    }
+
     pub fn new(
         directory: &Directory,
         hidden: &gtk::ToggleButton,
