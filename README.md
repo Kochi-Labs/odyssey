@@ -315,6 +315,25 @@ Size and Modified collect the active sort field on a background worker. On Linux
 
 ## Benchmark details
 
+### Large-folder search, grouping and live updates
+
+Release builds from `6c5dca2` and `259de0b` ran on the same Fedora 44 system (Core Ultra 5 125H, Rust 1.97.1, GTK 4.22.5). Each workload used 100,000 entries. The worker measurements below exclude directory enumeration and GTK painting.
+
+| Workload | Before | After |
+| --- | ---: | ---: |
+| Build a recursive result model with 100,000 hits in 100 folders | 8.85 ms | 1.53 ms |
+| RSS of that standalone result-model process | 20.93 MiB | 7.24 MiB |
+| Group by month with modification times shared by 100 consecutive files | 130.1 ms | 2.6 ms |
+| Group by extension with four lowercase suffixes | 4.58 ms | 4.19 ms |
+| Merge one deletion into the sorted snapshot | 2.73 ms | 1.15 ms |
+| Merge 32 deletions into the sorted snapshot | 2.97 ms | 2.24 ms |
+
+The result-model figures are medians of eleven alternating pairs. The worker packs sibling filenames into batches and GTK constructs full paths as it displays rows. Sparse batches have more bookkeeping per hit. Grouping figures are medians of three passes over the same entries. Date grouping reuses the last converted timestamp and extension grouping borrows lowercase suffixes. The live-update figures are medians of five alternating pairs, each averaging sixteen merges over cached filenames.
+
+Seven alternating pairs of GTK searches on warm Btrfs measured the time from changing the toolbar entry to the model reporting completion. The 100,000-hit median fell from 52.2 to 43.0 ms and process CPU from 57.9 to 40.2 ms. The 100-hit query took 12.3 and 14.8 ms respectively, and the zero-hit query took 10.7 and 10.0 ms. These timings exclude the next frame paint.
+
+In three paired warm launches, the updated build reached the 100,000-item count in a median 601.0 ms (slowest 686.7 ms), compared with 610.2 ms (slowest 734.2 ms) on its parent. Median RSS was 62.72 versus 62.69 MiB and process CPU to the count was 190 versus 170 ms. The fresh-mount fixture could not run in this session because the host denied the FUSE mount.
+
 ### First visit to 100,000 files
 
 We compared the remote-listing and copy-retry changes with their parent on Fedora 44 (Core Ultra 5 125H, GTK 4.22.5, private KWin Wayland session, Cairo renderer, NVMe). Each build had three fresh launches on generated Btrfs folders and six on fresh read-only ext4 mounts through fuse2fs 1.47.3. The table reports medians and the slowest observed count. CPU and RSS cover the Odyssey process. All launches recorded zero idle CPU ticks over three seconds.
