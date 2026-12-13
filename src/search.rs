@@ -2,7 +2,7 @@
 //! model or starts a worker.
 mod results;
 mod walk;
-use results::Results;
+use results::{Paths, Results};
 use walk::walk;
 
 use std::{
@@ -23,19 +23,24 @@ use crate::Directory;
 // everything currently ready, so even a lone hit late in a slow walk appears
 // immediately. A full batch puts the producer to sleep until GTK consumes it.
 struct Matches {
-    pending: Mutex<Option<Vec<PathBuf>>>,
+    pending: Mutex<Option<Paths>>,
     space: Condvar,
 }
 
 impl Matches {
     fn new() -> Self {
         Self {
-            pending: Mutex::new(Some(Vec::new())),
+            pending: Mutex::new(Some(Paths::default())),
             space: Condvar::new(),
         }
     }
 
-    fn push(&self, path: PathBuf, wake: &mpsc::UnboundedSender<()>) -> bool {
+    fn push(
+        &self,
+        folder: &Path,
+        name: &std::ffi::OsStr,
+        wake: &mpsc::UnboundedSender<()>,
+    ) -> bool {
         let mut slot = self
             .space
             .wait_while(self.pending.lock().unwrap(), |slot| {
@@ -45,12 +50,12 @@ impl Matches {
         let Some(paths) = &mut *slot else {
             return false;
         };
-        let notify = paths.is_empty();
-        paths.push(path);
+        let notify = paths.len() == 0;
+        paths.push(folder, name);
         !notify || wake.unbounded_send(()).is_ok()
     }
 
-    fn take(&self) -> Vec<PathBuf> {
+    fn take(&self) -> Paths {
         let paths = self
             .pending
             .lock()
@@ -128,8 +133,8 @@ impl Panel {
             let (wake, mut receiver) = mpsc::unbounded();
             let outgoing = incoming.clone();
             let worker = gio::spawn_blocking(move || {
-                walk(root, &query, hidden, &worker_cancel, |path| {
-                    outgoing.push(path, &wake)
+                walk(root, &query, hidden, &worker_cancel, |folder, name| {
+                    outgoing.push(folder, name, &wake)
                 })
             });
             let mut slice = Instant::now();

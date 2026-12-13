@@ -1,6 +1,6 @@
 //! A section contains indices into the sorted snapshot. Only file positions
 //! enter the selection model, so a heading can never become a file operation.
-use std::{cmp::Reverse, collections::BTreeMap, ffi::OsString};
+use std::{borrow::Cow, cmp::Reverse, collections::BTreeMap, ffi::OsString};
 
 use super::*;
 
@@ -37,11 +37,11 @@ impl GroupBy {
     }
 }
 
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Key<'a> {
     Folders,
     Kind(&'static str),
-    Extension(OsString),
+    Extension(Cow<'a, OsStr>),
     Stem(&'a OsStr),
     Date(Reverse<(i32, i32, i32)>),
     NoExtension,
@@ -49,11 +49,14 @@ enum Key<'a> {
     Unknown,
 }
 
-fn extension(name: &Path) -> Option<OsString> {
+fn extension(name: &Path) -> Option<Cow<'_, OsStr>> {
     let suffix = name.extension().filter(|s| !s.is_empty())?;
     Some(match suffix.to_str() {
-        Some(text) if !text.is_ascii() => OsString::from(glib::casefold(text).as_str()),
-        _ => suffix.to_ascii_lowercase(),
+        Some(text) if !text.is_ascii() => Cow::Owned(OsString::from(glib::casefold(text).as_str())),
+        _ if suffix.as_bytes().iter().any(u8::is_ascii_uppercase) => {
+            Cow::Owned(suffix.to_ascii_lowercase())
+        }
+        _ => Cow::Borrowed(suffix),
     })
 }
 
@@ -170,16 +173,22 @@ impl Groups {
         } else {
             None
         };
+        let mut previous_date = None;
         let mut by_key: BTreeMap<Key, Vec<usize>> = BTreeMap::new();
         for (i, entry) in entries.iter().enumerate() {
             if i % 256 == 0 {
                 cancel.set_error_if_cancelled()?;
             }
             let key = if choice.needs_time() {
-                Key::date(
-                    times.as_ref().unwrap_or(values).get(i).map(|(s, _)| s),
-                    choice,
-                )
+                let seconds = times.as_ref().unwrap_or(values).get(i).map(|(s, _)| s);
+                // Files from one copy or extraction often share their timestamp.
+                let (last, key) =
+                    previous_date.get_or_insert_with(|| (seconds, Key::date(seconds, choice)));
+                if *last != seconds {
+                    *last = seconds;
+                    *key = Key::date(seconds, choice);
+                }
+                key.clone()
             } else {
                 Key::name(entry, choice)
             };
@@ -189,6 +198,10 @@ impl Groups {
             let mut other = by_key.remove(&Key::Other).unwrap_or_default();
             by_key.retain(|key, indices| {
                 if matches!(key, Key::Stem(_)) {
+                    if indices.len() == 1 {
+                        other.push(indices[0]);
+                        return false;
+                    }
                     let ext = extension(entries[indices[0]].grouping_name());
                     if indices[1..]
                         .iter()
