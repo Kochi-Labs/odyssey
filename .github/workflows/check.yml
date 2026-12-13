@@ -38,3 +38,24 @@ jobs:
       - run: dbus-run-session -- xvfb-run -a cargo +stable test --locked -- --include-ignored --test-threads=1
       - run: cargo +stable build --locked
       - run: cargo +stable clippy --locked --all-targets -- -D warnings
+
+  network:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install authenticated share fixtures and GVfs backends
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libgtk-4-dev gvfs gvfs-daemons gvfs-backends glib-networking dbus-daemon xvfb xauth openssh-client openssl rclone python3 util-linux
+          dpkg-query -W gvfs-backends glib-networking openssh-client openssl rclone
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Run twice with fresh servers and private sessions
+        run: |
+          xvfb-run -a scripts/network-tests.sh
+          xvfb-run -a scripts/network-tests.sh

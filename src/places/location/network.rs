@@ -1,0 +1,297 @@
+// Run with scripts/network-tests.sh. Only the script supplies disposable trust material.
+use super::*;
+use crate::places::tests::wait_for;
+use rustix::fs::inotify;
+use std::{
+    fs,
+    io::Write,
+    net::{SocketAddr, TcpListener, TcpStream},
+    process::{Child, Command, Stdio},
+    time::{Duration, Instant},
+};
+
+struct Server(Child);
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+#[ignore = "requires scripts/network-tests.sh"]
+fn authenticated_shares() {
+    let Ok(scheme) = std::env::var("ODYSSEY_NETWORK_TEST") else {
+        return;
+    };
+    let home = glib::home_dir();
+    assert!(
+        home.join("odyssey-network-fixture").is_file(),
+        "run scripts/network-tests.sh"
+    );
+    assert_eq!(home.file_name().unwrap(), std::ffi::OsStr::new(&scheme));
+    gtk::init().unwrap();
+    let folder = home.join("local");
+    fs::create_dir(&folder).unwrap();
+    fs::File::create_new(folder.join("local note")).unwrap();
+    let local = gio::File::for_path(&folder);
+    let directory = Directory::for_folder(&local);
+    let location = Location::new(&directory, || {});
+    let check_local = || {
+        assert!(directory.file().unwrap().equal(&local));
+        wait_for(|| directory.is_ready() && directory.n_items() == 1);
+        assert_eq!(
+            directory.file_at(0).unwrap().basename().unwrap(),
+            Path::new("local note")
+        );
+    };
+    check_local();
+    if scheme == "missing" {
+        location.action().activate(None);
+        location.entry.set_text("sftp://reader@127.0.0.1/");
+        location.entry.emit_activate();
+        wait_for(|| location.pending.borrow().is_none());
+        check_local();
+        assert!(location.error.text().contains("GVfs backend"));
+    } else {
+        exercise(&scheme, &home, &location, &local, &check_local);
+    }
+    directory.stop();
+    fs::File::create_new(home.join("passed")).unwrap();
+}
+
+fn exercise(
+    scheme: &str,
+    home: &Path,
+    location: &Rc<Location>,
+    local: &gio::File,
+    check_local: &impl Fn(),
+) {
+    assert!(
+        gio::Vfs::default()
+            .supported_uri_schemes()
+            .iter()
+            .any(|value| value == scheme),
+        "GVfs {scheme} backend is required"
+    );
+    let addr = TcpListener::bind(("127.0.0.1", 0))
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let password = glib::uuid_string_random().to_string();
+    let (mut command, fingerprint) = fixture(scheme, home, addr, &password);
+    let start = |cmd: &mut Command| Server::start(cmd, addr, scheme);
+    let mut server = start(&mut command);
+    let directory = &location.directory;
+    let root = format!("{scheme}://reader@{addr}/");
+    let request = |path: &str, credential: Option<&str>| {
+        let file = remote_folder(&format!("{root}{path}")).unwrap();
+        let (prompt, attempts) = sign_in(fingerprint.clone(), credential);
+        location.action().activate(None);
+        location.request(
+            file.clone(),
+            check_folder(file, move || prompt, SortKey::Name),
+        );
+        wait_for(|| location.pending.borrow().is_none());
+        assert!(!location.error.text().contains(&password));
+        assert!(!directory.file().unwrap().uri().contains(&password));
+        attempts.get()
+    };
+    assert_eq!(request("", None), 1);
+    assert!(!location.error.is_visible());
+    check_local();
+    let attempts = request("", Some("incorrect"));
+    assert!(attempts > 0 && (attempts > 1 || location.error.is_visible()));
+    check_local();
+    let check_listing = || {
+        assert!(!location.error.is_visible());
+        assert!(directory.file().unwrap().has_uri_scheme(scheme));
+        wait_for(|| directory.is_ready() && directory.n_items() == 3);
+        assert!(
+            (0..directory.n_items()).any(|i| directory.file_at(i).unwrap().basename().unwrap()
+                == Path::new("Quarter Notes.txt"))
+        );
+    };
+    assert!(request("", Some(&password)) > 0);
+    check_listing();
+    directory.open(local);
+    request("missing-folder", Some(&password));
+    assert!(location.error.is_visible());
+    check_local();
+
+    if scheme == "davs" {
+        request("denied", Some(&password));
+        assert!(location.error.text().contains("Forbidden"));
+    } else {
+        // rclone hides the inaccessible parent's contents from SFTP.
+        request("denied/nested", Some(&password));
+    }
+    assert!(location.error.is_visible(), "denied folder was accepted");
+    check_local();
+
+    // Watch the server read a fresh directory, then interrupt its response.
+    if scheme == "sftp" {
+        let large = home.join("share/large");
+        let reads = inotify::init(inotify::CreateFlags::NONBLOCK).unwrap();
+        inotify::add_watch(&reads, &large, inotify::WatchFlags::ACCESS).unwrap();
+        let interrupt = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                match rustix::io::read(&reads, &mut [0u8; 4096]) {
+                    Ok(n) if n > 0 => break,
+                    Err(rustix::io::Errno::AGAIN) => (),
+                    result => panic!("inotify could not confirm a listing: {result:?}"),
+                }
+                assert!(Instant::now() < deadline, "server never began listing");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            drop(server);
+        });
+        request("large", Some(&password));
+        interrupt.join().unwrap();
+    } else {
+        request("large", Some(&password));
+        assert!(server.0.wait().unwrap().success(), "WebDAV fixture crashed");
+    }
+    assert!(location.error.is_visible(), "interrupted listing committed");
+    check_local();
+    request("", Some(&password));
+    assert!(location.error.is_visible());
+    check_local();
+    let _restarted = start(&mut command);
+    // The SFTP backend tears down the lost mount asynchronously.
+    for _ in 0..10 {
+        request("", Some(&password));
+        if !location.error.is_visible()
+            || !location
+                .error
+                .text()
+                .contains("Backend currently unmounting")
+        {
+            break;
+        }
+        glib::MainContext::default().block_on(glib::timeout_future(Duration::from_millis(200)));
+    }
+    check_listing();
+}
+
+fn fixture(
+    scheme: &str,
+    home: &Path,
+    addr: SocketAddr,
+    password: &str,
+) -> (Command, Option<String>) {
+    let mut command = Command::new("setpriv");
+    command.args(["--pdeathsig", "KILL"]);
+    command.env_clear();
+    let fingerprint = match scheme {
+        "sftp" => {
+            let key = fs::read_to_string(home.join("key.pub")).unwrap();
+            let mut hosts = fs::File::create_new(home.join("known_hosts")).unwrap();
+            write!(hosts, "[127.0.0.1]:{} {key}", addr.port()).unwrap();
+            command.args([
+                "rclone",
+                "serve",
+                "sftp",
+                "share",
+                "--key",
+                "key",
+                "--config",
+                "/dev/null",
+                "--read-only",
+                "--user",
+                "reader",
+                "--addr",
+                &addr.to_string(),
+            ]);
+            command.env("RCLONE_PASS", password);
+            None
+        }
+        "davs" => {
+            command
+                .arg("python3")
+                .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/test-webdav.py"))
+                .arg(addr.port().to_string());
+            command.env("ODYSSEY_PASSWORD", password);
+            let pin = fs::read_to_string(home.join("fingerprint")).unwrap();
+            let pin = pin.trim().replace(':', "");
+            assert_eq!(pin.len(), 40);
+            Some(pin)
+        }
+        _ => panic!("invalid scheme"),
+    };
+    command
+        .current_dir(home)
+        .env("HOME", home)
+        .env("PATH", std::env::var_os("PATH").unwrap())
+        .stderr(Stdio::null());
+    if scheme == "sftp" {
+        let denied = home.join("share/denied");
+        assert_eq!(
+            fs::read_dir(&denied).unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+    }
+    (command, fingerprint)
+}
+
+impl Server {
+    fn start(command: &mut Command, addr: SocketAddr, scheme: &str) -> Self {
+        let mut server = Server(command.spawn().expect("setpriv is required"));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(status) = server.0.try_wait().unwrap() {
+                panic!("{scheme} fixture exited during startup with {status}");
+            }
+            if TcpStream::connect(addr).is_ok() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "{scheme} fixture did not start");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        server
+    }
+}
+
+fn sign_in(
+    fingerprint: Option<String>,
+    credential: Option<&str>,
+) -> (gio::MountOperation, Rc<Cell<u32>>) {
+    let prompt = gio::MountOperation::new();
+    // GVfs asks whether to trust the self-signed certificate. Match
+    // its displayed fingerprint before allowing any password reply.
+    let trusted = Rc::new(Cell::new(fingerprint.is_none()));
+    if let Some(pin) = fingerprint {
+        let trusted = trusted.clone();
+        prompt.connect_local("ask-question", false, move |args| {
+            let op = args[0].get::<gio::MountOperation>().unwrap();
+            let question = args[1].get::<String>().unwrap();
+            let valid = question
+                .replace([' ', ':'], "")
+                .to_ascii_uppercase()
+                .contains(&pin);
+            trusted.set(valid);
+            op.set_choice(if valid { 0 } else { 1 });
+            op.reply(gio::MountOperationResult::Handled);
+            None
+        });
+    }
+    let attempts = Rc::new(Cell::new(0));
+    let count = attempts.clone();
+    let credential = credential.map(str::to_owned);
+    prompt.connect_ask_password(move |op, _, _, _, _| {
+        count.set(count.get() + 1);
+        if let Some(secret) = &credential
+            && trusted.get()
+            && count.get() == 1
+        {
+            op.set_username(Some("reader"));
+            op.set_password(Some(secret));
+            op.set_password_save(gio::PasswordSave::Never);
+            op.reply(gio::MountOperationResult::Handled);
+        } else {
+            op.reply(gio::MountOperationResult::Aborted);
+        }
+    });
+    (prompt, attempts)
+}

@@ -47,7 +47,7 @@ fn remote_folder(text: &str) -> Result<gio::File, &'static str> {
 
 async fn check_folder(
     file: gio::File,
-    owner: glib::WeakRef<gtk::Entry>,
+    make_prompt: impl FnOnce() -> gio::MountOperation,
     key: SortKey,
 ) -> Result<Option<RemoteListing>, glib::Error> {
     if file.is_native() || file.has_uri_scheme("trash") || super::library::title(&file).is_some() {
@@ -63,11 +63,7 @@ async fn check_folder(
     }
     match RemoteListing::read(&file, key).await {
         Err(error) if error.matches(gio::IOErrorEnum::NotMounted) => {
-            let window = owner
-                .upgrade()
-                .and_then(|entry| entry.root())
-                .and_downcast::<gtk::Window>();
-            let prompt = gtk::MountOperation::new(window.as_ref());
+            let prompt = make_prompt();
             // Some WebDAV servers return HTTP 401 even when the user
             // explicitly dismissed the credentials prompt.
             let cancelled = Rc::new(Cell::new(false));
@@ -254,7 +250,18 @@ impl Location {
 
     pub(super) fn open_file(self: &Rc<Self>, file: gio::File) {
         let key = self.directory.sort_order().key;
-        let check = check_folder(file.clone(), self.entry.downgrade(), key);
+        let owner = self.entry.downgrade();
+        let check = check_folder(
+            file.clone(),
+            move || {
+                let window = owner
+                    .upgrade()
+                    .and_then(|entry| entry.root())
+                    .and_downcast::<gtk::Window>();
+                gtk::MountOperation::new(window.as_ref()).upcast()
+            },
+            key,
+        );
         self.request(file, check);
     }
 
@@ -570,3 +577,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod network;
