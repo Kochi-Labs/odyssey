@@ -311,3 +311,17 @@ fn check_documents(home: &Path) {
     assert_eq!(model.selection().size(), 101);
     window.close();
 }
+
+#[test]
+fn one_time_launch_and_download_reject_replaced_or_changed_files() {
+    let old = gio::FileInfo::new();
+    old.set_attribute_string("id::file", "old");
+    old.set_attribute_string("etag::value", "revision-1");
+    let new = old.dup();
+    assert!(check_revision(&old, &new).is_ok());
+    new.set_attribute_string("etag::value", "revision-2");
+    assert!(check_revision(&old, &new).is_err());
+    new.set_attribute_string("etag::value", "revision-1");
+    new.set_attribute_string("id::file", "replaced");
+    assert!(check_revision(&old, &new).is_err());
+}

@@ -164,3 +164,21 @@ fn show_items_on_private_bus() {
         },
     );
 }
+
+#[test]
+fn remote_requests_preserve_hosts_and_reject_mixed_unsafe_input() {
+    let uris = [
+        "sftp://sam@one.invalid:2222/x/a%20b",
+        "sftp://sam@two.invalid:2222/x/a%20b",
+        "file:///tmp/a",
+    ]
+    .map(String::from);
+    let (local, remote) = requests(&uris).unwrap();
+    assert_eq!((local.len(), remote.len()), (1, 2));
+    assert!(
+        remote
+            .values()
+            .all(|names| names.contains(Path::new("a b")))
+    );
+    assert!(requests(&[uris[0].clone(), "davs://me:secret@host/x".into()]).is_none());
+}

@@ -55,6 +55,19 @@ impl Grid {
         active.rows.focused_position(&active.grid)
     }
 
+    pub fn remote_thumbnails(&self, enabled: bool) {
+        if let Some(active) = self.active.get() {
+            let tiles = &active.tiles;
+            if tiles.remote.replace(enabled) != enabled {
+                for tile in tiles.recycled.borrow().iter().filter_map(Weak::upgrade) {
+                    tile.bind(tiles.thumbnails.get(), enabled);
+                }
+                tiles.dirty.set(enabled);
+                active.grid.queue_draw();
+            }
+        }
+    }
+
     pub fn apply(
         &self,
         list: &gtk::ListView,
@@ -104,6 +117,7 @@ impl Grid {
                 .hscrollbar_policy(gtk::PolicyType::Never)
                 .overlay_scrolling(false)
                 .build();
+            tiles.watch_viewport(&grid, &scroll);
             body.insert_child_after(&scroll, Some(&details));
             Active {
                 scroll,
@@ -160,6 +174,8 @@ impl Grid {
 #[derive(Default)]
 struct Tiles {
     thumbnails: Cell<bool>,
+    remote: Cell<bool>,
+    dirty: Cell<bool>,
     size: Cell<i32>,
     recycled: RefCell<Vec<Weak<Tile>>>,
 }
@@ -167,13 +183,56 @@ struct Tiles {
 impl Tiles {
     fn apply(&self, size: i32, thumbnails: bool) {
         self.size.set(size);
+        self.dirty.set(true);
         let changed = self.thumbnails.replace(thumbnails) != thumbnails;
         for tile in self.recycled.borrow().iter().filter_map(Weak::upgrade) {
             tile.resize(size);
             if changed {
-                tile.bind(thumbnails);
+                tile.bind(thumbnails, self.remote.get());
             }
         }
+    }
+
+    // GTK maps many offscreen tiles. Check final bounds before starting a
+    // network read, and cancel requests as soon as their tiles scroll away.
+    fn watch_viewport(self: &Rc<Self>, grid: &gtk::GridView, scroll: &gtk::ScrolledWindow) {
+        for adjustment in [scroll.hadjustment(), scroll.vadjustment()] {
+            let tiles = self.clone();
+            adjustment.connect_value_changed(move |_| tiles.dirty.set(true));
+            let tiles = self.clone();
+            adjustment.connect_changed(move |_| tiles.dirty.set(true));
+        }
+        let handler = Rc::new(RefCell::new(None));
+        grid.connect_realize(glib::clone!(
+            #[weak(rename_to = tiles)]
+            self,
+            #[strong]
+            handler,
+            move |grid| {
+                let Some(clock) = grid.frame_clock() else {
+                    return;
+                };
+                let id = clock.connect_after_paint(glib::clone!(
+                    #[weak]
+                    grid,
+                    #[weak]
+                    tiles,
+                    move |_| {
+                        if tiles.remote.get() && grid.is_mapped() && tiles.dirty.replace(false) {
+                            for tile in tiles.recycled.borrow().iter().filter_map(Weak::upgrade) {
+                                tile.remote_in_view(&grid);
+                            }
+                        }
+                    }
+                ));
+                handler.replace(Some((clock, id)));
+            }
+        ));
+        grid.connect_unrealize(move |_| {
+            if let Some((clock, id)) = handler.take() {
+                clock.disconnect(id);
+            }
+        });
     }
 
     fn factory(self: &Rc<Self>) -> gtk::SignalListItemFactory {
@@ -192,7 +251,10 @@ impl Tiles {
                 tile,
                 #[strong]
                 tiles,
-                move |_| tile.bind(tiles.thumbnails.get())
+                move |_| {
+                    tiles.dirty.set(true);
+                    tile.bind(tiles.thumbnails.get(), tiles.remote.get());
+                }
             ));
             tile.icon.connect_unmap(glib::clone!(
                 #[weak]
@@ -200,7 +262,10 @@ impl Tiles {
                 move |_| tile.clear()
             ));
             let tiles = tiles.clone();
-            item.connect_item_notify(move |_| tile.bind(tiles.thumbnails.get()));
+            item.connect_item_notify(move |_| {
+                tiles.dirty.set(true);
+                tile.bind(tiles.thumbnails.get(), tiles.remote.get())
+            });
         });
         factory
     }
@@ -211,6 +276,7 @@ struct Tile {
     icon: gtk::Image,
     name: gtk::Label,
     request: RefCell<Option<gio::Cancellable>>,
+    remote: RefCell<Option<(gio::FileInfo, gio::File)>>,
 }
 
 impl Tile {
@@ -242,6 +308,7 @@ impl Tile {
             icon,
             name,
             request: RefCell::default(),
+            remote: RefCell::default(),
         }
     }
 
@@ -251,13 +318,36 @@ impl Tile {
     }
 
     fn clear(&self) {
+        self.remote.take();
         if let Some(request) = self.request.take() {
             request.cancel();
         }
         self.icon.clear();
     }
 
-    fn bind(&self, thumbnails: bool) {
+    fn remote_in_view(&self, grid: &gtk::GridView) {
+        let remote = self.remote.borrow();
+        let Some((info, file)) = remote.as_ref() else {
+            return;
+        };
+        let visible = self.icon.compute_bounds(grid).is_some_and(|bounds| {
+            bounds.x() < grid.width() as f32
+                && bounds.x() + bounds.width() > 0.
+                && bounds.y() < grid.height() as f32
+                && bounds.y() + bounds.height() > 0.
+        });
+        if !visible {
+            if let Some(request) = self.request.take() {
+                request.cancel();
+                self.icon.set_icon_name(Some("image-x-generic"));
+            }
+        } else if self.request.borrow().is_none() {
+            self.request
+                .replace(thumbnails::request(info.clone(), file.clone(), &self.icon));
+        }
+    }
+
+    fn bind(&self, thumbnails: bool, remote: bool) {
         self.clear();
         let Some(info) = self
             .item
@@ -280,17 +370,23 @@ impl Tile {
         }
         let (mime, _) = gio::content_type_guess(Some(name.as_str()), None);
         self.icon.set_from_gicon(&gio::content_type_get_icon(&mime));
-        if thumbnails
+        if (thumbnails || remote)
             && matches!(mime.as_str(), "image/png" | "image/jpeg")
             && info.file_type() == gio::FileType::Regular
             && let Some(file) = info
                 .attribute_object("standard::file")
                 .and_downcast::<gio::File>()
-            && file.is_native()
-            && let Some(path) = file.path()
         {
-            self.request
-                .replace(thumbnails::request(info, path, &self.icon));
+            if thumbnails && file.is_native() {
+                self.request
+                    .replace(thumbnails::request(info, file, &self.icon));
+            } else if remote
+                && !info.boolean(gio::FILE_ATTRIBUTE_STANDARD_IS_SYMLINK)
+                && !crate::read_denied(&info)
+                && crate::inspect::remote(&file)
+            {
+                self.remote.replace(Some((info, file)));
+            }
         }
     }
 }

@@ -1,5 +1,5 @@
-//! Exchange desktop file URIs. Only the jobs worker mutates local files.
-use std::{cell::Cell, path::PathBuf, rc::Rc};
+//! Exchange validated file URIs. Keep native batches on the local queue.
+use std::{cell::Cell, rc::Rc};
 
 use gtk::{gdk, gio, glib, prelude::*};
 
@@ -10,27 +10,42 @@ pub(crate) const URIS: &str = "text/uri-list";
 const MAX_BYTES: usize = 32 * 1024 * 1024;
 
 fn provider(directory: &Directory, action: Action) -> Option<gdk::ContentProvider> {
-    let selection = directory.selection_model().selection();
-    let paths = directory.selected_paths(&selection)?;
-    let mut files = String::new();
-    for path in paths {
-        files.push_str(&gio::File::for_path(path).uri());
-        files.push_str("\r\n");
+    if !directory.is_local() && !crate::network::remote(directory) {
+        return None;
     }
-    let verb = if action == Action::Move {
+    let mut files = String::new();
+    let mut copied = String::from(if action == Action::Move {
         "cut"
     } else {
         "copy"
+    });
+    let mut add = |file: gio::File| {
+        let uri = file.uri();
+        copied.push('\n');
+        copied.push_str(&uri);
+        files.push_str(&uri);
+        files.push_str("\r\n");
     };
-    let copied = format!("{verb}\n{}", files.lines().collect::<Vec<_>>().join("\n"));
+    if directory.is_local() {
+        for path in directory.selected_paths(&directory.selection_model().selection())? {
+            add(gio::File::for_path(path));
+        }
+    } else {
+        for file in crate::network::selection(directory)? {
+            add(file);
+        }
+    }
+    if files.is_empty() {
+        return None;
+    }
     Some(gdk::ContentProvider::new_union(&[
         gdk::ContentProvider::for_bytes(COPIED, &glib::Bytes::from_owned(copied)),
         gdk::ContentProvider::for_bytes(URIS, &glib::Bytes::from_owned(files)),
     ]))
 }
 
-fn decode(bytes: &[u8], mime: &str) -> Result<(Action, Vec<PathBuf>), &'static str> {
-    const INVALID: &str = "Expected a list of local files or folders.";
+fn decode(bytes: &[u8], mime: &str) -> Result<(Action, Vec<gio::File>), &'static str> {
+    const INVALID: &str = "Expected local files or supported share addresses.";
     let text = std::str::from_utf8(bytes).map_err(|_| INVALID)?;
     if text.contains('\0') {
         return Err(INVALID);
@@ -47,6 +62,14 @@ fn decode(bytes: &[u8], mime: &str) -> Result<(Action, Vec<PathBuf>), &'static s
     };
     let mut paths = Vec::new();
     for line in lines.filter(|line| !line.is_empty() && !line.starts_with('#')) {
+        if !line.starts_with("file:") {
+            let file = crate::places::remote_folder(line)?;
+            if file.basename().is_none_or(|n| n.file_name().is_none()) || file.parent().is_none() {
+                return Err(INVALID);
+            }
+            paths.push(file);
+            continue;
+        }
         let (path, host) = glib::filename_from_uri(line).map_err(|_| INVALID)?;
         if host.is_some_and(|host| !host.eq_ignore_ascii_case("localhost"))
             || !path.is_absolute()
@@ -57,7 +80,7 @@ fn decode(bytes: &[u8], mime: &str) -> Result<(Action, Vec<PathBuf>), &'static s
         {
             return Err(INVALID);
         }
-        paths.push(path);
+        paths.push(gio::File::for_path(path));
     }
     if paths.is_empty() {
         return Err(INVALID);
@@ -67,7 +90,7 @@ fn decode(bytes: &[u8], mime: &str) -> Result<(Action, Vec<PathBuf>), &'static s
 
 async fn read_files(
     data: Result<(gio::InputStream, glib::GString), glib::Error>,
-) -> Result<(Action, Vec<PathBuf>), &'static str> {
+) -> Result<(Action, Vec<gio::File>), &'static str> {
     let (stream, mime) = data.map_err(|_| "No file list is available.")?;
     let mut bytes = Vec::new();
     loop {
@@ -114,8 +137,8 @@ impl Transfers {
 
     async fn submit(
         &self,
-        files: Result<(Action, Vec<PathBuf>), &'static str>,
-        destination: PathBuf,
+        files: Result<(Action, Vec<gio::File>), &'static str>,
+        destination: gio::File,
         confirm: bool,
     ) -> bool {
         let (mut action, paths) = match files {
@@ -131,7 +154,8 @@ impl Transfers {
         let Some(window) = list.root().and_downcast::<gtk::Window>() else {
             return false;
         };
-        if confirm {
+        let remote = !destination.is_native() || paths.iter().any(|f| !f.is_native());
+        if confirm || remote {
             let dialog = gtk::MessageDialog::builder()
                 .transient_for(&window)
                 .modal(true)
@@ -140,11 +164,16 @@ impl Transfers {
                     "Transfer {} {} to {}?",
                     paths.len(),
                     if paths.len() == 1 { "item" } else { "items" },
-                    glib::filename_display_name(&destination)
+                    destination.parse_name()
                 ))
                 .secondary_text(format!(
-                    "From {}\nExisting items will be skipped.",
-                    glib::filename_display_name(&paths[0])
+                    "From {}\n{}",
+                    paths[0].parse_name(),
+                    if remote {
+                        "Conflicts stop for review. Cross-server moves retain the original."
+                    } else {
+                        "Existing items will be skipped."
+                    }
                 ))
                 .build();
             dialog.add_button("Cancel", gtk::ResponseType::Cancel);
@@ -161,7 +190,15 @@ impl Transfers {
         let Some(app) = window.application() else {
             return false;
         };
-        match self.jobs.enqueue_transfer(paths, destination, action) {
+        if remote {
+            return crate::network::submit(&window, paths, destination, action == Action::Move)
+                && action == Action::Move;
+        }
+        let paths = paths.into_iter().map(|f| f.path().unwrap());
+        match self
+            .jobs
+            .enqueue_transfer(paths, destination.path().unwrap(), action)
+        {
             Ok(_) => {
                 job_ui::track(&app, &self.jobs, &self.holding);
                 let _ = list.activate_action("win.operations", None);
@@ -252,7 +289,10 @@ pub(super) fn install(
         #[strong]
         transfers,
         move |_, _| {
-            let Some(destination) = directory.local_path() else {
+            let Some(destination) = directory
+                .file()
+                .filter(|f| f.is_native() || crate::network::writable(&directory))
+            else {
                 return;
             };
             let transfers = transfers.clone();
@@ -280,7 +320,7 @@ pub(super) fn install(
         }
     ));
     group.add_action(&paste);
-    directory.bind_local_actions(&group);
+    crate::network::bind(directory, &group);
     list.insert_action_group("transfer", Some(&group));
 
     let row_at = Rc::new(row_at);
@@ -320,7 +360,10 @@ pub(super) fn install(
         #[upgrade_or]
         false,
         move |_, drop, x, y| {
-            let Some(mut destination) = directory.local_path() else {
+            let Some(mut destination) = directory
+                .file()
+                .filter(|f| f.is_native() || crate::network::writable(&directory))
+            else {
                 return false;
             };
             if let Some(widget) = list.pick(x, y, gtk::PickFlags::DEFAULT)
@@ -328,7 +371,7 @@ pub(super) fn install(
                 && let Some(info) = directory.item(position).and_downcast::<gio::FileInfo>()
                 && info.file_type() == gio::FileType::Directory
             {
-                destination.push(info.name());
+                destination = destination.child(info.name());
             }
             let drop = drop.clone();
             let transfers = transfers.clone();
@@ -345,32 +388,42 @@ pub(super) fn install(
             true
         }
     ));
-    directory.watch_folder(glib::clone!(
+    let update = glib::clone!(
         #[weak]
         target,
-        move |directory| target.set_actions(if directory.is_local() {
-            gdk::DragAction::COPY
-        } else {
-            gdk::DragAction::empty()
-        })
-    ));
+        move |directory: &Directory| target.set_actions(
+            if directory.is_local() || crate::network::writable(directory) {
+                gdk::DragAction::COPY
+            } else {
+                gdk::DragAction::empty()
+            }
+        )
+    );
+    directory.watch_folder(update.clone());
+    directory.connect_read_only_notify(update.clone());
+    directory.connect_status_notify(update);
     list.add_controller(target);
 }
 
 #[test]
-fn desktop_file_lists_preserve_names_and_reject_nonlocal_uris() {
+fn desktop_file_lists_preserve_names_and_reject_unsafe_uris() {
     use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
-    let file = PathBuf::from(OsStr::from_bytes(b"/tmp/report #1\n\xff"));
-    let uri = gio::File::for_path(&file).uri();
-    assert_eq!(
-        decode(format!("cut\n{uri}").as_bytes(), COPIED),
-        Ok((Action::Move, vec![file.clone()]))
-    );
-    assert_eq!(
-        decode(format!("# comment\r\n{uri}\r\n").as_bytes(), URIS),
-        Ok((Action::Copy, vec![file]))
-    );
+    let file = gio::File::for_path(OsStr::from_bytes(b"/tmp/report #1\n\xff"));
+    let uri = file.uri();
+    for (payload, mime, expected) in [
+        (format!("cut\n{uri}"), COPIED, Action::Move),
+        (format!("# comment\r\n{uri}\r\n"), URIS, Action::Copy),
+    ] {
+        let (action, files) = decode(payload.as_bytes(), mime).unwrap();
+        assert_eq!(action, expected);
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].path(), file.path());
+    }
+    let (_, remote) = decode(b"copy\nsftp://sam@example.invalid/path/File%20A", COPIED).unwrap();
+    assert!(remote[0].has_uri_scheme("sftp"));
     for input in [
+        "copy\nsftp://sam:secret@example.invalid/a",
+        "copy\ndavs://example.invalid/a?token",
         "cut\n",
         "copy\nfile:///",
         "cut\nhttps://remote.invalid/a",

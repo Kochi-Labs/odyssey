@@ -1,7 +1,6 @@
 use std::{
     cell::{Cell, RefCell},
     collections::VecDeque,
-    path::PathBuf,
 };
 
 use gtk::{gdk, gio, glib, prelude::*};
@@ -12,7 +11,7 @@ const QUEUE_LIMIT: usize = 256;
 
 struct Request {
     info: gio::FileInfo,
-    path: PathBuf,
+    file: gio::File,
     icon: glib::WeakRef<gtk::Image>,
     cancel: gio::Cancellable,
 }
@@ -31,7 +30,7 @@ thread_local! { static POOL: Pool = Pool::default(); }
 
 pub(super) fn request(
     info: gio::FileInfo,
-    path: PathBuf,
+    file: gio::File,
     icon: &gtk::Image,
 ) -> Option<gio::Cancellable> {
     POOL.with(|pool| {
@@ -47,7 +46,7 @@ pub(super) fn request(
         let cancel = gio::Cancellable::new();
         queue.push_back(Request {
             info,
-            path,
+            file,
             icon: icon.downgrade(),
             cancel: cancel.clone(),
         });
@@ -69,9 +68,16 @@ impl Pool {
             self.active.set(self.active.get() + 1);
             glib::spawn_future_local(async move {
                 let cancel = work.cancel.clone();
-                let result =
-                    gio::spawn_blocking(move || crate::inspect::thumbnail(&work.path, &cancel))
-                        .await;
+                let cacheable = work.file.is_native();
+                let result = gio::spawn_blocking(move || {
+                    if cacheable {
+                        let path = work.file.path().ok_or(std::io::ErrorKind::InvalidInput)?;
+                        crate::inspect::thumbnail(&path, &cancel)
+                    } else {
+                        crate::inspect::remote_thumbnail(&work.file, &cancel)
+                    }
+                })
+                .await;
                 POOL.with(|pool| {
                     pool.active.set(pool.active.get() - 1);
                     if !work.cancel.is_cancelled()
@@ -79,11 +85,14 @@ impl Pool {
                         && let Ok(Ok(texture)) = result
                     {
                         icon.set_paintable(Some(&texture));
-                        let mut cache = pool.cache.borrow_mut();
-                        if cache.len() == CACHE_LIMIT {
-                            cache.pop_front();
+                        // Keep remote content only in its visible tile.
+                        if cacheable {
+                            let mut cache = pool.cache.borrow_mut();
+                            if cache.len() == CACHE_LIMIT {
+                                cache.pop_front();
+                            }
+                            cache.push_back((work.info, texture));
                         }
-                        cache.push_back((work.info, texture));
                     }
                     pool.dispatch();
                 });

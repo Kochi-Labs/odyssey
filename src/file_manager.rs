@@ -122,6 +122,68 @@ fn after_load(page: &Rc<Page>, names: HashSet<PathBuf>) {
     ))));
 }
 
+// Validate the complete request before opening any window. Keep remote
+// parents separate from raw Unix paths, even when GVfs supplies a bridge.
+type RemoteRequests = BTreeMap<String, HashSet<PathBuf>>;
+
+fn requests(uris: &[String]) -> Option<(Requests, RemoteRequests)> {
+    if uris.is_empty() {
+        return None;
+    }
+    let mut remote = RemoteRequests::new();
+    let mut local = vec![];
+    for uri in uris {
+        if uri.starts_with("file:") {
+            local.push(uri.clone());
+        } else {
+            let file = crate::places::remote_folder(uri).ok()?;
+            let name = file.basename()?;
+            if name.file_name() != Some(name.as_os_str()) {
+                return None;
+            }
+            let folder = file.parent()?;
+            remote.entry(folder.uri().into()).or_default().insert(name);
+        }
+    }
+    let local = if local.is_empty() {
+        Requests::new()
+    } else {
+        group(&local)?
+    };
+    Some((local, remote))
+}
+
+fn confirm_remote(page: &Rc<Page>, uri: &str, names: HashSet<PathBuf>) {
+    let Some(window) = page.list.root().and_downcast::<gtk::Window>() else {
+        return;
+    };
+    let dialog = gtk::MessageDialog::builder()
+        .transient_for(&window)
+        .destroy_with_parent(true)
+        .modal(true)
+        .text("Connect to reveal files requested by another application?")
+        .secondary_text(uri)
+        .build();
+    dialog.add_button("Cancel", gtk::ResponseType::Cancel);
+    dialog.add_button("Connect", gtk::ResponseType::Accept);
+    dialog.set_default_response(gtk::ResponseType::Cancel);
+    let folder = gio::File::for_uri(uri);
+    let page = Rc::downgrade(page);
+    glib::spawn_future_local(async move {
+        let response = dialog.run_future().await;
+        dialog.close();
+        if response == gtk::ResponseType::Accept
+            && let Some(active) = page.upgrade()
+        {
+            active.directory.open_then(&folder, move |_| {
+                if let Some(page) = page.upgrade() {
+                    after_load(&page, names);
+                }
+            });
+        }
+    });
+}
+
 fn register(
     bus: &gio::DBusConnection,
     app: &gtk::Application,
@@ -134,10 +196,10 @@ fn register(
     bus.register_object(PATH, &interface)
         .method_call(move |_, _, _, _, _, parameters, reply| {
             let (uris, startup_id) = parameters.get::<(Vec<String>, String)>().unwrap();
-            let Some(folders) = group(&uris) else {
+            let Some((folders, remote)) = requests(&uris) else {
                 reply.return_dbus_error(
                     "org.freedesktop.DBus.Error.InvalidArgs",
-                    "Expected local file URIs with a parent folder",
+                    "Expected local or supported remote file URIs with a parent folder",
                 );
                 return;
             };
@@ -150,6 +212,15 @@ fn register(
                     &startup_id,
                 );
                 after_load(&tabs.initial_page(), names);
+            }
+            for (uri, names) in remote {
+                let tabs = crate::show_browser_with_id(
+                    &app,
+                    Directory::for_folder(&gio::File::for_path(glib::home_dir())),
+                    &jobs,
+                    &startup_id,
+                );
+                confirm_remote(&tabs.initial_page(), &uri, names);
             }
             reply.return_value(None);
         })

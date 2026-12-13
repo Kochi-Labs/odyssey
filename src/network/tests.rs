@@ -1,0 +1,305 @@
+use super::*;
+use copy::Outcome;
+
+fn transfer(
+    item: &mut Item,
+    journal: Option<&Journal>,
+    cancel: &gio::Cancellable,
+    progress: &mut dyn FnMut(i64, i64),
+) -> Result<Outcome, glib::Error> {
+    copy::transfer(item, journal, &mut Vec::new(), cancel, progress)
+}
+use std::{fs, path::Path};
+
+fn item(source: gio::File, target: gio::File) -> Item {
+    Item {
+        source,
+        target,
+        started: false,
+        moving: false,
+        version: None,
+    }
+}
+
+pub(crate) fn round_trip(local: &Path, share: &gio::File) {
+    let source = local.join("folder # α");
+    fs::create_dir_all(source.join("empty")).unwrap();
+    fs::write(source.join(".hidden"), []).unwrap();
+    let bytes: Vec<u8> = (0..2_000_000).map(|i| (i % 251) as u8).collect();
+    fs::write(source.join("large"), &bytes).unwrap();
+    let remote = share.child("folder # α");
+    let mut upload = item(gio::File::for_path(&source), remote.clone());
+    let cancel = gio::Cancellable::new();
+    let copy = |request: &mut Item| transfer(request, None, &cancel, &mut |_, _| {});
+    assert!(matches!(copy(&mut upload).unwrap(), Outcome::Done));
+    assert!(matches!(copy(&mut upload).unwrap(), Outcome::Conflict(_)));
+    let dest = local.join("download");
+    let mut download = item(remote.clone(), gio::File::for_path(&dest));
+    let interrupted = gio::Cancellable::new();
+    let result = transfer(&mut download, None, &interrupted, &mut |n, _| {
+        if n > 0 {
+            interrupted.cancel()
+        }
+    });
+    assert!(result.is_err() && !dest.exists());
+    assert!(
+        fs::read_dir(local)
+            .unwrap()
+            .flatten()
+            .all(|e| !e.file_name().to_string_lossy().starts_with(".odyssey-"))
+    );
+    assert!(matches!(copy(&mut download).unwrap(), Outcome::Done));
+    assert_eq!(fs::read(dest.join("large")).unwrap(), bytes);
+    assert!(dest.join("empty").is_dir() && dest.join(".hidden").is_file());
+    let check = local.join("existing");
+    let mut conflict = item(remote.child("large"), gio::File::for_path(&check));
+    fs::write(&check, b"other client").unwrap();
+    assert!(matches!(copy(&mut conflict).unwrap(), Outcome::Conflict(_)));
+    assert_eq!(fs::read(&check).unwrap(), b"other client");
+}
+
+#[test]
+fn streamed_tree_cancellation_retry_and_conflicts() {
+    let source = tempfile::tempdir().unwrap();
+    let share = tempfile::tempdir().unwrap();
+    round_trip(source.path(), &gio::File::for_path(share.path()));
+}
+
+#[test]
+fn changed_source_and_concurrent_publication_never_overwrite() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    let dst = dir.path().join("dst");
+    fs::write(&src, vec![7; 1_000_000]).unwrap();
+    let mut request = item(gio::File::for_path(&src), gio::File::for_path(&dst));
+    let cancel = gio::Cancellable::new();
+    let result = transfer(&mut request, None, &cancel, &mut |_, _| {
+        if !dst.exists() {
+            fs::write(&dst, b"late").unwrap();
+        }
+    });
+    assert!(result.is_err());
+    assert_eq!(fs::read(&dst).unwrap(), b"late");
+    fs::remove_file(&dst).unwrap();
+    fs::write(&src, b"changed").unwrap();
+    assert!(transfer(&mut request, None, &cancel, &mut |_, _| {}).is_err());
+    assert!(!dst.exists());
+}
+
+#[test]
+fn link_and_recursive_destinations_are_rejected() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = gio::File::for_path(dir.path());
+    std::os::unix::fs::symlink(dir.path(), dir.path().join("link")).unwrap();
+    for src in [root.clone(), root.child("link")] {
+        let mut request = item(src, root.child("copy"));
+        assert!(transfer(&mut request, None, &gio::Cancellable::new(), &mut |_, _| {}).is_err());
+    }
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[test]
+#[ignore = "run with scripts/measure-webdav.py on a private desktop"]
+fn delayed_listing() {
+    let Ok(port) = std::env::var("ODYSSEY_MEASURE_DAV_PORT") else {
+        return;
+    };
+    let port: u16 = port.parse().unwrap();
+    let count: u32 = std::env::var("ODYSSEY_MEASURE_COUNT")
+        .unwrap()
+        .parse()
+        .unwrap();
+    gtk::init().unwrap();
+    let app = gtk::Application::builder()
+        .application_id("io.github.kochi_labs.Odyssey.ListingTest")
+        .flags(gio::ApplicationFlags::NON_UNIQUE)
+        .build();
+    app.register(gio::Cancellable::NONE).unwrap();
+    let empty = tempfile::tempdir().unwrap();
+    let directory = Directory::for_folder(&gio::File::for_path(empty.path()));
+    let tabs = crate::show_browser(&app, directory.clone(), &crate::jobs::Jobs::default());
+    let page = tabs.initial_page();
+    let window = app.active_window().unwrap();
+    let context = glib::MainContext::default();
+    let wait = |ready: &dyn Fn() -> bool| {
+        context.block_on(async {
+            let deadline = Instant::now() + Duration::from_secs(45);
+            while !ready() {
+                assert!(Instant::now() < deadline, "{}", directory.status());
+                glib::timeout_future(Duration::from_millis(2)).await;
+            }
+        })
+    };
+    wait(&|| directory.is_ready() && page.list.is_mapped());
+    let painted = Rc::new(Cell::new(None));
+    let clock = window.frame_clock().unwrap();
+    let frame = painted.clone();
+    let model = directory.clone();
+    let id = clock.connect_after_paint(move |_| {
+        if model.n_items() == count && frame.get().is_none() {
+            frame.set(Some(Instant::now()));
+        }
+    });
+    let cpu = || {
+        let mut t = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: t is a valid, writable timespec.
+        assert_eq!(
+            unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut t) },
+            0
+        );
+        t.tv_sec as f64 * 1000. + t.tv_nsec as f64 / 1e6
+    };
+    let initial_cpu = cpu();
+    let start = Instant::now();
+    directory.open(&gio::File::for_uri(&format!("dav://127.0.0.1:{port}/")));
+    wait(&|| directory.is_ready() && directory.n_items() == count);
+    let full = start.elapsed();
+    wait(&|| painted.get().is_some());
+    clock.disconnect(id);
+    for key in [
+        crate::scan::SortKey::Size,
+        crate::scan::SortKey::Size,
+        crate::scan::SortKey::Modified,
+    ] {
+        directory.sort_by(key);
+        wait(&|| !directory.is_reordering());
+    }
+    for pos in [count - 1, 0] {
+        let _ = page
+            .list
+            .activate_action("list.scroll-to-item", Some(&pos.to_variant()));
+        context.block_on(glib::timeout_future(Duration::from_millis(220)));
+    }
+    let elapsed = cpu() - initial_cpu;
+    let status = fs::read_to_string("/proc/self/status").unwrap();
+    let rss = status
+        .lines()
+        .find(|line| line.starts_with("VmRSS:"))
+        .unwrap();
+    println!(
+        "entries={count} count_ms={:.1} paint_ms={:.1} cpu_ms={elapsed:.1} {rss}",
+        full.as_secs_f64() * 1e3,
+        painted.get().unwrap().duration_since(start).as_secs_f64() * 1e3
+    );
+    window.close();
+}
+
+// Called only in the disposable, authenticated SFTP session.
+pub(crate) fn lost_connection(
+    local: &Path,
+    share: &gio::File,
+    stop: impl FnOnce(),
+    reconnect: impl FnOnce(),
+) {
+    let target = local.join("recovered");
+    let mut request = item(share.child("interrupted"), gio::File::for_path(&target));
+    let cancel = gio::Cancellable::new();
+    let mut stop = Some(stop);
+    let record = Journal::new();
+    let result = transfer(&mut request, Some(&record), &cancel, &mut |done, total| {
+        if done >= 1024 * 1024
+            && done < total
+            && let Some(stop) = stop.take()
+        {
+            stop();
+        }
+    });
+    assert!(stop.is_none(), "server was never interrupted: {result:?}");
+    assert!(result.is_err() && !target.exists());
+    assert!(
+        journal::load().is_empty(),
+        "another instance can claim an active job"
+    );
+    drop(record);
+    drop(request);
+    reconnect();
+    let mut recovered = journal::load();
+    assert_eq!(recovered.len(), 1);
+    let (record, mut request) = recovered.pop().unwrap();
+    assert!(request.source.equal(&share.child("interrupted")));
+    assert!(matches!(
+        transfer(&mut request, Some(&record), &cancel, &mut |_, _| {}).unwrap(),
+        Outcome::Done
+    ));
+    record.discard();
+    assert!(journal::load().is_empty());
+    use std::io::Read;
+    let mut file = fs::File::open(target).unwrap();
+    assert_eq!(file.metadata().unwrap().len(), 16 * 1024 * 1024);
+    let mut block = [0; 65536];
+    for n in 0..256 {
+        file.read_exact(&mut block).unwrap();
+        assert!(block.iter().all(|&b| b == n as u8));
+    }
+}
+
+#[test]
+#[ignore = "requires private GTK and D-Bus"]
+fn operations_skip_and_keep_both_preserve_completed_items() {
+    crate::tests::in_private_trash_session(
+        "network::tests::operations_skip_and_keep_both_preserve_completed_items",
+        |home| {
+            use crate::tests::{find, wait_for};
+            gtk::init().unwrap();
+            let app = gtk::Application::builder()
+                .application_id("io.github.kochi_labs.Odyssey.NetworkTest")
+                .flags(gio::ApplicationFlags::NON_UNIQUE)
+                .build();
+            app.register(gio::Cancellable::NONE).unwrap();
+            let source = home.join("sources");
+            let destination = home.join("target");
+            fs::create_dir(&source).unwrap();
+            fs::create_dir(&destination).unwrap();
+            let names = ["first", "second", "third"];
+            let files = names.map(|name| {
+                fs::write(source.join(name), name).unwrap();
+                gio::File::for_path(source.join(name))
+            });
+            for name in &names[1..] {
+                fs::write(destination.join(name), b"existing").unwrap();
+            }
+            let folder = gio::File::for_path(&destination);
+            let directory = Directory::for_folder(&folder);
+            let _tabs = crate::show_browser(&app, directory.clone(), &crate::jobs::Jobs::default());
+            let window = app.active_window().unwrap();
+            wait_for(|| directory.is_ready() && window.is_mapped());
+            let button = |label: &str| {
+                find(window.upcast_ref(), &|b: &gtk::Button| {
+                    b.is_mapped() && b.label().as_deref() == Some(label)
+                })
+            };
+            assert!(submit(
+                window.upcast_ref(),
+                files.into(),
+                folder.clone(),
+                false
+            ));
+            assert!(busy(&folder));
+            wait_for(|| button("Skip").is_some());
+            assert_eq!(fs::read(destination.join("first")).unwrap(), b"first");
+            fs::write(destination.join("first"), b"other edit").unwrap();
+            button("Skip").unwrap().emit_clicked();
+            wait_for(|| button("Keep Both").is_some());
+            button("Keep Both").unwrap().emit_clicked();
+            wait_for(|| button("Dismiss").is_some());
+            assert!(!busy(&folder));
+            assert_eq!(fs::read(destination.join("first")).unwrap(), b"other edit");
+            for name in &names[1..] {
+                assert_eq!(fs::read(destination.join(name)).unwrap(), b"existing");
+            }
+            let copies = fs::read_dir(&destination)
+                .unwrap()
+                .flatten()
+                .filter(|e| e.file_name().to_string_lossy().starts_with("third (copy "))
+                .collect::<Vec<_>>();
+            assert_eq!(copies.len(), 1);
+            assert_eq!(fs::read(copies[0].path()).unwrap(), b"third");
+            button("Dismiss").unwrap().emit_clicked();
+            assert!(JOBS.with_borrow(|jobs| jobs.is_empty()));
+            window.close();
+        },
+    );
+}

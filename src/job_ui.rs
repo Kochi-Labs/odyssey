@@ -71,17 +71,15 @@ pub(super) fn install(
         #[weak]
         button,
         #[weak]
-        list,
-        #[weak]
         directory,
         move |_, _| {
-            let Some(files) = list
-                .model()
-                .and_then(|model| directory.selected_paths(&model.selection()))
-            else {
-                return;
+            let local = directory.selected_paths(&directory.selection_model().selection());
+            let remote = if local.is_none() && crate::network::remote(&directory) {
+                crate::network::selection(&directory)
+            } else {
+                None
             };
-            if files.len() == 0 {
+            if local.as_ref().is_none_or(|v| v.len() == 0) && remote.is_none() {
                 return;
             }
             let chooser = gtk::FileChooserNative::new(
@@ -97,15 +95,22 @@ pub(super) fn install(
             let holding = holding.clone();
             glib::spawn_future_local(async move {
                 let answer = chooser.run_future().await;
-                let folder = chooser
-                    .file()
-                    .filter(|f| f.is_native())
-                    .and_then(|file| file.path());
+                let folder = chooser.file();
                 chooser.destroy();
                 if answer != gtk::ResponseType::Accept {
                     return;
                 }
+                if let Some(dest) = &folder
+                    && (!dest.is_native() || remote.is_some())
+                {
+                    let files =
+                        remote.unwrap_or_else(|| local.unwrap().map(gio::File::for_path).collect());
+                    crate::network::submit(window.upcast_ref(), files, dest.clone(), false);
+                    return;
+                }
+                let Some(files) = local else { return };
                 let result = folder
+                    .and_then(|f| f.path())
                     .ok_or_else(|| "Choose a folder on the local filesystem.".to_owned())
                     .and_then(|destination| {
                         jobs.enqueue_transfer(files, destination, crate::transfer::Action::Copy)
@@ -149,7 +154,8 @@ fn panel(jobs: &Jobs, holding: &Rc<Cell<bool>>) -> gtk::Popover {
     let undo = crate::undo::button(jobs);
     content.append(&undo.widget);
     let list = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    let empty = gtk::Label::new(Some("No file operations"));
+    let empty = gtk::Label::new(Some("No local operations"));
+    list.append(&crate::network::panel());
     list.append(&empty);
     let scroll = gtk::ScrolledWindow::builder()
         .child(&list)

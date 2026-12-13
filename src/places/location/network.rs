@@ -53,6 +53,53 @@ fn authenticated_shares() {
         wait_for(|| location.pending.borrow().is_none());
         check_local();
         assert!(location.error.text().contains("GVfs backend"));
+    } else if scheme == "writable" {
+        let addr = TcpListener::bind(("127.0.0.1", 0))
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let password = glib::uuid_string_random().to_string();
+        let (mut command, _) = fixture("sftp", &home, addr, &password);
+        let mut data = fs::File::create_new(home.join("share/interrupted")).unwrap();
+        for n in 0..256 {
+            data.write_all(&[n as u8; 65536]).unwrap();
+        }
+        drop(data);
+        let server = Server::start(&mut command, addr, "sftp");
+        let share = remote_folder(&format!("sftp://reader@{addr}/")).unwrap();
+        let (prompt, _) = sign_in(None, Some(&password));
+        glib::MainContext::default()
+            .block_on(check_folder(share.clone(), move || prompt, SortKey::Name))
+            .unwrap();
+        crate::network::tests::round_trip(&folder, &share);
+        let mut restarted = None;
+        crate::network::tests::lost_connection(
+            &folder,
+            &share,
+            move || drop(server),
+            || {
+                restarted = Some(Server::start(&mut command, addr, "sftp"));
+                let context = glib::MainContext::default();
+                for _ in 0..10 {
+                    let (prompt, _) = sign_in(None, Some(&password));
+                    if context
+                        .block_on(check_folder(share.clone(), move || prompt, SortKey::Name))
+                        .is_ok()
+                    {
+                        return;
+                    }
+                    context.block_on(glib::timeout_future(Duration::from_millis(200)));
+                }
+                panic!("SFTP did not reconnect");
+            },
+        );
+        let mount = share.find_enclosing_mount(gio::Cancellable::NONE).unwrap();
+        glib::MainContext::default()
+            .block_on(mount.unmount_with_operation_future(
+                gio::MountUnmountFlags::NONE,
+                gio::MountOperation::NONE,
+            ))
+            .unwrap();
     } else {
         exercise(&scheme, &home, &location, &local, &check_local);
     }
@@ -198,12 +245,14 @@ fn fixture(
                 "key",
                 "--config",
                 "/dev/null",
-                "--read-only",
                 "--user",
                 "reader",
                 "--addr",
                 &addr.to_string(),
             ]);
+            if !home.ends_with("writable") {
+                command.arg("--read-only");
+            }
             command.env("RCLONE_PASS", password);
             None
         }

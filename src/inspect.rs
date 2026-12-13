@@ -5,6 +5,20 @@ mod permissions;
 mod preview;
 pub(crate) use preview::thumbnail;
 
+pub(crate) fn remote(file: &gio::File) -> bool {
+    !file.is_native() && crate::places::remote_folder(&file.uri()).is_ok()
+}
+
+pub(crate) fn remote_thumbnail(
+    file: &gio::File,
+    cancel: &gio::Cancellable,
+) -> std::io::Result<gdk::Texture> {
+    match preview::remote(file, cancel, true)? {
+        Content::Image(texture) => Ok(texture),
+        Content::Text(_) => Err(std::io::ErrorKind::InvalidData.into()),
+    }
+}
+
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use gtk::{gdk, gio, glib, prelude::*};
@@ -56,6 +70,13 @@ fn details(file: &gio::File, info: &gio::FileInfo) -> Vec<(&'static str, String)
             (None, None) => "Unknown",
         };
         rows.push(("Access", label.into()));
+        rows.extend(permissions::ownership(info));
+        if info.has_attribute("unix::mode") {
+            rows.push((
+                "Permissions",
+                format!("{:04o}", info.attribute_uint32("unix::mode") & 0o7777),
+            ));
+        }
     }
     if info.file_type() == gio::FileType::SymbolicLink {
         let target = info.symlink_target().map_or_else(
@@ -131,7 +152,9 @@ fn properties(list: &gtk::ListView, file: gio::File) {
     let attributes = if file.is_native() {
         format!("{DETAILS},{}", permissions::ATTRIBUTES)
     } else {
-        format!("{DETAILS},id::file,access::can-read,access::can-write")
+        format!(
+            "{DETAILS},id::file,access::can-read,access::can-write,owner::user,owner::group,unix::uid,unix::gid,unix::mode"
+        )
     };
     file.query_info_async(
         &attributes,
@@ -253,41 +276,68 @@ impl Preview {
                 .set_child(Some(&gtk::Label::new(Some("Select one file to preview."))));
             return;
         };
-        let Some(path) = directory
-            .file_at(position)
-            .filter(|file| file.is_native())
-            .and_then(|file| file.path())
-            .filter(|_| directory.is_regular_file_at(position))
-        else {
+        let Some(file) = directory.file_at(position).filter(|file| {
+            (file.is_native() || remote(file))
+                && directory.may_open(position)
+                && directory.is_regular_file_at(position)
+        }) else {
             self.view.set_child(Some(&gtk::Label::new(Some(
-                "Preview requires a local regular file.",
+                "Select a readable regular file.",
             ))));
             return;
         };
-        let gallery = self.gallery;
-        let unsupported = "Select a local PNG or JPEG image for Gallery.";
-        if gallery {
-            let (mime, _) = gio::content_type_guess(Some(&path), None);
+        if self.gallery {
+            let unsupported = "Select a PNG or JPEG image for Gallery.";
+            let (mime, _) = gio::content_type_guess(file.basename(), None);
             if !matches!(mime.as_str(), "image/png" | "image/jpeg") {
                 self.view
                     .set_child(Some(&gtk::Label::new(Some(unsupported))));
                 return;
             }
         }
+        // A saved Gallery layout alone never opts a network folder into reads.
+        if self.gallery && !file.is_native() {
+            let load = gtk::Button::with_label("Load Remote Preview (up to 8 MiB)");
+            load.set_halign(gtk::Align::Center);
+            let request = self.begin();
+            load.connect_clicked(glib::clone!(
+                #[weak(rename_to = view)]
+                self.view,
+                move |_| Self::load(&view, file.clone(), true, request.clone())
+            ));
+            self.view.set_child(Some(&load));
+            return;
+        }
+        Self::load(&self.view, file, self.gallery, self.begin());
+    }
+
+    fn begin(&self) -> gio::Cancellable {
         let request = gio::Cancellable::new();
         self.pending.replace(Some(request.clone()));
-        self.view
-            .set_child(Some(&gtk::Label::new(Some("Loading preview…"))));
-        let view = self.view.downgrade();
+        request
+    }
+
+    fn load(view: &gtk::ScrolledWindow, file: gio::File, gallery: bool, request: gio::Cancellable) {
+        let unsupported = "Select a PNG or JPEG image for Gallery.";
+        view.set_child(Some(&gtk::Label::new(Some("Loading preview…"))));
+        let view = view.downgrade();
         glib::spawn_future_local(async move {
             // A burst of arrow keys should start only the last read.
             glib::timeout_future(Duration::from_millis(80)).await;
             if request.is_cancelled() {
                 return;
             }
-            let name = glib::filename_display_basename(&path);
+            let name = file.basename().map(glib::filename_display_basename);
             let cancel = request.clone();
-            let result = gio::spawn_blocking(move || preview::read(&path, &cancel)).await;
+            let result = gio::spawn_blocking(move || {
+                if file.is_native() {
+                    let path = file.path().ok_or(std::io::ErrorKind::InvalidInput)?;
+                    preview::read(&path, &cancel)
+                } else {
+                    preview::remote(&file, &cancel, false)
+                }
+            })
+            .await;
             if request.is_cancelled() {
                 return;
             }
@@ -307,7 +357,7 @@ impl Preview {
                 }
                 Ok(Ok(Content::Image(texture))) => {
                     let picture = gtk::Picture::for_paintable(&texture);
-                    picture.set_alternative_text(Some(&name));
+                    picture.set_alternative_text(name.as_deref());
                     view.set_child(Some(&picture));
                 }
                 result => {
@@ -402,7 +452,9 @@ pub(super) fn install(
         body,
         move |dir| {
             let gallery = mode.state().is_some_and(|s| s.str() == Some("gallery"));
-            toggle.set_enabled(dir.is_local() && !gallery);
+            toggle.set_enabled(
+                !gallery && (dir.is_local() || dir.file().as_ref().is_some_and(remote)),
+            );
             if !dir.is_local()
                 && !gallery
                 && let Some(panel) = preview.take()
@@ -455,7 +507,9 @@ pub(super) fn install(
             if let Some(panel) = preview.take() {
                 body.remove(&panel.panel);
             }
-            toggle.set_enabled(directory.is_local() && !gallery);
+            toggle.set_enabled(
+                !gallery && (directory.is_local() || directory.file().as_ref().is_some_and(remote)),
+            );
             if gallery {
                 let panel = Preview::new(true);
                 body.insert_child_after(&panel.panel, list.parent().as_ref());
@@ -503,4 +557,12 @@ fn remote_actions_distinguish_read_only_writable_denied_and_unknown_access() {
     assert_eq!(access().as_deref(), Some("Read and write"));
     info.set_attribute_boolean("access::can-read", false);
     assert_eq!(access().as_deref(), Some("Write only"));
+    info.set_attribute_string("owner::user", "sam");
+    info.set_attribute_uint32("unix::gid", 42);
+    info.set_attribute_uint32("unix::mode", 0o100640);
+    let rows = details(&file, &info);
+    assert!(rows.contains(&("Owner", "sam".into())));
+    assert!(rows.contains(&("Group", "42".into())));
+    assert!(rows.contains(&("Permissions", "0640".into())));
+    assert!(!permissions::supported(&file, &info));
 }

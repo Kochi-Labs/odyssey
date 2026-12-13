@@ -1,0 +1,456 @@
+//! The server form and the network backend are lazy. Local windows pay for
+//! one Places button, and only an explicit discovery request lists network:///.
+use std::{cell::RefCell, collections::HashSet, rc::Rc};
+
+use gtk::{gio, glib, prelude::*};
+
+use super::{Location, remote_folder};
+
+pub(super) fn install(menu: &gtk::Box, location: &Rc<Location>) {
+    let button = super::place_button("Connect to Server", "network-server-symbolic");
+    button.connect_clicked(glib::clone!(
+        #[weak]
+        location,
+        move |button| {
+            if let Some(parent) = button.root().and_downcast::<gtk::Window>() {
+                let location = Rc::downgrade(&location);
+                glib::spawn_future_local(async move {
+                    if let Some(file) = choose(&parent).await
+                        && let Some(location) = location.upgrade()
+                    {
+                        location.open_file(file);
+                    }
+                });
+            }
+        }
+    ));
+    menu.append(&button);
+}
+
+fn destination(
+    scheme: &str,
+    host: &str,
+    port: &str,
+    path: &str,
+    user: &str,
+) -> Result<gio::File, &'static str> {
+    let host = host.trim();
+    if host.contains("://") {
+        return remote_folder(host);
+    }
+    let host = host
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(host);
+    if host.is_empty()
+        || host.contains(['/', '@', '?', '#', '%', '[', ']', '\\'])
+        || host.chars().any(char::is_whitespace)
+        || (host.contains(':') && host.parse::<std::net::Ipv6Addr>().is_err())
+    {
+        return Err("Enter a server name, IP address or full URI.");
+    }
+    let port = match port.trim() {
+        "" => -1,
+        value => value
+            .parse::<u16>()
+            .ok()
+            .filter(|p| *p > 0)
+            .ok_or("Enter a port from 1 to 65535.")? as i32,
+    };
+    let uri = glib::Uri::join_with_user(
+        glib::UriFlags::NONE,
+        Some(scheme),
+        (!user.is_empty()).then_some(user),
+        None,
+        None,
+        Some(host),
+        port,
+        &format!("/{}", path.trim_start_matches('/')),
+        None,
+        None,
+    );
+    remote_folder(&uri)
+}
+
+struct Form {
+    protocol: gtk::DropDown,
+    host: gtk::Entry,
+    port: gtk::Entry,
+    path: gtk::Entry,
+    account: gtk::Entry,
+    preview: gtk::Label,
+    connect: gtk::Widget,
+}
+
+impl Form {
+    fn file(&self) -> Result<gio::File, &'static str> {
+        let scheme = ["sftp", "davs", "dav", "smb"][self.protocol.selected() as usize];
+        destination(
+            scheme,
+            &self.host.text(),
+            &self.port.text(),
+            &self.path.text(),
+            &self.account.text(),
+        )
+    }
+
+    fn update(&self) {
+        let manual = !self.host.text().contains("://");
+        self.protocol.set_sensitive(manual);
+        for field in [&self.port, &self.path, &self.account] {
+            field.set_sensitive(manual);
+        }
+        let file = self.file();
+        self.connect.set_sensitive(file.is_ok());
+        match file {
+            Ok(file) => self.preview.set_text(&file.uri()),
+            Err(message) => self.preview.set_text(message),
+        }
+    }
+}
+
+async fn choose(parent: &gtk::Window) -> Option<gio::File> {
+    let dialog = gtk::Dialog::builder()
+        .title("Connect to Server")
+        .modal(true)
+        .transient_for(parent)
+        .destroy_with_parent(true)
+        .default_width(440)
+        .build();
+    dialog.add_button("Cancel", gtk::ResponseType::Cancel);
+    let form = Rc::new(Form {
+        protocol: gtk::DropDown::from_strings(&["SFTP", "WebDAV (HTTPS)", "WebDAV (HTTP)", "SMB"]),
+        host: gtk::Entry::new(),
+        port: gtk::Entry::new(),
+        account: gtk::Entry::new(),
+        path: gtk::Entry::new(),
+        preview: gtk::Label::builder()
+            .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::Char)
+            .xalign(0.)
+            .max_width_chars(45)
+            .build(),
+        connect: dialog.add_button("Connect", gtk::ResponseType::Accept),
+    });
+    dialog.set_default_response(gtk::ResponseType::Accept);
+    let grid = gtk::Grid::builder()
+        .column_spacing(12)
+        .row_spacing(8)
+        .margin_top(12)
+        .margin_bottom(12)
+        .margin_start(12)
+        .margin_end(12)
+        .build();
+    for (i, (name, field)) in [
+        ("_Host or URI", form.host.upcast_ref::<gtk::Widget>()),
+        ("_Protocol", form.protocol.upcast_ref()),
+        ("P_ort (optional)", form.port.upcast_ref()),
+        ("_Share or directory", form.path.upcast_ref()),
+        ("_Account (optional)", form.account.upcast_ref()),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let label = gtk::Label::with_mnemonic(name);
+        label.set_xalign(0.);
+        label.set_mnemonic_widget(Some(*field));
+        field.set_hexpand(true);
+        grid.attach(&label, 0, i as i32, 1, 1);
+        grid.attach(*field, 1, i as i32, 1, 1);
+    }
+    for entry in [&form.host, &form.port, &form.path, &form.account] {
+        entry.set_activates_default(true);
+        entry.connect_changed(glib::clone!(
+            #[weak]
+            form,
+            move |_| form.update()
+        ));
+    }
+    form.protocol.connect_selected_notify(glib::clone!(
+        #[weak]
+        form,
+        move |_| form.update()
+    ));
+    form.update();
+    grid.attach(&form.preview, 0, 5, 2, 1);
+    grid.attach(&discovery(&form.host), 0, 6, 2, 1);
+    let passwords = gtk::Button::with_label("Manage Saved Passwords");
+    passwords.connect_clicked(|button| {
+        button.set_sensitive(false);
+        let button = button.downgrade();
+        glib::spawn_future_local(async move {
+            // Only the desktop keyring handles credentials. Pass no account
+            // identifier, URI or other data to the manager.
+            let opened = gio::spawn_blocking(|| {
+                let apps = gio::AppInfo::all();
+                [
+                    "org.gnome.seahorse.Application.desktop",
+                    "org.kde.kwalletmanager.desktop",
+                ]
+                .into_iter()
+                .find_map(|id| apps.iter().find(|app| app.id().as_deref() == Some(id)))
+                .is_some_and(|app| app.launch(&[], None::<&gio::AppLaunchContext>).is_ok())
+            })
+            .await
+            .unwrap_or(false);
+            if let Some(button) = button.upgrade() {
+                button.set_sensitive(true);
+                if !opened {
+                    button.set_label("Open your desktop keyring to remove passwords");
+                }
+            }
+        });
+    });
+    grid.attach(&passwords, 0, 7, 2, 1);
+    dialog.content_area().append(&grid);
+    gtk::prelude::RootExt::set_focus(&dialog, Some(&form.host));
+    let response = dialog.run_future().await;
+    dialog.close();
+    (response == gtk::ResponseType::Accept)
+        .then(|| form.file().ok())
+        .flatten()
+}
+
+fn discovery(host: &gtk::Entry) -> gtk::Box {
+    let area = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    let controls = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let start = gtk::Button::with_mnemonic("_Discover Servers");
+    let cancel = gtk::Button::with_label("Stop");
+    cancel.set_visible(false);
+    let status = gtk::Label::builder()
+        .wrap(true)
+        .xalign(0.)
+        .max_width_chars(40)
+        .build();
+    let rows = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    let scroll = gtk::ScrolledWindow::builder()
+        .child(&rows)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_height(true)
+        .max_content_height(160)
+        .build();
+    controls.append(&start);
+    controls.append(&cancel);
+    area.append(&controls);
+    area.append(&status);
+    area.append(&scroll);
+
+    let pending = Rc::new(RefCell::new(None::<glib::JoinHandle<()>>));
+    let stop = move |task: &RefCell<Option<glib::JoinHandle<()>>>| {
+        if let Some(task) = task.take() {
+            task.abort();
+        }
+    };
+    area.connect_unmap(glib::clone!(
+        #[strong]
+        pending,
+        move |_| stop(&pending)
+    ));
+    cancel.connect_clicked(glib::clone!(
+        #[strong]
+        pending,
+        #[strong]
+        status,
+        move |button| {
+            stop(&pending);
+            button.hide();
+            status.set_text("Discovery stopped.");
+        }
+    ));
+    start.connect_clicked(glib::clone!(
+        #[weak]
+        host,
+        move |button| {
+            stop(&pending);
+            while let Some(child) = rows.first_child() {
+                rows.remove(&child);
+            }
+            button.set_label("_Refresh Servers");
+            cancel.set_visible(true);
+            status.set_text("Looking for servers…");
+            let rows = rows.clone();
+            let status = status.clone();
+            let cancel = cancel.clone();
+            pending.replace(Some(glib::spawn_future_local(async move {
+                let message = discover(&rows, &host)
+                    .await
+                    .unwrap_or("Network discovery unavailable. Enter a server address above.");
+                status.set_text(message);
+                cancel.hide();
+            })));
+        }
+    ));
+    area
+}
+
+fn unique_target(uri: &str, seen: &mut HashSet<String>) -> Option<glib::GString> {
+    let uri = remote_folder(uri).ok()?.uri();
+    seen.insert(uri.trim_end_matches('/').into()).then_some(uri)
+}
+
+async fn discover(rows: &gtk::Box, host: &gtk::Entry) -> Result<&'static str, glib::Error> {
+    let mut seen: HashSet<String> = gio::VolumeMonitor::get()
+        .mounts()
+        .into_iter()
+        .filter(|mount| !mount.is_shadowed())
+        .map(|mount| mount.root().uri().trim_end_matches('/').into())
+        .collect();
+    let root = gio::File::for_uri("network:///");
+    let priority = glib::Priority::DEFAULT_IDLE;
+    let entries = root
+        .enumerate_children_future(
+            "standard::target-uri",
+            gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS,
+            priority,
+        )
+        .await?;
+    let mut count = 0;
+    loop {
+        let batch = entries.next_files_future(16, priority).await?;
+        if batch.is_empty() {
+            break;
+        }
+        for info in batch {
+            let Some(uri) = info
+                .attribute_string(gio::FILE_ATTRIBUTE_STANDARD_TARGET_URI)
+                .and_then(|uri| unique_target(&uri, &mut seen))
+            else {
+                continue;
+            };
+            let label = gtk::Label::builder()
+                .label(uri.as_str())
+                .xalign(0.)
+                .single_line_mode(true)
+                .ellipsize(gtk::pango::EllipsizeMode::Middle)
+                .max_width_chars(42)
+                .build();
+            let select = gtk::Button::builder()
+                .child(&label)
+                .tooltip_text(uri.as_str())
+                .build();
+            select.connect_clicked(glib::clone!(
+                #[weak]
+                host,
+                move |_| {
+                    host.set_text(&uri);
+                    host.grab_focus();
+                }
+            ));
+            rows.append(&select);
+            count += 1;
+            if count == 128 {
+                entries.close_future(priority).await?;
+                return Ok("Showing the first 128 destinations.");
+            }
+        }
+    }
+    entries.close_future(priority).await?;
+    Ok(if count == 0 {
+        "No new servers found."
+    } else {
+        "Choose a destination, then Connect."
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires a private GTK display and D-Bus"]
+    fn discovery_can_stop_before_io_and_leave_manual_connection_usable() {
+        use crate::tests::{find, in_private_trash_session, wait_for};
+        in_private_trash_session(
+            "places::connect::tests::discovery_can_stop_before_io_and_leave_manual_connection_usable",
+            |_| {
+                gtk::init().unwrap();
+                let parent = gtk::Window::new();
+                parent.present();
+                let request = glib::spawn_future_local(glib::clone!(
+                    #[strong]
+                    parent,
+                    async move { choose(&parent).await }
+                ));
+                let active = || {
+                    gtk::Window::list_toplevels()
+                        .into_iter()
+                        .filter_map(|widget| widget.downcast::<gtk::Dialog>().ok())
+                        .find(|dialog| {
+                            dialog.title().as_deref() == Some("Connect to Server")
+                                && dialog.is_mapped()
+                        })
+                };
+                wait_for(|| active().is_some());
+                let dialog = active().unwrap();
+                let root = dialog.upcast_ref::<gtk::Widget>();
+                let host = find(root, &|_: &gtk::Entry| true).unwrap();
+                let button = |name: &str| {
+                    find(root, &|button: &gtk::Button| {
+                        button.label().as_deref() == Some(name)
+                    })
+                    .unwrap()
+                };
+                let connect = dialog
+                    .widget_for_response(gtk::ResponseType::Accept)
+                    .unwrap();
+                assert!(!connect.is_sensitive());
+                let stop = button("Stop");
+                assert!(!stop.is_visible());
+                button("_Discover Servers").emit_clicked();
+                assert!(stop.is_visible());
+                stop.emit_clicked();
+                assert!(!stop.is_visible());
+                host.set_text("sftp://sam:secret@example.invalid/");
+                assert!(!connect.is_sensitive());
+                assert!(
+                    find(root, &|label: &gtk::Label| label.text().contains("secret")).is_none()
+                );
+                let uri = "sftp://sam@example.invalid:2222/a%20b";
+                host.set_text(uri);
+                assert!(connect.is_sensitive());
+                assert!(find(root, &|label: &gtk::Label| label.text() == uri).is_some());
+                dialog.response(gtk::ResponseType::Accept);
+                let file = glib::MainContext::default()
+                    .block_on(request)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(file.uri(), uri);
+                parent.close();
+            },
+        );
+    }
+
+    #[test]
+    fn form_escapes_components_and_validates_pasted_addresses() {
+        let destination =
+            |host, port, user| destination("smb", host, port, "a b/Report 旧 #1", user);
+        let file = destination("[::1]", "1445", "sam").unwrap();
+        let parsed = glib::Uri::parse(&file.uri(), glib::UriFlags::NONE).unwrap();
+        assert_eq!(parsed.host().as_deref(), Some("::1"));
+        assert_eq!(parsed.port(), 1445);
+        assert_eq!(parsed.path(), "/a b/Report 旧 #1");
+        let uri = "sftp://a@example.invalid:2222/A%20B%23";
+        assert_eq!(destination(uri, "", "").unwrap().uri(), uri);
+        for bad in [
+            "sftp://a:secret@host/",
+            "smb://host/?secret",
+            "server@host",
+            "host:port",
+        ] {
+            assert!(destination(bad, "", "").is_err());
+        }
+        assert!(destination("server", "0", "").is_err());
+        assert!(destination("server", "65536", "").is_err());
+        assert!(destination("server", "", "a:secret").is_err());
+    }
+
+    #[test]
+    fn discovery_skips_mounted_duplicates_and_unsafe_targets() {
+        let mut seen = HashSet::from(["smb://nas/share".into()]);
+        for uri in ["smb://nas/share/", "file:///tmp", "davs://a:secret@host/"] {
+            assert!(unique_target(uri, &mut seen).is_none());
+        }
+        assert!(unique_target("smb://nas/other", &mut seen).is_some());
+        assert!(unique_target("smb://nas/other", &mut seen).is_none());
+    }
+}

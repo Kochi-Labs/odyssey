@@ -212,10 +212,18 @@ pub(super) fn install(
         #[strong]
         rows,
         move |_, _| {
-            let Some(folder) = directory.local_path() else {
+            let Some(window) = list.root().and_downcast::<gtk::Window>() else {
                 return;
             };
-            let Some(window) = list.root().and_downcast::<gtk::Window>() else {
+            let Some(folder) = directory.local_path() else {
+                crate::network::edit::prompt(
+                    &window,
+                    &directory,
+                    &list,
+                    &hidden,
+                    &rows,
+                    crate::network::edit::Edit::Document,
+                );
                 return;
             };
             let rows = rows.clone();
@@ -230,7 +238,7 @@ pub(super) fn install(
         }
     ));
     actions.add_action(&action);
-    directory.bind_local_actions(&actions);
+    crate::network::bind(directory, &actions);
     list.insert_action_group("document", Some(&actions));
     let keys = gtk::ShortcutController::new();
     keys.set_scope(gtk::ShortcutScope::Managed);

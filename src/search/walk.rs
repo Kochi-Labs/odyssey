@@ -162,3 +162,116 @@ mod tests {
         assert_eq!(hits, [alias.join(name)]);
     }
 }
+
+// Keep the packed result model: each remote hit stores its escaped basename
+// and a shared URI prefix. Do not go through a session-specific FUSE path.
+pub(super) fn remote(
+    root: gio::File,
+    text: &str,
+    hidden: bool,
+    cancel: &gio::Cancellable,
+    mut emit: impl FnMut(Paths) -> bool,
+) -> usize {
+    if text.is_empty() {
+        return 0;
+    }
+    let query = FilenameMatcher::new(text);
+    let mut pending = vec![(root.clone(), 0)];
+    let mut skipped = 0;
+    let mut hits = 0;
+    let mut packet = Paths::default();
+    while let Some((dir, depth)) = pending.pop() {
+        if cancel.is_cancelled() {
+            break;
+        }
+        let Ok(children)=dir.enumerate_children(
+            "standard::name,standard::type,standard::is-hidden,standard::is-symlink,unix::is-mountpoint",
+            gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS,Some(cancel)) else{skipped+=1;continue};
+        loop {
+            let child = match children.next_file(Some(cancel)) {
+                Ok(Some(info)) => info,
+                Ok(None) => break,
+                Err(_) => {
+                    skipped += 1;
+                    break;
+                }
+            };
+            let name = child.name();
+            if !name
+                .file_name()
+                .is_some_and(|base| base == name.as_os_str())
+                || (!hidden
+                    && (child.boolean("standard::is-hidden")
+                        || name.as_os_str().as_bytes().starts_with(b".")))
+            {
+                continue;
+            }
+            let file = dir.child(&name);
+            if !file.has_prefix(&root) {
+                skipped += 1;
+                continue;
+            }
+            if child.file_type() == gio::FileType::Directory
+                && !child.boolean("standard::is-symlink")
+                && !child.boolean("unix::is-mountpoint")
+            {
+                if pending.len() < 4096 && depth < 64 {
+                    pending.push((file.clone(), depth + 1));
+                } else {
+                    skipped += 1;
+                }
+            }
+            if query.matches_filename(name.as_os_str()) {
+                let uri = file.uri();
+                if let Some((parent, base)) = uri.rsplit_once('/') {
+                    packet.push(std::path::Path::new(parent), OsStr::new(base));
+                    hits += 1;
+                    if (hits == 1 || packet.len() == super::PACKET_SIZE)
+                        && !emit(std::mem::take(&mut packet))
+                    {
+                        return skipped;
+                    }
+                }
+            }
+        }
+        if packet.len() > 0 && !emit(std::mem::take(&mut packet)) {
+            break;
+        }
+    }
+    skipped
+}
+
+#[test]
+fn gio_walk_preserves_escaped_paths_and_skips_links() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["a", "b", ".hidden"] {
+        let sub = dir.path().join(name);
+        std::fs::create_dir(&sub).unwrap();
+        std::fs::write(sub.join("Report #1"), []).unwrap();
+    }
+    std::os::unix::fs::symlink(dir.path(), dir.path().join("loop")).unwrap();
+    let mut found = vec![];
+    let skipped = remote(
+        gio::File::for_path(dir.path()),
+        "report",
+        false,
+        &gio::Cancellable::new(),
+        |paths| {
+            found.extend((0..paths.len()).map(|i| {
+                gio::File::for_uri(paths.get(i).unwrap().to_str().unwrap())
+                    .path()
+                    .unwrap()
+            }));
+            true
+        },
+    );
+    found.sort();
+    assert_eq!(skipped, 0);
+    assert_eq!(
+        found,
+        [
+            dir.path().join("a/Report #1"),
+            dir.path().join("b/Report #1")
+        ]
+    );
+}

@@ -108,7 +108,7 @@ impl Panel {
         self.cancel.set_sensitive(false);
     }
 
-    fn start(self: &Rc<Self>, root: PathBuf, query: String, hidden: bool) {
+    fn start(self: &Rc<Self>, root: gio::File, query: String, hidden: bool) {
         self.stop();
         self.results.clear();
         if query.is_empty() {
@@ -136,9 +136,12 @@ impl Panel {
             let (wake, mut receiver) = mpsc::unbounded();
             let outgoing = incoming.clone();
             let worker = gio::spawn_blocking(move || {
-                walk(root, &query, hidden, &worker_cancel, |paths| {
-                    outgoing.push(paths, &wake)
-                })
+                let send = |paths| outgoing.push(paths, &wake);
+                if root.is_native() {
+                    walk(root.path().unwrap(), &query, hidden, &worker_cancel, send)
+                } else {
+                    walk::remote(root, &query, hidden, &worker_cancel, send)
+                }
             });
             let mut slice = Instant::now();
             while receiver.next().await.is_some() {
@@ -325,7 +328,9 @@ impl SearchBar {
         let text = self.entry.text();
         if self.scope.is_active() {
             if let Some(panel) = self.panel.borrow().as_ref()
-                && let Some(root) = directory.local_path()
+                && let Some(root) = directory
+                    .file()
+                    .filter(|f| f.is_native() || crate::network::remote(directory))
             {
                 panel.start(root, text.into(), hidden.is_active());
             }
@@ -340,7 +345,7 @@ impl SearchBar {
         body: &gtk::Box,
         hidden: &gtk::ToggleButton,
         show_files: impl Fn(bool) + 'static,
-        reveal: impl Fn(&Path) + 'static,
+        reveal: impl Fn(&gio::File) + 'static,
     ) {
         let reveal = Rc::new(reveal);
         self.scope.connect_toggled(glib::clone!(
@@ -364,7 +369,13 @@ impl SearchBar {
                         reveal,
                         move |path| {
                             bar.reset();
-                            reveal(path);
+                            if path.is_absolute() {
+                                reveal(&gio::File::for_path(path));
+                            } else if let Some(uri) = path.to_str()
+                                && let Ok(file) = crate::places::remote_folder(uri)
+                            {
+                                reveal(&file);
+                            }
                         }
                     ));
                     body.append(&panel.widget);

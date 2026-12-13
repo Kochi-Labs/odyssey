@@ -3,6 +3,7 @@ mod grouping;
 #[cfg(test)]
 mod grouping_tests;
 mod matcher;
+mod monitor;
 #[cfg(test)]
 mod sort_tests;
 
@@ -13,6 +14,7 @@ use std::{
     ops::Range,
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
+    rc::{Rc, Weak},
     sync::Arc,
     time::Duration,
 };
@@ -284,6 +286,10 @@ mod imp {
         pub(super) next_cache_sweep: Cell<usize>,
         pub(super) objects: RefCell<HashMap<PathBuf, glib::WeakRef<gio::FileInfo>>>,
         pub(super) remote: Cell<bool>,
+        pub(super) checked: Cell<Option<std::time::Instant>>,
+        #[property(get, set)]
+        pub(super) read_only: Cell<bool>,
+        pub(super) location: RefCell<Weak<crate::places::Location>>,
         pub(super) hidden: Cell<bool>,
         #[property(get, set = Self::set_filter_text)]
         pub(super) filter_text: RefCell<String>,
@@ -294,7 +300,7 @@ mod imp {
         pub(super) error: Cell<bool>,
         pub(super) ready: Cell<bool>,
         pub(super) linked_manifest: Cell<bool>,
-        pub(super) monitor: RefCell<Option<gio::FileMonitor>>,
+        pub(super) monitor: RefCell<Option<gio::Cancellable>>,
         pub(super) scan: RefCell<Option<gio::Cancellable>>,
         pub(super) warmup: RefCell<Option<gio::Cancellable>>,
         pub(super) refresh: RefCell<Option<glib::JoinHandle<()>>>,
@@ -328,12 +334,13 @@ mod imp {
     #[glib::derived_properties]
     impl ObjectImpl for Directory {
         fn signals() -> &'static [glib::subclass::Signal] {
-            static SIGNAL: std::sync::OnceLock<[glib::subclass::Signal; 2]> =
+            static SIGNAL: std::sync::OnceLock<[glib::subclass::Signal; 3]> =
                 std::sync::OnceLock::new();
             SIGNAL.get_or_init(|| {
                 [
                     glib::subclass::Signal::builder("sort-applied").build(),
                     glib::subclass::Signal::builder("leaving").build(),
+                    glib::subclass::Signal::builder("navigation-cancelled").build(),
                 ]
             })
         }
@@ -374,6 +381,7 @@ mod imp {
                 // Presence marks a remote row. The value records whether
                 // the detail view has requested this row's fields yet.
                 info.set_attribute_boolean(REMOTE_DETAILS, false);
+                entry.fill_remote_info(&info);
                 let index = rows.visible.entry_index(position as usize)?;
                 rows.snapshot.fill_remote_fields(&info, index);
             }
@@ -401,8 +409,42 @@ glib::wrapper! {
 impl Directory {
     pub fn for_folder(folder: &gio::File) -> Self {
         let directory: Self = glib::Object::new();
-        directory.open(folder);
+        if Self::network_folder(folder) {
+            // A new page has no prior listing. Wait for its Location so a
+            // first mount can use that window's authentication and Cancel UI.
+            directory.imp().file.replace(Some(folder.clone()));
+            directory.imp().remote.set(true);
+            directory.set_status_text("Loading…");
+        } else {
+            directory.open(folder);
+        }
         directory
+    }
+
+    fn network_folder(folder: &gio::File) -> bool {
+        ["dav", "davs", "sftp", "smb"]
+            .iter()
+            .any(|scheme| folder.has_uri_scheme(scheme))
+    }
+
+    pub(crate) fn attach_location(&self, location: &Rc<crate::places::Location>) {
+        self.imp().location.replace(Rc::downgrade(location));
+        if self.imp().remote.get()
+            && !self.is_ready()
+            && self.imp().scan.borrow().is_none()
+            && let Some(folder) = self.file()
+        {
+            location.open_file(folder);
+        }
+    }
+
+    pub(crate) fn mark_stale(&self) {
+        self.stop_io();
+        self.imp().ready.set(false);
+        self.imp().error.set(true);
+        self.set_status_text(
+            "Offline or inaccessible. Listing may be stale. Retry with Ctrl+L or F5.",
+        );
     }
 
     pub(super) fn selection_model(&self) -> FileSelection {
@@ -473,6 +515,12 @@ impl Directory {
 
     pub(super) fn refresh(&self) {
         let Some(folder) = self.file() else { return };
+        if self.imp().remote.get()
+            && let Some(location) = self.imp().location.borrow().upgrade()
+        {
+            location.open_file(folder);
+            return;
+        }
         if crate::places::library::title(&folder).is_some() {
             // Collections refresh their own model in response to the same action.
             return;
@@ -502,8 +550,27 @@ impl Directory {
         );
     }
 
+    // A mapped pane returning to the foreground gets one bounded refresh.
+    // No polling while visible, hidden or disconnected.
+    pub(crate) fn refresh_on_return(&self) {
+        let state = self.imp();
+        if state.remote.get()
+            && state.ready.get()
+            && state.scan.borrow().is_none()
+            && state
+                .checked
+                .get()
+                .is_some_and(|time| time.elapsed() >= Duration::from_secs(5))
+        {
+            self.refresh_if_unmonitored();
+        }
+    }
+
     pub(super) fn refresh_if_unmonitored(&self) {
-        if self.imp().monitor.borrow().is_none() && !self.is_library() {
+        if (self.imp().remote.get() || self.imp().monitor.borrow().is_none())
+            && !self.is_library()
+            && !self.has_error()
+        {
             self.mark_rescan();
             self.schedule_refresh();
         }
@@ -611,6 +678,44 @@ impl Directory {
             .is_some()
     }
 
+    // Consume only already loaded metadata. A large selection must not
+    // materialize a FileInfo or request remote attributes for every row.
+    pub(crate) fn visit_selected(
+        &self,
+        selected: &gtk::Bitset,
+        mut visit: impl FnMut(&Path, gio::FileType, Option<u64>),
+    ) {
+        let Some((iter, first)) = gtk::BitsetIter::init_first(selected) else {
+            return;
+        };
+        let state = self.imp();
+        let rows = state.rows.borrow();
+        let objects = state.objects.borrow();
+        for position in std::iter::once(first).chain(iter) {
+            let Some(index) = rows.visible.entry_index(position as usize) else {
+                continue;
+            };
+            let entry = &rows.snapshot.entries[index];
+            let kind = if entry.is_symlink {
+                gio::FileType::SymbolicLink
+            } else {
+                entry.file_type()
+            };
+            let sorted = (rows.snapshot.order.key == SortKey::Size)
+                .then(|| rows.snapshot.values.get(index))
+                .flatten();
+            let size = sorted
+                .map(|(bytes, _)| bytes)
+                .or_else(|| entry.remote_size())
+                .or_else(|| {
+                    let info = objects.get(entry.name())?.upgrade()?;
+                    info.has_attribute(gio::FILE_ATTRIBUTE_STANDARD_SIZE)
+                        .then(|| info.size())
+                });
+            visit(entry.name(), kind, size.and_then(|n| n.try_into().ok()));
+        }
+    }
+
     pub(super) fn selected_trash_keys(
         &self,
         selected: &gtk::Bitset,
@@ -696,7 +801,7 @@ impl Directory {
     }
 
     #[cfg(test)]
-    pub(super) fn pending_read(&self) -> (gio::Cancellable, gio::FileMonitor) {
+    pub(super) fn pending_read(&self) -> (gio::Cancellable, gio::Cancellable) {
         let state = self.imp();
         (
             state.scan.borrow().clone().expect("pending scan"),
@@ -705,6 +810,14 @@ impl Directory {
     }
 
     pub(super) fn stop(&self) {
+        let state = self.imp();
+        if let Some(location) = state.location.borrow().upgrade() {
+            location.cancel();
+        }
+        self.stop_io();
+    }
+
+    fn stop_io(&self) {
         let state = self.imp();
         if let Some(task) = state.refresh.take() {
             task.abort();
@@ -730,17 +843,32 @@ impl Directory {
     }
 
     pub fn open(&self, folder: &gio::File) {
+        self.open_then(folder, |_| {});
+    }
+
+    pub(crate) fn open_then(&self, folder: &gio::File, ready: impl FnOnce(&Directory) + 'static) {
+        let location = self.imp().location.borrow().upgrade();
+        if let Some(location) = location {
+            if Self::network_folder(folder) {
+                location.open_file_then(folder.clone(), ready);
+                return;
+            }
+            location.cancel();
+        }
         self.open_with_listing(folder, None);
+        ready(self);
     }
 
     pub(super) fn open_with_listing(&self, folder: &gio::File, listing: Option<RemoteListing>) {
-        if !self.has_error() && self.file().is_some_and(|current| current.equal(folder)) {
+        if (!self.has_error() || listing.is_some())
+            && self.file().is_some_and(|current| current.equal(folder))
+        {
             if listing.is_some() {
                 // Resubmitting an unmonitored remote address refreshes its
                 // rows in place without resetting history, filter or selection.
                 self.stop();
                 self.mark_rescan();
-                self.start_scan_with_listing(listing);
+                self.monitor_then_scan(folder, listing);
             }
             return;
         }
@@ -758,11 +886,8 @@ impl Directory {
         state.ready.set(false);
         self.set_filter_text("");
         state.error.set(false);
-        state.remote.set(
-            ["dav", "davs", "sftp"]
-                .iter()
-                .any(|scheme| folder.has_uri_scheme(scheme)),
-        );
+        state.read_only.set(false);
+        state.remote.set(Self::network_folder(folder));
         state.file.replace(Some(folder.clone()));
         state.objects.borrow_mut().clear();
         state.next_cache_sweep.set(0);
@@ -781,7 +906,7 @@ impl Directory {
         if folder.has_uri_scheme("trash") {
             // Starting the GVfs Trash daemon can take a frame or more on first
             // use. Mount/warm the backend asynchronously, then register its
-            // monitor on this main context before enumerating any entries.
+            // monitor before enumerating any entries.
             let cancel = gio::Cancellable::new();
             state.warmup.replace(Some(cancel.clone()));
             folder.query_info_async(
@@ -802,7 +927,7 @@ impl Directory {
                         }
                         directory.imp().warmup.take();
                         if result.is_ok() {
-                            directory.monitor_then_scan(&folder);
+                            directory.monitor_then_scan(&folder, None);
                         } else {
                             // Enumeration reports its own error if unavailable.
                             directory.start_scan();
@@ -810,66 +935,61 @@ impl Directory {
                     }
                 ),
             );
-        } else if folder.is_native() {
-            self.monitor_then_scan(folder);
         } else {
-            // GIO only offers synchronous monitor creation. A disconnected
-            // network mount must never make the UI wait for its server.
-            self.start_scan_with_listing(listing);
+            self.monitor_then_scan(folder, listing);
         }
     }
 
-    fn monitor_then_scan(&self, folder: &gio::File) {
-        if let Ok(monitor) =
-            folder.monitor_directory(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE)
-        {
-            monitor.connect_changed(glib::clone!(
-                #[weak(rename_to = directory)]
-                self,
-                move |_, file, other, event| {
-                    let name = file.basename();
-                    if matches!(
-                        event,
-                        gio::FileMonitorEvent::Changed
-                            | gio::FileMonitorEvent::ChangesDoneHint
-                            | gio::FileMonitorEvent::AttributeChanged
-                    ) && file.is_native()
-                        && file
-                            .parent()
-                            .zip(directory.file())
-                            .is_some_and(|(parent, folder)| parent.equal(&folder))
-                        && let Some(name) = name.as_deref()
-                        && name != Path::new(".hidden")
-                        && directory.sort_order().key == SortKey::Name
-                        && !directory.imp().group.get().needs_time()
-                        && directory.imp().ready.get()
-                        && directory.imp().scan.borrow().is_none()
-                        && !directory.imp().linked_manifest.get()
-                    {
-                        directory.refresh_details(name);
-                        return;
-                    }
-                    if let Some(folder) = directory.file() {
-                        directory.imp().changes.borrow_mut().record(
-                            &folder,
-                            file,
-                            other,
-                            event,
-                            if directory.imp().group.get().needs_time() {
-                                SortKey::Modified
-                            } else {
-                                directory.sort_order().key
-                            },
-                        );
-                    }
-                    if directory.imp().changes.borrow().pending() {
-                        directory.schedule_refresh();
-                    }
-                }
-            ));
-            self.imp().monitor.replace(Some(monitor));
+    fn monitor_then_scan(&self, folder: &gio::File, listing: Option<RemoteListing>) {
+        let setup = monitor::watch(self, folder);
+        // A completed remote listing can publish immediately, even if
+        // the backend is still negotiating its change notifications.
+        let wait = listing.is_none().then_some(setup);
+        self.start_scan_with_listing(listing, wait);
+    }
+
+    fn changed(&self, file: &gio::File, other: Option<&gio::File>, event: gio::FileMonitorEvent) {
+        if self.imp().remote.get() && self.has_error() {
+            return;
         }
-        self.start_scan();
+        let name = file.basename();
+        if matches!(
+            event,
+            gio::FileMonitorEvent::Changed
+                | gio::FileMonitorEvent::ChangesDoneHint
+                | gio::FileMonitorEvent::AttributeChanged
+        ) && file.is_native()
+            && file
+                .parent()
+                .zip(self.file())
+                .is_some_and(|(parent, folder)| parent.equal(&folder))
+            && let Some(name) = name.as_deref()
+            && name != Path::new(".hidden")
+            && self.sort_order().key == SortKey::Name
+            && !self.imp().group.get().needs_time()
+            && self.imp().ready.get()
+            && self.imp().scan.borrow().is_none()
+            && !self.imp().linked_manifest.get()
+        {
+            self.refresh_details(name);
+            return;
+        }
+        if let Some(folder) = self.file() {
+            self.imp().changes.borrow_mut().record(
+                &folder,
+                file,
+                other,
+                event,
+                if self.imp().group.get().needs_time() {
+                    SortKey::Modified
+                } else {
+                    self.sort_order().key
+                },
+            );
+        }
+        if self.imp().changes.borrow().pending() {
+            self.schedule_refresh();
+        }
     }
 
     fn refresh_details(&self, name: &Path) {
@@ -918,10 +1038,14 @@ impl Directory {
     }
 
     fn start_scan(&self) {
-        self.start_scan_with_listing(None);
+        self.start_scan_with_listing(None, None);
     }
 
-    fn start_scan_with_listing(&self, listing: Option<RemoteListing>) {
+    fn start_scan_with_listing(
+        &self,
+        listing: Option<RemoteListing>,
+        setup: Option<monitor::Setup>,
+    ) {
         let Some(folder) = self.file() else { return };
         let cancel = gio::Cancellable::new();
         self.imp().scan.replace(Some(cancel.clone()));
@@ -971,7 +1095,15 @@ impl Directory {
         });
         let directory = self.downgrade();
         let worker_cancel = cancel.clone();
-        let work = gio::spawn_blocking(move || {
+        let work = crate::scan::worker(move || {
+            if let Some(setup) = setup
+                && !worker_cancel.is_cancelled()
+            {
+                let _ = setup.recv_timeout(monitor::SETUP_BUDGET);
+            }
+            if let Err(error) = worker_cancel.set_error_if_cancelled() {
+                return (Err(error), changes, false, Vec::new(), remote_rows);
+            }
             // A replaced target can change a link's displayed type and sort
             // position. Recheck those links too, even without an event on them.
             let path = folder.is_native().then(|| folder.path()).flatten();
@@ -1125,6 +1257,9 @@ impl Directory {
                             }
                         }
                     }
+                    if state.remote.get() {
+                        state.checked.set(Some(std::time::Instant::now()));
+                    }
                     directory.publish_edits(
                         directory.rows_for(snapshot),
                         &changed.names,
@@ -1136,16 +1271,20 @@ impl Directory {
                     }
                 }
                 Err(error) => {
+                    if state.remote.get() {
+                        directory.mark_stale();
+                        if let Some(location) = state.location.borrow().upgrade()
+                            && let Some(folder) = directory.file()
+                        {
+                            location.offer_retry(
+                                folder,
+                                "Could not read the folder. Check the connection.",
+                            );
+                        }
+                        return;
+                    }
                     directory.publish(Rows::default(), &changed.names);
-                    let hint = if directory
-                        .file()
-                        .is_some_and(|f| !f.is_native() && !f.has_uri_scheme("trash"))
-                    {
-                        "Check the connection and retry with Ctrl+L. "
-                    } else {
-                        ""
-                    };
-                    directory.set_status_text(&format!("Could not read folder: {hint}{error}"));
+                    directory.set_status_text(&format!("Could not read folder: {error}"));
                 }
             }
             if state.changes.borrow().pending() {

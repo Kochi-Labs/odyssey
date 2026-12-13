@@ -1,16 +1,17 @@
 mod bookmarks;
 mod breadcrumbs;
+mod connect;
 pub(crate) mod library;
 mod location;
 mod mounts;
 mod tree;
 
-pub(super) use location::Location;
+pub(crate) use location::{Location, remote_folder};
 use std::{path::PathBuf, rc::Rc};
 
 use gtk::{gio, glib, prelude::*};
 
-pub(super) fn sidebar(location: &Rc<Location>) -> gtk::Box {
+pub(super) fn sidebar(location: &Rc<Location>, jobs: &crate::jobs::Jobs) -> gtk::Box {
     let directory = &location.directory;
     let sidebar = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
@@ -120,7 +121,8 @@ pub(super) fn sidebar(location: &Rc<Location>) -> gtk::Box {
     ));
     library::append_buttons(&menu, directory);
     menu.append(&trash);
-    mounts::install(&menu, location);
+    connect::install(&menu, location);
+    mounts::install(&menu, location, jobs);
     bookmarks::install(&menu, location);
 
     let scroll = gtk::ScrolledWindow::builder()
