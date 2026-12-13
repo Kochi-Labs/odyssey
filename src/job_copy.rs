@@ -53,13 +53,27 @@ impl CopyBatch {
         checkpoint: impl FnMut() -> io::Result<()>,
     ) -> io::Result<()> {
         let basename = source.file_name().ok_or(io::ErrorKind::InvalidInput)?;
-        self.copy_named(source, destination, basename, progress, checkpoint)
+        self.copy_named(
+            source,
+            destination,
+            basename,
+            progress,
+            checkpoint,
+            &mut |_| Ok(()),
+        )
     }
 
     pub(crate) fn copy_as(source: &Path, target: &Path) -> io::Result<()> {
         let parent = target.parent().ok_or(io::ErrorKind::InvalidInput)?;
         let basename = target.file_name().ok_or(io::ErrorKind::InvalidInput)?;
-        Self::default().copy_named(source, parent, basename, &mut |_, _| {}, || Ok(()))
+        Self::default().copy_named(
+            source,
+            parent,
+            basename,
+            &mut |_, _| {},
+            || Ok(()),
+            &mut |_| Ok(()),
+        )
     }
 
     pub(crate) fn copy_named(
@@ -69,6 +83,7 @@ impl CopyBatch {
         basename: &OsStr,
         progress: &mut dyn FnMut(u64, u64),
         mut checkpoint: impl FnMut() -> io::Result<()>,
+        verify: &mut dyn FnMut(&fs::Metadata) -> io::Result<()>,
     ) -> io::Result<()> {
         checkpoint()?;
         let pinned = self
@@ -96,6 +111,7 @@ impl CopyBatch {
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
             .open(source)?;
         let metadata = input.metadata()?;
+        verify(&metadata)?;
         if !metadata.is_file() {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -125,6 +141,15 @@ impl CopyBatch {
                 break;
             }
         }
+        metadata
+            .modified()
+            .and_then(|mtime| output.set_modified(mtime))
+            .map_err(|error| {
+                io::Error::new(
+                    error.kind(),
+                    format!("Could not preserve the file's modification time: {error}"),
+                )
+            })?;
         checkpoint()?;
         stage.publish(&output, &pinned.directory, &name)
     }

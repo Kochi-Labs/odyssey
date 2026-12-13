@@ -252,3 +252,51 @@ fn cancelling_queued_links_skips_every_item_and_keeps_conflicts_intact() {
         Path::new(raw)
     );
 }
+
+#[test]
+fn retry_copy_keeps_completed_outputs_and_previous_failures() {
+    use std::{fs, os::unix::fs::MetadataExt};
+    let root = tempfile::tempdir().unwrap();
+    let out = root.path().join("out");
+    fs::create_dir(&out).unwrap();
+    let paths = ["ok", "collision", "replaced", "gone"].map(|name| root.path().join(name));
+    for path in &paths {
+        fs::write(path, b"original").unwrap();
+    }
+    for path in &paths[1..] {
+        fs::write(out.join(path.file_name().unwrap()), b"busy").unwrap();
+    }
+    let jobs = Jobs::default();
+    let first = jobs
+        .enqueue_transfer(paths.clone(), out.clone(), crate::transfer::Action::Copy)
+        .unwrap();
+    wait_idle(&jobs);
+    let snapshot = |id| jobs.snapshots().into_iter().find(|j| j.id == id).unwrap();
+    assert_eq!((snapshot(first).completed, snapshot(first).failed), (1, 3));
+    let original_errors = jobs.errors(first, 0, 10);
+    let saved = out.join("ok");
+    let metadata = fs::metadata(&saved).unwrap();
+    for path in &paths[1..] {
+        fs::remove_file(out.join(path.file_name().unwrap())).unwrap();
+    }
+    fs::rename(&paths[2], root.path().join("previous inode")).unwrap();
+    fs::write(&paths[2], b"new file").unwrap();
+    fs::remove_file(&paths[3]).unwrap();
+    let second = jobs.retry_failed_copy(first).unwrap();
+    wait_idle(&jobs);
+    let retry = snapshot(second);
+    assert_eq!((retry.total, retry.completed, retry.failed), (3, 1, 2));
+    assert_eq!(fs::read(out.join("collision")).unwrap(), b"original");
+    assert!(!out.join("replaced").exists() && !out.join("gone").exists());
+    assert_eq!(fs::metadata(&saved).unwrap().ino(), metadata.ino());
+    assert_eq!(
+        fs::metadata(&saved).unwrap().modified().unwrap(),
+        metadata.modified().unwrap()
+    );
+    assert_eq!(jobs.errors(first, 0, 10), original_errors);
+    assert_eq!(jobs.errors(second, 0, 10)[0].0, paths[2]);
+    let third = jobs.retry_failed_copy(second).unwrap();
+    wait_idle(&jobs);
+    assert_eq!((snapshot(third).total, snapshot(third).failed), (2, 2));
+    assert!(!out.join("replaced").exists());
+}

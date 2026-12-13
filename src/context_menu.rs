@@ -214,6 +214,19 @@ impl FileMenu {
                     add_action(
                         &actions,
                         &menu,
+                        "star",
+                        "Star File",
+                        glib::clone!(
+                            #[weak]
+                            directory,
+                            #[strong]
+                            file,
+                            move || crate::places::library::star(&directory, &file)
+                        ),
+                    );
+                    add_action(
+                        &actions,
+                        &menu,
                         "open-with",
                         "Open With…",
                         glib::clone!(
@@ -266,6 +279,9 @@ impl FileMenu {
                 if folder.has_uri_scheme("trash") {
                     if folder.parent().is_none() {
                         menu.append(Some("Restore"), Some("win.restore-trash"));
+                        if selected.size() == 1 {
+                            menu.append(Some("Restore To…"), Some("win.restore-trash-to"));
+                        }
                     }
                 } else {
                     if folder.is_native()

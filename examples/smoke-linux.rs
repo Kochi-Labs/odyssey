@@ -222,26 +222,56 @@ fn find_node(
     root: Accessible,
     mut matches: impl FnMut(u32, &Accessible) -> Result<bool>,
 ) -> Result<Option<Accessible>> {
-    let mut queue = VecDeque::from([root]);
-    while let Some(node) = queue.pop_front() {
-        let (current_role,) = call(bus, &node, ACCESSIBLE, "GetRole", None)?
+    walk_accessibles(root, |node, queue| {
+        let (current_role,) = call(bus, node, ACCESSIBLE, "GetRole", None)?
             .get::<(u32,)>()
             .ok_or("unexpected AT-SPI role reply")?;
-        if matches(current_role, &node)? {
-            return Ok(Some(node));
+        if matches(current_role, node)? {
+            return Ok(true);
         }
         // Avoid enumerating file rows while searching for controls or the file view.
         if !matches!(
             current_role,
             LIST | TABLE | TREE | TREE_TABLE | MENU | MENU_BAR | POPUP_MENU
         ) {
-            let (children,) = call(bus, &node, ACCESSIBLE, "GetChildren", None)?
+            let (children,) = call(bus, node, ACCESSIBLE, "GetChildren", None)?
                 .get::<(Vec<Accessible>,)>()
                 .ok_or("unexpected AT-SPI children reply")?;
             queue.extend(children);
         }
+        Ok(false)
+    })
+}
+
+fn walk_accessibles(
+    root: Accessible,
+    mut visit: impl FnMut(&Accessible, &mut VecDeque<Accessible>) -> Result<bool>,
+) -> Result<Option<Accessible>> {
+    let mut queue = VecDeque::from([root]);
+    while let Some(node) = queue.pop_front() {
+        match visit(&node, &mut queue) {
+            Ok(true) => return Ok(Some(node)),
+            Ok(false) => (),
+            // GTK can remove a queued child between GetChildren and our next read.
+            Err(error) if retired_accessible(error.as_ref()) => (),
+            Err(error) => return Err(error),
+        }
     }
     Ok(None)
+}
+
+fn retired_accessible(error: &(dyn Error + 'static)) -> bool {
+    error.downcast_ref::<glib::Error>().is_some_and(|e| {
+        // The private session uses the C locale. GDBus can report UnknownMethod
+        // during teardown, before or after the last interface leaves the path.
+        let message = e.message();
+        e.matches(gio::DBusError::UnknownObject)
+            || (e.matches(gio::DBusError::UnknownMethod)
+                && (message.contains("Object does not exist at path ")
+                    || message.contains(
+                        "No such interface “org.a11y.atspi.Accessible” on object at path ",
+                    )))
+    })
 }
 
 fn has_name(bus: &gio::DBusConnection, node: &Accessible, name: &str) -> Result<bool> {
@@ -435,14 +465,7 @@ fn measure_sorts(app: &mut Process, bus: &gio::DBusConnection, files: usize) -> 
             match first_row_has(bus, &view, &expected) {
                 Ok(matches) => Ok(matches.then_some(())),
                 // GTK can retire a row between the child and label requests.
-                Err(error)
-                    if error.downcast_ref::<glib::Error>().is_some_and(|e| {
-                        e.matches(gio::DBusError::UnknownObject)
-                            || e.matches(gio::DBusError::UnknownMethod)
-                    }) =>
-                {
-                    Ok(None)
-                }
+                Err(error) if retired_accessible(error.as_ref()) => Ok(None),
                 Err(error) => Err(error),
             }
         })?;
@@ -854,5 +877,58 @@ fn main() -> ExitCode {
             eprintln!("smoke-linux: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lookup_reaches_live_sibling_after_gtk_retires_a_queued_child() {
+        let root = registry_root().unwrap();
+        let stale = (root.0.clone(), "/retired".try_into().unwrap());
+        let label = (root.0.clone(), "/label".try_into().unwrap());
+        for (code, message) in [
+            ("UnknownMethod", "Object does not exist at path “/retired”"),
+            (
+                "UnknownMethod",
+                "No such interface “org.a11y.atspi.Accessible” on object at path /retired",
+            ),
+            ("UnknownObject", "The object no longer exists"),
+        ] {
+            let result = walk_accessibles(root.clone(), |node, queue| {
+                if node == &root {
+                    queue.extend([stale.clone(), label.clone()]);
+                } else if node == &stale {
+                    return Err(gio::DBusError::new_for_dbus_error(
+                        &format!("org.freedesktop.DBus.Error.{code}"),
+                        message,
+                    )
+                    .into());
+                }
+                Ok(node == &label)
+            })
+            .unwrap();
+            assert_eq!(result, Some(label.clone()));
+        }
+    }
+
+    #[test]
+    fn lookup_reports_unsupported_methods() {
+        let result = walk_accessibles(registry_root().unwrap(), |_, _| {
+            Err(gio::DBusError::new_for_dbus_error(
+                "org.freedesktop.DBus.Error.UnknownMethod",
+                "No such method “GetRole”",
+            )
+            .into())
+        });
+        assert!(
+            result
+                .unwrap_err()
+                .downcast_ref::<glib::Error>()
+                .unwrap()
+                .matches(gio::DBusError::UnknownMethod)
+        );
     }
 }

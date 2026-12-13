@@ -1,5 +1,6 @@
 //! Properties and previews are both requested explicitly. Listing a directory
 //! does not inspect file contents or create preview widgets.
+mod checksum;
 mod permissions;
 mod preview;
 pub(crate) use preview::thumbnail;
@@ -115,7 +116,7 @@ fn properties(list: &gtk::ListView, file: gio::File) {
     let attributes = if file.is_native() {
         format!("{DETAILS},{}", permissions::ATTRIBUTES)
     } else {
-        DETAILS.into()
+        format!("{DETAILS},id::file")
     };
     file.query_info_async(
         &attributes,
@@ -137,8 +138,9 @@ fn properties(list: &gtk::ListView, file: gio::File) {
                 };
                 grid.remove(&status);
                 let rows = details(&file, &info);
+                let next_row = checksum::install(&grid, rows.len() as i32, &file, &info);
                 if permissions::supported(&file, &info) {
-                    permissions::install(&grid, rows.len() as i32, &file, &info);
+                    permissions::install(&grid, next_row, &file, &info);
                 }
                 for (i, (key, value)) in rows.into_iter().enumerate() {
                     let label = gtk::Label::builder()

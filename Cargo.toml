@@ -16,5 +16,9 @@ gtk = { package = "gtk4", version = "0.11" }
 zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 tempfile = "3"
 
+[[example]]
+name = "smoke-linux"
+test = true
+
 [dev-dependencies]
 crc32fast = "1"

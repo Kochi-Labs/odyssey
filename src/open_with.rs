@@ -35,7 +35,10 @@ async fn launch(
             "This file was replaced. Select it again to open the new file.",
         ));
     }
-    app.launch_uris_future(&[&file.uri()], Some(context)).await
+    app.launch_uris_future(&[&file.uri()], Some(context))
+        .await?;
+    crate::places::library::remember(file);
+    Ok(())
 }
 
 async fn prompt(parent: &gtk::Window, file: &gio::File) -> Result<(), glib::Error> {

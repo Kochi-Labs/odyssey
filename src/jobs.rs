@@ -52,15 +52,50 @@ pub(crate) struct JobSnapshot {
     pub current_bytes: Option<(u64, u64)>,
 }
 
+struct Failure {
+    path: PathBuf,
+    message: String,
+    source: Option<CopyIdentity>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct CopyIdentity(u64, u64, CopyGeneration);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CopyGeneration {
+    Created(std::time::SystemTime),
+    Changed(i64, i64),
+}
+
+enum CopyAttempt {
+    Initial,
+    Retry(Option<CopyIdentity>),
+}
+
+impl CopyIdentity {
+    fn from_meta(meta: &std::fs::Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt;
+        let generation = meta
+            .created()
+            .map(CopyGeneration::Created)
+            .unwrap_or_else(|_| CopyGeneration::Changed(meta.ctime(), meta.ctime_nsec()));
+        Self(meta.dev(), meta.ino(), generation)
+    }
+}
+
 struct Job {
     view: JobSnapshot,
     cancel: Arc<AtomicBool>,
-    errors: Vec<(PathBuf, String)>,
+    errors: Vec<Failure>,
 }
 
 // Keep the queue and progress loop shared by all operations. The iterator
 // and its operation live together in one allocation per submitted batch.
-type NextItem = dyn FnMut(&AtomicBool, &mut dyn FnMut(u64, u64), &mut Batch) -> Option<(PathBuf, io::Result<()>)>
+type NextItem = dyn FnMut(
+        &AtomicBool,
+        &mut dyn FnMut(u64, u64),
+        &mut Batch,
+    ) -> Option<(PathBuf, io::Result<()>, Option<CopyIdentity>)>
     + Send;
 
 struct Work {
@@ -130,7 +165,7 @@ impl Jobs {
             .unwrap_or_default()
             .iter()
             .take(limit)
-            .cloned()
+            .map(|failure| (failure.path.clone(), failure.message.clone()))
             .collect()
     }
 
@@ -148,18 +183,93 @@ impl Jobs {
         I: IntoIterator<Item = PathBuf>,
         I::IntoIter: ExactSizeIterator + Send + 'static,
     {
-        let batch = crate::transfer::Batch::default();
         let destination: Arc<Path> = destination.into();
+        if action == crate::transfer::Action::Copy {
+            return self.submit_copies(
+                destination,
+                items.into_iter().map(|path| (path, CopyAttempt::Initial)),
+            );
+        }
+        let batch = crate::transfer::Batch::default();
         self.enqueue_operation(
-            match action {
-                crate::transfer::Action::Copy => Operation::CopyTo(destination.clone()),
-                crate::transfer::Action::Move => Operation::MoveTo(destination.clone()),
-            },
+            Operation::MoveTo(destination.clone()),
             items,
             move |source, cancel, progress| {
                 batch.transfer(action, source, &destination, cancel, progress)
             },
         )
+    }
+
+    pub fn retry_failed_copy(&self, id: JobId) -> io::Result<JobId> {
+        let (destination, items) = {
+            let state = self.0.lock().unwrap();
+            let Some(job) = state.jobs.get(&id) else {
+                return Err(io::Error::other("The job was dismissed."));
+            };
+            let Operation::CopyTo(destination) = &job.view.operation else {
+                return Err(io::Error::other("Only copy jobs can be retried."));
+            };
+            if job.view.phase != Phase::Finished || job.errors.is_empty() {
+                return Err(io::Error::other(
+                    "Wait for a copy job with failures to finish.",
+                ));
+            }
+            let items: Vec<_> = job
+                .errors
+                .iter()
+                .map(|f| (f.path.clone(), CopyAttempt::Retry(f.source)))
+                .collect();
+            (destination.clone(), items)
+        };
+        self.submit_copies(destination, items.into_iter())
+    }
+
+    // A retry carries the original identity, even if
+    // the source was already missing and therefore could not be identified.
+    fn submit_copies(
+        &self,
+        destination: Arc<Path>,
+        mut items: impl ExactSizeIterator<Item = (PathBuf, CopyAttempt)> + Send + 'static,
+    ) -> io::Result<JobId> {
+        let batch = crate::transfer::Batch::default();
+        let job_destination = destination.clone();
+        let total = items.len();
+        let next: Box<NextItem> = Box::new(move |cancel, progress, _| {
+            let (path, previous) = items.next()?;
+            if cancel.load(Ordering::Relaxed) {
+                return None;
+            }
+            let mut expected = match previous {
+                CopyAttempt::Initial => None,
+                CopyAttempt::Retry(identity) => identity,
+            };
+            let mut verify = |meta: &std::fs::Metadata| {
+                let found = CopyIdentity::from_meta(meta);
+                if matches!(previous, CopyAttempt::Initial) && expected.is_none() {
+                    expected = Some(found);
+                }
+                if expected == Some(found) {
+                    Ok(())
+                } else {
+                    Err(io::Error::other(
+                        "Source changed or could not be identified during the original copy. Select it again.",
+                    ))
+                }
+            };
+            let result = match path.file_name() {
+                Some(name) => batch.transfer_checked(
+                    crate::transfer::Action::Copy,
+                    &path,
+                    (&destination, name),
+                    cancel,
+                    progress,
+                    Some(&mut verify),
+                ),
+                None => Err(io::ErrorKind::InvalidInput.into()),
+            };
+            Some((path, result, expected))
+        });
+        self.submit(Operation::CopyTo(job_destination), total, next)
     }
 
     pub(crate) fn enqueue_operation<I, F>(
@@ -183,7 +293,7 @@ impl Jobs {
                     return None;
                 }
                 let result = execute(&path, cancel, progress);
-                Some((path, result))
+                Some((path, result, None))
             }),
         )
     }
@@ -201,7 +311,7 @@ impl Jobs {
                     return None;
                 }
                 let result = batch.rename_checked(&source, target);
-                Some((source.path, result))
+                Some((source.path, result, None))
             }),
         )
     }
@@ -219,7 +329,7 @@ impl Jobs {
                     return None;
                 }
                 let result = batch.trash(&path);
-                Some((path, result))
+                Some((path, result, None))
             }),
         )
     }
@@ -257,7 +367,8 @@ impl Jobs {
             if cancel.load(Ordering::Relaxed) {
                 return None;
             }
-            Some(batch.reverse(indices.next()?))
+            let (path, result) = batch.reverse(indices.next()?);
+            Some((path, result, None))
         });
         let id = self.submit_locked(&mut state, Operation::Undo, expected.len(), next)?;
         state.undo.pop();
@@ -374,7 +485,7 @@ impl Jobs {
                 next_update = now + Duration::from_millis(100);
             }
         };
-        while let Some((path, result)) = (work.next)(
+        while let Some((path, result, source)) = (work.next)(
             cancel,
             &mut |bytes, total| {
                 publish_if_due(&mut completed, &mut errors, Some((bytes, total)));
@@ -388,7 +499,11 @@ impl Jobs {
                 {
                     break;
                 }
-                Err(e) => errors.push((path, e.to_string())),
+                Err(e) => errors.push(Failure {
+                    path,
+                    message: e.to_string(),
+                    source,
+                }),
             }
             publish_if_due(&mut completed, &mut errors, None);
         }
@@ -400,7 +515,7 @@ impl Jobs {
         &self,
         id: JobId,
         completed: &mut usize,
-        errors: &mut Vec<(PathBuf, String)>,
+        errors: &mut Vec<Failure>,
         current_bytes: Option<(u64, u64)>,
         finished: bool,
     ) {

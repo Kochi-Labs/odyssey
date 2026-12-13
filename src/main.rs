@@ -97,11 +97,15 @@ fn activate_entry(info: &gio::FileInfo, directory: &Directory, status: &gtk::Lab
             let directory = directory.downgrade();
             let folder = file.parent();
             let name = info.display_name();
+            let opened = file.clone();
             gio::AppInfo::launch_default_for_uri_async(
                 &file.uri(),
                 None::<&gio::AppLaunchContext>,
                 None::<&gio::Cancellable>,
                 move |result| {
+                    if result.is_ok() {
+                        places::library::remember(&opened);
+                    }
                     if let (Err(error), Some(status), Some(directory), Some(folder)) =
                         (result, status.upgrade(), directory.upgrade(), folder)
                         && directory
@@ -530,6 +534,7 @@ fn browser_page(
             }
         }
     );
+    places::library::install(window, &actions, &directory, reveal.clone());
     siblings::install(&body, &directory, jobs, reveal.clone());
     search::install(
         app, window, &actions, &controls, &directory, &hidden, reveal,

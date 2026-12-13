@@ -1,8 +1,15 @@
 use std::{
     ffi::{CStr, CString, OsStr},
     fmt, fs, io,
-    os::unix::{ffi::OsStrExt, fs::MetadataExt},
+    os::{
+        fd::AsRawFd,
+        unix::{
+            ffi::OsStrExt,
+            fs::{MetadataExt, OpenOptionsExt},
+        },
+    },
     path::{Component, Path, PathBuf},
+    sync::Arc,
 };
 
 use gtk::{gio, glib::translate::ToGlibPtr, prelude::*};
@@ -101,6 +108,7 @@ impl Generation {
 #[derive(Clone, Debug)]
 pub(crate) struct Conflict {
     pub occupied: PathBuf,
+    folder: Option<Arc<fs::File>>,
     key: PathBuf,
     identity: Generation,
 }
@@ -113,11 +121,11 @@ impl Conflict {
             );
         }
         let item = TrashItem::resolve(&self.key)?;
-        if item.original.parent() != self.occupied.parent() || item.identity != self.identity {
+        if item.identity != self.identity {
             return Err(io::Error::other("The item in Trash has changed; select it again").into());
         }
-        let destination = item.original.with_file_name(name);
-        item.publish(&self.key, &destination)
+        let destination = self.occupied.with_file_name(name);
+        item.publish_to(Some(&self.key), &destination, self.folder.as_ref())
     }
 }
 
@@ -230,7 +238,7 @@ impl TrashItem {
         if record_identity(&self.record)? != self.identity.record {
             return Err(io::Error::other("The Trash record has changed"));
         }
-        self.publish_to(None, destination)
+        self.publish_to(None, destination, None)
             .map_err(|error| match error {
                 RestoreError::Other(error) => error,
                 RestoreError::Conflict(_) => io::ErrorKind::AlreadyExists.into(),
@@ -238,10 +246,15 @@ impl TrashItem {
     }
 
     fn publish(&self, key: &Path, destination: &Path) -> Result<(), RestoreError> {
-        self.publish_to(Some(key), destination)
+        self.publish_to(Some(key), destination, None)
     }
 
-    fn publish_to(&self, key: Option<&Path>, destination: &Path) -> Result<(), RestoreError> {
+    fn publish_to(
+        &self,
+        key: Option<&Path>,
+        destination: &Path,
+        folder: Option<&Arc<fs::File>>,
+    ) -> Result<(), RestoreError> {
         // If the sidecar cannot be removed, keep a recoverable pair in Trash.
         // Recheck the real removal result below in case permissions change.
         let info_dir = self
@@ -262,7 +275,37 @@ impl TrashItem {
             return Err(io::Error::last_os_error().into());
         }
         let source = CString::new(self.payload.as_os_str().as_bytes()).map_err(io::Error::from)?;
-        let dest = CString::new(destination.as_os_str().as_bytes()).map_err(io::Error::from)?;
+        let (dirfd, target) = if let Some(folder) = folder {
+            let path = destination
+                .parent()
+                .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+            let held = folder.metadata()?;
+            let current = fs::metadata(path)?;
+            if (held.dev(), held.ino()) != (current.dev(), current.ino()) {
+                return Err(
+                    io::Error::other("The destination folder changed. Choose it again.").into(),
+                );
+            }
+            let trash_root = self
+                .record
+                .parent()
+                .and_then(Path::parent)
+                .ok_or_else(|| io::Error::other("Unsupported Trash storage layout"))?;
+            let actual = fs::read_link(format!("/proc/self/fd/{}", folder.as_raw_fd()))?;
+            if actual.starts_with(fs::canonicalize(trash_root)?) {
+                return Err(io::Error::other(
+                    "Choose a destination outside the Trash storage folder",
+                )
+                .into());
+            }
+            let name = destination
+                .file_name()
+                .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+            (folder.as_raw_fd(), name)
+        } else {
+            (libc::AT_FDCWD, destination.as_os_str())
+        };
+        let dest = CString::new(target.as_bytes()).map_err(io::Error::from)?;
         // GVfs restores via GLocalFile's separate existence check and rename.
         // Combine both into one kernel operation, including for symlinks and
         // directories. A filesystem without no-replace rename must fail closed.
@@ -270,7 +313,7 @@ impl TrashItem {
             libc::renameat2(
                 libc::AT_FDCWD,
                 source.as_ptr(),
-                libc::AT_FDCWD,
+                dirfd,
                 dest.as_ptr(),
                 libc::RENAME_NOREPLACE,
             )
@@ -282,6 +325,7 @@ impl TrashItem {
             {
                 return Err(RestoreError::Conflict(Conflict {
                     occupied: destination.into(),
+                    folder: folder.cloned(),
                     key: key.into(),
                     identity: self.identity,
                 }));
@@ -311,14 +355,36 @@ impl TrashItem {
     }
 }
 
-pub(crate) fn restore_selected(key: &Path, expected: Generation) -> Result<(), RestoreError> {
+fn selected_item(key: &Path, expected: Generation) -> Result<TrashItem, RestoreError> {
     let item = TrashItem::resolve(key)?;
     if item.identity != expected {
         return Err(
             io::Error::other("The selected Trash item has changed; select it again").into(),
         );
     }
+    Ok(item)
+}
+
+pub(crate) fn restore_selected(key: &Path, expected: Generation) -> Result<(), RestoreError> {
+    let item = selected_item(key, expected)?;
     item.publish(key, &item.original)
+}
+
+pub(crate) fn restore_to(
+    key: &Path,
+    expected: Generation,
+    folder: &Path,
+) -> Result<(), RestoreError> {
+    let item = selected_item(key, expected)?;
+    let pinned = fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_PATH | libc::O_DIRECTORY)
+        .open(folder)?;
+    let name = item
+        .original
+        .file_name()
+        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?;
+    item.publish_to(Some(key), &folder.join(name), Some(&Arc::new(pinned)))
 }
 
 #[cfg(test)]
