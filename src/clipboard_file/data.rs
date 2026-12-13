@@ -1,7 +1,7 @@
 use std::{
     ffi::{CString, OsStr},
     fs::{self, File},
-    io::{self, BufReader, Read},
+    io::{self, BufRead, BufReader, Read, Seek, SeekFrom},
     os::unix::fs::OpenOptionsExt,
     path::Path,
 };
@@ -58,12 +58,10 @@ impl Pending {
 
     pub fn finish(self, format: Format, cancel: &gio::Cancellable) -> io::Result<()> {
         check(cancel)?;
-        // Inspect the staged descriptor before publication. Neither validation
-        // path decodes a raster or collects a whole clipboard payload in RAM.
-        let mut reader = BufReader::new(File::open(fd_path(&self.file))?);
+        let file = File::open(fd_path(&self.file))?;
         match format {
-            Format::Text => text(&mut reader, cancel)?,
-            Format::Png => png(&mut reader, cancel)?,
+            Format::Text => text(&mut BufReader::new(file), cancel)?,
+            Format::Png => png(file, cancel)?,
         }
         check(cancel)?;
         self.stage.publish(&self.file, &self.folder, &self.name)
@@ -100,56 +98,64 @@ fn text(reader: &mut impl Read, cancel: &gio::Cancellable) -> io::Result<()> {
     }
 }
 
-fn png(reader: &mut impl Read, cancel: &gio::Cancellable) -> io::Result<()> {
-    let invalid = || {
-        io::Error::new(
+// A single decoder call can scan large metadata chunks between rows.
+struct CancellableFile<'a> {
+    file: File,
+    cancel: &'a gio::Cancellable,
+}
+
+impl Read for CancellableFile<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        check(self.cancel)?;
+        self.file.read(buf)
+    }
+}
+
+impl Seek for CancellableFile<'_> {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        self.file.seek(pos)
+    }
+}
+
+fn png(file: File, cancel: &gio::Cancellable) -> io::Result<()> {
+    let mut input = BufReader::new(CancellableFile { file, cancel });
+    let mut options = png::DecodeOptions::default();
+    options.set_ignore_adler32(false);
+    options.set_skip_ancillary_crc_failures(false);
+    options.set_ignore_text_chunk(true);
+    options.set_ignore_iccp_chunk(true);
+    // Keep the decoder's default metadata limits. Bound a full canvas row as well,
+    // since APNG subframes can be narrower than the decoder's row scratch buffer.
+    let mut image = png::Decoder::new_with_options(&mut input, options).read_info()?;
+    let info = image.info();
+    const MAX_ROW_BYTES: usize = 1024 * 1024;
+    if image
+        .output_line_size(info.width)
+        .is_none_or(|size| size > MAX_ROW_BYTES)
+    {
+        return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Clipboard data is not a complete PNG image.",
-        )
-    };
-    let mut header = [0; 8];
-    reader.read_exact(&mut header)?;
-    if &header != b"\x89PNG\r\n\x1a\n" {
-        return Err(invalid());
+            "PNG rows exceed the clipboard decoder limit.",
+        ));
     }
-    let mut first = true;
-    let mut image_data = false;
-    let mut buf = [0; 64 * 1024];
-    loop {
-        check(cancel)?;
-        reader.read_exact(&mut header)?;
-        let mut remaining = u32::from_be_bytes(header[..4].try_into().unwrap()) as usize;
-        let kind = &header[4..];
-        if first != (kind == b"IHDR")
-            || (first && remaining != 13)
-            || (kind == b"IEND" && (remaining != 0 || !image_data))
-        {
-            return Err(invalid());
+    let frames = info.animation_control.map_or(1, |animation| {
+        // APNG can have a separate default image preceding the declared frames.
+        animation.num_frames + u32::from(info.frame_control.is_none())
+    });
+    for index in 0..frames {
+        if index > 0 {
+            image.next_frame_info()?;
         }
-        first = false;
-        let mut crc = crc32fast::Hasher::new();
-        crc.update(kind);
-        while remaining != 0 {
+        while image.next_row()?.is_some() {
             check(cancel)?;
-            let len = remaining.min(buf.len());
-            reader.read_exact(&mut buf[..len])?;
-            crc.update(&buf[..len]);
-            remaining -= len;
-        }
-        let mut sum = [0; 4];
-        reader.read_exact(&mut sum)?;
-        if crc.finalize() != u32::from_be_bytes(sum) {
-            return Err(invalid());
-        }
-        if kind == b"IDAT" {
-            image_data = true;
-        }
-        if kind == b"IEND" {
-            return if reader.read(&mut buf[..1])? == 0 {
-                Ok(())
-            } else {
-                Err(invalid())
-            };
         }
     }
+    image.finish()?;
+    if !input.fill_buf()?.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Data follows PNG end marker.",
+        ));
+    }
+    Ok(())
 }

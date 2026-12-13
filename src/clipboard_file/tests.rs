@@ -58,11 +58,95 @@ const SCREENSHOT: &[u8] = &[
 ];
 
 #[test]
+fn png_with_invalid_compressed_pixels_is_withheld() {
+    let root = tempfile::tempdir().unwrap();
+    let cancel = gio::Cancellable::new();
+    // Keep the signature, IHDR and IEND, replacing only the IDAT payload and CRC.
+    let pixels = &SCREENSHOT[41..53];
+    let mut corrupt = pixels.to_vec();
+    corrupt[0] ^= 0xff;
+    let mut bad_checksum = pixels.to_vec();
+    bad_checksum[11] ^= 1;
+    // Complete zlib streams encoding an undersized RGB scanline and an invalid filter.
+    let short_row = [120, 156, 99, 96, 4, 0, 0, 3, 0, 2];
+    let bad_filter = [120, 156, 99, 101, 96, 96, 0, 0, 0, 24, 0, 6];
+    for idat in [
+        &[][..],
+        &corrupt,
+        &pixels[..4],
+        &bad_checksum,
+        &short_row,
+        &bad_filter,
+    ] {
+        let mut image = SCREENSHOT[..33].to_vec();
+        image.extend_from_slice(&(idat.len() as u32).to_be_bytes());
+        image.extend_from_slice(b"IDAT");
+        image.extend_from_slice(idat);
+        let crc = crc32fast::hash(&image[37..]);
+        image.extend_from_slice(&crc.to_be_bytes());
+        image.extend_from_slice(&SCREENSHOT[57..]);
+        assert!(
+            stage(root.path(), &image)
+                .finish(Format::Png, &cancel)
+                .is_err()
+        );
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
+    }
+}
+
+#[test]
+fn png_validates_animation_frames_after_a_separate_default_image() {
+    let root = tempfile::tempdir().unwrap();
+    let output = root.path().join("output");
+    let cancel = gio::Cancellable::new();
+    let mut data = Vec::new();
+    let mut encoder = png::Encoder::new(&mut data, 1, 1);
+    encoder.set_animated(1, 0).unwrap();
+    encoder.set_sep_def_img(true).unwrap();
+    let mut writer = encoder.write_header().unwrap();
+    writer.write_image_data(&[0]).unwrap();
+    writer.write_image_data(&[255]).unwrap();
+    writer.finish().unwrap();
+    stage(root.path(), &data)
+        .finish(Format::Png, &cancel)
+        .unwrap();
+    assert_eq!(fs::read(&output).unwrap(), data);
+    fs::remove_file(output).unwrap();
+
+    // Damage the second image's zlib header, leaving its sequence number and CRC valid.
+    let kind = data.windows(4).position(|bytes| bytes == b"fdAT").unwrap();
+    let len = u32::from_be_bytes(data[kind - 4..kind].try_into().unwrap()) as usize;
+    let end = kind + 4 + len;
+    data[kind + 8] ^= 0xff;
+    let crc = crc32fast::hash(&data[kind..end]);
+    data[end..end + 4].copy_from_slice(&crc.to_be_bytes());
+    assert!(
+        stage(root.path(), &data)
+            .finish(Format::Png, &cancel)
+            .is_err()
+    );
+    assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
+}
+
+#[test]
 fn png_is_preserved_byte_for_byte_and_truncated_images_are_withheld() {
     let root = tempfile::tempdir().unwrap();
     let data = SCREENSHOT;
     let cancel = gio::Cancellable::new();
-    for corrupt in [&data[..4], &data[..data.len() - 1], &b"not a PNG"[..]] {
+    let trailing = [data, b"x"].concat();
+    let mut wide = data.to_vec();
+    wide[16..20].copy_from_slice(&1_000_000u32.to_be_bytes());
+    let crc = crc32fast::hash(&wide[12..29]);
+    wide[29..33].copy_from_slice(&crc.to_be_bytes());
+    assert_eq!(
+        stage(root.path(), &wide)
+            .finish(Format::Png, &cancel)
+            .unwrap_err()
+            .to_string(),
+        "PNG rows exceed the clipboard decoder limit."
+    );
+    assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
+    for corrupt in [&data[..4], &data[..data.len() - 1], b"not a PNG", &trailing] {
         assert!(
             stage(root.path(), corrupt)
                 .finish(Format::Png, &cancel)
