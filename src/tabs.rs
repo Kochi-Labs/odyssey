@@ -60,25 +60,27 @@ pub(super) struct Tabs {
 }
 
 pub(super) fn menu() -> gtk::MenuButton {
-    let items = gio::Menu::new();
-    for (title, action) in [
-        ("Split View", "win.split-view"),
-        ("Switch Pane", "win.switch-pane"),
-        ("Column View", "win.column-view"),
-        ("New Window", "win.new-window"),
-        ("New Tab", "win.new-tab"),
-        ("Reopen Closed Tab", "win.reopen-tab"),
-        ("Previous Tab", "win.previous-tab"),
-        ("Next Tab", "win.next-tab"),
-        ("Close Tab", "win.close-tab"),
-    ] {
-        items.append(Some(title), Some(action));
-    }
-    gtk::MenuButton::builder()
+    let button = gtk::MenuButton::builder()
         .icon_name("tab-new-symbolic")
         .tooltip_text("Tabs")
-        .menu_model(&items)
-        .build()
+        .build();
+    crate::menu_on_open(button, || {
+        let items = gio::Menu::new();
+        for (title, action) in [
+            ("Split View", "win.split-view"),
+            ("Switch Pane", "win.switch-pane"),
+            ("Column View", "win.column-view"),
+            ("New Window", "win.new-window"),
+            ("New Tab", "win.new-tab"),
+            ("Reopen Closed Tab", "win.reopen-tab"),
+            ("Previous Tab", "win.previous-tab"),
+            ("Next Tab", "win.next-tab"),
+            ("Close Tab", "win.close-tab"),
+        ] {
+            items.append(Some(title), Some(action));
+        }
+        items
+    })
 }
 
 pub(super) fn install(

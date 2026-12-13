@@ -106,6 +106,77 @@ pub(super) fn wait_for(ready: impl Fn() -> bool) {
     }
 }
 
+#[test]
+#[ignore = "requires a private GTK display and D-Bus"]
+fn toolbar_menus_open_on_demand_and_follow_tab_actions() {
+    in_private_trash_session(
+        "tests::toolbar_menus_open_on_demand_and_follow_tab_actions",
+        |home| {
+            gtk::init().unwrap();
+            let app = gtk::Application::builder()
+                .application_id("io.github.kochi_labs.Odyssey.MenuTest")
+                .flags(gio::ApplicationFlags::NON_UNIQUE)
+                .build();
+            app.register(gio::Cancellable::NONE).unwrap();
+            let directory = Directory::for_folder(&gio::File::for_path(home));
+            show_browser(&app, directory, &jobs::Jobs::default());
+            let window = app.active_window().unwrap();
+            let widget = window.upcast_ref::<gtk::Widget>();
+            let button = |name: &str| {
+                find(widget, &|b: &gtk::MenuButton| {
+                    b.is_mapped()
+                        && (b.label().as_deref() == Some(name)
+                            || b.tooltip_text().as_deref() == Some(name))
+                })
+            };
+            wait_for(|| button("View").is_some());
+            let view = button("View").unwrap();
+            let select = button("Select").unwrap();
+            let tabs = button("Tabs").unwrap();
+            assert!(
+                [&view, &select, &tabs]
+                    .iter()
+                    .all(|b| b.popover().is_none())
+            );
+            assert!(
+                app.actions_for_accel("<Control>i")
+                    .iter()
+                    .any(|a| a == "win.invert-selection")
+            );
+
+            let open = |button: &gtk::MenuButton, label: &str| {
+                button.popup();
+                let popup = button.popover().unwrap();
+                wait_for(|| popup.is_mapped());
+                find(popup.upcast_ref(), &|l: &gtk::Label| l.text() == label).unwrap()
+            };
+            let close = |button: &gtk::MenuButton| {
+                button.popdown();
+                wait_for(|| !button.popover().unwrap().is_mapped());
+            };
+            widget
+                .activate_action("win.view", Some(&"icons".to_variant()))
+                .unwrap();
+            assert!(open(&view, "Image Thumbnails").is_sensitive());
+            let first_popup = view.popover().unwrap();
+            close(&view);
+            widget
+                .activate_action("win.view", Some(&"details".to_variant()))
+                .unwrap();
+            assert!(!open(&view, "Image Thumbnails").is_sensitive());
+            assert_eq!(view.popover().unwrap(), first_popup);
+            close(&view);
+            open(&select, "Invert Selection");
+            close(&select);
+            open(&tabs, "New Tab");
+            close(&tabs);
+            widget.activate_action("win.new-tab", None).unwrap();
+            wait_for(|| button("View").is_some_and(|b| b != view && b.popover().is_none()));
+            window.close();
+        },
+    );
+}
+
 // Run with an isolated display, e.g. xvfb-run -a cargo test -- --ignored.
 #[test]
 #[ignore = "requires a GTK display"]

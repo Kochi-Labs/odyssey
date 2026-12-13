@@ -161,6 +161,20 @@ fn tool_button<T: IsA<gtk::Button> + IsA<glib::Object>>(label: &'static str, ico
     button
 }
 
+// Each toolbar keeps its actions available to shortcuts. GTK only needs the
+// menu item widgets once the user first opens the corresponding popup.
+fn menu_on_open(
+    button: gtk::MenuButton,
+    model: impl Fn() -> gio::Menu + 'static,
+) -> gtk::MenuButton {
+    button.set_create_popup_func(move |button| {
+        if button.popover().is_none() {
+            button.set_menu_model(Some(&model()));
+        }
+    });
+    button
+}
+
 fn show_browser(app: &gtk::Application, directory: Directory, jobs: &jobs::Jobs) -> Rc<tabs::Tabs> {
     show_browser_with_id(app, directory, jobs, "")
 }

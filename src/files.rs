@@ -353,37 +353,33 @@ impl RowQuery {
 
 // A heading belongs to the first visible file in a section. GTK recycles
 // that file as a unit, keeping arrows, ranges and context menus file-only.
-fn group_heading(item: &gtk::ListItem, container: &gtk::Box) {
+fn group_heading(item: &gtk::ListItem, container: impl Fn(&gtk::ListItem) -> gtk::Box + 'static) {
     let label = OnceCell::<gtk::Label>::new();
-    item.connect_item_notify(glib::clone!(
-        #[weak]
-        container,
-        move |item| {
-            let title = item
-                .item()
-                .and_downcast::<gio::FileInfo>()
-                .and_then(|info| info.attribute_string(crate::directory::GROUP_HEADING));
-            if let Some(title) = title {
-                let heading = label.get_or_init(|| {
-                    let heading = gtk::Label::builder()
-                        .accessible_role(gtk::AccessibleRole::Heading)
-                        .xalign(0.)
-                        .single_line_mode(true)
-                        .ellipsize(gtk::pango::EllipsizeMode::Middle)
-                        .max_width_chars(1)
-                        .css_classes(["odyssey-group-heading"])
-                        .build();
-                    container.prepend(&heading);
-                    heading
-                });
-                heading.set_label(&title);
-                heading.set_tooltip_text(Some(&title));
-                heading.set_visible(true);
-            } else if let Some(heading) = label.get() {
-                heading.set_visible(false);
-            }
+    item.connect_item_notify(move |item| {
+        let title = item
+            .item()
+            .and_downcast::<gio::FileInfo>()
+            .and_then(|info| info.attribute_string(crate::directory::GROUP_HEADING));
+        if let Some(title) = title {
+            let heading = label.get_or_init(|| {
+                let heading = gtk::Label::builder()
+                    .accessible_role(gtk::AccessibleRole::Heading)
+                    .xalign(0.)
+                    .single_line_mode(true)
+                    .ellipsize(gtk::pango::EllipsizeMode::Middle)
+                    .max_width_chars(1)
+                    .css_classes(["odyssey-group-heading"])
+                    .build();
+                container(item).prepend(&heading);
+                heading
+            });
+            heading.set_label(&title);
+            heading.set_tooltip_text(Some(&title));
+            heading.set_visible(true);
+        } else if let Some(heading) = label.get() {
+            heading.set_visible(false);
         }
-    ));
+    });
 }
 
 pub(super) fn entry_rows(view: &Rc<View>) -> gtk::SignalListItemFactory {
@@ -394,10 +390,17 @@ pub(super) fn entry_rows(view: &Rc<View>) -> gtk::SignalListItemFactory {
         view.track(&columns);
         columns.row.add_css_class("odyssey-file-row");
         columns.name.add_css_class("odyssey-file-name");
-        let container = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        container.append(&columns.row);
-        group_heading(item, &container);
-        item.set_child(Some(&container));
+        item.set_child(Some(&columns.row));
+        // Ordinary rows need only the horizontal columns. Once an item hosts
+        // a heading, keep its vertical wrapper and recycle the heading label.
+        group_heading(item, |item| {
+            let row = item.child().expect("details row");
+            item.set_child(gtk::Widget::NONE);
+            let container = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            container.append(&row);
+            item.set_child(Some(&container));
+            container
+        });
         let query = columns.query.clone();
         columns.row.connect_map(glib::clone!(
             #[weak]
