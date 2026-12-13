@@ -79,14 +79,37 @@ impl Batch {
         cancel: &AtomicBool,
         progress: &mut dyn FnMut(u64, u64),
     ) -> io::Result<()> {
+        self.transfer_checked(
+            action,
+            source,
+            (destination, target_name),
+            cancel,
+            progress,
+            &mut |_| Ok(()),
+        )
+    }
+
+    pub(super) fn transfer_checked(
+        &self,
+        action: Action,
+        source: &Path,
+        (destination, target_name): (&Path, &OsStr),
+        cancel: &AtomicBool,
+        progress: &mut dyn FnMut(u64, u64),
+        verify: &mut dyn FnMut(&Metadata) -> io::Result<()>,
+    ) -> io::Result<()> {
         check(cancel)?;
+        let name = source.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+        let parent = directory(source.parent().ok_or(io::ErrorKind::InvalidInput)?, 0)?;
+        let source = pinned(&parent).join(name);
+        let meta = fs::symlink_metadata(&source)?;
+        verify(&meta)?;
         let out = self
             .destination
             .get_or_init(|| directory(destination, 0))
             .as_ref()
             .map_err(|e| io::Error::new(e.kind(), e.to_string()))?;
         let base = pinned(out);
-        let name = source.file_name().ok_or(io::ErrorKind::InvalidInput)?;
         let target = base.join(target_name);
         match fs::symlink_metadata(&target) {
             Ok(_) => {
@@ -99,9 +122,6 @@ impl Batch {
             _ => {}
         }
 
-        let parent = directory(source.parent().ok_or(io::ErrorKind::InvalidInput)?, 0)?;
-        let source = pinned(&parent).join(name);
-        let meta = fs::symlink_metadata(&source)?;
         if meta.is_dir() && base.canonicalize()?.starts_with(source.canonicalize()?) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -115,9 +135,14 @@ impl Batch {
                 result => return result,
             }
         } else if meta.is_file() {
-            return self
-                .files
-                .copy_named(&source, &base, target_name, progress, || check(cancel));
+            return self.files.copy_named(
+                &source,
+                &base,
+                target_name,
+                progress,
+                || check(cancel),
+                verify,
+            );
         }
 
         // A whole tree is one unit of publication, including on EXDEV.
@@ -135,6 +160,9 @@ impl Batch {
             node.visit(&source, Some(cancel))?;
         }
         check(cancel)?;
+        if action == Action::Copy {
+            verify(&fs::symlink_metadata(&source)?)?;
+        }
         publish(&staged.join(name), &target)?;
         if let Some(node) = manifest {
             // Publication commits the move. Finish source cleanup rather than

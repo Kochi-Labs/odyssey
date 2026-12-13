@@ -248,6 +248,36 @@ fn verify_chooser(window: &gtk::ApplicationWindow, jobs: &Jobs, directory: &Dire
     assert_eq!(snapshots[0].failed, 0);
     assert_eq!(fs::read(target.join(raw)).unwrap(), b"chooser dispatch");
     jobs.dismiss(snapshots[0].id);
+    let collision = jobs
+        .enqueue_transfer(
+            [source.clone()],
+            target.clone(),
+            crate::transfer::Action::Copy,
+        )
+        .unwrap();
+    wait_for(|| {
+        jobs.is_idle()
+            && jobs
+                .snapshots()
+                .iter()
+                .any(|j| j.id == collision && j.failed == 1)
+    });
+    gtk::prelude::WidgetExt::activate_action(window, "win.operations", None).unwrap();
+    let retry = || {
+        find(window.upcast_ref(), &|b: &gtk::Button| {
+            b.is_mapped() && b.label().as_deref() == Some("Retry Failed")
+        })
+    };
+    wait_for(|| retry().is_some());
+    fs::remove_file(target.join(raw)).unwrap();
+    retry().unwrap().emit_clicked();
+    wait_for(|| jobs.is_idle() && jobs.snapshots().len() == 2);
+    let attempts = jobs.snapshots();
+    assert_eq!((attempts[0].failed, attempts[1].completed), (1, 1));
+    assert_eq!(fs::read(target.join(raw)).unwrap(), b"chooser dispatch");
+    for job in attempts {
+        jobs.dismiss(job.id);
+    }
     fs::remove_file(source).unwrap();
     fs::remove_file(target.join(raw)).unwrap();
     fs::remove_dir(target).unwrap();
