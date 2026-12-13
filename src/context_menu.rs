@@ -114,9 +114,16 @@ impl FileMenu {
         list.add_tick_callback(move |list, _| {
             if let Some(row) = rows.bound_row(position)
                 && row.is_mapped()
+                && row.width() > 0
+                && row.height() > 0
+                && row.grab_focus()
             {
-                row.grab_focus();
                 return glib::ControlFlow::Break;
+            }
+            // GTK 4.14 can map a recycled row before allocating the new
+            // grid. A scroll at zero size leaves the focused row offscreen.
+            if list.width() > 0 && list.height() > 0 {
+                let _ = list.activate_action("list.scroll-to-item", Some(&position.to_variant()));
             }
             frames.set(frames.get() + 1);
             if frames.get() >= 5 {
