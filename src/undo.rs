@@ -87,6 +87,60 @@ impl Pins {
     }
 }
 
+// A preview may include thousands of files. Retain their identities, then pin
+// just the two descriptors needed by the worker for the current rename.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RenameSource {
+    pub path: PathBuf,
+    pub directory: bool,
+    parent: (u64, u64),
+    item: (u64, u64),
+    created: Option<std::time::SystemTime>,
+    changed: Option<(i64, i64)>,
+}
+
+impl RenameSource {
+    pub fn read(path: PathBuf) -> io::Result<Self> {
+        let folder = fs::metadata(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+        let file = fs::symlink_metadata(&path)?;
+        let created = file.created().ok();
+        Ok(Self {
+            path,
+            directory: file.is_dir(),
+            parent: (folder.dev(), folder.ino()),
+            item: (file.dev(), file.ino()),
+            created,
+            changed: created.is_none().then(|| (file.ctime(), file.ctime_nsec())),
+        })
+    }
+
+    pub fn selection(items: impl Iterator<Item = io::Result<Self>>) -> io::Result<Vec<Self>> {
+        // Renaming a hard link changes the ctime of every alias. If ctime
+        // is our only fallback, a second link would fail its identity check.
+        let mut aliases = std::collections::HashSet::new();
+        let mut sources = Vec::with_capacity(items.size_hint().0);
+        for item in items {
+            let source = item?;
+            if source.created.is_none() && !aliases.insert(source.item) {
+                return Err(io::Error::other(
+                    "This filesystem lacks creation times. Rename hard links to the same file separately.",
+                ));
+            }
+            sources.push(source);
+        }
+        Ok(sources)
+    }
+
+    pub fn check(&self) -> io::Result<()> {
+        match Self::read(self.path.clone()) {
+            Ok(current) if &current == self => Ok(()),
+            _ => Err(io::Error::other(
+                "Source changed or disappeared. Select the items again.",
+            )),
+        }
+    }
+}
+
 #[derive(Debug)]
 enum Change {
     Rename(PathBuf),
@@ -130,6 +184,45 @@ pub(crate) struct Batch {
 }
 
 impl Batch {
+    fn remember(&mut self, item: Item) {
+        if self.items.len() == MAX_ITEMS {
+            self.items.pop_front();
+        }
+        self.items.push_back(item);
+    }
+
+    pub fn rename_checked(&mut self, source: &RenameSource, target: PathBuf) -> io::Result<()> {
+        let original = &source.path;
+        if target.parent() != original.parent() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let pins = Pins::open(original)?;
+        source.check()?;
+        pins.verify(original, original)?;
+        renameat_with(
+            &pins.parent,
+            original.file_name().ok_or(io::ErrorKind::InvalidInput)?,
+            &pins.parent,
+            target.file_name().ok_or(io::ErrorKind::InvalidInput)?,
+            RenameFlags::NOREPLACE,
+        )?;
+        self.record_rename(original, target, pins)
+    }
+
+    fn record_rename(&mut self, original: &Path, target: PathBuf, pins: Pins) -> io::Result<()> {
+        pins.verify(original, &target).map_err(|error| {
+            io::Error::other(format!(
+                "Rename outcome uncertain. Check both {original:?} and {target:?}. {error}"
+            ))
+        })?;
+        self.remember(Item {
+            original: original.into(),
+            pins,
+            change: Change::Rename(target),
+        });
+        Ok(())
+    }
+
     pub fn rename(original: PathBuf, target: PathBuf) -> io::Result<Self> {
         // A filesystem operation can still succeed if recording identity
         // fails. In that case do not advertise an unsafe Undo.
@@ -159,10 +252,7 @@ impl Batch {
             && pins.verify(original, &payload).is_ok()
             && let Ok(item) = TrashItem::from_payload(original.into(), payload)
         {
-            if self.items.len() == MAX_ITEMS {
-                self.items.pop_front();
-            }
-            self.items.push_back(Item {
+            self.remember(Item {
                 original: original.into(),
                 pins,
                 change: Change::Trash(item),

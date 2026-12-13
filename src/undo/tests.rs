@@ -141,3 +141,41 @@ fn partial_trash_undo_preserves_duplicates_and_rejects_reused_records() {
         },
     );
 }
+
+#[test]
+fn bulk_rename_rejects_shared_ctime_without_birth_times() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("a");
+    let b = dir.path().join("b");
+    fs::write(&a, b"same").unwrap();
+    fs::hard_link(&a, &b).unwrap();
+    let fallback = [a, b].into_iter().map(|path| {
+        // Simulate metadata without birth times on the test filesystem.
+        let mut source = RenameSource::read(path)?;
+        source.created = None;
+        Ok(source)
+    });
+    assert!(RenameSource::selection(fallback).is_err());
+}
+
+#[test]
+fn bulk_rename_reports_unverified_destination_without_an_undo_receipt() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source");
+    let target = dir.path().join("target");
+    fs::write(&source, b"original").unwrap();
+    let pins = Pins::open(&source).unwrap();
+    fs::rename(&source, &target).unwrap();
+    fs::remove_file(&target).unwrap();
+    fs::write(&target, b"replacement").unwrap();
+    let mut batch = Batch::default();
+    let message = batch
+        .record_rename(&source, target.clone(), pins)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        message.contains(source.to_str().unwrap()) && message.contains(target.to_str().unwrap())
+    );
+    assert_eq!(batch.len(), 0);
+    assert_eq!(fs::read(target).unwrap(), b"replacement");
+}

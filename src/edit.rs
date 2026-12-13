@@ -1,4 +1,6 @@
-//! Name edits always target one child of the current local folder.
+//! Name edits stay within the current local folder.
+mod bulk;
+
 use std::{
     cell::RefCell,
     fs, io,
@@ -306,7 +308,18 @@ pub(super) fn install(
                 };
                 let (original, regular) = if rename {
                     let selected = directory.selection_model().selection();
-                    if selected.size() != 1 {
+                    if selected.size() > 1 {
+                        if let Some(paths) = directory.selected_paths(&selected) {
+                            glib::spawn_future_local(bulk::show(
+                                window,
+                                directory,
+                                paths,
+                                jobs.clone(),
+                            ));
+                        }
+                        return;
+                    }
+                    if selected.is_empty() {
                         return;
                     }
                     let pos = selected.minimum();

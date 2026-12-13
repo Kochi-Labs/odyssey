@@ -69,6 +69,12 @@ Press **Ctrl+Shift+N** to create a folder or **F2** to rename one selected local
 
 For a regular file, choose **Change only the extension** to preview the full name. **Rename original** replaces the name, while **Save a copy** keeps both files. Both preserve the bytes. The extension can change which app opens a file. Use **Convert Image** ([#53](https://github.com/Kochi-Labs/odyssey/issues/53)) for image format conversion.
 
+For several local items, press **F2** or choose **Bulk Rename…**. **Find and replace** matches literal, case-sensitive text anywhere in each filename. **Number in list order** uses a prefix and starting number, keeping each file’s final extension. Choose **Preview** to review every name. Changing a field requires another preview.
+
+**Rename** is available once all proposed names are valid and free. Swaps and chains that reuse a selected name require separate batches. Odyssey checks again before queuing. In **Operations**, cancel remaining items or open **View Errors** to see individual failures. Completed renames survive cancellation.
+
+On filesystems without creation times, rename hard links to the same file in separate batches. If Odyssey cannot confirm the folder distinguishes uppercase and lowercase names, preview blocks targets that differ only by case. If a conflict appears during the operation, Odyssey reports it in **View Errors** and leaves the existing file intact.
+
 ### Open a path and pin folders
 
 Click a folder in the path below the heading to jump to it, or use **Tab** and **Enter** to follow a link. **Parents** lists all ancestors, nearest first, including folders hidden by a narrow window. Use the arrow keys and **Enter** to choose one. **Alt+Left** returns to the original folder in one step.
@@ -207,7 +213,7 @@ When a restore reaches the worker, it checks the selected file and its Trash rec
 
 Open **Operations** (**Ctrl+J**) when the queue is idle. Choose **Undo Rename** or **Undo Move to Trash**, review the full paths and confirm **Undo**. This works after you navigate away. Only successfully recorded items are listed, even if part of a batch failed or was cancelled.
 
-Odyssey keeps up to 16 operations and 64 items in memory for this session. For a larger Trash batch, Undo covers the last 64 recorded items. It checks the original item and parent folder, verifies the Trash record where applicable, and refuses to overwrite a destination. Each confirmed Undo uses its history entry. If an item changed, a name is occupied or you cancelled Undo, check **View Errors** and use **F2** or **Places → Trash → Restore** to recover remaining items.
+Odyssey keeps up to 16 operations and 64 items in memory for this session. For a larger Bulk Rename or Trash batch, Undo covers the last 64 recorded items. It checks the original item and parent folder, verifies the Trash record where applicable, and refuses to overwrite a destination. Each confirmed Undo uses its history entry. If an item changed, a name is occupied or you cancelled Undo, check **View Errors** and use **F2** or **Places → Trash → Restore** to recover remaining items.
 
 ### Background file operations
 

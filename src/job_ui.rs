@@ -240,6 +240,7 @@ impl JobRow {
             }
             Operation::Trash => "Move to Trash".to_owned(),
             Operation::Restore => "Restore from Trash".to_owned(),
+            Operation::Rename => "Bulk Rename".to_owned(),
             Operation::Undo => "Undo".to_owned(),
         };
         let title = gtk::Label::builder()
@@ -303,6 +304,7 @@ impl JobRow {
             Operation::ConvertTo(_) => "converted",
             Operation::Trash => "trashed",
             Operation::Restore => "restored",
+            Operation::Rename => "renamed",
             Operation::Undo => "undone",
         };
         let mut message = format!(
