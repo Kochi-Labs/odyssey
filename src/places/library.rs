@@ -3,6 +3,7 @@ mod stars;
 mod tests;
 use gtk::{gio, glib, prelude::*};
 use std::{
+    cell::{Cell, RefCell},
     path::{Path, PathBuf},
     rc::Rc,
 };
@@ -10,6 +11,19 @@ use std::{
 pub(crate) fn remember(file: &gio::File) {
     // The launch path is also exercised without GTK by command-line fixtures.
     if gtk::is_initialized_main_thread() && history_enabled() {
+        let uri = file.uri();
+        if !can_save(&uri) {
+            return;
+        }
+        let manager = gtk::RecentManager::default();
+        if manager
+            .lookup_item(&uri)
+            .ok()
+            .flatten()
+            .is_some_and(|i| i.is_private_hint())
+        {
+            return;
+        }
         // Register the application explicitly. GTK's add_item drops the entry
         // if the process has no global GLib application name.
         let (content_type, _) = gio::content_type_guess(file.basename(), None::<&[u8]>);
@@ -23,7 +37,7 @@ pub(crate) fn remember(file: &gio::File) {
             &[],
             false,
         );
-        gtk::RecentManager::default().add_full(&file.uri(), &data);
+        manager.add_full(&uri, &data);
     }
 }
 
@@ -130,59 +144,150 @@ pub(crate) fn install(
     }
 }
 
+// Keep percent-encoded octets intact, including non-UTF-8 filenames and
+// literal '?'/'#' in a local path. Opaque or malformed references stay private.
+fn parsed_location(uri: &str) -> Option<glib::Uri> {
+    let parsed = glib::Uri::parse(uri, glib::UriFlags::ENCODED).ok()?;
+    (parsed.host().is_some()
+        || parsed.scheme().eq_ignore_ascii_case("file") && parsed.path().starts_with('/'))
+    .then_some(parsed)
+}
+
+fn can_save(uri: &str) -> bool {
+    parsed_location(uri)
+        .is_some_and(|u| u.userinfo().is_none() && u.query().is_none() && u.fragment().is_none())
+}
+
 fn label_for_uri(uri: &str) -> String {
-    if let Ok((path, None)) = glib::filename_from_uri(uri) {
+    let Some(parsed) = parsed_location(uri) else {
+        return "Private file location".into();
+    };
+    let public = parsed.to_string_partial(
+        glib::UriHideFlags::USERINFO | glib::UriHideFlags::QUERY | glib::UriHideFlags::FRAGMENT,
+    );
+    if let Ok((path, None)) = glib::filename_from_uri(&public) {
         glib::filename_display_name(path).into()
     } else {
-        uri.to_owned()
+        public.into()
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StarRead {
+    Idle,
+    Reading,
+    Rescan,
+    Closed,
+}
+
+impl StarRead {
+    // Only the transition out of Idle dispatches a worker.
+    fn request(state: &Cell<Self>) -> bool {
+        match state.get() {
+            Self::Idle => {
+                state.set(Self::Reading);
+                true
+            }
+            Self::Reading | Self::Rescan => {
+                state.set(Self::Rescan);
+                false
+            }
+            Self::Closed => false,
+        }
+    }
+    fn next(state: &Cell<Self>) -> bool {
+        match state.get() {
+            Self::Rescan => {
+                state.set(Self::Reading);
+                true
+            }
+            Self::Reading => {
+                state.set(Self::Idle);
+                false
+            }
+            Self::Idle | Self::Closed => false,
+        }
+    }
+}
 struct View {
     place: Place,
-    items: gtk::StringList,
+    items: gio::ListStore,
     selection: gtk::SingleSelection,
     status: gtk::Label,
-    revision: std::cell::Cell<u64>,
+    star_read: Cell<StarRead>,
+    recent_watch: RefCell<Option<(gtk::RecentManager, glib::SignalHandlerId)>>,
 }
 
 impl View {
     fn reload(self: &Rc<Self>) {
-        let revision = self.revision.get() + 1;
-        self.revision.set(revision);
-        if self.place == Place::Recent {
-            self.fill(recent());
+        if self.star_read.get() == StarRead::Closed {
             return;
         }
-        let view = self.clone();
-        glib::spawn_future_local(async move {
-            let result = gio::spawn_blocking(|| stars::list(&stars_dir())).await;
-            if revision != view.revision.get() {
-                return;
+        if self.place == Place::Recent {
+            if history_enabled() {
+                if self.recent_watch.borrow().is_none() {
+                    let manager = gtk::RecentManager::default();
+                    let id = manager.connect_changed(glib::clone!(
+                        #[weak(rename_to = view)]
+                        self,
+                        move |_| view.reload()
+                    ));
+                    self.recent_watch.replace(Some((manager, id)));
+                }
+                self.fill(recent());
+            } else {
+                self.disconnect_recent();
+                self.fill(Vec::new());
             }
-            match result {
-                Ok(Ok(uris)) => view.fill(uris),
-                Ok(Err(e)) => view
-                    .status
-                    .set_label(&format!("Could not load Starred: {e}")),
-                Err(_) => view.status.set_label("Could not load Starred"),
+            return;
+        }
+        if !StarRead::request(&self.star_read) {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            loop {
+                let result = gio::spawn_blocking(|| stars::list(&stars_dir())).await;
+                let Some(view) = weak.upgrade() else {
+                    break;
+                };
+                if view.star_read.get() == StarRead::Closed {
+                    break;
+                }
+                if StarRead::next(&view.star_read) {
+                    continue;
+                }
+                match result {
+                    Ok(Ok(uris)) => view.fill(uris),
+                    Ok(Err(e)) => view
+                        .status
+                        .set_label(&format!("Could not load Starred: {e}")),
+                    Err(_) => view.status.set_label("Could not load Starred"),
+                }
+                break;
             }
         });
     }
 
+    fn disconnect_recent(&self) {
+        if let Some((manager, id)) = self.recent_watch.take() {
+            manager.disconnect(id);
+        }
+    }
+
     fn fill(&self, uris: Vec<String>) {
-        let uris: Vec<_> = uris.iter().map(String::as_str).collect();
         let previous = self.selected();
-        self.items.splice(0, self.items.n_items(), &uris);
-        if let Some(position) = uris
+        let position = uris
             .iter()
-            .position(|uri| Some(*uri) == previous.as_deref())
-        {
+            .position(|uri| Some(uri.as_str()) == previous.as_deref());
+        let rows: Vec<_> = uris.into_iter().map(glib::BoxedAnyObject::new).collect();
+        self.items.splice(0, self.items.n_items(), &rows);
+        if let Some(position) = position {
             self.selection.set_selected(position as u32);
         }
         let text = if self.place == Place::Recent && !history_enabled() {
             "Recent file history is disabled in desktop settings."
-        } else if uris.is_empty() {
+        } else if rows.is_empty() {
             match self.place {
                 Place::Recent => "No recent files",
                 Place::Starred => "No starred files",
@@ -193,8 +298,15 @@ impl View {
         self.status.set_label(text);
     }
 
-    fn selected(&self) -> Option<glib::GString> {
-        self.items.string(self.selection.selected())
+    fn selected(&self) -> Option<String> {
+        Some(
+            self.selection
+                .selected_item()?
+                .downcast::<glib::BoxedAnyObject>()
+                .ok()?
+                .borrow::<String>()
+                .clone(),
+        )
     }
 }
 
@@ -221,7 +333,7 @@ fn open_view(
         .margin_bottom(12)
         .build();
     dialog.set_child(Some(&content));
-    let model = gtk::StringList::new(&[]);
+    let model = gio::ListStore::new::<glib::BoxedAnyObject>();
     let selection = gtk::SingleSelection::new(Some(model.clone()));
     let factory = gtk::SignalListItemFactory::new();
     factory.connect_setup(|_, item| {
@@ -235,13 +347,9 @@ fn open_view(
         ));
     });
     factory.connect_bind(|_, item| {
-        let uri = item
-            .item()
-            .and_downcast::<gtk::StringObject>()
-            .unwrap()
-            .string();
+        let row = item.item().and_downcast::<glib::BoxedAnyObject>().unwrap();
         let label = item.child().and_downcast::<gtk::Label>().unwrap();
-        let display = label_for_uri(&uri);
+        let display = label_for_uri(&row.borrow::<String>());
         label.set_label(&display);
         label.set_tooltip_text(Some(&display));
     });
@@ -259,8 +367,17 @@ fn open_view(
         items: model,
         selection: selection.clone(),
         status,
-        revision: Default::default(),
+        star_read: Cell::new(StarRead::Idle),
+        recent_watch: RefCell::default(),
     });
+    dialog.connect_hide(glib::clone!(
+        #[weak]
+        view,
+        move |_| {
+            view.star_read.set(StarRead::Closed);
+            view.disconnect_recent();
+        }
+    ));
     let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     content.append(&buttons);
     let open = gtk::Button::with_label("Open");
@@ -377,6 +494,14 @@ async fn visit(
     view: &View,
     reveal: &dyn Fn(&Path),
 ) {
+    let shareable = can_save(uri);
+    let local_details =
+        shareable && glib::filename_from_uri(uri).is_ok_and(|(_, host)| host.is_none());
+    if !open_file && !shareable {
+        view.status
+            .set_label("Use Open to access this private file location.");
+        return;
+    }
     let file = gio::File::for_uri(uri);
     let info = file
         .query_info_future(
@@ -396,7 +521,12 @@ async fn visit(
             return;
         }
         Err(e) => {
-            view.status.set_label(&format!("File unavailable: {e}"));
+            if local_details {
+                view.status.set_label(&format!("File unavailable: {e}"));
+            } else {
+                view.status
+                    .set_label("File unavailable. Check the connection or access permissions.");
+            }
             return;
         }
     }
@@ -404,10 +534,13 @@ async fn visit(
         let ctx = gtk::prelude::WidgetExt::display(dialog).app_launch_context();
         match gio::AppInfo::launch_default_for_uri_future(uri, Some(&ctx)).await {
             Ok(()) => {
-                remember(&file);
+                if shareable {
+                    remember(&file);
+                }
                 dialog.close();
             }
-            Err(e) => view.status.set_label(&format!("Could not open file: {e}")),
+            Err(e) if local_details => view.status.set_label(&format!("Could not open file: {e}")),
+            Err(_) => view.status.set_label("Could not open the remote file."),
         }
     } else if let Some(path) = file.path() {
         dialog.close();

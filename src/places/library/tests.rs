@@ -74,7 +74,16 @@ fn disabled_history_is_neither_read_nor_recorded_and_clearing_needs_confirmation
             wait_for(|| manager.has_item(&file.uri()));
             let private =
                 gtk::RecentData::new(None, None, "text/plain", "another", "true %u", &[], true);
-            assert!(manager.add_full("file:///private-test-document", &private));
+            let private_uri = "file:///private-test-document";
+            assert!(manager.add_full(private_uri, &private));
+            remember(&gio::File::for_uri(private_uri));
+            assert!(
+                manager
+                    .lookup_item(private_uri)
+                    .unwrap()
+                    .unwrap()
+                    .is_private_hint()
+            );
             assert!(recent().contains(&file.uri().to_string()));
             assert!(
                 !recent()
@@ -89,6 +98,10 @@ fn disabled_history_is_neither_read_nor_recorded_and_clearing_needs_confirmation
             let recent_window = toplevel("Recent");
             let model = list(&recent_window);
             assert_eq!(model.n_items(), 1);
+            manager.remove_item(&file.uri()).unwrap();
+            wait_for(|| model.n_items() == 0);
+            remember(&file);
+            wait_for(|| model.n_items() == 1);
             settings.set_gtk_recent_files_enabled(false);
             wait_for(|| model.n_items() == 0);
             let ignored = gio::File::for_path(home.join("new.txt"));
@@ -231,7 +244,7 @@ fn default_open_records_success_and_recent_can_reopen_it() {
                 .set_gtk_recent_files_enabled(true);
             let folder = home.join("Documents");
             fs::create_dir(&folder).unwrap();
-            let path = folder.join("a document.txt");
+            let path = folder.join("a ?query#fragment document.txt");
             fs::write(&path, b"hello").unwrap();
             let file = gio::File::for_path(&path);
             let directory = crate::Directory::for_folder(&gio::File::for_path(&folder));
@@ -254,6 +267,115 @@ fn default_open_records_success_and_recent_can_reopen_it() {
             button(&view, "Open").emit_clicked();
             wait_for(|| received().lines().count() == 2 && !view.is_visible());
             assert!(received().lines().all(|p| Path::new(p) == path));
+        },
+    );
+}
+
+#[test]
+fn remote_display_and_star_records_exclude_sensitive_uri_components() {
+    let root = tempfile::tempdir().unwrap();
+    let uri = "sftp://fixture-user:fixture-password@host.invalid/report?key=fixture-query#fixture-fragment";
+    assert_eq!(label_for_uri(uri), "sftp://host.invalid/report");
+    assert!(stars::add(root.path(), uri).is_err());
+    assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
+    let local = gio::File::for_path(root.path().join("x?login#hash"));
+    assert_eq!(
+        label_for_uri(&local.uri()),
+        local.path().unwrap().display().to_string()
+    );
+    stars::add(root.path(), &local.uri()).unwrap();
+    assert_eq!(stars::list(root.path()).unwrap(), [local.uri().as_str()]);
+}
+
+#[test]
+fn starred_change_bursts_schedule_at_most_one_follow_up() {
+    let state = Cell::new(StarRead::Idle);
+    assert!(StarRead::request(&state));
+    for _ in 0..1000 {
+        assert!(!StarRead::request(&state));
+    }
+    assert!(StarRead::next(&state));
+    assert!(!StarRead::next(&state));
+    assert!(StarRead::request(&state));
+    assert!(!StarRead::request(&state));
+    state.set(StarRead::Closed);
+    assert!(!StarRead::next(&state));
+    assert!(!StarRead::request(&state));
+}
+
+#[test]
+#[ignore = "requires private GTK history and D-Bus"]
+fn sensitive_external_recent_is_displayed_safely_and_only_used_on_open() {
+    in_private_trash_session(
+        "places::library::tests::sensitive_external_recent_is_displayed_safely_and_only_used_on_open",
+        |home| {
+            let app = test_app();
+            gtk::Settings::default()
+                .unwrap()
+                .set_gtk_recent_files_enabled(true);
+            let manager = gtk::RecentManager::default();
+            let uri = "odyssey-private://fake-user:fake-credential@offline.invalid/report?key=fake-key#fake-fragment";
+            let file = gio::File::for_uri(uri);
+            // GIO can strip a password when canonicalizing an unknown scheme.
+            assert!(file.uri().contains("fake-key"));
+            remember(&file);
+            assert!(manager.items().is_empty());
+            let public = "odyssey-private://offline.invalid/report";
+            let external = gtk::RecentData::new(
+                None,
+                None,
+                "text/plain",
+                "Fixture Reader",
+                "true %u",
+                &[],
+                false,
+            );
+            manager.add_full(uri, &external);
+            let requests = Rc::new(RefCell::new(Vec::new()));
+            let missing = home.join("fake-credential in backend error");
+            assert!(gio::Vfs::default().register_uri_scheme(
+                "odyssey-private",
+                Some(Box::new(glib::clone!(
+                    #[strong]
+                    requests,
+                    move |_, requested| {
+                        requests.borrow_mut().push(requested.to_string());
+                        Some(gio::File::for_path(&missing))
+                    }
+                ))),
+                None
+            ));
+            let dir = crate::Directory::for_folder(&gio::File::for_path(home));
+            let _tabs = crate::show_browser(&app, dir, &crate::jobs::Jobs::default());
+            let main = app.active_window().unwrap();
+            wait_for(|| main.is_mapped());
+            gtk::prelude::WidgetExt::activate_action(&main, "win.recent-files", None).unwrap();
+            let dialog = toplevel("Recent");
+            let row_label = || {
+                find(dialog.upcast_ref(), &|label: &gtk::Label| {
+                    label.text() == public
+                })
+            };
+            wait_for(|| row_label().is_some());
+            assert_eq!(row_label().unwrap().tooltip_text().as_deref(), Some(public));
+            assert!(requests.borrow().is_empty());
+            button(&dialog, "Open").emit_clicked();
+            wait_for(|| {
+                find(dialog.upcast_ref(), &|label: &gtk::Label| {
+                    label.text().starts_with("File unavailable")
+                })
+                .is_some()
+            });
+            assert_eq!(&*requests.borrow(), &[uri]);
+            for secret in ["fake-user", "fake-credential", "fake-key", "fake-fragment"] {
+                assert!(
+                    find(dialog.upcast_ref(), &|l: &gtk::Label| l
+                        .text()
+                        .contains(secret)
+                        || l.tooltip_text().is_some_and(|t| t.contains(secret)))
+                    .is_none()
+                );
+            }
         },
     );
 }

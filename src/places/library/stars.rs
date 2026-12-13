@@ -15,6 +15,12 @@ fn key(uri: &str) -> String {
 }
 
 pub(super) fn add(dir: &Path, uri: &str) -> io::Result<()> {
+    if !super::can_save(uri) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "This private file location cannot be saved.",
+        ));
+    }
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)

@@ -24,7 +24,7 @@ Omit the path to open your home directory. Use **Back** (Alt+Left) or **Forward*
 
 Choose **Places → Recent** for the desktop's shared GTK recent-file list, or **Places → Starred** for files saved in Odyssey. Right-click a regular file and choose **Star File**. Both views offer **Open** and **Show in Folder**. If a document has moved or its volume is offline, Odyssey reports the unavailable location. **Unstar** removes the saved reference.
 
-Odyssey honors the desktop GTK recent-history setting when recording and displaying recently opened files. **Clear Recent History…** asks before clearing the shared GTK list for all applications. Starred references are stored in the user data directory and persist across launches.
+Odyssey honors the desktop GTK recent-history setting and private entries. For remote addresses with login details, query parameters or fragments, Recent shows the public location. **Open** uses the original link for that request. Odyssey skips saving these addresses in Recent and Starred. **Clear Recent History…** asks before clearing the shared GTK list for all applications. Starred references are stored in the user data directory and persist across launches.
 
 
 Press **Ctrl+F** and type part of a filename to filter the current folder. Matching ignores case and treats punctuation literally. The filter uses the loaded list and respects **Show hidden**. Press **Escape** to restore the list. Opening another folder clears the filter.
