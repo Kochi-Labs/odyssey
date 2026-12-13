@@ -2,7 +2,18 @@
 
 Odyssey is a native Linux file explorer written in Rust with GTK4. It lists folders first, lets you sort by name, size or modification time, and opens files with your desktop’s default application.
 
-## Odyssey vs. Dolphin and Nautilus
+## Local folder launch
+
+| Private desktop | List a 1,000-file folder | List a 100,000-file folder | Peak RSS at 100,000 files | CPU to list 100,000 files |
+| --- | ---: | ---: | ---: | ---: |
+| Ready before launch | **145.7 ms** (152.5) | **138.9 ms** (146.2) | 61.19 MiB | 140 ms |
+| Starting with Odyssey | **503.5 ms** (513.4) | **544.1 ms** (584.0) | 61.34 MiB | 150 ms |
+
+Release build `d88a83e` on Fedora 44, Core Ultra 5 125H, Btrfs/NVMe, Rust 1.97.1, GTK 4.22.5 and KWin Wayland with Cairo. Each cell gives the median of five fresh launches, with the slowest time in parentheses. The two modes alternated on newly generated warm folders. CPU and peak resident memory cover the Odyssey process. All twenty runs recorded zero CPU ticks during the three-second idle sample.
+
+Both modes time process launch through the full sorted count observed over accessibility. All ten launches on a responsive desktop finished under 450 ms. The original benchmark starts Odyssey as soon as the private Wayland socket and accessibility registry exist. That mode includes time waiting for KWin to serve its first clients and missed the 450 ms target. [Reproduce the measurements](#reproduce-the-measurements)
+
+## Earlier comparison with Dolphin and Nautilus
 
 | List a 1,000-file folder | List a 100,000-file folder | Resident RAM at 100,000 files | CPU time to list 100,000 files |
 | :---: | :---: | :---: | :---: |
@@ -68,7 +79,7 @@ For local files and folders, choose **Copy Path** or **Copy Paths** to copy abso
 
 ### Create documents
 
-Right-click empty space and choose **New Document…**, or press **Ctrl+Alt+N**. Choose **Empty File** or a desktop template, enter a filename and press **Enter**. Odyssey keeps existing files intact and selects the new file when it appears.
+In a local folder, right-click empty space and choose **New Document…**, or press **Ctrl+Alt+N**. Choose **Empty File** or a desktop template, enter a filename and press **Enter**. Odyssey keeps existing files intact and selects the new file when it appears.
 
 To save copied text or a PNG screenshot, right-click the background of a writable local folder and choose **Paste as New File…**. Confirm the file format and name, then choose **Save**. Existing files are kept, and cancelling discards the staged data.
 
@@ -99,7 +110,7 @@ gdbus call --session --dest org.freedesktop.FileManager1 \
   "['file://$folder/Example%20file.txt']" ""
 ```
 
-Each request opens a fresh window per parent folder. Once the listing loads, Odyssey selects the requested items, reveals hidden entries if needed, and scrolls to the first match. The footer reports missing items. Odyssey accepts local file URIs and never opens or executes the requested files.
+Each request opens a fresh window per parent folder. Once the listing loads, Odyssey selects the requested items, reveals hidden entries if needed, and scrolls to the first match. The footer reports missing items. Odyssey accepts local file URIs and supported network URIs. It asks before connecting to a remote folder and never opens or executes the requested files.
 
 ### Create folders and rename items
 
@@ -119,19 +130,43 @@ Click a folder in the path below the heading to jump to it, or use **Tab** and *
 
 Press **Ctrl+L**, enter an absolute local path or one starting with `~/`, then press **Enter**. Spaces are literal. **Escape** returns to the file list. A missing or unreadable folder leaves the current location and history intact. **Back** returns to the previous folder after a successful visit.
 
-Open a folder and choose **Places → Pin Folder**. Use the pencil beside a bookmark to rename or remove it. A missing target stays pinned so you can retry after reconnecting a drive. Odyssey saves local bookmarks in `$XDG_CONFIG_HOME/odyssey/bookmarks.ini` (normally `~/.config/odyssey/bookmarks.ini`).
+Open a folder and choose **Places → Pin Folder**. Use the pencil beside a bookmark to rename or remove it. A missing target stays pinned so you can retry after reconnecting a drive. Odyssey saves local paths and remote bookmark addresses in `$XDG_CONFIG_HOME/odyssey/bookmarks.ini` (normally `~/.config/odyssey/bookmarks.ini`).
 
 ### Browse mounted volumes and network folders
 
 **Places** lists volumes mounted in your desktop session. Select a volume to browse it. If the active volume is removed, Odyssey returns to **Home**. Reconnect the drive and select it in **Places** to resume.
 
-For SFTP or WebDAV, install the matching GIO backend (for example, `gvfs-backends` on Ubuntu) and run Odyssey in a desktop D-Bus session. Press **Ctrl+L**, type an address such as `sftp://sam@host/reports`, `dav://host:8080/share` or `davs://host/share`, and press **Enter**. Use `davs` for HTTPS. Odyssey reads the directory before switching views and uses those entries for the first listing. Enter credentials in the sign-in prompt. Odyssey rejects addresses containing a password, query or fragment.
+Run Odyssey in a desktop D-Bus session with GVfs installed. Ubuntu packages the network backends in `gvfs-backends`. On Fedora install the matching backend, such as `gvfs-smb` for Windows shares. If a protocol is unavailable, check that its backend is installed and restart the desktop session.
 
-In Details view, Odyssey reuses available sort values and keeps the last 128 remote row results available for scrolling and column changes. Each view allows up to 16 simultaneous detail requests. Rows that leave the viewport release their requests. Press **F5** or **Ctrl+R** to refresh cached details after changes on the server. Missing values stay unknown.
+Open **Places → Connect to Server** to enter a host, account, port and folder or paste an address. Choose **Discover Servers** to query the desktop network browser on demand. If a server does not advertise itself, enter its address directly. **Ctrl+L**, the desktop launcher and the command line also accept these addresses.
 
-Choose **Cancel connection** or press **Escape** in the address field to keep the previous folder. After connecting, **Back** and **Forward** retain the remote URI. If the connection drops, restore the network, press **Ctrl+L** and resubmit the address. Bookmarks, previews and file edits are available for local files and folders.
+| Backend | Example | Tested on isolated servers |
+| --- | --- | --- |
+| SFTP | `odyssey 'sftp://sam@host/reports'` | Authentication, denied access, navigation, upload, download, conflicts and interrupted download recovery |
+| SMB | `smb://server/share/Quarter%20Notes` | Guest and authenticated access, rejected login, read-only and denied shares, reconnect and disconnect across panes |
+| WebDAV | `davs://host/share` or `dav://host:8080/share` | HTTPS authentication, denial, interrupted listing, reconnect and delayed HTTP listings |
 
-**Properties** shows the access rights reported by the server. If read access is unknown, Odyssey lets you try opening a file. An explicit denial blocks the read. Even on writable shares, local-only commands such as **Move to Trash** stay unavailable. Pressing **Delete** in a remote folder leaves the selection intact.
+Use **davs** for HTTPS. Omit passwords, queries and fragments. Enter credentials and review trust requests in the desktop prompts. **Manage Saved Passwords** opens the desktop password manager where available. **Pin Folder** saves the address, including the account and path. Use the pencil to rename, reorder or remove a pin. Removing a pin leaves credentials in the keyring.
+
+Odyssey reads the new folder before switching. **Cancel connection** or **Escape** from the address field keeps the previous listing. After a failure, reconnect and retry the address. To disconnect, use the eject button beside the mount in **Places**. Finish active jobs or cancel them in **Operations** first. Affected panes return to Home when the mount disappears.
+
+The listing supplies names and available sizes, types and modification times for sorting and display. Each view keeps up to 128 recent detail results and requests at most 16 missing details at once. Unknown values stay unknown. Odyssey uses change notifications when available and refreshes remote folders on refocus after five seconds. Use **F5** for an immediate refresh. **Subfolders** searches names without reading file contents. It skips links and limits traversal to 64 levels and 4,096 pending folders.
+
+#### Work on a share
+
+On a writable share, use **Ctrl+Shift+N** for a folder, **Ctrl+Alt+N** for an empty file and **F2** for a single rename. **Properties** shows reported permissions. Remote permission editing is unavailable. **Include folder contents** requests a recursive size calculation up to 512 folders, 100,000 entries and 32 levels. Access, capacity and change notifications depend on the server.
+
+Use **Remove from Share…** to review removal. Server Trash and permanent deletion require explicit confirmation and sufficient identity and access information from the backend. Restore through the server's Trash interface. Permanent deletion cannot be undone.
+
+Copy between panes by dragging or using **Ctrl+C** and **Ctrl+V**. **Operations** runs one network transfer at a time, using one 128 KiB buffer across the batch. Folder copies include hidden files and empty folders. Links, special files and nesting beyond 64 levels stop the copy. Publication requires a rename without overwrite. At a conflict, **Skip**, **Keep Both** under a new name or **Discard** the remaining work. Existing folders are never merged.
+
+A move can rename directly on the same mount when the backend supplies a stable identity and version. If it must copy across filesystems, Odyssey keeps the original and reports that in **Operations**. Verify the copy before deciding whether to remove the source.
+
+**Pause** interrupts the current item. Reconnect and choose **Resume** or **Retry** to copy that item from the beginning. Completed top-level items stay in place. After restarting Odyssey, open **Operations** to review interrupted items. Private checkpoints in `$XDG_STATE_HOME/odyssey/network` (default `~/.local/state/odyssey/network`) store source and target addresses and a metadata fingerprint for the active item. They omit queued items and file contents. Recovery always requires user action and retries as a copy. A changed or unverifiable source may require a fresh selection. Servers with coarse timestamps may miss changes of the same size.
+
+Cancelled downloads release their local staging directory. An interrupted upload may leave a hidden `.odyssey-…` sibling. Inspect the path reported in **Operations** before removing it. Odyssey cannot safely delete a remote partial that another client may have replaced.
+
+Applications with URI support can open a remote file directly. For a local-only application, choose a download folder and open the saved copy there. Edits stay local until you explicitly copy the file back under a new name.
 
 #### Check WebDAV and offline recovery
 
@@ -158,7 +193,7 @@ ODYSSEY_TEST_WEBDAV_PORT=18765 cargo test --locked --bin odyssey places::locatio
 
 Run `scripts/network-tests.sh` from the repository root on a GTK display, or use `xvfb-run -a scripts/network-tests.sh` on a headless machine. The Linux checks workflow lists the Ubuntu packages for this job. Ordinary tests need neither rclone nor a network connection.
 
-The script uses separate temporary homes and D-Bus sessions for SFTP, HTTPS WebDAV and a missing-backend check. Each read-only server binds to a loopback port and uses a fresh password and host key or certificate. The tests answer GIO sign-in requests, check cancellation and rejected credentials, list a file, try missing and inaccessible folders, interrupt a listing and restart the server at the same address. The WebDAV fixture returns HTTP 403 for the private folder. The SFTP server hides its contents. The test checks the previous local listing after every failure. The missing-backend case uses the local GIO implementation. CI runs the script twice to check that a previous mount or saved credential is never required.
+The checks use temporary homes, private D-Bus sessions and loopback servers. They cover sign-in cancellation, a missing backend and failed navigation. The writable SFTP test interrupts a 16 MiB download by stopping the server, reloads the checkpoint, reconnects and verifies every byte. Run `scripts/samba-tests.sh` separately with Samba and the GVfs SMB backend. CI runs both scripts twice. For delayed WebDAV timings, run `python3 scripts/measure-webdav.py` on a GTK display with the GVfs WebDAV backend.
 
 ### Browse in tabs
 
@@ -176,7 +211,7 @@ For a regular file, choose **Calculate** under **SHA-256** to read it on a backg
 
 Closing the dialog discards unapplied edits. Only the owner or an administrator can edit permissions. Odyssey checks the item’s identity again before saving and reports any failure in the dialog. Symbolic links show their target without offering permission edits.
 
-Press **Alt+P** in the file list or choose **Preview** to toggle a pane that follows the selection. It reads local UTF-8 text up to 64 KiB and PNG or JPEG images up to 8 MiB and 8 million pixels. Selecting a different file or closing the pane cancels the previous request. Preview skips symbolic links, special files and remote locations.
+Press **Alt+P** in the file list or choose **Preview** to toggle a pane that follows the selection. It reads local and remote UTF-8 text up to 64 KiB and PNG or JPEG images up to 8 MiB and 8 million pixels. Selecting a different file or closing the pane cancels the previous request. Preview skips symbolic links and special files. Remote files need a known size.
 
 ### Adjust the view
 
@@ -190,7 +225,7 @@ Choose **View → Details Columns…** to show or hide Size, Modified and Type. 
 
 Trash has its own column choices. **Date Deleted** shows when the item entered Trash and sorts by that timestamp. **Original Location** shows its former parent folder, so entries with the same name can be distinguished. A dash means the information is unavailable. Leaving a Trash view sorted by deletion date resets the order to Name.
 
-Choose **View → Icons** for a grid of files. Turn on **View → Image Thumbnails** to see local PNG and JPEG images up to 8 MiB and 8 million pixels. Themed icons appear immediately and stay in place for unsupported or unreadable images. Scrolling away, changing folders or switching off thumbnails cancels pending requests. Two workers decode images in the background. The in-memory cache holds up to 96 thumbnails of at most 128 × 128 pixels each (6 MiB of pixel data).
+Choose **View → Icons** for a grid of files. Turn on **View → Image Thumbnails** to see PNG and JPEG images up to 8 MiB locally or 1 MiB remotely, with an 8 million pixel limit. Themed icons appear immediately and stay in place for unsupported or unreadable images. Scrolling away, changing folders or switching off thumbnails cancels pending requests. Two workers decode images in the background. The local in-memory cache holds up to 96 thumbnails of at most 128 × 128 pixels each (6 MiB of pixel data).
 
 On GTK 4.18.6 under Xvfb, a launch with 100,000 PNG filenames (50,000 hard links to each of two files) produced zero inotify access events on either file through 500 ms after the first populated frame. Opening **Icons** kept the count at zero for another 800 ms. Enabling **Image Thumbnails** generated an access event within 800 ms.
 
@@ -204,7 +239,7 @@ Gallery uses the same size limits as Preview and shows thumbnails for local PNG 
 
 Press **F3** or choose **Tabs → Split View** to open a second pane at the current folder. Click a pane or press **F6** to switch. The highlighted heading and line above the active pane show where toolbar buttons and file shortcuts apply. Each pane keeps its own selection, filter and navigation history.
 
-Drag files to the other pane and choose **Copy Here** or **Move Here**. Existing names are skipped. Press **F3** again to keep the active pane, or **F4** to browse its folder in Column View. Transfers continue in **Operations** after you close a pane.
+Drag files to the other pane and choose **Copy Here** or **Move Here**. Local transfers skip existing names. Network transfers stop for review. Press **F3** again to keep the active pane, or **F4** to browse its folder in Column View. Transfers continue in **Operations** after you close a pane.
 
 ### Browse a folder hierarchy
 
@@ -277,9 +312,9 @@ Odyssey keeps up to 16 operations and 64 items in memory for this session. For a
 
 ### Background file operations
 
-For a finished copy job, **Operations** shows its destination and failed count. After fixing the destination, choose **Retry Failed** to start a new job for those paths. If you cancel during a copy, **Retry Interrupted Item** restarts that item from the beginning. If earlier items also failed, **Retry Failed and Interrupted** includes them in the same attempt. The skipped count tells you how many unstarted items to select again. Each attempt keeps its own errors. If the source was replaced or unavailable when first copied, select it again to copy the current file.
+For a finished local copy job, **Operations** shows its destination and failed count. After fixing the destination, choose **Retry Failed** to start a new job for those paths. If you cancel during a copy, **Retry Interrupted Item** restarts that item from the beginning. If earlier items also failed, **Retry Failed and Interrupted** includes them in the same attempt. The skipped count tells you how many unstarted items to select again. Each attempt keeps its own errors. If the source was replaced or unavailable when first copied, select it again to copy the current file.
 
-Select local files or folders, press **Ctrl+C** to copy or **Ctrl+X** to cut, then open the destination and press **Ctrl+V** to paste. The same commands are in the context menu. You can also drag a selection onto a folder or drop it in the current folder, then choose **Copy Here** or **Move Here**. Odyssey accepts local file URIs and the GNOME copied-files clipboard format.
+Select files or folders, press **Ctrl+C** to copy or **Ctrl+X** to cut, then open the destination and press **Ctrl+V** to paste. The same commands are in the context menu. You can also drag a selection onto a folder or drop it in the current folder, then choose **Copy Here** or **Move Here**. Odyssey accepts local and supported network file URIs and the GNOME copied-files clipboard format. See [Work on a share](#work-on-a-share) for move and conflict handling.
 
 To work in the same folder, select local files, folders or symbolic links and right-click or press **Shift+F10**. Choose **Duplicate** for an independent copy or **Create Symbolic Link** for a relative link to each selected name. Review the generated names before confirming. For example, if `Copy of notes.txt` is taken, the preview offers `Copy 2 of notes.txt`. A name taken after the preview is skipped and reported in **Operations**. Duplicating a symbolic link copies the link itself, including a broken link.
 
@@ -287,7 +322,9 @@ For a single symbolic link, **Show Target** opens its containing folder and sele
 
 For a destination picker, right-click a regular file or a group of files and choose **Copy Files To…**. Press **Ctrl+J** or open **Operations** to see the destination, progress and any per-file errors. You can navigate away and return while the job continues.
 
-The copy worker opens the destination folder once per batch. Each regular file uses that same directory handle for the conflict check, staging and publication. Copies of local regular files keep the source modification time to the precision supported by the destination filesystem. If setting that time fails, Operations reports the error and the file stays unpublished.
+#### Local copy and move behavior
+
+The local copy worker opens the destination folder once per batch. Each regular file uses that same directory handle for the conflict check, staging and publication. Copies of local regular files keep the source modification time to the precision supported by the destination filesystem. If setting that time fails, Operations reports the error and the file stays unpublished.
 
 Jobs run in submission order. Cancelling a queued job skips it entirely. Cancelling a running job keeps copies already published, discards the unfinished copy and skips the remaining files. If the destination name already exists, Odyssey leaves it untouched, reports that item and continues. Folder copies include hidden items and preserve symlinks without following them. A special file, a folder nested more than 256 levels deep or a destination inside the source prevents publication of that tree. A finished job stays in Operations until you dismiss it.
 
@@ -321,9 +358,20 @@ Selection uses a compressed set of row positions. When a filter changes, Odyssey
 
 After a local folder opens, Odyssey batches creates, deletes, and renames. It looks up the affected names, sorts the replacements, and merges them with the existing list in memory. A large batch, an ambiguous event, or a change to the folder’s hidden-file rules triggers a fresh scan.
 
-Size and Modified collect the active sort field on a background worker. On Linux the worker opens the directory once and requests size or modification time with `statx`. Virtual folders such as Trash request that field during GIO enumeration. The worker keeps numeric keys alongside the sorted entries so a direction change can reuse them. Name order needs no numeric key storage. Common modification times use eight bytes per entry with full nanosecond precision. If a timestamp exceeds the packed range, the worker widens the column and preserves the original values. Dolphin also requests data for its active sort field, and GTK documents incremental sorting for large lists. Odyssey uses its existing worker so filesystem queries stay off the GTK thread. [Dolphin file-item model](https://github.com/KDE/dolphin/blob/master/src/kitemviews/kfileitemmodel.cpp) · [GTK sorting model](https://docs.gtk.org/gtk4/class.SortListModel.html) · [GIO attribute queries](https://docs.gtk.org/gio/method.File.query_info.html)
+Size and Modified collect the active sort field on a background worker. On Linux the worker opens the directory once and requests size or modification time with `statx`. Virtual folders such as Trash request that field during GIO enumeration. The worker keeps numeric keys alongside the sorted entries so a direction change can reuse them. Local name order needs no numeric key storage. Remote rows retain available sizes and timestamps in shared chunks for later sorts. Common modification times use eight bytes per entry with full nanosecond precision. If a timestamp exceeds the packed range, the worker widens the column and preserves the original values. Dolphin also requests data for its active sort field, and GTK documents incremental sorting for large lists. Odyssey uses its existing worker so filesystem queries stay off the GTK thread. [Dolphin file-item model](https://github.com/KDE/dolphin/blob/master/src/kitemviews/kfileitemmodel.cpp) · [GTK sorting model](https://docs.gtk.org/gtk4/class.SortListModel.html) · [GIO attribute queries](https://docs.gtk.org/gio/method.File.query_info.html)
 
 ## Benchmark details
+
+### Delayed WebDAV listing
+
+On the same machine, `python3 scripts/measure-webdav.py` opened each folder from an existing window in a private GVfs session. The loopback server added 10 ms per OPTIONS and PROPFIND. These are single observations on `d88a83e`. Both runs used one OPTIONS, three PROPFINDs and zero GETs.
+
+| Entries | First populated paint | Full count | Process CPU | Final RSS |
+| ---: | ---: | ---: | ---: | ---: |
+| 1,000 | 127.6 ms | 115.2 ms | 81.9 ms | 60.16 MiB |
+| 100,000 | 3,344.0 ms | 3,344.2 ms | 1,748.5 ms | 69.12 MiB |
+
+The model publishes sorted rows together. A 2 ms poll observes the count, so the paint callback can run first. CPU and RSS include sorting by Size in both directions, sorting by Modified and scrolling to the end and back. They exclude the server, GVfs and compositor.
 
 ### Remote browsing and regular file transfers
 
@@ -614,6 +662,13 @@ bench=target/release/examples/smoke-linux
 "$bench" --files 100000 --max-load-ms 700 target/release/odyssey
 "$bench" --files 100000 --dolphin "$(command -v dolphin)"
 "$bench" --files 100000 --nautilus "$(command -v nautilus)"
+```
+
+For the ready desktop measurements install `wayland-info` from wayland-utils. This flag waits for a Wayland round trip before launching a fresh file manager. Omit it to reproduce the original mode with the same 450 ms threshold.
+
+```sh
+"$bench" --ready-desktop --files 1000 --max-load-ms 450 target/release/odyssey
+"$bench" --ready-desktop --files 100000 --max-load-ms 450 target/release/odyssey
 ```
 
 The fixture lives on the filesystem containing `TMPDIR`. Repeat with `--files 1000` for the smaller workload. Add `--navigation` to the 100,000-file Odyssey command to measure the first populated frame, returning to the folder with **Back**, and memory after scrolling. The 700 ms check applies to launch through the observed count. To verify live updates against a fresh scan after a burst of edits, run `cargo test --locked monitor_burst_matches_a_fresh_scan`.
