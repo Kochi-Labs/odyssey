@@ -362,6 +362,7 @@ impl FileMenu {
             if directory.file().is_some_and(|folder| folder.is_native()) {
                 menu.append(Some("New Folder…"), Some("win.new-folder"));
                 menu.append(Some("New Document…"), Some("document.new"));
+                menu.append(Some("Find Identical Files…"), Some("win.find-duplicates"));
             }
             let label = if hidden.is_active() {
                 "Hide Hidden Files"

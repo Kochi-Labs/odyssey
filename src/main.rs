@@ -4,6 +4,7 @@ mod context_menu;
 mod convert;
 mod directory;
 mod document;
+mod duplicates;
 mod edit;
 mod file_manager;
 mod files;
@@ -535,6 +536,7 @@ fn browser_page(
     );
     places::library::install(window, &actions, &directory, reveal.clone());
     siblings::install(&body, &directory, jobs, reveal.clone());
+    duplicates::install(window, &actions, &directory, reveal.clone());
     search::install(
         app, window, &actions, &controls, &directory, &hidden, reveal,
     );
