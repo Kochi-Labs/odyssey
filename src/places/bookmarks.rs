@@ -177,7 +177,7 @@ pub(super) fn install(menu: &gtk::Box, location: &Rc<Location>) {
             let Some(window) = button.root().and_downcast::<gtk::Window>() else {
                 return;
             };
-            let Some(path) = location.directory.file().and_then(|f| f.path()) else {
+            let Some(path) = location.directory.local_path() else {
                 return;
             };
             let name = glib::filename_display_basename(&path).to_string();

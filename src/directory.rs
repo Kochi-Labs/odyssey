@@ -428,11 +428,19 @@ impl Directory {
         }
     }
 
+    pub(super) fn may_open(&self, position: u32) -> bool {
+        self.imp()
+            .rows
+            .borrow()
+            .at(position as usize)
+            .is_some_and(|e| !e.read_denied)
+    }
+
     pub(super) fn child_folder(&self, position: u32) -> Option<gio::File> {
         let rows = self.imp().rows.borrow();
         let entry = rows.at(position as usize)?;
         // Selection may trigger previews, so never traverse a link automatically.
-        if entry.kind != gio::FileType::Directory || entry.is_symlink {
+        if entry.kind != gio::FileType::Directory || entry.is_symlink || entry.read_denied {
             return None;
         }
         Some(self.file()?.child(entry.name()))
@@ -471,11 +479,38 @@ impl Directory {
     }
 
     pub(super) fn selected_paths(&self, selected: &gtk::Bitset) -> Option<SelectedPaths> {
-        let file = self.file()?;
-        if !file.is_native() {
-            return None;
-        }
-        self.snapshot_names(selected, file.path()?, |_| {})
+        self.snapshot_names(selected, self.local_path()?, |_| {})
+    }
+
+    // A GVfs mount can expose a FUSE path even for a non-native URI.
+    pub(super) fn is_local(&self) -> bool {
+        self.imp()
+            .file
+            .borrow()
+            .as_ref()
+            .is_some_and(|f| f.is_native())
+    }
+
+    pub(super) fn local_path(&self) -> Option<PathBuf> {
+        self.file().filter(|file| file.is_native())?.path()
+    }
+
+    pub(super) fn bind_local_actions(&self, group: &gio::SimpleActionGroup) {
+        self.watch_folder(glib::clone!(
+            #[weak]
+            group,
+            move |directory| {
+                let enabled = directory.is_local();
+                for name in group.list_actions() {
+                    if let Some(action) = group
+                        .lookup_action(&name)
+                        .and_downcast::<gio::SimpleAction>()
+                    {
+                        action.set_enabled(enabled);
+                    }
+                }
+            }
+        ));
     }
 
     pub(super) fn is_trash(&self) -> bool {

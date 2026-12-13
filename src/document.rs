@@ -212,11 +212,7 @@ pub(super) fn install(
         #[strong]
         rows,
         move |_, _| {
-            let Some(folder) = directory
-                .file()
-                .filter(|f| f.is_native())
-                .and_then(|f| f.path())
-            else {
+            let Some(folder) = directory.local_path() else {
                 return;
             };
             let Some(window) = list.root().and_downcast::<gtk::Window>() else {
@@ -225,7 +221,7 @@ pub(super) fn install(
             let rows = rows.clone();
             glib::spawn_future_local(async move {
                 if let Some(name) = prompt(&window, &folder).await
-                    && directory.file().and_then(|f| f.path()).as_ref() == Some(&folder)
+                    && directory.local_path().as_ref() == Some(&folder)
                 {
                     directory.refresh_if_unmonitored();
                     edit::reveal(&directory, &list, &hidden, &rows, name);
@@ -234,6 +230,7 @@ pub(super) fn install(
         }
     ));
     actions.add_action(&action);
+    directory.bind_local_actions(&actions);
     list.insert_action_group("document", Some(&actions));
     let keys = gtk::ShortcutController::new();
     keys.set_scope(gtk::ShortcutScope::Managed);

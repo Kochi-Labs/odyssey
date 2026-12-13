@@ -11,7 +11,7 @@ use std::{
 
 use gtk::{gio, glib, prelude::*};
 
-const REMOTE_ATTRIBUTES: &str = "standard::type,id::file,etag::value";
+const REMOTE_ATTRIBUTES: &str = "standard::type,id::file,etag::value,access::can-read";
 const CHANGED: &str = "The file changed. Calculate its SHA-256 again.";
 
 #[derive(Clone)]
@@ -44,7 +44,7 @@ enum Revision {
 
 impl Target {
     fn from_info(file: &gio::File, info: &gio::FileInfo) -> Option<Self> {
-        if info.file_type() != gio::FileType::Regular {
+        if info.file_type() != gio::FileType::Regular || crate::read_denied(info) {
             return None;
         }
         if !file.is_native() {
@@ -147,6 +147,12 @@ fn local_revision(meta: &Metadata, device: u64, inode: u64) -> io::Result<Revisi
 }
 
 fn remote_revision(info: &gio::FileInfo, selected_id: Option<&str>) -> io::Result<Revision> {
+    if crate::read_denied(info) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "The server denied read access.",
+        ));
+    }
     if !info.has_attribute("standard::type") || info.file_type() != gio::FileType::Regular {
         return Err(io::Error::other(CHANGED));
     }

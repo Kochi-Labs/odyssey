@@ -7,11 +7,17 @@ pub(super) mod multiple;
 async fn regular_file(file: &gio::File) -> Result<gio::FileInfo, glib::Error> {
     let info = file
         .query_info_future(
-            "standard::type,standard::content-type,id::file",
+            "standard::type,standard::content-type,id::file,access::can-read",
             gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS,
             glib::Priority::DEFAULT,
         )
         .await?;
+    if crate::read_denied(&info) {
+        return Err(glib::Error::new(
+            gio::IOErrorEnum::PermissionDenied,
+            "Permission denied. This file cannot be read.",
+        ));
+    }
     if info.file_type() != gio::FileType::Regular {
         return Err(glib::Error::new(
             gio::IOErrorEnum::NotRegularFile,

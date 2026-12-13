@@ -147,6 +147,7 @@ pub(super) struct Entry {
     pub kind: FileKind,
     pub hidden: bool,
     pub is_symlink: bool,
+    pub read_denied: bool,
 }
 
 impl Entry {
@@ -171,6 +172,7 @@ impl Entry {
             filename: Filename::with_display_name(name, display.into()),
             kind: kind.into(),
             hidden,
+            read_denied: crate::read_denied(info),
             is_symlink: kind == gio::FileType::SymbolicLink
                 || (info.has_attribute(gio::FILE_ATTRIBUTE_STANDARD_IS_SYMLINK)
                     && info.is_symlink()),
@@ -191,6 +193,7 @@ impl Entry {
             kind: info.file_type().into(),
             hidden: info.is_hidden(),
             is_symlink: info.is_symlink(),
+            read_denied: false,
         }
     }
 
@@ -285,6 +288,7 @@ enum PendingEntry {
         kind: FileKind,
         hidden: bool,
         is_symlink: bool,
+        read_denied: bool,
     },
 }
 
@@ -300,7 +304,13 @@ impl EntryBatch {
         if let Filename::Whole(text) = &entry.filename
             && text.len() <= usize::from(u16::MAX)
         {
-            self.push_text(text, entry.kind, entry.hidden, entry.is_symlink);
+            self.push_text(
+                text,
+                entry.kind,
+                entry.hidden,
+                entry.is_symlink,
+                entry.read_denied,
+            );
         } else {
             self.ready(entry);
         }
@@ -317,13 +327,21 @@ impl EntryBatch {
         }
     }
 
-    fn push_text(&mut self, text: &str, kind: FileKind, hidden: bool, is_symlink: bool) {
+    fn push_text(
+        &mut self,
+        text: &str,
+        kind: FileKind,
+        hidden: bool,
+        is_symlink: bool,
+        read_denied: bool,
+    ) {
         if let Some(filename) = Filename::inline(text) {
             self.ready(Entry {
                 filename,
                 kind,
                 hidden,
                 is_symlink,
+                read_denied,
             });
             return;
         }
@@ -333,6 +351,7 @@ impl EntryBatch {
                 kind,
                 hidden,
                 is_symlink,
+                read_denied,
             });
             return;
         }
@@ -348,6 +367,7 @@ impl EntryBatch {
             kind,
             hidden,
             is_symlink,
+            read_denied,
         });
         if self.pending.len() == 256 {
             self.flush();
@@ -370,6 +390,7 @@ impl EntryBatch {
                     kind,
                     hidden,
                     is_symlink,
+                    read_denied,
                 } => Entry {
                     filename: Filename::Packed {
                         names: names.clone(),
@@ -379,6 +400,7 @@ impl EntryBatch {
                     kind,
                     hidden,
                     is_symlink,
+                    read_denied,
                 },
             }));
     }
@@ -465,7 +487,7 @@ fn native_entries(folder: &Path, cancel: &gio::Cancellable) -> Result<Vec<Entry>
             && let Some(text) = name.to_str()
             && !text.contains('\u{fffd}')
         {
-            entries.push_text(text, kind, hidden, is_symlink);
+            entries.push_text(text, kind, hidden, is_symlink, false);
         } else {
             // GIO handles locale conversion and the localized invalid-encoding suffix.
             let display = gio::File::for_path(folder.join(name))
@@ -481,6 +503,7 @@ fn native_entries(folder: &Path, cancel: &gio::Cancellable) -> Result<Vec<Entry>
                 kind,
                 hidden,
                 is_symlink,
+                read_denied: false,
             });
         }
     })?;
@@ -503,10 +526,15 @@ fn gio_entries(
             gio::FileQueryInfoFlags::NONE,
         )
     };
-    let attributes = match key {
+    // Native rows deliberately avoid per-file permission lookups. Request
+    // remote read access in the existing enumeration, never in a second pass.
+    let mut attributes = match key {
         SortKey::Name => std::borrow::Cow::Borrowed(basic),
         _ => std::borrow::Cow::Owned(format!("{basic},{}", key.attributes())),
     };
+    if !trash && !folder.is_native() {
+        attributes.to_mut().push_str(",access::can-read");
+    }
     let children = folder.enumerate_children(&attributes, flags, Some(cancel))?;
     let mut entries = EntryBatch::default();
     let mut values = SortValues::with_capacity(key, 0);
@@ -686,6 +714,7 @@ mod tests {
                 kind: gio::FileType::Regular.into(),
                 hidden: false,
                 is_symlink: false,
+                read_denied: false,
             })
             .collect::<Vec<_>>();
         entries.sort_unstable_by(|a, b| a.sort_key().cmp(&b.sort_key()));
@@ -705,6 +734,7 @@ mod tests {
                 kind: gio::FileType::Regular.into(),
                 hidden: false,
                 is_symlink: false,
+                read_denied: false,
             };
             assert_eq!(entry.name(), Path::new("original"));
             assert_eq!(entry.display_name(), display);
@@ -726,6 +756,7 @@ mod tests {
                 kind: gio::FileType::Regular.into(),
                 hidden: false,
                 is_symlink: false,
+                read_denied: false,
             });
         }
         let entries = batch.finish();
@@ -755,7 +786,7 @@ mod tests {
         ];
         let mut batch = EntryBatch::default();
         for name in &names {
-            batch.push_text(name, gio::FileType::Regular.into(), false, false);
+            batch.push_text(name, gio::FileType::Regular.into(), false, false, false);
         }
         let entries = batch.finish();
         assert!(matches!(entries[1].filename, Filename::Inline { .. }));

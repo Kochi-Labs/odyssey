@@ -30,7 +30,7 @@ pub(crate) fn install(
             if let Some(dialog) = current.upgrade() {
                 dialog.close();
             }
-            action.set_enabled(directory.file().is_some_and(|f| f.path().is_some()));
+            action.set_enabled(directory.is_local());
         }
     ));
     let reveal: Rc<dyn Fn(&Path)> = Rc::new(reveal);
@@ -42,7 +42,7 @@ pub(crate) fn install(
         move |_, _| {
             if let Some(dialog) = current.upgrade().filter(|d| d.is_visible()) {
                 dialog.present();
-            } else if let Some(folder) = directory.file().and_then(|f| f.path()) {
+            } else if let Some(folder) = directory.local_path() {
                 let dialog = dialog(&window, folder, reveal.clone());
                 current.set(Some(&dialog));
                 dialog.present();

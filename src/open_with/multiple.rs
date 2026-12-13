@@ -9,6 +9,7 @@ const MAX_DOCUMENTS: u64 = 100;
 
 pub(crate) enum Documents {
     Mixed,
+    Denied,
     TooMany,
     Files(Vec<gio::File>),
 }
@@ -22,6 +23,9 @@ impl Documents {
         let (iter, first) = gtk::BitsetIter::init_first(selected)?;
         let mut files = Vec::new();
         for position in std::iter::once(first).chain(iter) {
+            if !directory.may_open(position) {
+                return Some(Self::Denied);
+            }
             if !directory.is_regular_file_at(position) {
                 return Some(Self::Mixed);
             }
@@ -42,6 +46,10 @@ impl Documents {
             return;
         };
         match self {
+            Self::Denied => report(
+                &parent,
+                "Permission denied. One or more selected files cannot be read.",
+            ),
             Self::Mixed => report(
                 &parent,
                 "Select only regular files to open several documents.",

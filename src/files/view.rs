@@ -228,11 +228,17 @@ impl View {
             larger,
             #[weak]
             thumbnails,
+            #[weak(rename_to = view)]
+            self,
             move |layout: Layout| {
                 let visible = body.get_visible();
                 smaller.set_enabled(visible && layout.zoom > MIN);
                 larger.set_enabled(visible && layout.zoom < MAX);
-                thumbnails.set_enabled(visible && layout.mode == Mode::Icons);
+                thumbnails.set_enabled(
+                    visible
+                        && layout.mode == Mode::Icons
+                        && view.directory.upgrade().is_some_and(|dir| dir.is_local()),
+                );
             }
         );
         let change = glib::clone!(
@@ -399,6 +405,15 @@ impl View {
             }
         );
         update(body);
+        if let Some(directory) = self.directory.upgrade() {
+            directory.connect_file_notify(glib::clone!(
+                #[weak]
+                body,
+                #[strong]
+                update,
+                move |_| update(&body)
+            ));
+        }
         body.connect_visible_notify(update);
 
         // Use the actual viewport width, excluding the vertical scrollbar.

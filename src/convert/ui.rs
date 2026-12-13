@@ -61,6 +61,7 @@ pub(crate) fn install(list: &impl IsA<gtk::Widget>, directory: &Directory, jobs:
         ));
         actions.add_action(&action);
     }
+    directory.bind_local_actions(&actions);
     list.insert_action_group("convert", Some(&actions));
 }
 

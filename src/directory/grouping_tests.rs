@@ -489,3 +489,132 @@ fn grouping_casefold_and_trash_display_names() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires GTK and a private session bus"]
+fn remote_actions_follow_the_active_folder() {
+    in_private_trash_session(
+        "directory::grouping_tests::remote_actions_follow_the_active_folder",
+        |home| {
+            let app = app();
+            let local = gio::File::for_path(home);
+            let directory = Directory::for_folder(&local);
+            let jobs = crate::jobs::Jobs::default();
+            let tabs = crate::show_browser(&app, directory.clone(), &jobs);
+            let page = tabs.initial_page();
+            let list = &page.list;
+            let remote = gio::Vfs::local().file_for_uri("sftp://sam@example.invalid/share");
+            let share = tempfile::tempdir().unwrap();
+            fs::write(share.path().join("report.txt"), b"test").unwrap();
+            let listing = glib::MainContext::default()
+                .block_on(RemoteListing::read(
+                    &gio::File::for_path(share.path()),
+                    SortKey::Name,
+                ))
+                .unwrap();
+            directory.open_with_listing(&remote, Some(listing));
+            let bounds = || {
+                find(list.upcast_ref(), &|l: &gtk::Label| {
+                    l.is_mapped() && l.width() > 0 && l.text() == "report.txt"
+                })
+                .and_then(|label| label.compute_bounds(list))
+            };
+            wait_for(|| bounds().is_some());
+            let b = bounds().unwrap();
+            let x = f64::from(b.x() + b.width() / 2.);
+            let y = f64::from(b.y() + b.height() / 2.);
+            let click = list
+                .observe_controllers()
+                .iter::<glib::Object>()
+                .flatten()
+                .filter_map(|c| c.downcast::<gtk::GestureClick>().ok())
+                .find(|c| c.button() == gtk::gdk::BUTTON_SECONDARY)
+                .unwrap();
+            click.emit_by_name::<()>("pressed", &[&1i32, &x, &y]);
+            let popup = find(list.upcast_ref(), &|p: &gtk::PopoverMenu| p.is_visible()).unwrap();
+            let offers =
+                |name: &str| find(popup.upcast_ref(), &|l: &gtk::Label| l.text() == name).is_some();
+            assert!(offers("Copy Location (URI)") && offers("Properties") && offers("Open"));
+            assert!(!offers("Move to Trash"));
+            assert!(!offers("Preview"));
+            let star = offers("Star File");
+            popup.popdown();
+            for name in [
+                "move-to-trash",
+                "new-folder",
+                "rename",
+                "copy-files-to",
+                "compress",
+                "extract",
+                "discard-trash",
+            ] {
+                assert!(!page.actions.is_action_enabled(name), "{name}");
+            }
+            let drop = list
+                .observe_controllers()
+                .iter::<glib::Object>()
+                .flatten()
+                .find_map(|c| c.downcast::<gtk::DropTargetAsync>().ok())
+                .unwrap();
+            assert!(drop.actions().is_empty());
+            for keys in list
+                .observe_controllers()
+                .iter::<glib::Object>()
+                .flatten()
+                .filter_map(|c| c.downcast::<gtk::EventControllerKey>().ok())
+                .filter(|k| k.propagation_phase() == gtk::PropagationPhase::Capture)
+            {
+                assert!(!keys.emit_by_name::<bool>(
+                    "key-pressed",
+                    &[
+                        &gtk::gdk::Key::Delete,
+                        &0u32,
+                        &gtk::gdk::ModifierType::empty()
+                    ]
+                ));
+            }
+            page.actions.activate_action("move-to-trash", None);
+            assert!(jobs.snapshots().is_empty());
+            let row = |name: &str, read: Option<bool>| {
+                let info = gio::FileInfo::new();
+                info.set_name(name);
+                info.set_file_type(gio::FileType::Regular);
+                if let Some(read) = read {
+                    info.set_attribute_boolean("access::can-read", read);
+                }
+                Entry::from_info(&info)
+            };
+            directory.publish(
+                directory.rows_for(Snapshot::names(vec![
+                    row("report.txt", Some(true)),
+                    row("restricted.txt", Some(false)),
+                    row("unknown.txt", None),
+                ])),
+                &HashSet::new(),
+            );
+            let model = directory.selection_model();
+            model.select_all();
+            let documents =
+                || crate::open_with::multiple::Documents::selected(&directory, &model.selection());
+            assert!(!matches!(
+                documents(),
+                Some(crate::open_with::multiple::Documents::Files(_))
+            ));
+            model.unselect_item(1);
+            assert!(matches!(
+                documents(),
+                Some(crate::open_with::multiple::Documents::Files(_))
+            ));
+            page.actions
+                .activate_action("view", Some(&"icons".to_variant()));
+            assert_eq!(
+                (star, page.actions.is_action_enabled("thumbnails")),
+                (false, false)
+            );
+            directory.open(&local);
+            assert!(page.actions.is_action_enabled("new-folder"));
+            assert!(drop.actions().contains(gtk::gdk::DragAction::COPY));
+            app.active_window().unwrap().close();
+        },
+    );
+}
