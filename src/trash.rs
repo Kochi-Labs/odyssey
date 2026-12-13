@@ -113,10 +113,10 @@ impl Conflict {
             );
         }
         let item = TrashItem::resolve(&self.key)?;
-        if item.original.parent() != self.occupied.parent() || item.identity != self.identity {
+        if item.identity != self.identity {
             return Err(io::Error::other("The item in Trash has changed; select it again").into());
         }
-        let destination = item.original.with_file_name(name);
+        let destination = self.occupied.with_file_name(name);
         item.publish(&self.key, &destination)
     }
 }
@@ -311,14 +311,45 @@ impl TrashItem {
     }
 }
 
-pub(crate) fn restore_selected(key: &Path, expected: Generation) -> Result<(), RestoreError> {
+fn selected_item(key: &Path, expected: Generation) -> Result<TrashItem, RestoreError> {
     let item = TrashItem::resolve(key)?;
     if item.identity != expected {
         return Err(
             io::Error::other("The selected Trash item has changed; select it again").into(),
         );
     }
+    Ok(item)
+}
+
+pub(crate) fn restore_selected(key: &Path, expected: Generation) -> Result<(), RestoreError> {
+    let item = selected_item(key, expected)?;
     item.publish(key, &item.original)
+}
+
+pub(crate) fn restore_to(
+    key: &Path,
+    expected: Generation,
+    folder: &Path,
+) -> Result<(), RestoreError> {
+    let item = selected_item(key, expected)?;
+    let folder = fs::canonicalize(folder)?;
+    // Publishing inside the backing Trash would remove the sidecar but leave
+    // the payload in storage managed by GVfs.
+    let trash_root = item
+        .record
+        .parent()
+        .and_then(Path::parent)
+        .ok_or_else(|| io::Error::other("Unsupported Trash storage layout"))?;
+    if folder.starts_with(fs::canonicalize(trash_root)?) {
+        return Err(
+            io::Error::other("Choose a destination outside the Trash storage folder").into(),
+        );
+    }
+    let name = item
+        .original
+        .file_name()
+        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?;
+    item.publish(key, &folder.join(name))
 }
 
 #[cfg(test)]
