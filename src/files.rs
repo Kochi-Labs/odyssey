@@ -77,11 +77,37 @@ impl Columns {
         if previous == widths {
             return;
         }
+        if self.has_fields() {
+            self.layout_fields(widths);
+        } else {
+            // GTK maps a large buffer of offscreen rows. Reserve the exact
+            // column space so the filename does not move on the next paint.
+            self.name.set_margin_end(
+                widths
+                    .0
+                    .into_iter()
+                    .filter(|&width| width > 0)
+                    .map(|width| width + GUTTER)
+                    .sum(),
+            );
+        }
+        if FIELDS
+            .iter()
+            .any(|&field| widths.visible(field) != previous.visible(field))
+            && let Some(item) = self.item.upgrade()
+        {
+            self.bind_item(&item);
+        }
+    }
+
+    fn has_fields(&self) -> bool {
+        self.fields.iter().any(|cell| cell.get().is_some())
+    }
+
+    fn layout_fields(&self, widths: Widths) {
         let mut after = &self.name;
-        let mut refresh = false;
         for field in FIELDS {
             let cell = &self.fields[field as usize];
-            refresh |= widths.visible(field) != previous.visible(field);
             if !widths.visible(field) {
                 if let Some(label) = cell.get() {
                     label.set_visible(false);
@@ -99,15 +125,12 @@ impl Columns {
                 self.row.insert_child_after(&label, Some(after));
                 label
             });
-            if !previous.visible(field) {
+            if !label.get_visible() {
                 self.row.reorder_child_after(label, Some(after));
+                label.set_visible(true);
             }
-            label.set_visible(true);
             label.set_width_request(widths.0[field as usize]);
             after = label;
-        }
-        if refresh && let Some(item) = self.item.upgrade() {
-            self.bind_item(&item);
         }
     }
 
@@ -144,6 +167,12 @@ impl Columns {
             }
         }
 
+        if self.has_fields() {
+            self.bind_fields(info);
+        }
+    }
+
+    fn bind_fields(&self, info: &gio::FileInfo) {
         for field in FIELDS.into_iter().filter(|f| self.widths.get().visible(*f)) {
             let label = self.fields[field as usize].get().expect("visible detail");
             let value = field.format(info);
@@ -324,13 +353,19 @@ impl RowQuery {
         else {
             return;
         };
+        let widths = columns.widths.get();
+        if widths != Widths::NONE && !columns.has_fields() {
+            columns.name.set_margin_end(0);
+            columns.layout_fields(widths);
+            columns.bind_fields(&info);
+        }
         let request = gio::Cancellable::new();
         self.request.replace(Some(request.clone()));
         let state = self.clone();
         // The stored name is an opaque key. Show the original location for
         // visible Trash rows so identical display names can be distinguished.
         let in_trash = file.has_uri_scheme("trash");
-        let attributes = columns.widths.get().attributes(in_trash);
+        let attributes = widths.attributes(in_trash);
         let flags = if in_trash {
             gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS
         } else {

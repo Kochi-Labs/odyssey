@@ -583,7 +583,42 @@ pub(crate) fn verify_display(app: &gtk::Application, directory: &Directory) {
         .filter_map(Weak::upgrade)
         .find(|row| row.item.upgrade().is_some_and(|item| item.position() == 0))
         .expect("first visible row");
+    let detail_rows = view
+        .rows
+        .borrow()
+        .iter()
+        .filter_map(Weak::upgrade)
+        .filter(|row| row.fields.iter().any(|cell| cell.get().is_some()))
+        .count();
+    assert!(
+        detail_rows <= visible_limit,
+        "{detail_rows} rows allocated detail labels for a {}px viewport",
+        adjustment.page_size()
+    );
     wait_for(|| first.query.request.borrow().is_none());
+    let size = first.fields[super::Field::Size as usize]
+        .get()
+        .expect("visible size column");
+    assert_eq!(size.text(), "—");
+    assert_eq!(size.tooltip_text().as_deref(), Some("Size unavailable"));
+    wait_for(|| size.width() > 0);
+    assert_eq!(first.name.margin_end(), 0);
+    // Compare against a row still in GTK's overscan buffer, if present.
+    // Loading Size and Modified must leave the same space for Name.
+    if let Some(buffered) = view
+        .rows
+        .borrow()
+        .iter()
+        .filter_map(Weak::upgrade)
+        .find(|row| row.row.is_mapped() && !row.has_fields() && row.name.width() > 0)
+    {
+        let [size, modified, ..] = first.widths.get().0;
+        assert_eq!(
+            buffered.name.margin_end(),
+            size + modified + 2 * super::GUTTER
+        );
+        assert_eq!(buffered.name.width(), first.name.width());
+    }
     adjustment.set_value(1.);
     wait_for(|| !view.details_dirty.get());
     assert_eq!(first.query.requests.get(), 1, "retry on a one-pixel scroll");
