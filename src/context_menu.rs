@@ -214,6 +214,19 @@ impl FileMenu {
                     add_action(
                         &actions,
                         &menu,
+                        "star",
+                        "Star File",
+                        glib::clone!(
+                            #[weak]
+                            directory,
+                            #[strong]
+                            file,
+                            move || crate::places::library::star(&directory, &file)
+                        ),
+                    );
+                    add_action(
+                        &actions,
+                        &menu,
                         "open-with",
                         "Open With…",
                         glib::clone!(

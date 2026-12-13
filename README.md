@@ -22,6 +22,11 @@ cargo run --release --locked -- ~/Downloads
 
 Omit the path to open your home directory. Use **Back** (Alt+Left) or **Forward** (Alt+Right) to return to your previous position. Each tab remembers the focused item and scroll position for up to 128 visits. **Up** highlights the folder you just left. If an item disappeared or is hidden, Odyssey scrolls nearby without selecting a different file. **Places** opens Home, configured personal folders, or File System. **Show hidden** reveals dotfiles and entries named in a local folder’s `.hidden` file.
 
+Choose **Places → Recent** for the desktop's shared GTK recent-file list, or **Places → Starred** for files saved in Odyssey. Right-click a regular file and choose **Star File**. Both views offer **Open** and **Show in Folder**. If a document has moved or its volume is offline, Odyssey reports the unavailable location. **Unstar** removes the saved reference.
+
+Odyssey honors the desktop GTK recent-history setting when recording and displaying recently opened files. **Clear Recent History…** asks before clearing the shared GTK list for all applications. Starred references are stored in the user data directory and persist across launches.
+
+
 Press **Ctrl+F** and type part of a filename to filter the current folder. Matching ignores case and treats punctuation literally. The filter uses the loaded list and respects **Show hidden**. Press **Escape** to restore the list. Opening another folder clears the filter.
 
 Choose **Select → Select by Pattern** (**Ctrl+S**) to match visible files and folders by their displayed names. Use `*` for any number of characters and `?` for one character. Spaces and punctuation are literal. For example, `*.png` matches both `holiday photo.png` and `map.PNG` unless you enable **Match case**. Check the live match count, then choose **Replace**, **Add**, or **Subtract**. Cancel and zero matches leave the selection unchanged. **Select → Invert Selection** (**Ctrl+I**) switches selected and unselected rows. Both commands respect the filename filter and **Show hidden**.
