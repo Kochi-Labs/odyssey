@@ -275,13 +275,20 @@ fn restore(
                     return glib::ControlFlow::Break;
                 }
                 frames.set(frames.get() + 1);
+                let horizontal = crate::files::is_filmstrip(list);
                 if let Some(row) = rows.bound_row(position)
                     && row.is_mapped()
                     && row.height() > 0
+                    && row.width() > 0
                     && let Some(bounds) = row.compute_bounds(list)
-                    && let Some(adjustment) = list
-                        .dynamic_cast_ref::<gtk::Scrollable>()
-                        .and_then(|s| s.vadjustment())
+                    && let Some(adjustment) =
+                        list.dynamic_cast_ref::<gtk::Scrollable>().and_then(|s| {
+                            if horizontal {
+                                s.hadjustment()
+                            } else {
+                                s.vadjustment()
+                            }
+                        })
                 {
                     if highlight
                         && dir.file_at(position).is_some_and(|f| f.equal(&file))
@@ -289,10 +296,13 @@ fn restore(
                     {
                         row.grab_focus();
                     }
-                    let offset = anchor
-                        .offset
-                        .min((list.height() - row.height()).max(0) as f32);
-                    adjustment.set_value(adjustment.value() + f64::from(bounds.y() - offset));
+                    let (start, available) = if horizontal {
+                        (bounds.x(), list.width() - row.width())
+                    } else {
+                        (bounds.y(), list.height() - row.height())
+                    };
+                    let offset = anchor.offset.min(available.max(0) as f32);
+                    adjustment.set_value(adjustment.value() + f64::from(start - offset));
                     return glib::ControlFlow::Break;
                 }
                 if frames.get() < 6 {

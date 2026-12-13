@@ -20,6 +20,12 @@ use crate::{
 
 const GUTTER: i32 = 12;
 
+pub(super) fn is_filmstrip(widget: &gtk::Widget) -> bool {
+    widget
+        .downcast_ref::<gtk::GridView>()
+        .is_some_and(|grid| grid.orientation() == gtk::Orientation::Horizontal)
+}
+
 struct Columns {
     row: gtk::Box,
     icon: gtk::Image,
@@ -61,7 +67,7 @@ impl Columns {
     }
 
     fn apply_layout(self: &Rc<Self>, layout: view::Layout, widths: Widths) {
-        let margin = if layout.compact { 2 } else { 7 };
+        let margin = if layout.compact() { 2 } else { 7 };
         self.row.set_margin_top(margin);
         self.row.set_margin_bottom(margin);
         self.icon.set_pixel_size(layout.icon_size());

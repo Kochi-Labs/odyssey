@@ -130,6 +130,12 @@ Choose **View → Icons** for a grid of files. Turn on **View → Image Thumbnai
 
 On GTK 4.18.6 under Xvfb, a launch with 100,000 PNG filenames (50,000 hard links to each of two files) produced zero inotify access events on either file through 500 ms after the first populated frame. Opening **Icons** kept the count at zero for another 800 ms. Enabling **Image Thumbnails** generated an access event within 800 ms.
 
+### Browse images in Gallery
+
+Select an image and choose **View → Gallery**. The large preview follows the selection. Click a thumbnail or press **Left** or **Right** to move along the filmstrip in the current sort order. Zoom changes the thumbnail size. Choose **View → Details** to return with the same selection.
+
+Gallery uses the same size limits as Preview and shows thumbnails for local PNG and JPEG files. Other entries keep their place in the strip and show a message when selected. Moving on cancels the previous preview. Leaving Gallery releases the large image and keeps your separate **Image Thumbnails** choice for Icons.
+
 ### Compare two folders
 
 Press **F3** or choose **Tabs → Split View** to open a second pane at the current folder. Click a pane or press **F6** to switch. The highlighted heading and line above the active pane show where toolbar buttons and file shortcuts apply. Each pane keeps its own selection, filter and navigation history.

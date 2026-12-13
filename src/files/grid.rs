@@ -1,4 +1,4 @@
-//! The grid is created on the first switch to Icons. GTK recycles the tiles
+//! Icons and the single-row Gallery filmstrip reuse the same grid and tiles
 //! over the same selection and directory that the details list uses.
 mod thumbnails;
 
@@ -9,6 +9,7 @@ use std::{
 
 use gtk::{gio, glib, prelude::*};
 
+use super::view::Mode;
 use crate::{Directory, context_menu, jobs::Jobs};
 
 pub(super) struct Grid {
@@ -57,7 +58,7 @@ impl Grid {
     pub fn apply(
         &self,
         list: &gtk::ListView,
-        icons: bool,
+        mode: Mode,
         thumbnails: bool,
         size: i32,
         focus: Option<u32>,
@@ -66,7 +67,7 @@ impl Grid {
         let Some(details) = list.parent().and_downcast::<gtk::ScrolledWindow>() else {
             return;
         };
-        if !icons {
+        if !mode.uses_grid() {
             if let Some(active) = self.active.get()
                 && active.grid.model().is_some()
             {
@@ -111,7 +112,27 @@ impl Grid {
                 tiles,
             }
         });
-        active.tiles.apply(size, thumbnails);
+        let strip = mode == Mode::Gallery;
+        if strip != (active.grid.orientation() == gtk::Orientation::Horizontal) {
+            // Drop the previous scroll anchor when changing axes. Attaching
+            // the same model below preserves file selection and sort order.
+            active.grid.set_model(gtk::SelectionModel::NONE);
+            active.scroll.set_vexpand(!strip);
+            if strip {
+                active.grid.set_max_columns(1);
+                active.grid.set_orientation(gtk::Orientation::Horizontal);
+                active
+                    .scroll
+                    .set_policy(gtk::PolicyType::Automatic, gtk::PolicyType::Never);
+            } else {
+                active.grid.set_orientation(gtk::Orientation::Vertical);
+                active.grid.set_max_columns(16);
+                active
+                    .scroll
+                    .set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+            }
+        }
+        active.tiles.apply(size, strip || thumbnails);
         if active.grid.model().is_none() {
             details.set_visible(false);
             active.grid.set_model(list.model().as_ref());
@@ -120,7 +141,15 @@ impl Grid {
         if !take_focus {
             return;
         }
-        if let Some(pos) = focus {
+        // A pattern command can select a different row from the keyboard
+        // cursor. Arrow keys should start on the image shown in Gallery.
+        let previewed = if strip {
+            let selected = self.directory.selection_model().selection();
+            (selected.size() == 1).then(|| selected.minimum())
+        } else {
+            None
+        };
+        if let Some(pos) = previewed.or(focus) {
             active.rows.focus_position(&active.grid, pos);
         } else {
             active.grid.grab_focus();
@@ -315,7 +344,7 @@ pub(super) fn verify_thumbnails() {
         .build();
     let grid = Grid::new(&directory, &gtk::ToggleButton::new(), &Jobs::default());
     window.present();
-    grid.apply(&list, true, false, 64, None, true);
+    grid.apply(&list, Mode::Icons, false, 64, None, true);
     let active = grid.active.get().unwrap();
     let tile = |name: &str| {
         active
@@ -339,7 +368,7 @@ pub(super) fn verify_thumbnails() {
         rustix::io::read(&reads, &mut events),
         Err(rustix::io::Errno::WOULDBLOCK)
     );
-    grid.apply(&list, true, true, 64, None, true);
+    grid.apply(&list, Mode::Icons, true, 64, None, true);
     wait_for(|| width("000.png") == Some(11));
     assert!(rustix::io::read(&reads, &mut events).unwrap() > 0);
     fs::write(&first, png(17)).unwrap();
@@ -351,7 +380,7 @@ pub(super) fn verify_thumbnails() {
         glib::MainContext::default().block_on(glib::timeout_future(Duration::from_millis(25)));
     }
     wait_for(|| old.is_cancelled() && width("499.png") == Some(11));
-    grid.apply(&list, true, false, 64, None, true);
+    grid.apply(&list, Mode::Icons, false, 64, None, true);
     wait_for(|| tile("499.png").is_some_and(|t| t.icon.gicon().is_some()));
     window.close();
     fs::remove_dir_all(folder).unwrap();

@@ -353,6 +353,7 @@ impl Tab {
             glib::Propagation::Proceed,
             move |_, key, _, mods| {
                 if tab.mode() != Some(Mode::Columns)
+                    || crate::files::is_filmstrip(page.file_widget())
                     || !(mods & gtk::accelerator_get_default_mod_mask()).is_empty()
                 {
                     return glib::Propagation::Proceed;

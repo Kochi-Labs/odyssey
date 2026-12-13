@@ -166,6 +166,7 @@ fn properties(list: &gtk::ListView, file: gio::File) {
 }
 
 struct Preview {
+    gallery: bool,
     panel: gtk::Box,
     view: gtk::ScrolledWindow,
     pending: RefCell<Option<gio::Cancellable>>,
@@ -180,41 +181,56 @@ impl Drop for Preview {
 }
 
 impl Preview {
-    fn new() -> Self {
+    fn new(gallery: bool) -> Self {
         let panel = gtk::Box::new(gtk::Orientation::Vertical, 6);
-        panel.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        let header = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        let title = gtk::Label::builder()
-            .label("Preview")
-            .hexpand(true)
-            .xalign(0.)
-            .css_classes(["heading"])
-            .build();
-        header.append(&title);
-        let close = gtk::Button::builder()
-            .label("Close Preview")
-            .action_name("inspect.preview")
-            .tooltip_text("Close Preview (Alt+P)")
-            .build();
-        header.append(&close);
-        panel.append(&header);
+        if !gallery {
+            panel.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+            let header = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            let title = gtk::Label::builder()
+                .label("Preview")
+                .hexpand(true)
+                .xalign(0.)
+                .css_classes(["heading"])
+                .build();
+            header.append(&title);
+            let close = gtk::Button::builder()
+                .label("Close Preview")
+                .action_name("inspect.preview")
+                .tooltip_text("Close Preview (Alt+P)")
+                .build();
+            header.append(&close);
+            panel.append(&header);
+        }
         let view = gtk::ScrolledWindow::builder()
-            .min_content_height(160)
+            .vexpand(gallery)
+            .min_content_height(if gallery { 72 } else { 160 })
             .margin_bottom(8)
             .hscrollbar_policy(gtk::PolicyType::Never)
             .build();
+        if gallery {
+            view.set_vscrollbar_policy(gtk::PolicyType::Never);
+        }
         panel.append(&view);
         Self {
+            gallery,
             panel,
             view,
             pending: RefCell::default(),
         }
     }
 
-    fn update(&self, model: &gtk::SelectionModel, directory: &Directory) {
+    fn clear(&self) {
         if let Some(request) = self.pending.take() {
             request.cancel();
         }
+        self.view.set_child(gtk::Widget::NONE);
+    }
+
+    fn update(&self, model: &gtk::SelectionModel, directory: &Directory) {
+        if !self.panel.is_mapped() {
+            return;
+        }
+        self.clear();
         let Some(position) = selected(model) else {
             self.view
                 .set_child(Some(&gtk::Label::new(Some("Select one file to preview."))));
@@ -231,6 +247,16 @@ impl Preview {
             ))));
             return;
         };
+        let gallery = self.gallery;
+        let unsupported = "Select a local PNG or JPEG image for Gallery.";
+        if gallery {
+            let (mime, _) = gio::content_type_guess(Some(&path), None);
+            if !matches!(mime.as_str(), "image/png" | "image/jpeg") {
+                self.view
+                    .set_child(Some(&gtk::Label::new(Some(unsupported))));
+                return;
+            }
+        }
         let request = gio::Cancellable::new();
         self.pending.replace(Some(request.clone()));
         self.view
@@ -242,6 +268,7 @@ impl Preview {
             if request.is_cancelled() {
                 return;
             }
+            let name = glib::filename_display_basename(&path);
             let cancel = request.clone();
             let result = gio::spawn_blocking(move || preview::read(&path, &cancel)).await;
             if request.is_cancelled() {
@@ -249,6 +276,9 @@ impl Preview {
             }
             let Some(view) = view.upgrade() else { return };
             match result {
+                Ok(Ok(Content::Text(_))) if gallery => {
+                    view.set_child(Some(&gtk::Label::new(Some(unsupported))));
+                }
                 Ok(Ok(Content::Text(text))) => {
                     let widget = gtk::TextView::builder()
                         .editable(false)
@@ -259,7 +289,9 @@ impl Preview {
                     view.set_child(Some(&widget));
                 }
                 Ok(Ok(Content::Image(texture))) => {
-                    view.set_child(Some(&gtk::Picture::for_paintable(&texture)));
+                    let picture = gtk::Picture::for_paintable(&texture);
+                    picture.set_alternative_text(Some(&name));
+                    view.set_child(Some(&picture));
                 }
                 result => {
                     let message = result.ok().and_then(Result::err).map_or_else(
@@ -283,7 +315,12 @@ fn selected(model: &gtk::SelectionModel) -> Option<u32> {
     (selection.size() == 1).then(|| selection.minimum())
 }
 
-pub(super) fn install(body: &gtk::Box, list: &gtk::ListView, directory: &Directory) {
+pub(super) fn install(
+    body: &gtk::Box,
+    list: &gtk::ListView,
+    directory: &Directory,
+    mode: &gio::SimpleAction,
+) {
     let group = gio::SimpleActionGroup::new();
     let show = gio::SimpleAction::new("properties", None);
     show.connect_activate(glib::clone!(
@@ -318,9 +355,28 @@ pub(super) fn install(body: &gtk::Box, list: &gtk::ListView, directory: &Directo
         let update = update.clone();
         move |model, _, _| update(model)
     });
-    model.connect_items_changed(move |model, _, _, _| update(model));
+    model.connect_items_changed({
+        let update = update.clone();
+        move |model, _, _, _| update(model)
+    });
+    body.connect_unmap(glib::clone!(
+        #[weak]
+        preview,
+        move |_| {
+            if let Some(panel) = preview.borrow().as_ref() {
+                panel.clear();
+            }
+        }
+    ));
+    body.connect_map(glib::clone!(
+        #[weak]
+        model,
+        move |_| update(&model)
+    ));
     let toggle = gio::SimpleAction::new("preview", None);
     toggle.connect_activate(glib::clone!(
+        #[strong]
+        preview,
         #[weak]
         body,
         #[weak]
@@ -334,8 +390,38 @@ pub(super) fn install(body: &gtk::Box, list: &gtk::ListView, directory: &Directo
                 body.remove(&panel.panel);
                 list.grab_focus();
             } else {
-                let panel = Preview::new();
+                let panel = Preview::new(false);
                 body.append(&panel.panel);
+                panel.update(&model, &directory);
+                preview.replace(Some(panel));
+            }
+        }
+    ));
+    // Only one preview follows this selection. Gallery replaces an open
+    // Alt+P panel and disposes of the large image as soon as the mode changes.
+    mode.connect_state_notify(glib::clone!(
+        #[weak]
+        body,
+        #[weak]
+        toggle,
+        #[weak]
+        list,
+        #[weak]
+        directory,
+        #[weak]
+        model,
+        move |mode| {
+            let gallery = mode.state().is_some_and(|s| s.str() == Some("gallery"));
+            if preview.borrow().as_ref().is_some_and(|p| p.gallery) == gallery {
+                return;
+            }
+            if let Some(panel) = preview.take() {
+                body.remove(&panel.panel);
+            }
+            toggle.set_enabled(!gallery);
+            if gallery {
+                let panel = Preview::new(true);
+                body.insert_child_after(&panel.panel, list.parent().as_ref());
                 panel.update(&model, &directory);
                 preview.replace(Some(panel));
             }

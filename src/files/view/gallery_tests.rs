@@ -1,0 +1,209 @@
+use super::*;
+use crate::tests::{find, in_private_trash_session, wait_for};
+use gtk::gdk_pixbuf::{Colorspace, Pixbuf};
+use std::{fs, time::Duration};
+
+#[test]
+#[ignore = "requires a private GTK display and D-Bus"]
+fn gallery_follows_selection_and_releases_images() {
+    in_private_trash_session(
+        "files::view::gallery_tests::gallery_follows_selection_and_releases_images",
+        |home| {
+            gtk::init().unwrap();
+            let app = gtk::Application::builder()
+                .application_id("io.github.kochi_labs.Odyssey.GalleryTest")
+                .flags(gio::ApplicationFlags::NON_UNIQUE)
+                .build();
+            app.register(gio::Cancellable::NONE).unwrap();
+            let folder = home.join("Photos");
+            fs::create_dir(&folder).unwrap();
+            for (name, width) in [("a.png", 800), ("b.png", 400)] {
+                let pixels = Pixbuf::new(Colorspace::Rgb, false, 8, width, 300).unwrap();
+                pixels.fill(0x00ff00ff);
+                fs::write(
+                    folder.join(name),
+                    pixels.save_to_bufferv("png", &[]).unwrap(),
+                )
+                .unwrap();
+            }
+            fs::write(folder.join("c.txt"), "plain text").unwrap();
+            let directory = Directory::for_folder(&gio::File::for_path(&folder));
+            let model = directory.selection_model();
+            crate::show_browser(&app, directory.clone(), &crate::jobs::Jobs::default());
+            let window = app
+                .active_window()
+                .and_downcast::<gtk::ApplicationWindow>()
+                .unwrap();
+            let widget = window.upcast_ref::<gtk::Widget>();
+            let switch = |mode: &str| {
+                widget
+                    .activate_action("win.view", Some(&mode.to_variant()))
+                    .unwrap()
+            };
+            let preview = || {
+                find(widget, &|image: &gtk::Picture| image.is_mapped())
+                    .and_then(|image| image.paintable())
+            };
+            let strip = || find(widget, &|g: &gtk::GridView| g.is_mapped());
+            wait_for(|| model.n_items() == 3 && window.is_mapped());
+            let details = find(widget, &|v: &gtk::ListView| {
+                v.model().is_some_and(|m| m == model)
+            })
+            .unwrap();
+            wait_for(|| details.grab_focus() && details.focus_child().is_some());
+            model.select_item(1, true);
+            switch("gallery");
+            assert_eq!(window.action_state("view"), Some("gallery".to_variant()));
+            wait_for(|| preview().is_some_and(|p| p.intrinsic_width() == 400));
+            let grid = strip().unwrap();
+            assert_eq!(grid.orientation(), gtk::Orientation::Horizontal);
+            assert_eq!(grid.model().unwrap(), model);
+            assert!(
+                grid.focus_child().is_some_and(|row| {
+                    find(&row, &|l: &gtk::Label| l.text() == "b.png").is_some()
+                }),
+                "arrow keys must start from the previewed file"
+            );
+            assert!(
+                find(widget, &|image: &gtk::Picture| image
+                    .alternative_text()
+                    .as_deref()
+                    == Some("b.png"))
+                .is_some()
+            );
+            wait_for(|| {
+                find(grid.upcast_ref(), &|i: &gtk::Image| {
+                    i.is_mapped() && i.paintable().is_some_and(|p| p.intrinsic_width() == 128)
+                })
+                .is_some()
+            });
+            let first = preview().unwrap().downgrade();
+            for pos in [0, 1, 2, 1, 0] {
+                model.select_item(pos, true);
+            }
+            wait_for(|| {
+                preview().is_some_and(|p| p.intrinsic_width() == 800) && first.upgrade().is_none()
+            });
+            model.select_item(2, true);
+            wait_for(|| {
+                preview().is_none()
+                    && find(widget, &|l: &gtk::Label| {
+                        l.is_mapped() && l.text().contains("PNG")
+                    })
+                    .is_some()
+            });
+            model.select_item(0, true);
+            wait_for(|| preview().is_some_and(|p| p.intrinsic_width() == 800));
+            let removed = preview().unwrap().downgrade();
+            fs::remove_file(folder.join("a.png")).unwrap();
+            wait_for(|| model.n_items() == 2 && removed.upgrade().is_none() && preview().is_none());
+            model.select_item(0, true);
+            wait_for(|| preview().is_some_and(|p| p.intrinsic_width() == 400));
+            let shown = preview().unwrap().downgrade();
+            switch("details");
+            wait_for(|| strip().is_none() && shown.upgrade().is_none());
+            assert!(model.is_selected(0));
+            assert_eq!(
+                directory.file_at(0).unwrap().path().unwrap(),
+                folder.join("b.png")
+            );
+            switch("gallery");
+            switch("icons");
+            assert_eq!(grid.orientation(), gtk::Orientation::Vertical);
+            assert!(model.is_selected(0));
+            switch("gallery");
+            switch("details");
+            glib::MainContext::default().block_on(glib::timeout_future(Duration::from_millis(150)));
+            assert!(preview().is_none() && grid.model().is_none());
+            window.close();
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires a private GTK display and D-Bus"]
+fn gallery_keeps_arrow_keys_focus_and_horizontal_history() {
+    use gtk::gdk;
+    in_private_trash_session(
+        "files::view::gallery_tests::gallery_keeps_arrow_keys_focus_and_horizontal_history",
+        |home| {
+            gtk::init().unwrap();
+            let app = gtk::Application::builder()
+                .application_id("io.github.kochi_labs.Odyssey.GalleryNavigation")
+                .flags(gio::ApplicationFlags::NON_UNIQUE)
+                .build();
+            app.register(gio::Cancellable::NONE).unwrap();
+            let folder = home.join("Sources");
+            fs::create_dir(&folder).unwrap();
+            for i in 0..50 {
+                fs::write(folder.join(format!("{i:02}.txt")), []).unwrap();
+            }
+            let directory = Directory::for_folder(&gio::File::for_path(&folder));
+            let tabs = crate::show_browser(&app, directory.clone(), &crate::jobs::Jobs::default());
+            let page = tabs.initial_page();
+            let window = app.active_window().unwrap();
+            let widget = window.upcast_ref::<gtk::Widget>();
+            let activate = |action| widget.activate_action(action, None).unwrap();
+            wait_for(|| directory.n_items() == 50 && window.is_mapped());
+            widget
+                .activate_action("win.view", Some(&"gallery".to_variant()))
+                .unwrap();
+            let strip = page
+                .file_widget()
+                .clone()
+                .downcast::<gtk::GridView>()
+                .unwrap();
+            let in_strip = || {
+                gtk::prelude::RootExt::focus(&window)
+                    .is_some_and(|w| w == strip || w.is_ancestor(&strip))
+            };
+            let capture = |widget: &gtk::Widget, key: gdk::Key| {
+                widget
+                    .observe_controllers()
+                    .iter::<glib::Object>()
+                    .flatten()
+                    .filter_map(|controller| controller.downcast::<gtk::EventControllerKey>().ok())
+                    .filter(|controller| {
+                        controller.propagation_phase() == gtk::PropagationPhase::Capture
+                    })
+                    .any(|controller| {
+                        controller.emit_by_name::<bool>(
+                            "key-pressed",
+                            &[&key, &0u32, &gdk::ModifierType::empty()],
+                        )
+                    })
+            };
+            activate("win.column-view");
+            wait_for(|| strip.is_mapped() && in_strip());
+            for arrow in [gdk::Key::Right, gdk::Key::Left] {
+                assert!(
+                    !capture(page.pane.upcast_ref(), arrow),
+                    "column captured {arrow:?}"
+                );
+            }
+            activate("win.column-view");
+            activate("win.filter");
+            let filter = find(widget, &|e: &gtk::SearchEntry| e.is_mapped()).unwrap();
+            filter.emit_stop_search();
+            assert!(in_strip(), "Escape in the filter must focus the filmstrip");
+            activate("win.location");
+            let address = find(widget, &|e: &gtk::Entry| e.is_mapped()).unwrap();
+            assert!(capture(address.upcast_ref(), gdk::Key::Escape));
+            assert!(in_strip(), "Escape in the address must focus the filmstrip");
+
+            // Return to a partially visible thumbnail with no selection to
+            // rely on. A vertical anchor would choose the beginning instead.
+            let scroll = strip.hadjustment().unwrap();
+            wait_for(|| scroll.upper() > 4000. && scroll.page_size() > 0.);
+            scroll.set_value(2250.);
+            glib::MainContext::default().block_on(glib::timeout_future(Duration::from_millis(100)));
+            let offset = scroll.value();
+            assert!(offset > 2100.);
+            directory.open(&gio::File::for_path(home));
+            wait_for(|| directory.is_ready() && directory.n_items() != 50 && scroll.value() < 1.);
+            activate("win.back");
+            wait_for(|| directory.n_items() == 50 && (offset - scroll.value()).abs() < 2.);
+            window.close();
+        },
+    );
+}
