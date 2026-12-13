@@ -20,6 +20,35 @@ For the desktop Trash view and restore, install the GVfs GIO module and Trash se
 cargo run --release --locked -- ~/Downloads
 ```
 
+### Install the desktop launcher for your user
+
+Run these commands from the repository root. The launcher uses the `odyssey` executable on your **desktop session’s PATH**. If you just added `$HOME/.local/bin` to your login PATH, sign out and back in before testing. The `desktop-file-utils` package supplies the validation and MIME database commands.
+
+```sh
+cargo build --release --locked
+data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
+app_id=io.github.kochi_labs.Odyssey
+desktop-file-validate "data/$app_id.desktop"
+install -Dm755 target/release/odyssey "$HOME/.local/bin/odyssey"
+install -Dm644 "data/$app_id.svg" "$data_home/icons/hicolor/scalable/apps/$app_id.svg"
+install -Dm644 "data/$app_id.desktop" "$data_home/applications/$app_id.desktop"
+update-desktop-database "$data_home/applications"
+```
+
+Choose **Odyssey** from the application menu to open Home. For a local folder, choose **Open With → Odyssey** where the desktop offers folder handlers. You can check the same launch with `gio launch "$data_home/applications/$app_id.desktop" "/path/to/Folder With Spaces"`. Set a preferred file manager separately in your desktop settings if desired.
+
+To remove this user-local installation, run the following. If you selected Odyssey as your default, choose another file manager in desktop settings first.
+
+```sh
+data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
+app_id=io.github.kochi_labs.Odyssey
+rm -f "$HOME/.local/bin/odyssey" "$data_home/applications/$app_id.desktop" \
+    "$data_home/icons/hicolor/scalable/apps/$app_id.svg"
+update-desktop-database "$data_home/applications"
+```
+
+### Browse a folder
+
 Omit the path to open your home directory. Use **Back** (Alt+Left) or **Forward** (Alt+Right) to return to your previous position. Each tab remembers the focused item and scroll position for up to 128 visits. **Up** highlights the folder you just left. If an item disappeared or is hidden, Odyssey scrolls nearby without selecting a different file. **Places** opens Home, configured personal folders, or File System. **Show hidden** reveals dotfiles and entries named in a local folder’s `.hidden` file.
 
 Press **Ctrl+F** and type part of a filename to filter the current folder. Matching ignores case and treats punctuation literally. The filter uses the loaded list and respects **Show hidden**. Press **Escape** to restore the list. Opening another folder clears the filter.
