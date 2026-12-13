@@ -292,7 +292,7 @@ impl JobRow {
                 let Some(window) = button.root().and_downcast::<gtk::ApplicationWindow>() else {
                     return;
                 };
-                match queue.retry_failed_copy(id) {
+                match queue.retry_copy(id) {
                     Ok(_) => {
                         if let Some(app) = window.application() {
                             track(&app, &queue, &holding);
@@ -352,6 +352,15 @@ impl JobRow {
             "{state} · {} of {} {verb} · {} failed",
             snapshot.completed, snapshot.total, snapshot.failed,
         );
+        if snapshot.cancelled && matches!(snapshot.operation, Operation::CopyTo(_)) {
+            let skipped = snapshot.total.saturating_sub(
+                snapshot.completed + snapshot.failed + usize::from(snapshot.interrupted_copy),
+            );
+            if skipped > 0 {
+                use std::fmt::Write;
+                let _ = write!(message, "\n{skipped} skipped · select again to copy");
+            }
+        }
         if let Some((copied, size)) = snapshot.current_bytes {
             use std::fmt::Write;
             let _ = write!(
@@ -371,7 +380,15 @@ impl JobRow {
         self.action
             .set_sensitive(snapshot.phase != Phase::Cancelling);
         if let Some(retry) = &self.retry {
-            retry.set_visible(snapshot.failed > 0 && snapshot.phase == Phase::Finished);
+            retry.set_visible(
+                (snapshot.failed > 0 || snapshot.interrupted_copy)
+                    && snapshot.phase == Phase::Finished,
+            );
+            retry.set_label(match (snapshot.interrupted_copy, snapshot.failed) {
+                (true, 0) => "Retry Interrupted Item",
+                (true, _) => "Retry Failed and Interrupted",
+                (false, _) => "Retry Failed",
+            });
         }
         self.failed.set(snapshot.failed);
         self.failures.set_visible(snapshot.failed != 0);
