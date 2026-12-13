@@ -41,10 +41,12 @@ pub(super) fn install(
         .tooltip_text("File Operations (Ctrl+J)")
         .build();
     controls.append(&button);
+    let holding = Rc::new(Cell::new(false));
+    let panel_hold = holding.clone();
     let queue = jobs.clone();
     button.set_create_popup_func(move |button| {
         if button.popover().is_none() {
-            button.set_popover(Some(&panel(&queue)));
+            button.set_popover(Some(&panel(&queue, &panel_hold)));
         }
     });
 
@@ -58,7 +60,6 @@ pub(super) fn install(
     app.set_accels_for_action("win.operations", &["<Control>j"]);
 
     let copy = gio::SimpleAction::new("copy-files-to", None);
-    let holding = Rc::new(Cell::new(false));
     crate::trash_ui::install(window, actions, list, directory, jobs, holding.clone());
     crate::archive::install(window, actions, directory, jobs, holding.clone());
     let jobs = jobs.clone();
@@ -130,7 +131,7 @@ pub(super) fn install(
     actions.add_action(&copy);
 }
 
-fn panel(jobs: &Jobs) -> gtk::Popover {
+fn panel(jobs: &Jobs, holding: &Rc<Cell<bool>>) -> gtk::Popover {
     let content = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(12)
@@ -161,7 +162,9 @@ fn panel(jobs: &Jobs) -> gtk::Popover {
     let running = task.clone();
     let hidden_list = list.clone();
     let hidden_empty = empty.clone();
+    let holding = holding.clone();
     popover.connect_map(move |_| {
+        let holding = holding.clone();
         let queue = queue.clone();
         let list = list.clone();
         let empty = empty.clone();
@@ -187,7 +190,7 @@ fn panel(jobs: &Jobs) -> gtk::Popover {
                     }
                 });
                 for snapshot in incoming {
-                    let row = JobRow::new(&queue, snapshot);
+                    let row = JobRow::new(&queue, snapshot, &holding);
                     list.append(&row.widget);
                     row.update(snapshot);
                     rows.push((snapshot.id, row));
@@ -221,12 +224,13 @@ struct JobRow {
     progress: gtk::Label,
     action: gtk::Button,
     failures: gtk::Button,
+    retry: Option<gtk::Button>,
     phase: Rc<Cell<Phase>>,
     failed: Rc<Cell<usize>>,
 }
 
 impl JobRow {
-    fn new(jobs: &Jobs, snapshot: &JobSnapshot) -> Self {
+    fn new(jobs: &Jobs, snapshot: &JobSnapshot, holding: &Rc<Cell<bool>>) -> Self {
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 4);
         let heading = match &snapshot.operation {
             Operation::CopyTo(path) => format!("Copy to {}", glib::filename_display_name(path)),
@@ -279,12 +283,43 @@ impl JobRow {
             }
         });
         buttons.append(&failures);
+        let retry = matches!(snapshot.operation, Operation::CopyTo(_)).then(|| {
+            let retry = gtk::Button::with_label("Retry Failed");
+            let queue = jobs.clone();
+            let holding = holding.clone();
+            retry.connect_clicked(move |button| {
+                let Some(window) = button.root().and_downcast::<gtk::ApplicationWindow>() else {
+                    return;
+                };
+                match queue.retry_failed_copy(id) {
+                    Ok(_) => {
+                        if let Some(app) = window.application() {
+                            track(&app, &queue, &holding);
+                        }
+                    }
+                    Err(error) => {
+                        let dialog = gtk::MessageDialog::builder()
+                            .transient_for(&window)
+                            .modal(true)
+                            .text("Could not retry the copy")
+                            .secondary_text(error.to_string())
+                            .buttons(gtk::ButtonsType::Close)
+                            .build();
+                        dialog.connect_response(|d, _| d.close());
+                        dialog.present();
+                    }
+                }
+            });
+            buttons.append(&retry);
+            retry
+        });
         widget.append(&buttons);
         Self {
             widget,
             progress,
             action,
             failures,
+            retry,
             phase,
             failed,
         }
@@ -333,6 +368,9 @@ impl JobRow {
         });
         self.action
             .set_sensitive(snapshot.phase != Phase::Cancelling);
+        if let Some(retry) = &self.retry {
+            retry.set_visible(snapshot.failed > 0 && snapshot.phase == Phase::Finished);
+        }
         self.failed.set(snapshot.failed);
         self.failures.set_visible(snapshot.failed != 0);
     }
