@@ -162,17 +162,21 @@ fn open_stage_directory(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
-fn fd_path(file: &File) -> PathBuf {
+pub(crate) fn fd_path(file: &File) -> PathBuf {
     PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()))
 }
 
-enum Stage {
+pub(crate) enum Stage {
     Anonymous,
     PrivateDir { path: PathBuf, directory: File },
 }
 
 impl Stage {
-    fn create(parent: &Path, target_name: &OsStr, mode: u32) -> io::Result<(File, Self)> {
+    pub(crate) fn create(
+        parent: &Path,
+        target_name: &OsStr,
+        mode: u32,
+    ) -> io::Result<(File, Self)> {
         match File::options()
             .write(true)
             .custom_flags(libc::O_TMPFILE)
@@ -246,7 +250,7 @@ impl Stage {
         Ok((file, stage))
     }
 
-    fn publish(&self, file: &File, dir: &File, name: &CStr) -> io::Result<()> {
+    pub(crate) fn publish(&self, file: &File, dir: &File, name: &CStr) -> io::Result<()> {
         let result = match self {
             Self::Anonymous => {
                 let source = CString::new(format!("/proc/self/fd/{}", file.as_raw_fd()))?;

@@ -1,4 +1,5 @@
 mod archive;
+mod clipboard_file;
 mod columns;
 mod context_menu;
 mod convert;
