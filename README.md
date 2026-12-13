@@ -150,6 +150,12 @@ With the loopback server running and a GTK display available, the integration te
 ODYSSEY_TEST_WEBDAV_PORT=18765 cargo test --locked --bin odyssey places::location::tests::loopback_webdav_location -- --ignored --exact
 ```
 
+#### Run authenticated network checks
+
+Run `scripts/network-tests.sh` from the repository root on a GTK display, or use `xvfb-run -a scripts/network-tests.sh` on a headless machine. The Linux checks workflow lists the Ubuntu packages for this job. Ordinary tests need neither rclone nor a network connection.
+
+The script uses separate temporary homes and D-Bus sessions for SFTP, HTTPS WebDAV and a missing-backend check. Each read-only server binds to a loopback port and uses a fresh password and host key or certificate. The tests answer GIO sign-in requests, check cancellation and rejected credentials, list a file, try missing and inaccessible folders, interrupt a listing and restart the server at the same address. The WebDAV fixture returns HTTP 403 for the private folder. The SFTP server hides its contents. The test checks the previous local listing after every failure. The missing-backend case uses the local GIO implementation. CI runs the script twice to check that a previous mount or saved credential is never required.
+
 ### Browse in tabs
 
 Open the **Tabs** menu or press **Ctrl+T** to open the current location in another tab. Select a folder and press **Ctrl+Enter** or choose **Open in New Tab** from its context menu. Switch with **Ctrl+Tab** and **Ctrl+Shift+Tab**, or **Ctrl+Page Down** and **Ctrl+Page Up**. Each tab keeps its own history, selection, filter and scroll position.
