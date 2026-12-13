@@ -103,6 +103,12 @@ Choose **View → Icons** for a grid of files. Turn on **View → Image Thumbnai
 
 On GTK 4.18.6 under Xvfb, a launch with 100,000 PNG filenames (50,000 hard links to each of two files) produced zero inotify access events on either file through 500 ms after the first populated frame. Opening **Icons** kept the count at zero for another 800 ms. Enabling **Image Thumbnails** generated an access event within 800 ms.
 
+### Compare two folders
+
+Press **F3** or choose **Tabs → Split View** to open a second pane at the current folder. Click a pane or press **F6** to switch. The highlighted heading and line above the active pane show where toolbar buttons and file shortcuts apply. Each pane keeps its own selection, filter and navigation history.
+
+Drag files to the other pane and choose **Copy Here** or **Move Here**. Existing names are skipped. Press **F3** again to keep the active pane, or **F4** to browse its folder in Column View. Transfers continue in **Operations** after you close a pane.
+
 ### Browse a folder hierarchy
 
 Press **F4** or choose **Tabs → Column View**. Selecting a folder shows its contents to the right. Press **Right** to enter it and **Left** to return to the previous column. Each column keeps its selection. Selecting a sibling replaces the columns to its right. The highlighted heading identifies which folder the toolbar and file commands act on.
