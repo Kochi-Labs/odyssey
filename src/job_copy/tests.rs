@@ -68,6 +68,42 @@ fn raw_name_mode_and_data_survive_without_overwrite() {
 }
 
 #[test]
+fn modified_sort_uses_the_opened_sources_timestamp() {
+    use crate::scan::{SortKey, SortOrder, scan_sorted};
+    use std::time::{Duration, UNIX_EPOCH};
+
+    let f = Fixture::new();
+    let source = f.0.join("photo");
+    let dest = f.0.join("out");
+    fs::write(&source, b"original photo").unwrap();
+    let date = Duration::new(1_704_067_200, 123_456_789);
+    let file = File::open(&source).unwrap();
+    file.set_modified(UNIX_EPOCH + date).unwrap();
+    let expected = file.metadata().unwrap();
+    let cancel = AtomicBool::new(false);
+    CopyBatch::default()
+        .copy_file(&source, &dest, &cancel, &mut |copied, _| {
+            if copied == 0 {
+                fs::rename(&source, f.0.join("moved")).unwrap();
+                fs::write(&source, b"replacement").unwrap();
+            }
+        })
+        .unwrap();
+
+    assert_eq!(fs::read(dest.join("photo")).unwrap(), b"original photo");
+    let (_, modified) = scan_sorted(
+        &gtk::gio::File::for_path(&dest),
+        SortOrder::default().activate(SortKey::Modified),
+        &gtk::gio::Cancellable::new(),
+    )
+    .unwrap();
+    assert_eq!(
+        modified.get(0),
+        Some((expected.mtime(), expected.mtime_nsec().try_into().unwrap()))
+    );
+}
+
+#[test]
 fn cancellation_before_and_during_copy_removes_partial_output() {
     let f = Fixture::new();
     let source = f.0.join("large");
