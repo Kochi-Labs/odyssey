@@ -75,6 +75,14 @@ fn restore_to_after_original_parent_disappears() {
                 panic!("expected a conflict at the chosen destination")
             };
             assert_eq!(collision.occupied, destination);
+            let moved = home.join("Renamed Recovery Folder");
+            fs::rename(&recovery, &moved).unwrap();
+            symlink(item.payload.parent().unwrap(), &recovery).unwrap();
+            assert!(collision.retry_as(OsStr::new("unexpected")).is_err());
+            assert!(!recovery.join("unexpected").exists());
+            assert!(item.record.is_file() && item.payload.is_file());
+            fs::remove_file(&recovery).unwrap();
+            fs::rename(&moved, &recovery).unwrap();
             assert_eq!(fs::read(&destination).unwrap(), b"keep");
             assert_eq!(fs::read(&item.payload).unwrap(), b"first");
             assert!(item.record.is_file());
