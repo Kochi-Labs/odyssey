@@ -83,6 +83,12 @@ pub(super) fn install(bar: &gtk::Box, location: &Rc<Location>) {
             let Some(folder) = directory.file() else {
                 return;
             };
+            if let Some(title) = super::library::title(&folder) {
+                label.set_label(&format!("Places / {title}"));
+                label.set_tooltip_text(None);
+                parents.set_visible(false);
+                return;
+            }
             label.set_markup(&markup(&folder, &home));
             let path = if folder.is_native() {
                 folder.parse_name()

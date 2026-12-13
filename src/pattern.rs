@@ -193,6 +193,17 @@ pub(super) fn menu(
         directory,
         move |_, _| invert(&directory.selection_model())
     ));
+    directory.watch_folder(glib::clone!(
+        #[weak]
+        select,
+        #[weak]
+        inverse,
+        move |directory| {
+            let available = !directory.is_library();
+            select.set_enabled(available);
+            inverse.set_enabled(available);
+        }
+    ));
     actions.add_action(&select);
     actions.add_action(&inverse);
     app.set_accels_for_action("win.select-pattern", &["<Control>s"]);

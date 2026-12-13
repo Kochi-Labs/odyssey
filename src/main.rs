@@ -350,7 +350,10 @@ fn browser_page(
         forward,
         move |directory| {
             if let Some(folder) = directory.file() {
-                if folder.has_uri_scheme("trash") {
+                let library = places::library::title(&folder);
+                if let Some(name) = library {
+                    title.set_label(name);
+                } else if folder.has_uri_scheme("trash") {
                     title.set_label("Trash");
                 } else if !folder.is_native() {
                     let name = folder
@@ -372,7 +375,7 @@ fn browser_page(
                 history.visit(&folder);
                 back.set_enabled(history.can_go_back());
                 forward.set_enabled(history.can_go_forward());
-                up.set_enabled(folder.parent().is_some());
+                up.set_enabled(library.is_none() && folder.parent().is_some());
             }
         }
     ));
@@ -384,7 +387,10 @@ fn browser_page(
         .hexpand(true)
         .halign(gtk::Align::Center)
         .build();
-    controls.append(&filter);
+    let file_controls = gtk::Box::new(gtk::Orientation::Horizontal, 3);
+    file_controls.set_hexpand(true);
+    controls.append(&file_controls);
+    file_controls.append(&filter);
     directory
         .bind_property("filter-text", &filter, "text")
         .bidirectional()
@@ -423,7 +429,7 @@ fn browser_page(
         #[weak]
         show_hidden,
         move |directory| {
-            let enabled = !directory.is_trash();
+            let enabled = !directory.is_trash() && !directory.is_library();
             hidden.set_sensitive(enabled);
             show_hidden.set_enabled(enabled);
         }
@@ -438,7 +444,7 @@ fn browser_page(
     ));
     actions.add_action(&refresh);
     app.set_accels_for_action("win.refresh", &["F5", "<Control>r"]);
-    controls.append(&hidden);
+    file_controls.append(&hidden);
     let factory = files::entry_rows(&view);
     let rows = context_menu::install(&list, &factory, &directory, &hidden, jobs);
     history::install(&history, &directory, &list, &rows, &view);
@@ -490,11 +496,14 @@ fn browser_page(
     heading.append(&title);
     address.append_to(&heading);
     body.append(&heading);
-    body.append(&view.headings);
-    body.append(&scroller);
-    convert::install(&body, &directory, jobs);
+    let files = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    body.append(&files);
+    files.append(&view.headings);
+    files.append(&scroller);
+    convert::install(&files, &directory, jobs);
     pane.append(&body);
-    pane.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    let footer_line = gtk::Separator::new(gtk::Orientation::Horizontal);
+    pane.append(&footer_line);
     let selected = gtk::Label::builder()
         .css_classes(["odyssey-status"])
         .margin_end(24)
@@ -576,19 +585,51 @@ fn browser_page(
             }
         }
     );
-    places::library::install(window, &actions, &directory, reveal.clone());
-    siblings::install(&body, &directory, jobs, reveal.clone());
+    siblings::install(&files, &directory, jobs, reveal.clone());
     duplicates::install(window, &actions, &directory, reveal.clone());
     search::install(
-        app, window, &actions, &controls, &directory, &hidden, reveal,
+        app,
+        window,
+        &actions,
+        &file_controls,
+        &directory,
+        &hidden,
+        reveal.clone(),
     );
     actions.add_action(&back);
     actions.add_action(&forward);
     actions.add_action(&focus_filter);
-    view.install(app, &actions, &controls, &body, &list, &rows);
+    view.install(app, &actions, &file_controls, &files, &list, &rows);
     job_ui::install(app, window, &actions, &controls, jobs, &list, &directory);
     controls.append(&tabs::menu());
+    let library = places::library::install(
+        window,
+        &actions,
+        &directory,
+        reveal,
+        &body,
+        glib::clone!(
+            #[weak]
+            files,
+            #[weak]
+            file_controls,
+            #[weak]
+            focus_filter,
+            #[weak]
+            footer_line,
+            #[weak]
+            footer,
+            move |open| {
+                files.set_visible(!open);
+                file_controls.set_visible(!open);
+                focus_filter.set_enabled(!open);
+                footer_line.set_visible(!open);
+                footer.set_visible(!open);
+            }
+        ),
+    );
     tabs::Page {
+        library,
         hidden,
         view,
         pane,

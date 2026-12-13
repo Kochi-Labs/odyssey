@@ -12,6 +12,7 @@ use crate::{Directory, columns::Tab, history::FolderHistory, jobs::Jobs};
 const CLOSED_LIMIT: usize = 10;
 
 pub(super) struct Page {
+    pub library: crate::places::library::LibraryPane,
     pub hidden: gtk::ToggleButton,
     pub view: Rc<crate::files::View>,
     pub pane: gtk::Box,
@@ -26,6 +27,14 @@ pub(super) struct Page {
 }
 
 impl Page {
+    pub fn focus_files(&self) {
+        if let Some(list) = self.library.focus_widget() {
+            list.grab_focus();
+        } else {
+            self.file_widget().grab_focus();
+        }
+    }
+
     pub fn file_widget(&self) -> &gtk::Widget {
         self.view.file_widget(&self.list)
     }
@@ -285,10 +294,7 @@ impl Tabs {
 
     fn switch(&self, index: u32) {
         self.book.set_current_page(Some(index));
-        self.pages.borrow()[index as usize]
-            .active()
-            .file_widget()
-            .grab_focus();
+        self.pages.borrow()[index as usize].active().focus_files();
     }
 
     fn cycle(&self, index: u32, step: i32) {

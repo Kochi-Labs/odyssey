@@ -205,7 +205,7 @@ impl Location {
             let text = location.directory.file().and_then(|file| {
                 if file.is_native() {
                     file.path()?.to_str().map(String::from)
-                } else if !file.has_uri_scheme("trash") {
+                } else if !file.has_uri_scheme("trash") && super::library::title(&file).is_none() {
                     Some(file.uri().into())
                 } else {
                     None

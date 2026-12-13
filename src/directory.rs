@@ -393,6 +393,10 @@ impl Directory {
 
     pub(super) fn refresh(&self) {
         let Some(folder) = self.file() else { return };
+        if crate::places::library::title(&folder).is_some() {
+            // Collections refresh their own model in response to the same action.
+            return;
+        }
         if self.has_error() {
             // Reopen the location to retry monitor setup as well as enumeration.
             self.open(&folder);
@@ -416,7 +420,7 @@ impl Directory {
     }
 
     pub(super) fn refresh_if_unmonitored(&self) {
-        if self.imp().monitor.borrow().is_none() {
+        if self.imp().monitor.borrow().is_none() && !self.is_library() {
             self.imp().changes.borrow_mut().rescan = true;
             self.schedule_refresh();
         }
@@ -480,6 +484,15 @@ impl Directory {
             .is_some_and(|file| file.has_uri_scheme("trash"))
     }
 
+    pub(super) fn is_library(&self) -> bool {
+        self.imp()
+            .file
+            .borrow()
+            .as_ref()
+            .and_then(crate::places::library::title)
+            .is_some()
+    }
+
     pub(super) fn selected_trash_keys(
         &self,
         selected: &gtk::Bitset,
@@ -528,7 +541,7 @@ impl Directory {
     }
 
     pub(super) fn sort_by(&self, key: SortKey) -> SortOrder {
-        if key == SortKey::Deleted && !self.is_trash() {
+        if self.is_library() || key == SortKey::Deleted && !self.is_trash() {
             return self.sort_order();
         }
         let state = self.imp();
@@ -539,7 +552,7 @@ impl Directory {
     }
 
     pub(crate) fn group_by(&self, choice: GroupBy) {
-        if self.imp().group.replace(choice) != choice {
+        if !self.is_library() && self.imp().group.replace(choice) != choice {
             self.reorder();
         }
     }
@@ -620,6 +633,14 @@ impl Directory {
         state.objects.borrow_mut().clear();
         state.next_cache_sweep.set(0);
         self.publish(Rows::default(), &HashSet::new());
+        if crate::places::library::title(folder).is_some() {
+            // Keep a real navigation/history entry. The inline collection owns
+            // its rows and watches, so there is no filesystem folder to scan.
+            state.ready.set(true);
+            self.set_status_text("");
+            self.notify_file();
+            return;
+        }
         self.set_status_text("Loading…");
         self.notify_file();
 
@@ -1194,6 +1215,40 @@ pub(crate) fn verify_selection_model(app: &gtk::Application) {
 mod tests {
     use super::*;
     use std::rc::Rc;
+
+    #[test]
+    fn library_navigation_cancels_folder_work_and_skips_filesystem_reads() {
+        let context = glib::MainContext::new();
+        context
+            .with_thread_default(|| {
+                let local = tempfile::tempdir().unwrap();
+                let folder = gio::File::for_path(local.path());
+                let directory = Directory::for_folder(&folder);
+                let (scan, monitor) = directory.pending_read();
+                for uri in ["odyssey-library:///starred", "odyssey-library:///recent"] {
+                    let place = gio::File::for_uri(uri);
+                    directory.open(&place);
+                    assert!(scan.is_cancelled() && monitor.is_cancelled());
+                    assert_eq!(directory.file().as_ref(), Some(&place));
+                    assert!(directory.is_ready() && !directory.has_error());
+                    assert_eq!(directory.n_items(), 0);
+                    directory.refresh();
+                    directory.refresh_if_unmonitored();
+                    directory.group_by(GroupBy::Month);
+                    directory.sort_by(SortKey::Modified);
+                    let state = directory.imp();
+                    assert!(state.monitor.borrow().is_none());
+                    assert!(state.warmup.borrow().is_none());
+                    assert!(state.scan.borrow().is_none());
+                    assert!(state.refresh.borrow().is_none());
+                    assert!(!state.sort_requested.get());
+                }
+                directory.open(&folder);
+                let (scan, monitor) = directory.pending_read();
+                assert!(!scan.is_cancelled() && !monitor.is_cancelled());
+            })
+            .unwrap();
+    }
 
     #[test]
     fn filename_filter_matches_literal_display_text_and_reuses_the_snapshot() {

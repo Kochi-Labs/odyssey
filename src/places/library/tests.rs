@@ -25,26 +25,38 @@ fn concurrent_stars_preserve_exact_uris_without_touching_targets() {
     assert_eq!(fs::read(target).unwrap(), b"document");
 }
 
-fn toplevel(title: &str) -> gtk::Window {
-    gtk::Window::list_toplevels()
-        .into_iter()
-        .filter_map(|w| w.downcast::<gtk::Window>().ok())
-        .find(|w| w.is_visible() && w.title().as_deref() == Some(title))
-        .unwrap()
+fn library(main: &gtk::Window, title: &str) -> gtk::Box {
+    let panel = || {
+        find(main.upcast_ref(), &|panel: &gtk::Box| {
+            panel.is_mapped() && panel.widget_name() == "odyssey-library"
+        })
+    };
+    wait_for(|| {
+        panel().is_some()
+            && find(main.upcast_ref(), &|label: &gtk::Label| {
+                label.is_mapped()
+                    && label.has_css_class("odyssey-folder-title")
+                    && label.text() == title
+            })
+            .is_some()
+    });
+    assert!(
+        gtk::Window::list_toplevels()
+            .iter()
+            .all(|window| !window.is_visible() || window == main.upcast_ref::<gtk::Widget>())
+    );
+    panel().unwrap()
 }
 
-fn button(window: &gtk::Window, label: &str) -> gtk::Button {
-    find(window.upcast_ref(), &|b: &gtk::Button| {
+fn button(panel: &gtk::Box, label: &str) -> gtk::Button {
+    find(panel.upcast_ref(), &|b: &gtk::Button| {
         b.label().as_deref() == Some(label)
     })
     .unwrap()
 }
 
-fn list(window: &gtk::Window) -> gtk::SelectionModel {
-    find(window.upcast_ref(), &|_: &gtk::ListView| true)
-        .unwrap()
-        .model()
-        .unwrap()
+fn list(panel: &gtk::Box) -> gtk::ListView {
+    find(panel.upcast_ref(), &|_: &gtk::ListView| true).unwrap()
 }
 
 fn test_app() -> gtk::Application {
@@ -55,6 +67,59 @@ fn test_app() -> gtk::Application {
         .build();
     app.register(gio::Cancellable::NONE).unwrap();
     app
+}
+
+#[test]
+#[ignore = "requires a private GTK display and D-Bus"]
+fn sidebar_collections_share_the_folder_pane_and_navigation_history() {
+    in_private_trash_session(
+        "places::library::tests::sidebar_collections_share_the_folder_pane_and_navigation_history",
+        |home| {
+            let app = test_app();
+            let home_folder = gio::File::for_path(home);
+            let dir = crate::Directory::for_folder(&home_folder);
+            let _tabs = crate::show_browser(&app, dir.clone(), &crate::jobs::Jobs::default());
+            let main = app.active_window().unwrap();
+            wait_for(|| main.is_mapped() && dir.is_ready());
+            let sidebar = |name: &str| {
+                find(main.upcast_ref(), &|place: &gtk::Button| {
+                    place.is_mapped()
+                        && place.has_css_class("odyssey-place")
+                        && find(place.upcast_ref(), &|label: &gtk::Label| {
+                            label.text() == name
+                        })
+                        .is_some()
+                })
+                .unwrap()
+                .emit_clicked();
+            };
+            let navigate =
+                |action| gtk::prelude::WidgetExt::activate_action(&main, action, None).unwrap();
+
+            sidebar("Starred");
+            library(&main, "Starred");
+            sidebar("Starred");
+            let stars = library(&main, "Starred");
+            sidebar("Recent");
+            let recents = library(&main, "Recent");
+            assert!(!stars.is_mapped());
+            navigate("win.back");
+            library(&main, "Starred");
+            assert!(!recents.is_mapped());
+            navigate("win.back");
+            wait_for(|| dir.file().is_some_and(|f| f.equal(&home_folder)) && dir.is_ready());
+            navigate("win.forward");
+            library(&main, "Starred");
+            navigate("win.forward");
+            let recents = library(&main, "Recent");
+            sidebar("Home");
+            wait_for(|| !recents.is_mapped());
+            wait_for(|| dir.file().is_some_and(|f| f.equal(&home_folder)));
+            wait_for(|| dir.is_ready());
+            navigate("win.back");
+            library(&main, "Recent");
+        },
+    );
 }
 
 #[test]
@@ -95,8 +160,8 @@ fn disabled_history_is_neither_read_nor_recorded_and_clearing_needs_confirmation
             let main = app.active_window().unwrap();
             wait_for(|| main.is_mapped());
             gtk::prelude::WidgetExt::activate_action(&main, "win.recent-files", None).unwrap();
-            let recent_window = toplevel("Recent");
-            let model = list(&recent_window);
+            let recent_panel = library(&main, "Recent");
+            let model = list(&recent_panel).model().unwrap();
             assert_eq!(model.n_items(), 1);
             manager.remove_item(&file.uri()).unwrap();
             wait_for(|| model.n_items() == 0);
@@ -111,7 +176,7 @@ fn disabled_history_is_neither_read_nor_recorded_and_clearing_needs_confirmation
             remember(&file);
             wait_for(|| manager.has_item(&file.uri()));
             let ask = |response| {
-                button(&recent_window, "Clear Recent History…").emit_clicked();
+                button(&recent_panel, "Clear Recent History…").emit_clicked();
                 let get = || {
                     gtk::Window::list_toplevels()
                         .into_iter()
@@ -178,8 +243,8 @@ fn starred_places_are_lazy_and_reveal_or_remove_stale_references() {
             wait_for(|| stars::list(&stars_dir()).unwrap().len() == 2);
             let open = || {
                 gtk::prelude::WidgetExt::activate_action(&main, "win.starred-files", None).unwrap();
-                let view = toplevel("Starred");
-                let model = list(&view);
+                let view = library(&main, "Starred");
+                let model = list(&view).model().unwrap();
                 wait_for(|| model.n_items() == 2);
                 (view, model)
             };
@@ -192,7 +257,9 @@ fn starred_places_are_lazy_and_reveal_or_remove_stale_references() {
             assert_eq!(remote.get(), 0);
             model.select_item(0, true);
             button(&view, "Show in Folder").emit_clicked();
-            wait_for(|| !view.is_visible() && dir.selection_model().is_selected(0));
+            wait_for(|| !view.is_mapped());
+            wait_for(|| dir.file().and_then(|f| f.path()).as_ref() == Some(&folder));
+            wait_for(|| dir.selection_model().is_selected(0));
             let (view, model) = open();
             fs::rename(&target, folder.join("renamed")).unwrap();
             model.select_item(0, true);
@@ -208,7 +275,7 @@ fn starred_places_are_lazy_and_reveal_or_remove_stale_references() {
             assert_eq!(fs::read(folder.join("renamed")).unwrap(), b"test");
             assert_eq!(stars::list(&stars_dir()).unwrap(), [offline]);
             assert_eq!(remote.get(), 0);
-            view.close();
+            main.close();
         },
     );
 }
@@ -263,9 +330,10 @@ fn default_open_records_success_and_recent_can_reopen_it() {
                 received().lines().count() == 1 && recent().contains(&file.uri().to_string())
             });
             gtk::prelude::WidgetExt::activate_action(&main, "win.recent-files", None).unwrap();
-            let view = toplevel("Recent");
-            button(&view, "Open").emit_clicked();
-            wait_for(|| received().lines().count() == 2 && !view.is_visible());
+            let view = library(&main, "Recent");
+            list(&view).emit_by_name::<()>("activate", &[&0u32]);
+            wait_for(|| received().lines().count() == 2);
+            assert!(view.is_mapped());
             assert!(received().lines().all(|p| Path::new(p) == path));
         },
     );
@@ -350,18 +418,18 @@ fn sensitive_external_recent_is_displayed_safely_and_only_used_on_open() {
             let main = app.active_window().unwrap();
             wait_for(|| main.is_mapped());
             gtk::prelude::WidgetExt::activate_action(&main, "win.recent-files", None).unwrap();
-            let dialog = toplevel("Recent");
+            let panel = library(&main, "Recent");
             let row_label = || {
-                find(dialog.upcast_ref(), &|label: &gtk::Label| {
+                find(panel.upcast_ref(), &|label: &gtk::Label| {
                     label.text() == public
                 })
             };
             wait_for(|| row_label().is_some());
             assert_eq!(row_label().unwrap().tooltip_text().as_deref(), Some(public));
             assert!(requests.borrow().is_empty());
-            button(&dialog, "Open").emit_clicked();
+            button(&panel, "Open").emit_clicked();
             wait_for(|| {
-                find(dialog.upcast_ref(), &|label: &gtk::Label| {
+                find(panel.upcast_ref(), &|label: &gtk::Label| {
                     label.text().starts_with("File unavailable")
                 })
                 .is_some()
@@ -369,7 +437,7 @@ fn sensitive_external_recent_is_displayed_safely_and_only_used_on_open() {
             assert_eq!(&*requests.borrow(), &[uri]);
             for secret in ["fake-user", "fake-credential", "fake-key", "fake-fragment"] {
                 assert!(
-                    find(dialog.upcast_ref(), &|l: &gtk::Label| l
+                    find(panel.upcast_ref(), &|l: &gtk::Label| l
                         .text()
                         .contains(secret)
                         || l.tooltip_text().is_some_and(|t| t.contains(secret)))

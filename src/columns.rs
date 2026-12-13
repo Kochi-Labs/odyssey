@@ -230,7 +230,7 @@ impl Tab {
         let split = enable && mode == Mode::Split;
         self.split.set_state(&split.to_variant());
         self.switch.set_enabled(split);
-        page.file_widget().grab_focus();
+        page.focus_files();
     }
 
     fn switch_pane(&self) {
@@ -273,7 +273,7 @@ impl Tab {
         if !self.content.is_mapped() {
             return;
         }
-        page.file_widget().grab_focus();
+        page.focus_files();
         if let Some(strip) = self.strip.borrow().as_ref()
             && let Some(bounds) = page.content.compute_bounds(&strip.row)
         {
