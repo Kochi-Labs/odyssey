@@ -1,5 +1,5 @@
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     path::{Path, PathBuf},
     rc::Rc,
 };
@@ -60,9 +60,23 @@ async fn check_folder(
                 .and_then(|entry| entry.root())
                 .and_downcast::<gtk::Window>();
             let prompt = gtk::MountOperation::new(window.as_ref());
-            if let Err(error) = file
+            // Some WebDAV servers return HTTP 401 even when the user
+            // explicitly dismissed the credentials prompt.
+            let cancelled = Rc::new(Cell::new(false));
+            let reply = cancelled.clone();
+            prompt.connect_reply(move |_, result| {
+                reply.set(result == gio::MountOperationResult::Aborted);
+            });
+            let mounted = file
                 .mount_enclosing_volume_future(gio::MountMountFlags::NONE, Some(&prompt))
-                .await
+                .await;
+            if cancelled.get() {
+                return Err(glib::Error::new(
+                    gio::IOErrorEnum::Cancelled,
+                    "Sign-in cancelled",
+                ));
+            }
+            if let Err(error) = mounted
                 && !error.matches(gio::IOErrorEnum::AlreadyMounted)
             {
                 return Err(error);
@@ -268,7 +282,8 @@ impl Location {
                     if error.matches(gio::IOErrorEnum::Cancelled)
                         || error.matches(gio::IOErrorEnum::FailedHandled) =>
                 {
-                    location.dismiss()
+                    location.dismiss();
+                    location.list.grab_focus();
                 }
                 Err(error) if file.is_native() => {
                     location.show_error(&format!("Could not open {}. {error}", file.parse_name()));
@@ -278,7 +293,7 @@ impl Location {
                 }
                 Err(error) => {
                     location.show_error(&format!(
-                        "Could not open this location. {error} Check the connection and try again with Enter or Ctrl+L."
+                        "Could not open this location. {error}\nCheck the connection and try again with Enter or Ctrl+L."
                     ));
                 }
             }
@@ -364,6 +379,21 @@ mod tests {
                 assert!(location.cancel_button.is_visible());
                 location.cancel_button.emit_clicked();
                 assert!(reply.send(Ok(())).is_err());
+                assert!(directory.file().unwrap().equal(&local));
+                assert!(!history.borrow().can_go_back());
+
+                location.action().activate(None);
+                location.request(remote.clone(), async {
+                    Err(glib::Error::new(
+                        gio::IOErrorEnum::Cancelled,
+                        "Sign-in cancelled",
+                    ))
+                });
+                wait_for(|| location.pending.borrow().is_none());
+                assert!(
+                    !gtk::prelude::WidgetExt::is_visible(&location.entry)
+                        && !location.error.is_visible()
+                );
                 assert!(directory.file().unwrap().equal(&local));
                 assert!(!history.borrow().can_go_back());
 
