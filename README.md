@@ -6,9 +6,9 @@ Odyssey is a native Linux file explorer written in Rust with GTK4. It lists fold
 
 | List a 1,000-file folder | List a 100,000-file folder | Resident RAM at 100,000 files | CPU time to list 100,000 files |
 | :---: | :---: | :---: | :---: |
-| **0.42 s**<br>Dolphin 0.79 s<br>Nautilus 1.52 s | **0.42 s**<br>Dolphin 2.48 s<br>Nautilus 4.17 s | **57.42 MiB**<br>Dolphin 213.16 MiB<br>Nautilus 252.88 MiB | **0.145 s**<br>Dolphin 7.74 s<br>Nautilus 4.95 s |
+| **0.41 s**<br>Dolphin 0.79 s<br>Nautilus 1.52 s | **0.42 s**<br>Dolphin 2.48 s<br>Nautilus 4.17 s | **62.95 MiB**<br>Dolphin 213.16 MiB<br>Nautilus 252.88 MiB | **0.150 s**<br>Dolphin 7.74 s<br>Nautilus 4.95 s |
 
-**Odyssey** is shown in bold, followed by Dolphin 26.08.2 and GNOME Files (Nautilus) 50.4. All values are medians from fresh launches on the same Btrfs/NVMe volume. Odyssey had 10 launches at 100,000 files and 9 at 1,000. The Dolphin and Nautilus figures come from three earlier launches per folder size. [Benchmark details](#benchmark-details)
+**Odyssey** is shown in bold, followed by Dolphin 26.08.2 and GNOME Files (Nautilus) 50.4. All values are medians from fresh launches on the same Btrfs/NVMe volume. Odyssey (`3e70b70`) had 12 launches at 100,000 files and 9 at 1,000. The Dolphin and Nautilus figures come from three earlier launches per folder size. [Benchmark details](#benchmark-details)
 
 ## Run locally
 
@@ -309,7 +309,31 @@ Size and Modified collect the active sort field on a background worker. On Linux
 
 ## Benchmark details
 
-The current Odyssey measurements compare the baseline (`695e98b`) with the optimized release (`10c2017`). Across 10 launches of the 100,000-file fixture, the optimized build used 2.49 MiB less resident RAM and 10 ms less process CPU at the median. Median launch to the observed count rose by 8.7 ms, and the slowest optimized launch took 604.5 ms.
+### Startup with the full feature set
+
+Twelve fresh launches per build opened a 100,000-file folder on warm Btrfs/NVMe. Each block ran all three releases with the same `smoke-linux --navigation` harness. We cycled through all six orders twice. Each launch used a fresh fixture and private KWin Wayland and D-Bus session on Fedora 44 (Core Ultra 5 125H, GTK 4.22.5, Cairo). Times and memory below are medians unless marked otherwise.
+
+| 100,000-file workload | Before the feature batch (`b0a143e`) | After the feature batch (`e144020`) | On-demand menus and group rows (`3e70b70`) |
+| --- | ---: | ---: | ---: |
+| Launch to observed sorted count | 423.2 ms | 450.4 ms | **417.5 ms** |
+| Slowest launch to count | 484.3 ms | 571.7 ms | 654.0 ms |
+| Launches under 700 ms | 12/12 | 12/12 | **12/12** |
+| Launch to first populated frame | 390.4 ms | 416.8 ms | **386.8 ms** |
+| Process CPU through observed count | 155 ms | 155 ms | **150 ms** |
+| Resident RAM four seconds later | 63.51 MiB | 64.21 MiB | **62.95 MiB** |
+| Back to folder, observed count | 355.2 ms | 313.8 ms | 339.9 ms |
+| Back to folder, first populated frame | 341.7 ms | 342.0 ms | 341.0 ms |
+| Resident RAM after scrolling to the bottom | 64.38 MiB | 65.09 MiB | 63.82 MiB |
+
+The 1,000-file folder opened in a median 410.5 ms over nine fresh launches of `3e70b70`. In all 36 of the 100,000-file launches the process used zero CPU ticks during the three-second idle check. CPU samples have 10 ms resolution. The two endpoints can arrive in either order when navigating Back. GTK records the first populated frame, while a separate accessibility client polls for the count. The release executable measured above has SHA-256 `15f0d42a18a62e0915fcfebc178b58cc1d08e866e9530ae70139e55f8a9b319a`.
+
+Three separate `/proc/self/smaps` profiles per build, sampled 2.5 seconds after window presentation, found a mean 645 KiB RSS increase between `b0a143e` and `e144020`. About 385 KiB came from resident pages of the executable, 104 KiB from the heap, and 51 KiB from other anonymous mappings. The directory scanner and default sort were unchanged. Constructing View, Select and Tabs popovers on first use removed 189 widgets from startup. Ordinary Details rows now attach directly to their list item, adding a container only when they first display a group heading. This removed 205 more widgets in the fixture, bringing the initial widget count from 1,798 to 1,404. Shortcuts and menu actions remain available as soon as the window opens.
+
+Six additional instrumented launches per build measured process CPU inside GTK startup. From activation to calling `gtk_window_present`, the median went from 7.7 ms on `e144020` to 4.9 ms. From activation through the first populated frame it went from 76.3 ms to 71.0 ms. Part of the menu work moves to first use. The first View popup call took a median 4.6 ms, up from 2.9 ms, and reopening it took about 1 ms on both builds. These popup timings end when GTK returns from the call.
+
+### Earlier scanner and memory comparison
+
+We compared the baseline (`695e98b`) with the optimized release (`10c2017`). Across 10 launches of the 100,000-file fixture, the optimized build used 2.49 MiB less resident RAM and 10 ms less process CPU at the median. Median launch to the observed count rose by 8.7 ms, and the slowest optimized launch took 604.5 ms.
 
 ### Native scanner and executable size
 
@@ -416,7 +440,7 @@ In a separate Xwayland input test on the same volume, pressing **Ctrl+A** in a 1
 
 An earlier local monitor test, recorded for `d2c2f24`, started with 100,000 visible files. Each burst renamed 32 files, deleted 32 and created 33. Across four bursts per build, the median time from starting the edits to observing the new count and filenames in the model fell from 116.1 ms to 79.2 ms. Both timings include the 60 ms wait used to batch monitor events.
 
-Optimized release executable SHA-256 `e0947eae7e6705c3c30cf706cf9a217497c54726d0ecece198ae2484b0685c94`. Sortable-header release executable SHA-256 `cd6e7e5537cf4cde3d4ca302ef9e3eb8d285d574fb89c7559909d0c9d868a41b`. Trash release executable SHA-256 `f8e79fee5c6449e4ad7ff9b19b80fd02a13978eba67e14973f25d522e5d215ce`. Background-job release executable SHA-256 `2abdef5d14920bf0e39cdb0c436eeff01495693f5a6b28e18adf5cf38ebe3e65`.
+Historical `10c2017` release executable SHA-256 `e0947eae7e6705c3c30cf706cf9a217497c54726d0ecece198ae2484b0685c94`. Sortable-header release executable SHA-256 `cd6e7e5537cf4cde3d4ca302ef9e3eb8d285d574fb89c7559909d0c9d868a41b`. Trash release executable SHA-256 `f8e79fee5c6449e4ad7ff9b19b80fd02a13978eba67e14973f25d522e5d215ce`. Background-job release executable SHA-256 `2abdef5d14920bf0e39cdb0c436eeff01495693f5a6b28e18adf5cf38ebe3e65`.
 
 CPU time sums user and kernel time across the file manager’s threads through the observed count. RSS is resident memory four seconds later. Both cover the main application process, excluding the compositor and helper processes such as Dolphin’s KIO workers.
 
