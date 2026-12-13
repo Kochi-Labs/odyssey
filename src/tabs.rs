@@ -62,6 +62,8 @@ pub(super) struct Tabs {
 pub(super) fn menu() -> gtk::MenuButton {
     let items = gio::Menu::new();
     for (title, action) in [
+        ("Split View", "win.split-view"),
+        ("Switch Pane", "win.switch-pane"),
         ("Column View", "win.column-view"),
         ("New Window", "win.new-window"),
         ("New Tab", "win.new-tab"),
@@ -145,7 +147,9 @@ pub(super) fn install(
             }
         }
     ));
+    app.set_accels_for_action("win.split-view", &["F3"]);
     app.set_accels_for_action("win.column-view", &["F4"]);
+    app.set_accels_for_action("win.switch-pane", &["F6"]);
     for (name, shortcuts) in [
         ("new-window", &["<Control>n"][..]),
         ("open-folder-window", &["<Control><Shift>Return"]),
@@ -430,4 +434,8 @@ pub(super) fn verify_tabs(
     assert!(first.selection_model().is_selected(0));
     crate::columns::verify(&tabs.pages.borrow()[0], &window);
     window.close();
+    split_tests::verify(app);
 }
+
+#[cfg(test)]
+mod split_tests;

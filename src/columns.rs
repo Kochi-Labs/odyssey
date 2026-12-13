@@ -1,4 +1,4 @@
-//! In column view each visible folder uses the same browser page as a tab.
+//! Each folder in a split or column view uses the same browser page as a tab.
 //! Its file actions, filter and status always refer to its own selection.
 use gtk::{gdk, gio, glib, prelude::*};
 use std::{
@@ -11,7 +11,14 @@ use crate::{Directory, history::FolderHistory, jobs::Jobs, tabs::Page};
 const MAX_COLUMNS: usize = 3;
 const COLUMN_WIDTH: i32 = 416;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Columns,
+    Split,
+}
+
 struct Strip {
+    mode: Mode,
     bar: gtk::Stack,
     row: gtk::Box,
     scroll: gtk::ScrolledWindow,
@@ -19,16 +26,20 @@ struct Strip {
 }
 
 impl Strip {
-    fn new() -> Self {
+    fn new(mode: Mode) -> Self {
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 1);
         row.add_css_class("odyssey-columns");
+        if mode == Mode::Split {
+            row.set_homogeneous(true);
+            row.add_css_class("odyssey-split");
+        }
         let scroll = gtk::ScrolledWindow::builder()
             .vexpand(true)
             .vscrollbar_policy(gtk::PolicyType::Never)
             .child(&row)
             .build();
-        scroll.hadjustment().connect_changed(|scroll| {
-            if scroll.page_size() >= f64::from(COLUMN_WIDTH * 2 + 1) {
+        scroll.hadjustment().connect_changed(move |scroll| {
+            if mode == Mode::Columns && scroll.page_size() >= f64::from(COLUMN_WIDTH * 2 + 1) {
                 // Finish allocating the strip before moving the viewport.
                 glib::idle_add_local_once(glib::clone!(
                     #[weak]
@@ -38,6 +49,7 @@ impl Strip {
             }
         });
         Self {
+            mode,
             bar: gtk::Stack::new(),
             row,
             scroll,
@@ -52,13 +64,15 @@ impl Strip {
     }
 
     fn append(&mut self, tab: &Rc<Tab>, page: Rc<Page>) {
-        tab.bind_enter(&page);
+        if self.mode == Mode::Columns {
+            tab.bind_enter(&page);
+            page.content.set_width_request(COLUMN_WIDTH);
+        }
         // Only the focused page supplies a toolbar. All other controls and
         // list factories continue to operate on their own page's directory.
         page.places.set_active(false);
         page.pane.remove(&page.toolbar);
         self.bar.add_child(&page.toolbar);
-        page.content.set_width_request(COLUMN_WIDTH);
         self.row.append(&page.content);
         self.pages.push(page);
         if self.pages.len() > MAX_COLUMNS {
@@ -80,7 +94,9 @@ pub(super) struct Tab {
     pub title: gtk::Label,
     active: RefCell<Rc<Page>>,
     strip: RefCell<Option<Strip>>,
-    toggle: gio::SimpleAction,
+    columns: gio::SimpleAction,
+    split: gio::SimpleAction,
+    switch: gio::SimpleAction,
     wide: Cell<bool>,
     jobs: Jobs,
 }
@@ -109,17 +125,27 @@ impl Tab {
                 .build(),
             active: RefCell::new(page.clone()),
             strip: RefCell::default(),
-            toggle: gio::SimpleAction::new_stateful("column-view", None, &false.to_variant()),
+            columns: gio::SimpleAction::new_stateful("column-view", None, &false.to_variant()),
+            split: gio::SimpleAction::new_stateful("split-view", None, &false.to_variant()),
+            switch: gio::SimpleAction::new("switch-pane", None),
             wide: Cell::new(true),
             jobs: jobs.clone(),
         });
         tab.content.append(&page.content);
         tab.watch(&page);
         tab.update_title(&page);
-        tab.toggle.connect_activate(glib::clone!(
+        for (action, mode) in [(&tab.columns, Mode::Columns), (&tab.split, Mode::Split)] {
+            action.connect_activate(glib::clone!(
+                #[weak]
+                tab,
+                move |_, _| tab.toggle_view(mode)
+            ));
+        }
+        tab.switch.set_enabled(false);
+        tab.switch.connect_activate(glib::clone!(
             #[weak]
             tab,
-            move |_, _| tab.toggle_view()
+            move |_, _| tab.switch_pane()
         ));
         tab
     }
@@ -136,7 +162,9 @@ impl Tab {
     }
 
     pub fn install_actions(&self, window: &gtk::ApplicationWindow) {
-        window.add_action(&self.toggle);
+        window.add_action(&self.columns);
+        window.add_action(&self.split);
+        window.add_action(&self.switch);
         let page = self.active();
         for name in page.actions.list_actions() {
             if let Some(action) = page.actions.lookup_action(&name) {
@@ -152,33 +180,72 @@ impl Tab {
         }
     }
 
-    fn toggle_view(self: &Rc<Self>) {
+    fn mode(&self) -> Option<Mode> {
+        self.strip.borrow().as_ref().map(|strip| strip.mode)
+    }
+
+    fn toggle_view(self: &Rc<Self>, mode: Mode) {
         let page = self.active();
-        let old = self.strip.take();
-        if let Some(mut strip) = old {
-            let index = strip.index(&page).unwrap();
-            strip.remove(index);
+        let enable = self.mode() != Some(mode);
+        let second = if enable && mode == Mode::Split {
+            let Some(folder) = page.directory.file() else {
+                return;
+            };
+            let Some(second) = self.new_page(&folder, FolderHistory::default()) else {
+                return;
+            };
+            Some(second)
+        } else {
+            None
+        };
+        // Switching layouts always keeps the active page and its history.
+        if let Some(mut strip) = self.strip.take() {
+            strip.remove(strip.index(&page).unwrap());
             self.content.remove(&strip.bar);
             self.content.remove(&strip.scroll);
             page.pane.prepend(&page.toolbar);
             page.content.set_width_request(-1);
-            page.content.remove_css_class("focused-column");
-            page.places.set_active(self.wide.get());
-            self.content.append(&page.content);
-            self.toggle.set_state(&false.to_variant());
         } else {
             self.content.remove(&page.content);
             self.wide.set(page.places.is_active());
+        }
+        if enable {
             page.content.add_css_class("focused-column");
-            let mut strip = Strip::new();
+            let mut strip = Strip::new(mode);
             strip.append(self, page.clone());
+            if let Some(second) = second {
+                strip.append(self, second);
+            }
             self.content.append(&strip.bar);
             self.content.append(&strip.scroll);
             self.strip.replace(Some(strip));
-            self.toggle.set_state(&true.to_variant());
             self.refresh(&page);
+        } else {
+            page.content.remove_css_class("focused-column");
+            page.places.set_active(self.wide.get());
+            self.content.append(&page.content);
         }
+        self.columns
+            .set_state(&(enable && mode == Mode::Columns).to_variant());
+        let split = enable && mode == Mode::Split;
+        self.split.set_state(&split.to_variant());
+        self.switch.set_enabled(split);
         page.file_widget().grab_focus();
+    }
+
+    fn switch_pane(&self) {
+        let other = {
+            let state = self.strip.borrow();
+            let Some(strip) = state.as_ref() else { return };
+            strip
+                .pages
+                .iter()
+                .find(|p| !Rc::ptr_eq(p, &self.active()))
+                .cloned()
+        };
+        if let Some(other) = other {
+            self.focus(&other);
+        }
     }
 
     fn activate(&self, page: &Rc<Page>) {
@@ -241,17 +308,23 @@ impl Tab {
         ));
         page.content.add_controller(focus);
 
-        // Right-clicking blank space can open a folder menu without
-        // moving keyboard focus. Route those actions to this column too.
+        // A click on the heading or blank space may not move keyboard
+        // focus. Keep shortcuts and context menus on the same pane.
         let click = gtk::GestureClick::new();
-        click.set_button(gdk::BUTTON_SECONDARY);
+        click.set_button(0);
         click.set_propagation_phase(gtk::PropagationPhase::Capture);
         click.connect_pressed(glib::clone!(
             #[weak(rename_to = tab)]
             self,
             #[weak]
             page,
-            move |_, _, _, _| tab.activate(&page)
+            move |click, _, _, _| {
+                if tab.mode() == Some(Mode::Split) && !Rc::ptr_eq(&page, &tab.active()) {
+                    tab.focus(&page);
+                } else if click.current_button() == gdk::BUTTON_SECONDARY {
+                    tab.activate(&page);
+                }
+            }
         ));
         page.content.add_controller(click);
 
@@ -279,7 +352,7 @@ impl Tab {
             #[upgrade_or]
             glib::Propagation::Proceed,
             move |_, key, _, mods| {
-                if tab.strip.borrow().is_none()
+                if tab.mode() != Some(Mode::Columns)
                     || !(mods & gtk::accelerator_get_default_mod_mask()).is_empty()
                 {
                     return glib::Propagation::Proceed;
@@ -369,7 +442,9 @@ impl Tab {
     // ancestor. A jump outside the visible chain starts a new one.
     fn navigate(&self, page: &Rc<Page>) {
         let mut state = self.strip.borrow_mut();
-        let Some(strip) = state.as_mut() else { return };
+        let Some(strip) = state.as_mut().filter(|strip| strip.mode == Mode::Columns) else {
+            return;
+        };
         let Some(current) = strip.index(page) else {
             return;
         };
@@ -395,6 +470,7 @@ impl Tab {
             .strip
             .borrow()
             .as_ref()
+            .filter(|strip| strip.mode == Mode::Columns)
             .and_then(|strip| strip.index(page))
         else {
             return;
@@ -431,24 +507,29 @@ impl Tab {
         if !Rc::ptr_eq(&self.active(), page) {
             return;
         }
-        let Some(window) = self.content.root().and_downcast::<gtk::ApplicationWindow>() else {
-            return;
-        };
-        let Some(app) = window.application() else {
-            return;
-        };
         let history = page.history.borrow().clone();
+        if let Some(child) = self.new_page(&target, history)
+            && let Some(strip) = self.strip.borrow_mut().as_mut()
+        {
+            strip.append(self, child);
+        }
+    }
+
+    fn new_page(self: &Rc<Self>, folder: &gio::File, history: FolderHistory) -> Option<Rc<Page>> {
+        let window = self
+            .content
+            .root()
+            .and_downcast::<gtk::ApplicationWindow>()?;
+        let app = window.application()?;
         let child = Rc::new(crate::browser_page(
             &app,
             &window,
-            Directory::for_folder(&target),
+            Directory::for_folder(folder),
             &self.jobs,
             history,
         ));
         self.watch(&child);
-        if let Some(strip) = self.strip.borrow_mut().as_mut() {
-            strip.append(self, child);
-        }
+        Some(child)
     }
 }
 
