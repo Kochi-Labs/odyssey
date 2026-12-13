@@ -56,9 +56,8 @@ struct Visit {
 pub(crate) struct FolderHistory {
     folders: VecDeque<Visit>,
     current: usize,
-    // Back and Forward move current just before Directory::open. During
-    // "leaving" the rows still belong to the displayed entry.
-    displayed: usize,
+    // A failed or superseded remote visit must not move the cursor.
+    requested: Option<usize>,
     activation: Option<u32>,
     up: Option<Anchor>,
     pending: Option<Anchor>,
@@ -71,7 +70,6 @@ impl Clone for FolderHistory {
         Self {
             folders: self.folders.clone(),
             current: self.current,
-            displayed: self.displayed,
             ..Self::default()
         }
     }
@@ -103,6 +101,19 @@ impl FolderHistory {
     }
 
     pub(crate) fn visit(&mut self, folder: &gio::File) {
+        if let Some(target) = self.requested.take()
+            && self.folders[target].folder.equal(folder)
+        {
+            self.current = target;
+        }
+        let up = self.up.take().filter(|anchor| {
+            self.folders.get(self.current).is_some_and(|old| {
+                old.folder
+                    .parent()
+                    .is_some_and(|parent| parent.equal(folder))
+                    && old.folder.basename() == Some(anchor.name.clone())
+            })
+        });
         if self
             .folders
             .get(self.current)
@@ -115,10 +126,9 @@ impl FolderHistory {
             self.current = self.folders.len();
             self.folders.push_back(Visit {
                 folder: folder.clone(),
-                anchor: self.up.take(),
+                anchor: up,
             });
         }
-        self.displayed = self.current;
         self.pending = self.folders[self.current].anchor.clone();
     }
 
@@ -134,7 +144,7 @@ impl FolderHistory {
             && let Some(file) = dir.file_at(position)
             && let Some(name) = file.basename()
         {
-            self.folders[self.displayed].anchor = Some(Anchor {
+            self.folders[self.current].anchor = Some(Anchor {
                 name,
                 identity: identify(&file),
                 position,
@@ -156,16 +166,16 @@ impl FolderHistory {
         if !self.can_go_back() {
             return None;
         }
-        self.current -= 1;
-        Some(&self.folders[self.current].folder)
+        self.requested = Some(self.current - 1);
+        Some(&self.folders[self.current - 1].folder)
     }
 
     pub(crate) fn forward(&mut self) -> Option<&gio::File> {
         if !self.can_go_forward() {
             return None;
         }
-        self.current += 1;
-        Some(&self.folders[self.current].folder)
+        self.requested = Some(self.current + 1);
+        Some(&self.folders[self.current + 1].folder)
     }
 }
 
@@ -176,6 +186,21 @@ pub(super) fn install(
     rows: &Rc<FileMenu>,
     view: &Rc<crate::files::View>,
 ) {
+    directory.connect_local(
+        "navigation-cancelled",
+        false,
+        glib::clone!(
+            #[strong]
+            history,
+            move |_| {
+                let mut history = history.borrow_mut();
+                history.requested = None;
+                history.activation = None;
+                history.up = None;
+                None
+            }
+        ),
+    );
     directory.connect_local(
         "leaving",
         false,
@@ -329,7 +354,9 @@ mod tests {
         }
         assert_eq!(history.folders.len(), LIMIT);
         for i in (LIMIT..LIMIT * 2 - 1).rev() {
-            assert!(history.back().unwrap().equal(&root.child(i.to_string())));
+            let target = root.child(i.to_string());
+            assert!(history.back().unwrap().equal(&target));
+            history.visit(&target);
         }
         assert!(history.back().is_none());
     }
@@ -346,10 +373,17 @@ mod tests {
         history.visit(&child);
         history.visit(&trash);
         assert!(history.back().unwrap().equal(&child));
+        // A stalled or denied Back must leave the previous cursor intact.
+        assert!(!history.can_go_forward());
+        assert!(history.back().unwrap().equal(&child));
+        history.visit(&child);
         assert!(history.back().unwrap().equal(&root));
+        history.visit(&root);
         assert!(history.back().is_none());
         assert!(history.forward().unwrap().equal(&child));
+        history.visit(&child);
         assert!(history.forward().unwrap().equal(&trash));
+        history.visit(&trash);
         assert!(history.forward().is_none());
     }
 
@@ -367,6 +401,7 @@ mod tests {
         history.visit(&gio::File::for_path(raw_path));
         assert!(!history.can_go_forward());
         assert!(history.back().unwrap().equal(&parent));
+        history.visit(&parent);
         assert_eq!(history.forward().unwrap().path().as_deref(), Some(raw_path));
     }
 }

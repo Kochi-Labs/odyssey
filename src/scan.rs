@@ -1,3 +1,4 @@
+mod remote;
 mod sort;
 
 #[cfg(test)]
@@ -55,6 +56,13 @@ enum Filename {
         start: u16,
         end: u16,
     },
+    Remote {
+        chunk: Arc<remote::Chunk>,
+        start: u16,
+        end: u16,
+        index: u8,
+        media: u8,
+    },
     // Keep both names only when GIO uses a different spelling for display.
     Alternate(Box<(PathBuf, String)>),
     // Incremental snapshots share each Trash record. Ordinary directory
@@ -71,6 +79,9 @@ impl Filename {
                 unsafe { std::str::from_utf8_unchecked(&bytes[..usize::from(*len)]) }
             }
             Self::Packed { names, start, end } => &names[usize::from(*start)..usize::from(*end)],
+            Self::Remote {
+                chunk, start, end, ..
+            } => chunk.text(*start, *end),
             Self::Alternate(pair) => &pair.1,
             Self::Trash(row) => row.alternate_display.as_deref().unwrap_or_else(|| {
                 row.key
@@ -528,13 +539,17 @@ fn gio_entries(
     };
     // Native rows deliberately avoid per-file permission lookups. Request
     // remote read access in the existing enumeration, never in a second pass.
-    let mut attributes = match key {
-        SortKey::Name => std::borrow::Cow::Borrowed(basic),
-        _ => std::borrow::Cow::Owned(format!("{basic},{}", key.attributes())),
+    let mut remote = (!trash && !folder.is_native()).then(remote::Batch::default);
+    let attributes = if remote.is_some() {
+        std::borrow::Cow::Owned(format!(
+            "{basic},access::can-read,standard::size,standard::fast-content-type,{}",
+            SortKey::Modified.attributes()
+        ))
+    } else if key == SortKey::Name {
+        std::borrow::Cow::Borrowed(basic)
+    } else {
+        std::borrow::Cow::Owned(format!("{basic},{}", key.attributes()))
     };
-    if !trash && !folder.is_native() {
-        attributes.to_mut().push_str(",access::can-read");
-    }
     let children = folder.enumerate_children(&attributes, flags, Some(cancel))?;
     let mut entries = EntryBatch::default();
     let mut values = SortValues::with_capacity(key, 0);
@@ -547,51 +562,98 @@ fn gio_entries(
         if key != SortKey::Name {
             values.push(key.value_from_info(&info, entry.file_type()));
         }
-        entries.push(entry);
+        if let Some(batch) = &mut remote {
+            batch.push(entry, &info);
+        } else {
+            entries.push(entry);
+        }
     }
-    Ok((entries.finish(), values))
+    Ok((
+        remote.map_or_else(|| entries.finish(), remote::Batch::finish),
+        values,
+    ))
+}
+
+// Keep stalled kernel calls from growing GIO's shared worker pool or
+// exhausting it for unrelated UI operations. Queued requests check their
+// cancellation token before touching the filesystem.
+pub(crate) fn worker<T: Send + 'static>(
+    task: impl FnOnce() -> T + Send + 'static,
+) -> impl Future<Output = std::thread::Result<T>> {
+    static POOL: std::sync::OnceLock<glib::ThreadPool> = std::sync::OnceLock::new();
+    POOL.get_or_init(|| glib::ThreadPool::shared(Some(4)).expect("directory worker pool"))
+        .push_future(task)
+        .expect("directory worker")
 }
 
 // A typed remote location must be readable before navigation commits. Keep
 // that enumeration for the directory model rather than listing it twice.
+#[derive(Clone)]
 pub(crate) struct RemoteListing {
     key: SortKey,
-    entries: Vec<Entry>,
-    values: SortValues,
+    rows: Arc<(Vec<Entry>, SortValues)>,
 }
 
 impl RemoteListing {
     pub(crate) async fn read(folder: &gio::File, key: SortKey) -> Result<Self, glib::Error> {
-        gio::GioFuture::new(folder, move |folder, cancel, reply| {
-            let folder = folder.clone();
-            let cancel = cancel.clone();
-            drop(gio::spawn_blocking(move || {
-                reply.resolve(
-                    gio_entries(&folder, key, &cancel).map(|(entries, values)| Self {
-                        key,
-                        entries,
-                        values,
-                    }),
-                );
-            }));
-        })
-        .await
+        use futures_util::{
+            FutureExt,
+            future::{LocalBoxFuture, WeakShared},
+        };
+        use std::{cell::RefCell, collections::HashMap};
+        type Read = LocalBoxFuture<'static, Result<RemoteListing, glib::Error>>;
+        thread_local! {
+            static LISTINGS: RefCell<HashMap<String, WeakShared<Read>>> = RefCell::default();
+        }
+        // A split view can open the same folder in two panes in one turn.
+        // Share the enumeration only while another caller still needs it.
+        let uri = folder.uri().to_string();
+        LISTINGS
+            .with_borrow_mut(|pending| {
+                if let Some(read) = pending.get(&uri).and_then(WeakShared::upgrade) {
+                    return read;
+                }
+                pending.retain(|_, read| read.upgrade().is_some());
+                let read = gio::GioFuture::new(folder, move |folder, cancel, reply| {
+                    let folder = folder.clone();
+                    let cancel = cancel.clone();
+                    drop(worker(move || {
+                        if cancel.is_cancelled() {
+                            return;
+                        }
+                        reply.resolve(gio_entries(&folder, key, &cancel).map(|rows| Self {
+                            key,
+                            rows: Arc::new(rows),
+                        }));
+                    }));
+                })
+                .boxed_local()
+                .shared();
+                pending.insert(uri, read.downgrade().unwrap());
+                read
+            })
+            .await
     }
 
     pub(crate) fn sort(
-        mut self,
+        self,
         folder: &gio::File,
         order: SortOrder,
         cancel: &gio::Cancellable,
     ) -> Result<(Vec<Entry>, SortValues), glib::Error> {
+        // Usually the only owner. A second concurrent view needs its own
+        // order but can retain the same underlying compact name batches.
+        let (mut entries, mut values) = Arc::unwrap_or_clone(self.rows);
         if order.key == SortKey::Name {
-            self.values = SortValues::Names;
+            values = SortValues::Names;
         } else if order.key != self.key {
-            // A different metadata column was selected while connecting.
-            return scan_sorted(folder, order, cancel);
+            let Some(column) = remote::values(&entries, order.key) else {
+                return scan_sorted(folder, order, cancel);
+            };
+            values = column;
         }
-        self.values.arrange(&mut self.entries, order, cancel)?;
-        Ok((self.entries, self.values))
+        values.arrange(&mut entries, order, cancel)?;
+        Ok((entries, values))
     }
 }
 
@@ -607,6 +669,9 @@ pub(crate) fn modified_values(
         && let Some(path) = folder.path()
     {
         return sort::native_values(&path, entries, SortKey::Modified, cancel, cached);
+    }
+    if let Some(values) = remote::values(entries, SortKey::Modified) {
+        return Ok(values);
     }
     let (remote, times) = gio_entries(folder, SortKey::Modified, cancel)?;
     let by_name: std::collections::HashMap<_, _> = remote
@@ -655,6 +720,31 @@ mod tests {
     use super::*;
     use std::ffi::OsStr;
     use std::os::unix::{ffi::OsStrExt, fs::symlink};
+
+    #[test]
+    fn simultaneous_listings_share_work_and_refresh_starts_fresh() {
+        let context = glib::MainContext::new();
+        context
+            .with_thread_default(|| {
+                context.block_on(async {
+                    let dir = tempfile::tempdir().unwrap();
+                    let folder = gio::File::for_path(dir.path());
+                    let (first, second) = futures_util::future::join(
+                        RemoteListing::read(&folder, SortKey::Name),
+                        RemoteListing::read(&folder, SortKey::Size),
+                    )
+                    .await;
+                    let first = first.unwrap();
+                    let second = second.unwrap();
+                    assert!(Arc::ptr_eq(&first.rows, &second.rows));
+                    fs::write(dir.path().join("later"), []).unwrap();
+                    let fresh = RemoteListing::read(&folder, SortKey::Name).await.unwrap();
+                    assert_eq!(fresh.rows.0.len(), 1);
+                    assert!(first.rows.0.is_empty());
+                })
+            })
+            .unwrap();
+    }
 
     #[test]
     fn remote_rows_handle_missing_optional_attributes() {

@@ -191,12 +191,22 @@ impl Batch {
     }
 }
 
-struct Stage {
+pub(super) struct Stage {
     path: PathBuf,
     directory: File,
 }
 
 impl Stage {
+    // Remote downloads use the same private staging and pinned parent
+    // descriptors as native copies. Keep both handles through publication.
+    pub(super) fn download(parent: &Path) -> io::Result<(File, Self, PathBuf, PathBuf)> {
+        let handle = directory(parent, 0)?;
+        let base = pinned(&handle);
+        let stage = Self::new(&base)?;
+        let data = pinned(&stage.directory).join("payload");
+        Ok((handle, stage, base, data))
+    }
+
     fn new(parent: &Path) -> io::Result<Self> {
         let path = parent.join(format!(
             ".odyssey-transfer-{}",

@@ -4,7 +4,7 @@ mod tests;
 use gtk::{gio, glib, prelude::*};
 use std::{
     cell::{Cell, RefCell},
-    path::{Path, PathBuf},
+    path::PathBuf,
     rc::Rc,
 };
 
@@ -176,11 +176,11 @@ pub(crate) fn install(
     window: &gtk::ApplicationWindow,
     actions: &gio::SimpleActionGroup,
     directory: &crate::Directory,
-    reveal: impl Fn(&Path) + 'static,
+    reveal: impl Fn(&gio::File) + 'static,
     content_host: &gtk::Box,
     set_library_visible: impl Fn(bool) + 'static,
 ) -> LibraryPane {
-    let reveal: Rc<dyn Fn(&Path)> = Rc::new(reveal);
+    let reveal: Rc<dyn Fn(&gio::File)> = Rc::new(reveal);
     let active = Rc::new(RefCell::new(None::<Panel>));
     for place in [Place::Recent, Place::Starred] {
         let action = gio::SimpleAction::new(place.action(), None);
@@ -431,7 +431,7 @@ fn open_view(
     parent: &gtk::ApplicationWindow,
     directory: &crate::Directory,
     place: Place,
-    reveal: Rc<dyn Fn(&Path)>,
+    reveal: Rc<dyn Fn(&gio::File)>,
 ) -> Panel {
     let content = gtk::Box::builder()
         .name("odyssey-library")
@@ -595,9 +595,9 @@ async fn visit(
     uri: &str,
     open_file: bool,
     parent: &gtk::ApplicationWindow,
-    directory: &crate::Directory,
+    _directory: &crate::Directory,
     view: &View,
-    reveal: &dyn Fn(&Path),
+    reveal: &dyn Fn(&gio::File),
 ) {
     let shareable = can_save(uri);
     let local_details =
@@ -605,6 +605,14 @@ async fn visit(
     if !open_file && !shareable {
         view.status
             .set_label("Use Open to access this private file location.");
+        return;
+    }
+    if !open_file && !local_details {
+        if let Ok(file) = crate::places::remote_folder(uri) {
+            reveal(&file);
+        } else {
+            view.status.set_label("Unsupported remote location.");
+        }
         return;
     }
     let file = gio::File::for_uri(uri);
@@ -651,12 +659,8 @@ async fn visit(
             Err(e) if local_details => view.status.set_label(&format!("Could not open file: {e}")),
             Err(_) => view.status.set_label("Could not open the remote file."),
         }
-    } else if file.is_native()
-        && let Some(path) = file.path()
-    {
-        reveal(&path);
-    } else if let Some(folder) = file.parent() {
-        directory.open(&folder);
+    } else {
+        reveal(&file);
     }
 }
 

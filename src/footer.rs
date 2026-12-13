@@ -1,4 +1,6 @@
 //! Event-driven disk space and selection totals. No periodic filesystem reads.
+mod remote;
+
 use std::{
     cell::Cell,
     collections::HashSet,
@@ -49,13 +51,18 @@ impl Drop for Pending {
 }
 
 fn free_space(info: Option<&gio::FileInfo>) -> String {
-    match info.filter(|info| info.has_attribute(gio::FILE_ATTRIBUTE_FILESYSTEM_FREE)) {
-        Some(info) => {
-            let bytes = info.attribute_uint64(gio::FILE_ATTRIBUTE_FILESYSTEM_FREE);
-            format!("{} free", glib::format_size(bytes))
-        }
-        None => "Free space unknown".into(),
+    let mut label =
+        match info.filter(|info| info.has_attribute(gio::FILE_ATTRIBUTE_FILESYSTEM_FREE)) {
+            Some(info) => {
+                let bytes = info.attribute_uint64(gio::FILE_ATTRIBUTE_FILESYSTEM_FREE);
+                format!("{} free", glib::format_size(bytes))
+            }
+            None => "Free space unknown".into(),
+        };
+    if info.is_some_and(|info| info.boolean(gio::FILE_ATTRIBUTE_FILESYSTEM_READONLY)) {
+        label.push_str(" · Read only");
     }
+    label
 }
 
 #[derive(Default, Debug)]
@@ -203,18 +210,29 @@ impl Indicators {
             return;
         }
         let folder = self.directory.upgrade().and_then(|dir| dir.file());
+        let directory = self.directory.clone();
         let space = self.space.clone();
         self.capacity.start(async move |_| {
-            let info = match folder {
-                Some(folder) if folder.is_native() => folder
+            let info = match &folder {
+                Some(folder) if folder.is_native() || crate::inspect::remote(folder) => folder
                     .query_filesystem_info_future(
-                        gio::FILE_ATTRIBUTE_FILESYSTEM_FREE,
+                        "filesystem::free,filesystem::readonly",
                         glib::Priority::LOW,
                     )
                     .await
                     .ok(),
                 _ => None,
             };
+            if let (Some(dir), Some(folder), Some(info)) =
+                (directory.upgrade(), folder, info.as_ref())
+                && !folder.is_native()
+                && dir.file().is_some_and(|f| f.equal(&folder))
+            {
+                let read_only = info.boolean(gio::FILE_ATTRIBUTE_FILESYSTEM_READONLY);
+                if read_only != dir.read_only() {
+                    dir.set_read_only(read_only);
+                }
+            }
             space.set_label(&free_space(info.as_ref()));
         });
     }
@@ -241,19 +259,22 @@ impl Indicators {
         let folders = self.folders.clone();
         let directory = self.directory.clone();
         self.sizes.start(async move |cancel| {
-            let paths = directory
-                .upgrade()
-                .and_then(|dir| dir.selected_paths(&dir.selection_model().selection()));
-            let Some(paths) = paths else {
+            let Some(dir) = directory.upgrade() else {
+                return;
+            };
+            let measured = if let Some(folder) = dir.file().filter(crate::inspect::remote) {
+                remote::measure(&dir, folder, recursive, cancel, &total).await
+            } else if let Some(paths) = dir.selected_paths(&dir.selection_model().selection()) {
+                gio::spawn_blocking(move || {
+                    let (folder, names) = paths.basenames();
+                    Sizes::measure(folder, names, recursive, &cancel)
+                })
+                .await
+                .expect("selection measurement worker panicked")
+            } else {
                 total.set_label("Size unknown");
                 return;
             };
-            let measured = gio::spawn_blocking(move || {
-                let (folder, names) = paths.basenames();
-                Sizes::measure(folder, names, recursive, &cancel)
-            })
-            .await
-            .expect("selection measurement worker panicked");
             if let Some(sizes) = measured {
                 folders.set_visible(sizes.folders);
                 total.set_label(&sizes.summary(recursive));
@@ -319,7 +340,13 @@ pub(super) fn install(footer: &gtk::Box, directory: &Directory, selection: &File
     selection.connect_selection_changed(glib::clone!(
         #[strong]
         state,
-        move |_, _, _| state.refresh()
+        move |_, _, _| {
+            if state.directory.upgrade().is_some_and(|d| d.is_local()) {
+                state.refresh();
+            } else {
+                state.selection(false);
+            }
+        }
     ));
     selection.connect_items_changed(move |_, _, _, _| state.refresh());
 }
@@ -339,6 +366,8 @@ mod tests {
             free_space(Some(&info)),
             format!("{} free", glib::format_size(0))
         );
+        info.set_attribute_boolean(gio::FILE_ATTRIBUTE_FILESYSTEM_READONLY, true);
+        assert!(free_space(Some(&info)).ends_with("Read only"));
     }
 
     #[test]

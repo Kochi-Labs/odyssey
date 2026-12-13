@@ -1,4 +1,4 @@
-//! Name edits stay within the current local folder.
+//! Name edits stay within the current folder.
 mod bulk;
 
 use std::{
@@ -315,6 +315,15 @@ pub(super) fn install(
             jobs,
             move |_, _| {
                 let Some(folder) = directory.local_path() else {
+                    use crate::network::edit::{Edit, prompt};
+                    prompt(
+                        window.upcast_ref(),
+                        &directory,
+                        &list,
+                        &hidden,
+                        &rows,
+                        if rename { Edit::Rename } else { Edit::Folder },
+                    );
                     return;
                 };
                 let (original, regular) = if rename {

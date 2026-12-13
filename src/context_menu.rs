@@ -181,6 +181,8 @@ impl FileMenu {
         let selected = model.selection();
         let targets = selected.clone();
         let local = directory.is_local();
+        let remote = crate::network::remote(directory);
+        let writable = remote && !directory.read_only();
         let menu = gio::Menu::new();
         let actions = gio::SimpleActionGroup::new();
         if selected.size() == 1 && !directory.is_trash() {
@@ -189,7 +191,7 @@ impl FileMenu {
                 .item(pos)
                 .and_downcast::<gio::FileInfo>()
                 .map(|info| info.file_type());
-            if local {
+            if local || writable {
                 menu.append(Some("Rename…"), Some("win.rename"));
             }
             if directory.may_open(pos)
@@ -256,6 +258,37 @@ impl FileMenu {
                     move || documents.open(&list)
                 ),
             );
+        }
+        if remote {
+            if target.is_some()
+                && gtk::BitsetIter::init_first(&selected).is_some_and(|(iter, first)| {
+                    std::iter::once(first)
+                        .chain(iter)
+                        .all(|pos| directory.may_open(pos) && !directory.is_symlink_at(pos))
+                })
+            {
+                menu.append(Some("Copy"), Some("transfer.copy"));
+                menu.append(Some("Copy Files To…"), Some("win.copy-files-to"));
+                if writable {
+                    menu.append(Some("Cut"), Some("transfer.cut"));
+                    add_action(
+                        &actions,
+                        &menu,
+                        "remove-remote",
+                        "Remove from Share…",
+                        glib::clone!(
+                            #[weak]
+                            list,
+                            #[weak]
+                            directory,
+                            move || crate::network::edit::remove(&list, &directory)
+                        ),
+                    );
+                }
+            }
+            if writable {
+                menu.append(Some("Paste"), Some("transfer.paste"));
+            }
         }
         if local {
             if target.is_some() {
@@ -365,16 +398,22 @@ impl FileMenu {
                 if local && directory.is_regular_file_at(targets.minimum()) {
                     crate::convert::append_menu(&menu);
                 }
-                if local {
+                if local
+                    || (remote
+                        && directory.may_open(targets.minimum())
+                        && directory.is_regular_file_at(targets.minimum()))
+                {
                     menu.append(Some("Preview"), Some("inspect.preview"));
                 }
                 menu.append(Some("Properties"), Some("inspect.properties"));
             }
             menu.append(Some("Clear Selection"), Some("list.unselect-all"));
         } else if !directory.is_trash() {
-            if local {
+            if local || writable {
                 menu.append(Some("New Folder…"), Some("win.new-folder"));
                 menu.append(Some("New Document…"), Some("document.new"));
+            }
+            if local {
                 menu.append(Some("Find Identical Files…"), Some("win.find-duplicates"));
             }
             let label = if hidden.is_active() {

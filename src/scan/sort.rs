@@ -93,7 +93,7 @@ fn unpack_time(packed: i64) -> Value {
     ))
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) enum SortValues {
     #[default]
     Names,
@@ -373,6 +373,8 @@ pub(crate) fn resort(
         && let Some(path) = folder.path()
     {
         native_values(&path, entries, order.key, cancel, |_| None)?
+    } else if let Some(values) = super::remote::values(entries, order.key) {
+        values
     } else {
         // Re-enumerate the virtual directory with the requested attribute in
         // each batch instead of issuing a synchronous IPC call for every row.

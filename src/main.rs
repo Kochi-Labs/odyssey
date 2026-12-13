@@ -16,6 +16,7 @@ mod inspect;
 mod job_copy;
 mod job_ui;
 mod jobs;
+mod network;
 mod open_with;
 mod pattern;
 mod places;
@@ -67,7 +68,34 @@ fn main() -> glib::ExitCode {
             glib::ExitCode::FAILURE
         });
     }
-    let folder = gio::File::for_path(initial.map(Into::into).unwrap_or_else(glib::home_dir));
+    let (folder, remote) = match initial
+        .as_deref()
+        .and_then(|v| v.to_str())
+        .filter(|v| v.split_once("://").is_some_and(|(s, _)| !s.contains('/')))
+    {
+        Some(uri) if uri.starts_with("file://") => {
+            let Ok((path, host)) = glib::filename_from_uri(uri) else {
+                eprintln!("Invalid local folder URI.");
+                return glib::ExitCode::FAILURE;
+            };
+            if host.is_some_and(|h| !h.eq_ignore_ascii_case("localhost")) {
+                eprintln!("Invalid local host.");
+                return glib::ExitCode::FAILURE;
+            }
+            (gio::File::for_path(path), None)
+        }
+        Some(uri) => match places::remote_folder(uri) {
+            Ok(file) => (gio::File::for_path(glib::home_dir()), Some(file)),
+            Err(message) => {
+                eprintln!("{message}");
+                return glib::ExitCode::FAILURE;
+            }
+        },
+        None => (
+            gio::File::for_path(initial.map(Into::into).unwrap_or_else(glib::home_dir)),
+            None,
+        ),
+    };
     // Establish the monitor before dispatching the scan, then let both run
     // during GTK startup. A subsequent activation gets its own directory.
     let initial = Cell::new(Some(Directory::for_folder(&folder)));
@@ -76,7 +104,10 @@ fn main() -> glib::ExitCode {
         let directory = initial
             .take()
             .unwrap_or_else(|| Directory::for_folder(&folder));
-        show_browser(app, directory, &jobs);
+        let tabs = show_browser(app, directory, &jobs);
+        if let Some(target) = &remote {
+            tabs.initial_page().directory.open(target);
+        }
     });
     app.run_with_args(&["odyssey"])
 }
@@ -108,19 +139,14 @@ fn activate_entry(info: &gio::FileInfo, directory: &Directory, status: &gtk::Lab
             glib::spawn_future_local(async move {
                 let result = async {
                     if !file.is_native() {
-                        let access = file
-                            .query_info_future(
-                                "access::can-read",
-                                gio::FileQueryInfoFlags::NONE,
-                                glib::Priority::DEFAULT,
-                            )
-                            .await?;
-                        if read_denied(&access) {
-                            return Err(glib::Error::new(
-                                gio::IOErrorEnum::PermissionDenied,
-                                "The server denied read access.",
-                            ));
+                        if let Some(parent) = status
+                            .upgrade()
+                            .and_then(|s| s.root())
+                            .and_downcast::<gtk::Window>()
+                        {
+                            return open_with::open_remote(&parent, &file).await;
                         }
+                        return Ok(());
                     }
                     gio::AppInfo::launch_default_for_uri_future(
                         &file.uri(),
@@ -129,7 +155,7 @@ fn activate_entry(info: &gio::FileInfo, directory: &Directory, status: &gtk::Lab
                     .await
                 }
                 .await;
-                if result.is_ok() {
+                if result.is_ok() && file.is_native() {
                     places::library::remember(&file);
                 }
                 if let (Err(error), Some(status), Some(directory), Some(folder)) =
@@ -316,7 +342,8 @@ fn browser_page(
         }
     );
     let address = places::Location::new(&directory, focus_files.clone());
-    let sidebar = places::sidebar(&address);
+    network::watch(&directory);
+    let sidebar = places::sidebar(&address, jobs);
     let places: gtk::ToggleButton = tool_button("Places", "sidebar-show-symbolic");
     places.set_active(true);
     places
@@ -436,17 +463,19 @@ fn browser_page(
         ));
         actions.add_action(action);
     }
-    directory.watch_folder(glib::clone!(
+    let search_access = glib::clone!(
         #[weak]
         search,
         #[weak]
         recursive,
-        move |dir| {
-            let native = dir.file().is_some_and(|f| f.is_native());
-            search.scope.set_sensitive(native);
-            recursive.set_enabled(native);
+        move |dir: &Directory| {
+            let enabled = dir.is_local() || network::remote(dir);
+            search.scope.set_sensitive(enabled);
+            recursive.set_enabled(enabled);
         }
-    ));
+    );
+    directory.watch_folder(search_access.clone());
+    directory.connect_status_notify(search_access);
     app.set_accels_for_action("win.filter", &["<Control>f"]);
     app.set_accels_for_action("win.search-subfolders", &["<Control><Shift>f"]);
     // The toolbar, contextual actions, and reveal operations all toggle this
@@ -607,7 +636,7 @@ fn browser_page(
     app.set_accels_for_action("win.location", &["<Control>l"]);
     actions.add_action(&address.action());
     edit::install(window, &actions, &list, &directory, &hidden, &rows, jobs);
-    let reveal = glib::clone!(
+    let reveal_file = glib::clone!(
         #[weak]
         directory,
         #[weak]
@@ -618,30 +647,30 @@ fn browser_page(
         view,
         #[strong]
         rows,
-        move |path: &std::path::Path| {
-            directory.open(&gio::File::for_path(path.parent().unwrap_or(path)));
-            // Opening the current folder skips loading, leaving any previous
-            // status message in place until the next scan.
-            if directory.is_ready() {
-                directory.update_count();
-            }
-            if let Some(name) = path.file_name() {
-                let rows = rows.clone();
-                edit::reveal_with_focus(
-                    &directory,
-                    &list,
-                    &hidden,
-                    name.into(),
-                    move |list, pos| {
-                        let widget = view.file_widget(list);
-                        if widget.is_mapped() {
-                            view.file_rows(&rows).focus_position(widget, pos);
-                        }
-                    },
-                );
-            }
+        move |file: &gio::File| {
+            let Some(folder) = file.parent() else { return };
+            let Some(name) = file.basename() else { return };
+            let rows = rows.clone();
+            directory.open_then(&folder, move |directory| {
+                // Opening the current folder skips loading, leaving any previous
+                // status message in place until the next scan.
+                if directory.is_ready() {
+                    directory.update_count();
+                }
+
+                edit::reveal_with_focus(directory, &list, &hidden, name, move |list, pos| {
+                    let widget = view.file_widget(list);
+                    if widget.is_mapped() {
+                        view.file_rows(&rows).focus_position(widget, pos);
+                    }
+                });
+            });
         }
     );
+    let reveal = {
+        let reveal_file = reveal_file.clone();
+        move |path: &std::path::Path| reveal_file(&gio::File::for_path(path))
+    };
     siblings::install(&files, &directory, jobs, reveal.clone());
     duplicates::install(window, &actions, &directory, reveal.clone());
     actions.add_action(&back);
@@ -664,15 +693,15 @@ fn browser_page(
             for (names, enabled) in [
                 (&["select-pattern", "invert-selection"][..], visible),
                 (
-                    &[
-                        "rename",
-                        "new-folder",
-                        "copy-files-to",
-                        "move-to-trash",
-                        "compress",
-                        "extract",
-                        "find-duplicates",
-                    ][..],
+                    &["rename", "new-folder"][..],
+                    local || (visible && network::writable(directory)),
+                ),
+                (
+                    &["copy-files-to"][..],
+                    local || (visible && network::remote(directory)),
+                ),
+                (
+                    &["move-to-trash", "compress", "extract", "find-duplicates"][..],
                     local,
                 ),
                 (
@@ -697,6 +726,8 @@ fn browser_page(
         }
     );
     directory.watch_folder(update_actions.clone());
+    directory.connect_status_notify(update_actions.clone());
+    directory.connect_read_only_notify(update_actions.clone());
     let show_folder = glib::clone!(
         #[weak]
         files,
@@ -718,13 +749,13 @@ fn browser_page(
         &body,
         &hidden,
         show_folder.clone(),
-        reveal.clone(),
+        reveal_file.clone(),
     );
     let library = places::library::install(
         window,
         &actions,
         &directory,
-        reveal,
+        reveal_file,
         &body,
         glib::clone!(
             #[weak]

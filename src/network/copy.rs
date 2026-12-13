@@ -1,0 +1,339 @@
+//! The target name is never opened for writing. Publish a complete sibling
+//! with no overwrite and no copy/delete fallback, even across two servers.
+use super::{Item, Journal};
+use gtk::{gio, glib, prelude::*};
+use std::path::Path;
+
+pub(super) const ATTRS: &str = "standard::name,standard::type,standard::is-symlink,standard::size,id::file,etag::value,time::modified,time::modified-usec,access::can-read,access::can-delete,access::can-rename,access::can-trash";
+const NO_FOLLOW: gio::FileQueryInfoFlags = gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS;
+type Result<T> = std::result::Result<T, glib::Error>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, glib::ErrorDomain)]
+#[error_domain(name = "odyssey-transfer")]
+enum TransferError {
+    Failed,
+}
+
+pub(super) fn error(message: &str) -> glib::Error {
+    glib::Error::new(TransferError::Failed, message)
+}
+
+pub(super) fn info(file: &gio::File, cancel: &gio::Cancellable) -> Result<gio::FileInfo> {
+    file.query_info(ATTRS, NO_FOLLOW, Some(cancel))
+}
+
+pub(super) fn revision(value: &gio::FileInfo) -> Option<String> {
+    if !value.has_attribute("time::modified") && !value.has_attribute("etag::value") {
+        return None;
+    }
+    let mut digest = glib::Checksum::new(glib::ChecksumType::Sha256)?;
+    for key in [
+        "standard::type",
+        "standard::size",
+        "id::file",
+        "etag::value",
+        "time::modified",
+        "time::modified-usec",
+    ] {
+        if let Some(field) = value.attribute_as_string(key) {
+            digest.update(field.as_bytes());
+        }
+        digest.update(&[0]);
+    }
+    digest.string()
+}
+
+pub(super) fn valid_component(name: &Path) -> bool {
+    name.file_name()
+        .is_some_and(|base| base == name.as_os_str())
+}
+
+pub(super) fn publish(from: &gio::File, to: &gio::File) -> Result<()> {
+    if from.is_native() && to.is_native() {
+        use rustix::fs::{CWD, RenameFlags, renameat_with};
+        return renameat_with(
+            CWD,
+            from.path().unwrap(),
+            CWD,
+            to.path().unwrap(),
+            RenameFlags::NOREPLACE,
+        )
+        .map_err(|e| {
+            glib::Error::new(
+                if e == rustix::io::Errno::EXIST {
+                    gio::IOErrorEnum::Exists
+                } else {
+                    gio::IOErrorEnum::Failed
+                },
+                "Could not publish the copy.",
+            )
+        });
+    }
+    from.move_(
+        to,
+        gio::FileCopyFlags::NO_FALLBACK_FOR_MOVE | gio::FileCopyFlags::NOFOLLOW_SYMLINKS,
+        gio::Cancellable::NONE,
+        None,
+    )
+}
+
+fn regular_or_folder(meta: &gio::FileInfo) -> Result<()> {
+    if crate::read_denied(meta)
+        || meta.boolean("standard::is-symlink")
+        || !matches!(
+            meta.file_type(),
+            gio::FileType::Regular | gio::FileType::Directory
+        )
+    {
+        return Err(error(
+            "Only readable files and folders can be copied. Links are skipped.",
+        ));
+    }
+    Ok(())
+}
+
+fn copy_tree(
+    from: &gio::File,
+    to: &gio::File,
+    meta: &gio::FileInfo,
+    depth: usize,
+    buffer: &mut [u8],
+    cancel: &gio::Cancellable,
+    progress: &mut dyn FnMut(i64, i64),
+) -> Result<()> {
+    cancel.set_error_if_cancelled()?;
+    regular_or_folder(meta)?;
+    if depth > 64 {
+        return Err(error("Folder nesting exceeds 64 levels."));
+    }
+    if meta.file_type() == gio::FileType::Regular {
+        // Keep /proc/self/fd in this process. GIO's server-side copy
+        // optimization would resolve the descriptor in the GVfs daemon.
+        let mut local = None;
+        let mut remote = None;
+        if from.is_native() {
+            use std::os::unix::fs::OpenOptionsExt;
+            let file = std::fs::File::options()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .open(from.path().unwrap())
+                .map_err(|_| error("Cannot open local source."))?;
+            if !file.metadata().is_ok_and(|m| m.is_file()) {
+                return Err(error("Source changed."));
+            }
+            local = Some(file);
+        } else {
+            remote = Some(from.read(Some(cancel))?);
+        }
+        let output = to.create(gio::FileCreateFlags::PRIVATE, Some(cancel))?;
+        let mut bytes = 0;
+        let total = if meta.has_attribute("standard::size") {
+            meta.size()
+        } else {
+            -1
+        };
+        loop {
+            cancel.set_error_if_cancelled()?;
+            let n = if let Some(file) = &mut local {
+                std::io::Read::read(file, buffer).map_err(|_| error("Cannot read local source."))?
+            } else {
+                remote.as_ref().unwrap().read(&mut *buffer, Some(cancel))?
+            };
+            if n == 0 {
+                break;
+            }
+            let (written, partial) = output.write_all(&buffer[..n], Some(cancel))?;
+            if let Some(e) = partial {
+                return Err(e);
+            }
+            if written != n {
+                return Err(error("Short write."));
+            }
+            bytes += n as i64;
+            progress(bytes, total);
+        }
+        output.close(Some(cancel))?;
+        if total >= 0 && bytes != total {
+            return Err(error("The source size changed during transfer."));
+        }
+        let target = info(to, cancel)?;
+        if target.file_type() != gio::FileType::Regular
+            || (meta.has_attribute("standard::size")
+                && target.has_attribute("standard::size")
+                && meta.size() != target.size())
+        {
+            return Err(error("The copy could not be verified."));
+        }
+    } else {
+        to.make_directory(Some(cancel))?;
+        let children = from.enumerate_children(ATTRS, NO_FOLLOW, Some(cancel))?;
+        while let Some(child) = children.next_file(Some(cancel))? {
+            let name = child.name();
+            if !valid_component(&name) {
+                return Err(error("Invalid filename returned by server."));
+            }
+            copy_tree(
+                &from.child(&name),
+                &to.child(&name),
+                &child,
+                depth + 1,
+                buffer,
+                cancel,
+                progress,
+            )?;
+        }
+    }
+    if let Some(before) = revision(meta)
+        && revision(&info(from, cancel)?).as_ref() != Some(&before)
+    {
+        return Err(error("Source changed during copy. Select it again."));
+    }
+    Ok(())
+}
+
+// An untrusted backend can echo credentials in its diagnostic. Display
+// only application-authored messages and mapped GIO codes.
+pub(super) fn diagnostic(e: &glib::Error) -> String {
+    if e.domain() == glib::Quark::from_str("odyssey-transfer") {
+        return e.message().into();
+    }
+    use gio::IOErrorEnum as Code;
+    match e.kind::<Code>() {
+        Some(Code::Exists) => "Destination changed. Retry to review the conflict.",
+        Some(Code::PermissionDenied | Code::ReadOnly) => "Server denied access. Check permissions.",
+        Some(Code::NoSpace) => "Destination is out of space.",
+        Some(Code::NotSupported) => "The backend cannot safely complete this transfer.",
+        Some(Code::NotFound) => "File or folder no longer available.",
+        _ => "Transfer interrupted. Reconnect and check both locations before retrying.",
+    }
+    .into()
+}
+
+pub(super) fn identifiable(info: &gio::FileInfo) -> bool {
+    info.attribute_string("id::file")
+        .is_some_and(|id| !id.is_empty())
+        && info
+            .attribute_string("etag::value")
+            .is_some_and(|v| !v.is_empty() && !v.starts_with("W/"))
+}
+
+fn describe(file: &gio::File, meta: &gio::FileInfo) -> String {
+    let size = meta
+        .attribute_as_string("standard::size")
+        .map(|s| format!("{s} bytes"))
+        .unwrap_or_else(|| "size unknown".into());
+    let date = meta
+        .modification_date_time()
+        .and_then(|d| d.format("%F %T").ok())
+        .map(String::from)
+        .unwrap_or_else(|| "date unknown".into());
+    format!("{}\n{:?} · {size} · {date}", file.uri(), meta.file_type())
+}
+
+#[derive(Debug)]
+pub(super) enum Outcome {
+    Done,
+    Retained,
+    Conflict(String),
+}
+
+pub(super) fn transfer(
+    item: &mut Item,
+    journal: Option<&Journal>,
+    buffer: &mut Vec<u8>,
+    cancel: &gio::Cancellable,
+    progress: &mut dyn FnMut(i64, i64),
+) -> Result<Outcome> {
+    let source = &item.source;
+    let target = &item.target;
+    let parent = target
+        .parent()
+        .ok_or_else(|| error("Missing destination."))?;
+    let meta = info(source, cancel)?;
+    regular_or_folder(&meta)?;
+    if source.equal(&parent) || parent.has_prefix(source) {
+        return Err(error("Cannot copy a folder into itself."));
+    }
+    let version = revision(&meta);
+    if item.started && (version.is_none() || item.version != version) {
+        return Err(error(
+            "Source changed or could not be identified. Select it again.",
+        ));
+    }
+    item.version = version;
+    item.started = true;
+    match info(target, cancel) {
+        Ok(existing) => {
+            return Ok(Outcome::Conflict(format!(
+                "Source {}\nDestination {}\nExisting items cannot be replaced or merged safely.",
+                describe(source, &meta),
+                describe(target, &existing)
+            )));
+        }
+        Err(e) if e.matches(gio::IOErrorEnum::NotFound) => (),
+        Err(e) => return Err(e),
+    }
+    if let Some(journal) = journal {
+        journal
+            .save(item)
+            .map_err(|_| error("Cannot save private recovery information."))?;
+    }
+    if item.moving
+        && identifiable(&meta)
+        && !source.is_native()
+        && source.uri_scheme() == target.uri_scheme()
+        && source.parent().is_some_and(|p| {
+            p.equal(&parent)
+                || p.find_enclosing_mount(Some(cancel))
+                    .ok()
+                    .is_some_and(|mount| {
+                        parent.has_prefix(&mount.root()) || parent.equal(&mount.root())
+                    })
+        })
+    {
+        if revision(&info(source, cancel)?) != item.version {
+            return Err(error("Source changed before move."));
+        }
+        cancel.set_error_if_cancelled()?;
+        match publish(source, target) {
+            Ok(()) => return Ok(Outcome::Done),
+            Err(e) if e.matches(gio::IOErrorEnum::NotSupported) => (),
+            Err(e) => return Err(e),
+        }
+    }
+    buffer.resize(128 * 1024, 0);
+    if parent.is_native() {
+        let (_parent, _stage, base, path) =
+            crate::transfer::Stage::download(&parent.path().unwrap())
+                .map_err(|_| error("Could not create a private local staging folder."))?;
+        let data = gio::File::for_path(path);
+        copy_tree(source, &data, &meta, 0, buffer, cancel, progress)?;
+        cancel.set_error_if_cancelled()?;
+        publish(
+            &data,
+            &gio::File::for_path(base.join(target.basename().unwrap())),
+        )?;
+    } else {
+        // A random sibling needs just one server rename. Never recursively
+        // remove a share path after failure: it may have been replaced.
+        let data = parent.child(format!(".odyssey-{}", glib::uuid_string_random()));
+        let result = (|| {
+            copy_tree(source, &data, &meta, 0, buffer, cancel, progress)?;
+            cancel.set_error_if_cancelled()?;
+            publish(&data, target)
+        })();
+        if let Err(e) = result {
+            return Err(error(&format!(
+                "{} Check {} for partial data.",
+                diagnostic(&e),
+                data.uri()
+            )));
+        }
+    }
+    // GIO cannot condition a separate remove on the observed revision.
+    Ok(if item.moving {
+        Outcome::Retained
+    } else {
+        Outcome::Done
+    })
+}

@@ -1,0 +1,526 @@
+//! One network item at a time across panes, independent of the local worker.
+//! All model changes happen on GTK's thread. Workers only own GIO handles.
+mod copy;
+pub(crate) mod edit;
+mod journal;
+use crate::Directory;
+use copy::Outcome;
+use futures_channel::mpsc;
+use futures_util::StreamExt;
+use gtk::{gio, glib, prelude::*};
+use journal::Journal;
+use std::{
+    cell::{Cell, RefCell},
+    collections::VecDeque,
+    rc::Rc,
+    time::{Duration, Instant},
+};
+
+#[derive(Clone)]
+struct Item {
+    source: gio::File,
+    target: gio::File,
+    moving: bool,
+    started: bool,
+    version: Option<String>,
+}
+
+#[derive(PartialEq, Eq, Clone, Copy)]
+enum State {
+    Waiting,
+    Running,
+    Pausing,
+    Paused,
+    Cancelling,
+    Failed,
+    Conflict,
+    Cancelled,
+    Finished,
+}
+
+struct Job {
+    items: RefCell<VecDeque<Item>>,
+    total: usize,
+    skipped: Cell<usize>,
+    retained: Cell<usize>,
+    state: Cell<State>,
+    cancel: RefCell<gio::Cancellable>,
+    message: RefCell<String>,
+    labels: RefCell<Vec<glib::WeakRef<gtk::Label>>>,
+    journal: RefCell<Journal>,
+}
+
+thread_local! {
+    static EDITS: RefCell<Vec<gio::File>> = const {RefCell::new(Vec::new())};
+    static JOBS: RefCell<Vec<Rc<Job>>> = const { RefCell::new(Vec::new()) };
+    static PANELS: RefCell<Vec<glib::WeakRef<gtk::Box>>> = const {RefCell::new(Vec::new())};
+    static DIRECTORIES: RefCell<Vec<glib::WeakRef<Directory>>> = const {RefCell::new(Vec::new())};
+    static RESTORED: Cell<bool> = const {Cell::new(false)};
+}
+
+pub(crate) fn watch(dir: &Directory) {
+    DIRECTORIES.with_borrow_mut(|dirs| {
+        dirs.retain(|d| d.upgrade().is_some());
+        dirs.push(dir.downgrade());
+    });
+}
+
+fn refresh(folder: &gio::File) {
+    DIRECTORIES.with_borrow(|dirs| {
+        for dir in dirs.iter().filter_map(glib::WeakRef::upgrade) {
+            if dir.file().is_some_and(|f| f.equal(folder)) {
+                dir.refresh_if_unmonitored();
+            }
+        }
+    });
+}
+
+struct Editing(gio::File);
+
+impl Editing {
+    fn start(folder: &gio::File) -> Self {
+        EDITS.with_borrow_mut(|folders| folders.push(folder.clone()));
+        Self(folder.clone())
+    }
+}
+
+impl Drop for Editing {
+    fn drop(&mut self) {
+        EDITS.with_borrow_mut(|folders| {
+            if let Some(i) = folders.iter().position(|f| f.equal(&self.0)) {
+                folders.swap_remove(i);
+            }
+        });
+    }
+}
+
+pub(crate) fn busy(root: &gio::File) -> bool {
+    EDITS.with_borrow(|folders| folders.iter().any(|f| f.equal(root) || f.has_prefix(root)))
+        || JOBS.with_borrow(|jobs| {
+            jobs.iter().any(|job| {
+                matches!(
+                    job.state.get(),
+                    State::Waiting | State::Running | State::Pausing | State::Cancelling
+                ) && job.items.borrow().iter().any(|item| {
+                    [&item.source, &item.target]
+                        .iter()
+                        .any(|f| f.equal(root) || f.has_prefix(root))
+                })
+            })
+        })
+}
+
+pub(crate) fn remote(dir: &Directory) -> bool {
+    !dir.is_local()
+        && dir.is_ready()
+        && !dir.has_error()
+        && dir
+            .file()
+            .is_some_and(|f| crate::places::remote_folder(&f.uri()).is_ok())
+}
+
+pub(crate) fn writable(dir: &Directory) -> bool {
+    remote(dir) && !dir.read_only()
+}
+
+pub(crate) fn selection(dir: &Directory) -> Option<Vec<gio::File>> {
+    let selected = dir.selection_model().selection();
+    let (iter, first) = gtk::BitsetIter::init_first(&selected)?;
+    std::iter::once(first)
+        .chain(iter)
+        .map(|pos| {
+            if !dir.is_local() && (!dir.may_open(pos) || dir.is_symlink_at(pos)) {
+                return None;
+            }
+            dir.file_at(pos)
+        })
+        .collect()
+}
+
+pub(crate) fn submit(
+    window: &gtk::Window,
+    sources: Vec<gio::File>,
+    destination: gio::File,
+    moving: bool,
+) -> bool {
+    let safe =
+        |file: &gio::File| file.is_native() || crate::places::remote_folder(&file.uri()).is_ok();
+    if !safe(&destination) || sources.is_empty() {
+        return false;
+    }
+    let items: Option<VecDeque<_>> = sources
+        .into_iter()
+        .map(|source| {
+            let name = source.basename()?;
+            if !safe(&source) || !copy::valid_component(&name) {
+                return None;
+            }
+            Some(Item {
+                source,
+                target: destination.child(name),
+                moving,
+                started: false,
+                version: None,
+            })
+        })
+        .collect();
+    let Some(items) = items else { return false };
+    let job = Job::new(items, Journal::new(), State::Waiting);
+    JOBS.with_borrow_mut(|jobs| jobs.push(job));
+    let _ = window.activate_action("win.operations", None);
+    schedule();
+    true
+}
+
+impl Job {
+    fn new(items: VecDeque<Item>, journal: Journal, state: State) -> Rc<Self> {
+        Rc::new(Self {
+            total: items.len(),
+            items: RefCell::new(items),
+            journal: RefCell::new(journal),
+            state: Cell::new(state),
+            cancel: RefCell::default(),
+            skipped: Cell::new(0),
+            retained: Cell::new(0),
+            message: RefCell::default(),
+            labels: RefCell::default(),
+        })
+    }
+
+    fn status(&self, progress: &str) -> String {
+        let items = self.items.borrow();
+        let count = self.total - items.len();
+        let mut text = format!(
+            "Network · {count}/{} processed · {} skipped",
+            self.total,
+            self.skipped.get()
+        );
+        if self.retained.get() > 0 {
+            text.push_str(&format!(
+                "\n{} copied, original retained",
+                self.retained.get()
+            ));
+        }
+        if let Some(item) = items.front() {
+            text.push_str(&format!("\n{}\n→ {}", item.source.uri(), item.target.uri()));
+        }
+        text.push('\n');
+        text.push_str(match self.state.get() {
+            State::Waiting => "Queued",
+            State::Running => progress,
+            State::Pausing => "Pausing…",
+            State::Cancelling => "Cancelling…",
+            State::Paused => "Paused. Resume restarts this item from the beginning.",
+            State::Failed => "Retry restarts this item after checking the source.",
+            State::Conflict => "Choose how to resolve the conflict.",
+            State::Cancelled => "Cancelled",
+            State::Finished => "Finished",
+        });
+        if !self.message.borrow().is_empty() {
+            text.push('\n');
+            text.push_str(&self.message.borrow());
+        }
+        text
+    }
+
+    fn row(self: &Rc<Self>) -> gtk::Box {
+        let row = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        let label = gtk::Label::builder()
+            .label(self.status("Transferring…"))
+            .xalign(0.)
+            .max_width_chars(38)
+            .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
+            .build();
+        self.labels.borrow_mut().push(label.downgrade());
+        row.append(&label);
+        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        let add = |title: &str, act: fn(&Job)| {
+            let button = gtk::Button::with_label(title);
+            let job = self.clone();
+            button.connect_clicked(move |_| {
+                act(&job);
+                schedule();
+            });
+            buttons.append(&button);
+        };
+        match self.state.get() {
+            State::Waiting => add("Cancel", Self::discard),
+            State::Running => {
+                add("Pause", |j| {
+                    j.state.set(State::Pausing);
+                    j.cancel.borrow().cancel();
+                });
+                add("Cancel", |j| {
+                    j.state.set(State::Cancelling);
+                    j.cancel.borrow().cancel();
+                });
+            }
+            State::Conflict | State::Failed | State::Paused => {
+                if self.state.get() == State::Conflict {
+                    add("Keep Both", |j| {
+                        let mut items = j.items.borrow_mut();
+                        let item = items.front_mut().unwrap();
+                        let mut name = item.source.basename().unwrap().into_os_string();
+                        name.push(format!(" (copy {})", &glib::uuid_string_random()[..8]));
+                        item.target = item.target.parent().unwrap().child(name);
+                        j.state.set(State::Waiting);
+                    });
+                } else {
+                    add(
+                        if self.state.get() == State::Paused {
+                            "Resume"
+                        } else {
+                            "Retry"
+                        },
+                        |j| j.state.set(State::Waiting),
+                    );
+                }
+                add("Skip", |j| {
+                    j.skipped.set(j.skipped.get() + 1);
+                    j.items.borrow_mut().pop_front();
+                    j.forget();
+                    j.state.set(State::Waiting);
+                });
+                add("Discard", Self::discard);
+            }
+            State::Finished | State::Cancelled => add("Dismiss", Self::discard),
+            _ => (),
+        }
+        row.append(&buttons);
+        row
+    }
+
+    fn forget(&self) {
+        let record = self.journal.replace(Journal::new());
+        drop(gio::spawn_blocking(move || record.discard()));
+    }
+
+    fn discard(&self) {
+        self.forget();
+        JOBS.with_borrow_mut(|jobs| jobs.retain(|job| !std::ptr::eq(job.as_ref(), self)));
+    }
+}
+
+fn schedule() {
+    let next = JOBS.with_borrow(|jobs| {
+        if jobs.iter().any(|j| {
+            matches!(
+                j.state.get(),
+                State::Running | State::Pausing | State::Cancelling
+            )
+        }) {
+            return None;
+        }
+        jobs.iter()
+            .find(|j| j.state.get() == State::Waiting)
+            .cloned()
+    });
+    if let Some(job) = next {
+        job.state.set(State::Running);
+        job.cancel.replace(gio::Cancellable::new());
+        job.message.take();
+        glib::spawn_future_local(run(job));
+    }
+    redraw();
+}
+
+async fn run(job: Rc<Job>) {
+    let _hold = gio::Application::default().map(|app| app.hold());
+    let cancel = job.cancel.borrow().clone();
+    // All items in a submission share a destination. Refresh it once on
+    // completion or interruption, including a stop at a name conflict.
+    let mut destination = None;
+    let mut moved_from = None;
+    let mut buffer = Vec::new();
+    let mut last = Instant::now();
+    loop {
+        if job.items.borrow().is_empty() {
+            job.items.take();
+            job.state.set(State::Finished);
+            break;
+        }
+        let mut item = job.items.borrow().front().unwrap().clone();
+        let worker_cancel = cancel.clone();
+        let record = job.journal.borrow().clone();
+        let (mut send, mut recv) = mpsc::channel(0);
+        let worker = gio::spawn_blocking(move || {
+            let result = copy::transfer(
+                &mut item,
+                Some(&record),
+                &mut buffer,
+                &worker_cancel,
+                &mut |n, total| {
+                    if last.elapsed() >= Duration::from_millis(100) {
+                        let _ = send.try_send((n, total));
+                        last = Instant::now();
+                    }
+                },
+            );
+            if matches!(result, Ok(Outcome::Done | Outcome::Retained)) {
+                record.discard();
+            }
+            (item, result, buffer, last)
+        });
+        while let Some((n, total)) = recv.next().await {
+            let text = if total < 0 {
+                job.status(&format!("Current file · {n} bytes"))
+            } else {
+                job.status(&format!("Current file · {n} / {total} bytes"))
+            };
+            job.labels.borrow_mut().retain(|l| {
+                if let Some(label) = l.upgrade() {
+                    label.set_label(&text);
+                    true
+                } else {
+                    false
+                }
+            });
+        }
+        let Ok((item, result, returned, updated)) = worker.await else {
+            job.state.set(State::Failed);
+            job.message.replace("Network worker failed.".into());
+            break;
+        };
+        buffer = returned;
+        last = updated;
+        if matches!(result, Ok(Outcome::Done | Outcome::Retained)) {
+            if matches!(result, Ok(Outcome::Retained)) {
+                job.retained.set(job.retained.get() + 1);
+            }
+            if item.moving
+                && matches!(result, Ok(Outcome::Done))
+                && let Some(parent) = item.source.parent()
+                && moved_from.as_ref().is_none_or(|prev| !parent.equal(prev))
+                && let Some(prev) = moved_from.replace(parent)
+            {
+                refresh(&prev);
+            }
+            job.items.borrow_mut().pop_front();
+            if destination.is_none() {
+                destination = item.target.parent();
+            }
+            if job.items.borrow().is_empty() || !cancel.is_cancelled() {
+                continue;
+            }
+        } else {
+            *job.items.borrow_mut().front_mut().unwrap() = item;
+        }
+        if job.state.get() == State::Cancelling {
+            job.forget();
+            job.state.set(State::Cancelled);
+            job.message.replace(match result {
+                Err(e) if e.kind::<gio::IOErrorEnum>() != Some(gio::IOErrorEnum::Cancelled) => {
+                    copy::diagnostic(&e)
+                }
+                _ => "Completed items were kept.".into(),
+            });
+            job.skipped
+                .set(job.skipped.get() + job.items.borrow().len());
+            job.items.take();
+        } else if job.state.get() == State::Pausing {
+            job.state.set(State::Paused);
+            if let Err(e) = result {
+                job.message.replace(copy::diagnostic(&e));
+            }
+        } else {
+            match result {
+                Ok(Outcome::Conflict(message)) => {
+                    job.state.set(State::Conflict);
+                    job.message.replace(message);
+                }
+                Err(e) => {
+                    job.state.set(State::Failed);
+                    job.message.replace(copy::diagnostic(&e));
+                }
+                _ => job.state.set(State::Finished),
+            }
+        }
+        break;
+    }
+    for folder in destination.iter().chain(moved_from.iter()) {
+        refresh(folder);
+    }
+    schedule();
+}
+
+fn redraw() {
+    PANELS.with_borrow_mut(|panels| {
+        panels.retain(|weak| {
+            let Some(panel) = weak.upgrade() else {
+                return false;
+            };
+            while let Some(row) = panel.first_child() {
+                panel.remove(&row);
+            }
+            if panel.is_mapped() {
+                JOBS.with_borrow(|jobs| {
+                    for job in jobs {
+                        job.labels.borrow_mut().retain(|l| l.upgrade().is_some());
+                        panel.append(&job.row());
+                    }
+                });
+            }
+            true
+        })
+    });
+}
+
+pub(crate) fn panel() -> gtk::Box {
+    let panel = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    PANELS.with_borrow_mut(|panels| panels.push(panel.downgrade()));
+    panel.connect_map(|_| {
+        redraw();
+        if !RESTORED.replace(true) {
+            glib::spawn_future_local(async {
+                if let Ok(saved) = gio::spawn_blocking(journal::load).await {
+                    JOBS.with_borrow_mut(|jobs| {
+                        for (record, item) in saved {
+                            if !jobs.iter().any(|j| j.journal.borrow().path == record.path) {
+                                jobs.push(Job::new(VecDeque::from([item]), record, State::Paused));
+                            }
+                        }
+                    });
+                    redraw();
+                }
+            });
+        }
+    });
+    panel
+}
+
+pub(crate) fn panes_on(root: &gio::File) -> usize {
+    DIRECTORIES.with_borrow(|dirs| {
+        dirs.iter()
+            .filter_map(glib::WeakRef::upgrade)
+            .filter(|d| {
+                d.file()
+                    .is_some_and(|f| f.equal(root) || f.has_prefix(root))
+            })
+            .count()
+    })
+}
+
+#[cfg(test)]
+pub(crate) mod tests;
+
+pub(crate) fn bind(directory: &Directory, group: &gio::SimpleActionGroup) {
+    let update = glib::clone!(
+        #[weak]
+        group,
+        move |dir: &Directory| {
+            let enabled = dir.is_local() || writable(dir);
+            for name in group.list_actions() {
+                if let Some(action) = group
+                    .lookup_action(&name)
+                    .and_downcast::<gio::SimpleAction>()
+                {
+                    action.set_enabled(enabled || (name == "copy" && remote(dir)));
+                }
+            }
+        }
+    );
+    directory.watch_folder(update.clone());
+    directory.connect_read_only_notify(update.clone());
+    directory.connect_status_notify(update);
+}

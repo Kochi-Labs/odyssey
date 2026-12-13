@@ -536,18 +536,13 @@ fn remote_actions_follow_the_active_folder() {
                 |name: &str| find(popup.upcast_ref(), &|l: &gtk::Label| l.text() == name).is_some();
             assert!(offers("Copy Location (URI)") && offers("Properties") && offers("Open"));
             assert!(!offers("Move to Trash"));
-            assert!(!offers("Preview"));
+            assert!(offers("Preview") && offers("Copy"));
             let star = offers("Star File");
             popup.popdown();
-            for name in [
-                "move-to-trash",
-                "new-folder",
-                "rename",
-                "copy-files-to",
-                "compress",
-                "extract",
-                "discard-trash",
-            ] {
+            for name in ["new-folder", "rename", "copy-files-to"] {
+                assert!(page.actions.is_action_enabled(name), "{name}");
+            }
+            for name in ["move-to-trash", "compress", "extract", "discard-trash"] {
                 assert!(!page.actions.is_action_enabled(name), "{name}");
             }
             let drop = list
@@ -556,7 +551,7 @@ fn remote_actions_follow_the_active_folder() {
                 .flatten()
                 .find_map(|c| c.downcast::<gtk::DropTargetAsync>().ok())
                 .unwrap();
-            assert!(drop.actions().is_empty());
+            assert!(drop.actions().contains(gtk::gdk::DragAction::COPY));
             for keys in list
                 .observe_controllers()
                 .iter::<glib::Object>()

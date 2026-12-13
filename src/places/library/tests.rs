@@ -1,5 +1,6 @@
 use super::*;
 use crate::tests::{find, in_private_trash_session, wait_for};
+use std::path::Path;
 use std::{cell::Cell, fs};
 
 #[test]

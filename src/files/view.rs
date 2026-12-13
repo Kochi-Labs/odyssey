@@ -132,6 +132,10 @@ impl View {
         modes.append(Some("Gallery"), Some("win.view::gallery"));
         menu.append_section(None, &modes);
         menu.append(Some("Image Thumbnails"), Some("win.thumbnails"));
+        menu.append(
+            Some("Remote Thumbnails (1 MiB each)"),
+            Some("win.remote-thumbnails"),
+        );
         let view = Rc::new(Self {
             headings,
             grid: Grid::new(directory, hidden, jobs),
@@ -217,6 +221,34 @@ impl View {
         }
         let thumbnails = gio::SimpleAction::new_stateful("thumbnails", None, &false.to_variant());
         thumbnails.set_enabled(false);
+        let remote =
+            gio::SimpleAction::new_stateful("remote-thumbnails", None, &false.to_variant());
+        remote.set_enabled(false);
+        remote.connect_activate(glib::clone!(
+            #[weak(rename_to = view)]
+            self,
+            move |action, _| {
+                let enabled = !action
+                    .state()
+                    .and_then(|v| v.get::<bool>())
+                    .unwrap_or(false);
+                action.set_state(&enabled.to_variant());
+                view.grid.remote_thumbnails(enabled);
+            }
+        ));
+        if let Some(directory) = self.directory.upgrade() {
+            directory.connect_file_notify(glib::clone!(
+                #[weak(rename_to = view)]
+                self,
+                #[weak]
+                remote,
+                move |_| {
+                    remote.set_state(&false.to_variant());
+                    view.grid.remote_thumbnails(false);
+                }
+            ));
+        }
+        actions.add_action(&remote);
         let zoom = gio::Menu::new();
         let smaller = gio::SimpleAction::new("zoom-out", None);
         let larger = gio::SimpleAction::new("zoom-in", None);
@@ -230,12 +262,24 @@ impl View {
             larger,
             #[weak]
             thumbnails,
+            #[weak]
+            remote,
             #[weak(rename_to = view)]
             self,
             move |layout: Layout| {
                 let visible = body.get_visible();
                 smaller.set_enabled(visible && layout.zoom > MIN);
                 larger.set_enabled(visible && layout.zoom < MAX);
+                remote.set_enabled(
+                    visible
+                        && layout.mode.uses_grid()
+                        && view
+                            .directory
+                            .upgrade()
+                            .and_then(|dir| dir.file())
+                            .as_ref()
+                            .is_some_and(crate::inspect::remote),
+                );
                 thumbnails.set_enabled(
                     visible
                         && layout.mode == Mode::Icons

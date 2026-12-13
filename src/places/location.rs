@@ -1,9 +1,14 @@
 use std::{
     cell::{Cell, RefCell},
+    collections::HashMap,
     path::{Path, PathBuf},
     rc::Rc,
 };
 
+use futures_util::{
+    FutureExt,
+    future::{LocalBoxFuture, WeakShared},
+};
 use gtk::{gdk, gio, glib, prelude::*};
 
 use crate::{
@@ -20,15 +25,22 @@ fn local_path(text: &str, home: &Path) -> Option<PathBuf> {
     }
 }
 
-fn remote_folder(text: &str) -> Result<gio::File, &'static str> {
+pub(crate) fn remote_folder(text: &str) -> Result<gio::File, &'static str> {
     const INVALID: &str =
-        "Enter a folder path or an sftp://, dav:// or davs:// address with a host.";
+        "Enter a folder path or an sftp://, smb://, dav:// or davs:// address with a host.";
+    if text.chars().any(char::is_control) {
+        return Err(INVALID);
+    }
     let flags = glib::UriFlags::HAS_PASSWORD
         | glib::UriFlags::HAS_AUTH_PARAMS
         | glib::UriFlags::ENCODED_PATH;
     let uri = glib::Uri::parse(text, flags).map_err(|_| INVALID)?;
-    if !matches!(uri.scheme().as_str(), "sftp" | "dav" | "davs")
-        || uri.host().is_none_or(|host| host.is_empty())
+    if !matches!(uri.scheme().as_str(), "sftp" | "dav" | "davs" | "smb")
+        || uri.host().is_none_or(|host| {
+            host.is_empty()
+                || host.contains(['@', '/', '\\'])
+                || host.chars().any(char::is_whitespace)
+        })
     {
         return Err(INVALID);
     }
@@ -36,18 +48,110 @@ fn remote_folder(text: &str) -> Result<gio::File, &'static str> {
     // belong in the mount operation, never in the GFile.
     if uri.password().is_some()
         || uri.auth_params().is_some()
-        || uri.user().is_some_and(|user| user.contains([':', ';']))
+        || uri
+            .user()
+            .is_some_and(|user| user.contains([':', ';']) || user.chars().any(char::is_control))
         || uri.query().is_some()
         || uri.fragment().is_some()
     {
         return Err("Omit passwords, queries and fragments. Sign in when prompted.");
     }
-    Ok(gio::File::for_uri(text))
+    Ok(gio::File::for_uri(&uri.to_str()))
+}
+
+// Only in-flight authentication is shared. The last cancelled waiter drops
+// the GIO future. Neither credentials nor completed mounts are cached here.
+type SignIn = LocalBoxFuture<'static, Result<(), glib::Error>>;
+thread_local! {
+    static PROMPTS: RefCell<HashMap<String, WeakShared<SignIn>>> = RefCell::default();
+}
+
+fn mount_key(file: &gio::File) -> String {
+    let uri = file.uri();
+    let Some((scheme, rest)) = uri.split_once("://") else {
+        return uri.into();
+    };
+    let mut parts = rest.split('/');
+    let server = parts.next().unwrap_or_default();
+    if scheme == "smb" {
+        // Different shares can require different credentials on one server.
+        format!("{scheme}://{server}/{}", parts.next().unwrap_or_default())
+    } else {
+        format!("{scheme}://{server}")
+    }
+}
+
+async fn sign_in(
+    file: gio::File,
+    make_prompt: impl FnOnce() -> gio::MountOperation + 'static,
+) -> Result<(), glib::Error> {
+    let key = mount_key(&file);
+    PROMPTS
+        .with_borrow_mut(|prompts| {
+            if let Some(pending) = prompts.get(&key).and_then(WeakShared::upgrade) {
+                return pending;
+            }
+            prompts.retain(|_, request| request.upgrade().is_some());
+            let pending = async move {
+                let prompt = make_prompt();
+                // Some WebDAV servers return HTTP 401 even after cancellation.
+                let cancelled = Rc::new(Cell::new(false));
+                let reply = cancelled.clone();
+                prompt.connect_reply(move |_, result| {
+                    reply.set(result == gio::MountOperationResult::Aborted);
+                });
+                let mounted = file
+                    .mount_enclosing_volume_future(gio::MountMountFlags::NONE, Some(&prompt))
+                    .await;
+                if cancelled.get() {
+                    return Err(glib::Error::new(
+                        gio::IOErrorEnum::Cancelled,
+                        "Sign-in cancelled",
+                    ));
+                }
+                match mounted {
+                    Err(error) if error.matches(gio::IOErrorEnum::AlreadyMounted) => Ok(()),
+                    result => result,
+                }
+            }
+            .boxed_local()
+            .shared();
+            prompts.insert(key, pending.downgrade().unwrap());
+            pending
+        })
+        .await
+}
+
+// Never interpolate a server's response. A backend may echo an account,
+// credentials, or arbitrary server-controlled text in its diagnostic.
+fn connection_error(error: &glib::Error) -> &'static str {
+    use gio::IOErrorEnum as Error;
+    let message = error.message();
+    if error.matches(Error::NotSupported) {
+        "Check that the matching GVfs backend is installed."
+    } else if message.contains("Backend currently unmounting") {
+        "Backend currently unmounting. Wait for the disconnect to finish."
+    } else if message.contains("certificate") || error.matches(gio::TlsError::BadCertificate) {
+        "Server certificate could not be verified. Check the server identity before retrying."
+    } else if message.contains("host key") || message.contains("host identification") {
+        "Server host key could not be verified. Check its fingerprint before retrying."
+    } else if message.contains("401")
+        || message.contains("Authentication")
+        || message.contains("Login failed")
+    {
+        "Sign-in failed. Check the account and saved credentials in your desktop password manager."
+    } else if error.matches(Error::PermissionDenied) || message.contains("Forbidden") {
+        "Forbidden. Check your account and access to this folder."
+    } else if error.matches(Error::NotFound) || error.matches(Error::NotDirectory) {
+        "Folder or share not found. Check the address."
+    } else {
+        "Could not open this location. Check the connection or edit the address with Ctrl+L."
+    }
 }
 
 async fn check_folder(
     file: gio::File,
-    make_prompt: impl FnOnce() -> gio::MountOperation,
+    make_prompt: impl FnOnce() -> gio::MountOperation + 'static,
     key: SortKey,
 ) -> Result<Option<RemoteListing>, glib::Error> {
     if file.is_native() || file.has_uri_scheme("trash") || super::library::title(&file).is_some() {
@@ -63,28 +167,7 @@ async fn check_folder(
     }
     match RemoteListing::read(&file, key).await {
         Err(error) if error.matches(gio::IOErrorEnum::NotMounted) => {
-            let prompt = make_prompt();
-            // Some WebDAV servers return HTTP 401 even when the user
-            // explicitly dismissed the credentials prompt.
-            let cancelled = Rc::new(Cell::new(false));
-            let reply = cancelled.clone();
-            prompt.connect_reply(move |_, result| {
-                reply.set(result == gio::MountOperationResult::Aborted);
-            });
-            let mounted = file
-                .mount_enclosing_volume_future(gio::MountMountFlags::NONE, Some(&prompt))
-                .await;
-            if cancelled.get() {
-                return Err(glib::Error::new(
-                    gio::IOErrorEnum::Cancelled,
-                    "Sign-in cancelled",
-                ));
-            }
-            if let Err(error) = mounted
-                && !error.matches(gio::IOErrorEnum::AlreadyMounted)
-            {
-                return Err(error);
-            }
+            sign_in(file.clone(), make_prompt).await?;
             RemoteListing::read(&file, key).await.map(Some)
         }
         result => result.map(Some),
@@ -100,6 +183,9 @@ pub(crate) struct Location {
     focus_files: Box<dyn Fn()>,
     pub directory: Directory,
     cancel_button: gtk::Button,
+    retry_button: gtk::Button,
+    progress: gtk::Label,
+    retry: RefCell<Option<gio::File>>,
     pending: RefCell<Option<(gio::File, glib::JoinHandle<()>)>>,
 }
 
@@ -114,7 +200,7 @@ impl Location {
         let location = Rc::new(Self {
             path: gtk::Box::new(gtk::Orientation::Horizontal, 5),
             entry: gtk::Entry::builder()
-                .placeholder_text("Folder path or SFTP / WebDAV address")
+                .placeholder_text("Folder path or SFTP / SMB / WebDAV address")
                 .tooltip_text("Folder location (Ctrl+L)")
                 .visible(false)
                 .build(),
@@ -123,6 +209,7 @@ impl Location {
                 .xalign(0.0)
                 .wrap(true)
                 .wrap_mode(gtk::pango::WrapMode::WordChar)
+                .accessible_role(gtk::AccessibleRole::Alert)
                 .css_classes(["error"])
                 .build(),
             directory: directory.clone(),
@@ -132,15 +219,34 @@ impl Location {
                 .halign(gtk::Align::Start)
                 .visible(false)
                 .build(),
+            retry_button: gtk::Button::builder()
+                .label("Retry")
+                .halign(gtk::Align::Start)
+                .visible(false)
+                .build(),
+            progress: gtk::Label::builder()
+                .label("Connecting and reading folder…")
+                .accessible_role(gtk::AccessibleRole::Status)
+                .visible(false)
+                .build(),
+            retry: RefCell::default(),
             pending: RefCell::default(),
         });
         super::breadcrumbs::install(&location.path, &location);
+        location.retry_button.connect_clicked(glib::clone!(
+            #[weak]
+            location,
+            move |_| {
+                if let Some(file) = location.retry.take() {
+                    location.open_file(file);
+                }
+            }
+        ));
         location.cancel_button.connect_clicked(glib::clone!(
             #[weak]
             location,
             move |_| {
-                location.dismiss();
-                (location.focus_files)();
+                location.abandon();
             }
         ));
         directory.connect_file_notify(glib::clone!(
@@ -183,19 +289,56 @@ impl Location {
                 if key != gdk::Key::Escape {
                     return glib::Propagation::Proceed;
                 }
-                location.dismiss();
-                (location.focus_files)();
+                location.abandon();
                 glib::Propagation::Stop
             }
         ));
         location.entry.add_controller(keys);
+        directory.attach_location(&location);
         location
     }
 
-    pub fn append_to(&self, heading: &gtk::Box) {
+    pub fn append_to(self: &Rc<Self>, heading: &gtk::Box) {
+        let attached = Cell::new(false);
+        heading.connect_map(glib::clone!(
+            #[weak(rename_to = location)]
+            self,
+            move |heading| {
+                location.refresh_on_return();
+                if !attached.replace(true)
+                    && let Some(window) = heading.root().and_downcast::<gtk::Window>()
+                {
+                    let id = window.connect_is_active_notify(glib::clone!(
+                        #[weak]
+                        location,
+                        #[weak]
+                        heading,
+                        move |window| {
+                            if window.is_active() && heading.is_mapped() {
+                                location.refresh_on_return();
+                            }
+                        }
+                    ));
+                    let window = window.downgrade();
+                    heading.add_weak_ref_notify_local(move || {
+                        if let Some(window) = window.upgrade() {
+                            window.disconnect(id);
+                        }
+                    });
+                }
+            }
+        ));
         heading.append(&self.path);
         heading.append(&self.entry);
-        heading.append(&self.cancel_button);
+        let controls = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        controls.append(&self.progress);
+        controls.append(&self.retry_button);
+        controls.append(&self.cancel_button);
+        self.cancel_button
+            .bind_property("visible", &controls, "visible")
+            .sync_create()
+            .build();
+        heading.append(&controls);
         heading.append(&self.error);
     }
 
@@ -223,12 +366,38 @@ impl Location {
         edit
     }
 
-    fn cancel(&self) {
+    fn refresh_on_return(&self) {
+        if self.pending.borrow().is_none() && self.retry.borrow().is_none() {
+            self.directory.refresh_on_return();
+        }
+    }
+
+    fn abandon(&self) {
+        self.dismiss();
+        if !self.directory.is_ready()
+            && !self.directory.has_error()
+            && self
+                .directory
+                .file()
+                .is_some_and(|f| !f.is_native() && remote_folder(&f.uri()).is_ok())
+        {
+            self.directory
+                .set_status_text("Connection cancelled. Press F5 to retry.");
+        }
+        self.directory
+            .emit_by_name::<()>("navigation-cancelled", &[]);
+        (self.focus_files)();
+    }
+
+    pub(crate) fn cancel(&self) {
         if let Some((_, task)) = self.pending.take() {
             // Dropping the active GIO future cancels its GCancellable and
             // prevents a late reply from navigating away from a newer visit.
             task.abort();
         }
+        self.progress.hide();
+        self.retry.take();
+        self.retry_button.hide();
         self.cancel_button.hide();
         self.error.hide();
     }
@@ -237,6 +406,13 @@ impl Location {
         self.cancel();
         self.entry.hide();
         self.path.set_visible(true);
+    }
+
+    pub(crate) fn offer_retry(&self, folder: gio::File, message: &str) {
+        self.retry.replace(Some(folder));
+        self.retry_button.set_visible(true);
+        self.cancel_button.set_visible(true);
+        self.show_error(message);
     }
 
     fn show_error(&self, message: &str) {
@@ -248,7 +424,24 @@ impl Location {
         self.open_file(gio::File::for_path(path));
     }
 
-    pub(super) fn open_file(self: &Rc<Self>, file: gio::File) {
+    pub(crate) fn open_file(self: &Rc<Self>, file: gio::File) {
+        self.open_file_then(file, |_| {});
+    }
+
+    pub(crate) fn open_file_then(
+        self: &Rc<Self>,
+        file: gio::File,
+        ready: impl FnOnce(&Directory) + 'static,
+    ) {
+        if !file.is_native()
+            && !file.has_uri_scheme("trash")
+            && super::library::title(&file).is_none()
+            && let Err(message) = remote_folder(&file.uri())
+        {
+            self.cancel();
+            self.show_error(message);
+            return;
+        }
         let key = self.directory.sort_order().key;
         let owner = self.entry.downgrade();
         let check = check_folder(
@@ -262,16 +455,27 @@ impl Location {
             },
             key,
         );
-        self.request(file, check);
+        self.request_then(file, check, ready);
     }
 
+    #[cfg(test)]
     fn request(
         self: &Rc<Self>,
         file: gio::File,
         check: impl Future<Output = Result<Option<RemoteListing>, glib::Error>> + 'static,
     ) {
+        self.request_then(file, check, |_| {});
+    }
+
+    fn request_then(
+        self: &Rc<Self>,
+        file: gio::File,
+        check: impl Future<Output = Result<Option<RemoteListing>, glib::Error>> + 'static,
+        ready: impl FnOnce(&Directory) + 'static,
+    ) {
         self.cancel();
         self.cancel_button.set_visible(!file.is_native());
+        self.progress.set_visible(!file.is_native());
         let location = Rc::downgrade(self);
         let task = glib::spawn_future_local(async move {
             let result = check.await;
@@ -281,30 +485,33 @@ impl Location {
             let Some((file, _)) = location.pending.take() else {
                 return;
             };
+            location.progress.hide();
             location.cancel_button.hide();
             match result {
                 Ok(listing) => {
                     location.dismiss();
                     location.directory.open_with_listing(&file, listing);
                     (location.focus_files)();
+                    ready(&location.directory);
                 }
                 Err(error)
                     if error.matches(gio::IOErrorEnum::Cancelled)
                         || error.matches(gio::IOErrorEnum::FailedHandled) =>
                 {
-                    location.dismiss();
-                    (location.focus_files)();
+                    location.abandon();
                 }
                 Err(error) if file.is_native() => {
                     location.show_error(&format!("Could not open {}. {error}", file.parse_name()));
                 }
-                Err(error) if error.matches(gio::IOErrorEnum::NotSupported) => {
-                    location.show_error("Could not open this location. Check that the matching GVfs backend is installed.");
-                }
                 Err(error) => {
-                    location.show_error(&format!(
-                        "Could not open this location. {error}\nCheck the connection and try again with Enter or Ctrl+L."
-                    ));
+                    if location
+                        .directory
+                        .file()
+                        .is_some_and(|current| current.equal(&file))
+                    {
+                        location.directory.mark_stale();
+                    }
+                    location.offer_retry(file, connection_error(&error));
                 }
             }
         });
@@ -313,17 +520,19 @@ impl Location {
 
     pub(super) fn removed(&self, root: &gio::File) {
         let on_mount = |file: &gio::File| file.equal(root) || file.has_prefix(root);
-        if self.directory.file().as_ref().is_some_and(on_mount) {
+        let pending = self.pending.borrow().as_ref().map(|(file, _)| file.clone());
+        let current = self.directory.file().filter(on_mount);
+        let reconnect = pending.filter(on_mount).or_else(|| current.clone());
+        if current.is_some() {
             self.directory.open(&gio::File::for_path(glib::home_dir()));
-            self.show_error("Volume disconnected. Reconnect it in Places or use Ctrl+L to open its address again.");
-        } else if self
-            .pending
-            .borrow()
-            .as_ref()
-            .is_some_and(|(file, _)| on_mount(file))
-        {
+        }
+        if let Some(file) = reconnect {
             self.cancel();
-            self.show_error("Volume disconnected. Reconnect it and try again.");
+            if !file.is_native() && remote_folder(&file.uri()).is_ok() {
+                self.offer_retry(file, "Volume disconnected. Retry to reconnect.");
+            } else {
+                self.show_error("Volume disconnected. Reconnect it in Places.");
+            }
         }
     }
 }
@@ -337,6 +546,7 @@ mod tests {
         for input in [
             "sftp://sam@example.invalid/a%20b",
             "dav://localhost:8080/team/",
+            "smb://nas/My%20Share/日本語",
             "davs://[::1]/reports",
         ] {
             let file = remote_folder(input).unwrap();
@@ -345,6 +555,10 @@ mod tests {
         }
         for input in [
             "sftp:///missing-host",
+            "smb://server/%GG",
+            "smb://sam:secret@server/share",
+            "smb://user%0Asecret@server/share",
+            "sftp://server/invalid\nname",
             "sftp://sam:secret@example.invalid/",
             "sftp://sam%3Asecret@example.invalid/",
             "dav://sam;secret@example.invalid/",
@@ -355,6 +569,18 @@ mod tests {
         ] {
             assert!(remote_folder(input).is_err());
         }
+    }
+
+    #[test]
+    fn authentication_is_scoped_to_account_port_and_smb_share() {
+        let key = |uri| mount_key(&gio::Vfs::local().file_for_uri(uri));
+        let alice = key("sftp://alice@host:2222/a");
+        assert_eq!(alice, key("sftp://alice@host:2222/b"));
+        assert_ne!(alice, key("sftp://bob@host:2222/a"));
+        assert_ne!(alice, key("sftp://alice@host:2223/a"));
+        assert_ne!(key("smb://nas/private/a"), key("smb://nas/public/a"));
+        let error = glib::Error::new(gio::IOErrorEnum::PermissionDenied, "secret password");
+        assert!(!connection_error(&error).contains("secret"));
     }
 
     #[test]
@@ -453,6 +679,23 @@ mod tests {
                     directory.file_at(1).unwrap().basename().unwrap(),
                     Path::new("new")
                 );
+                let selection = directory.selection_model();
+                selection.select_item(1, true);
+                directory.refresh();
+                wait_for(|| location.error.is_visible());
+                assert!(directory.has_error() && directory.status().contains("stale"));
+                assert!(location.retry_button.is_visible());
+                assert_eq!(directory.n_items(), 3);
+                assert!(selection.is_selected(1));
+                let listing = glib::MainContext::default()
+                    .block_on(RemoteListing::read(
+                        &gio::File::for_path(share.path()),
+                        SortKey::Size,
+                    ))
+                    .unwrap();
+                location.request(remote.clone(), async { Ok(Some(listing)) });
+                wait_for(|| directory.is_ready());
+                assert!(selection.is_selected(1) && !directory.has_error());
                 directory.open(&local);
 
                 // Connection succeeds, then the listing loses the backend.
@@ -467,9 +710,13 @@ mod tests {
                 let forward = history.borrow_mut().forward().unwrap().clone();
                 directory.open(&forward);
                 assert_eq!(forward.uri(), uri);
+                assert!(history.borrow().can_go_forward());
+                assert!(location.pending.borrow().is_some());
+                assert!(directory.file().unwrap().equal(&local));
                 location.removed(&remote);
                 assert!(directory.file().unwrap().equal(&local));
                 assert!(location.error.text().contains("disconnected"));
+                assert_eq!(location.retry.borrow().as_ref().unwrap().uri(), uri);
 
                 let mount = local.child("drive");
                 let folder = mount.child("reports");
@@ -580,3 +827,6 @@ mod tests {
 
 #[cfg(test)]
 mod network;
+
+#[cfg(test)]
+mod smb;

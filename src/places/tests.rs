@@ -347,7 +347,7 @@ fn breadcrumbs_jump_to_raw_ancestors_and_go_back_once() {
             // A dummy GFile lets us inspect remote paths without a network.
             let remote = gio::Vfs::local()
                 .file_for_uri("dav://sam@example.invalid:8080/April%20notes/Part%201");
-            directory.open(&remote);
+            directory.open_with_listing(&remote, None);
             assert_eq!(
                 path.text(),
                 "dav://sam@example.invalid:8080/April notes/Part 1"

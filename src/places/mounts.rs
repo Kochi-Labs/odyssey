@@ -3,8 +3,9 @@ use std::rc::Rc;
 use gtk::{gio, glib, prelude::*};
 
 use super::Location;
+use crate::jobs::Jobs;
 
-pub(super) fn install(menu: &gtk::Box, location: &Rc<Location>) {
+pub(super) fn install(menu: &gtk::Box, location: &Rc<Location>, jobs: &Jobs) {
     let list = gtk::Box::new(gtk::Orientation::Vertical, 2);
     menu.append(&list);
     let monitor = gio::VolumeMonitor::get();
@@ -13,7 +14,11 @@ pub(super) fn install(menu: &gtk::Box, location: &Rc<Location>) {
         list,
         #[weak]
         location,
-        move |monitor: &gio::VolumeMonitor, _: &gio::Mount| refresh(&list, &location, monitor)
+        #[strong]
+        jobs,
+        move |monitor: &gio::VolumeMonitor, _: &gio::Mount| refresh(
+            &list, &location, monitor, &jobs
+        )
     );
     let added = monitor.connect_mount_added(update.clone());
     let changed = monitor.connect_mount_changed(update.clone());
@@ -25,7 +30,7 @@ pub(super) fn install(menu: &gtk::Box, location: &Rc<Location>) {
             location.removed(&mount.root());
         }
     ));
-    refresh(&list, location, &monitor);
+    refresh(&list, location, &monitor, jobs);
     // The desktop monitor is shared by every tab and outlives each sidebar.
     list.add_weak_ref_notify_local(move || {
         for id in [added, changed, removed] {
@@ -34,7 +39,7 @@ pub(super) fn install(menu: &gtk::Box, location: &Rc<Location>) {
     });
 }
 
-fn refresh(list: &gtk::Box, location: &Rc<Location>, monitor: &gio::VolumeMonitor) {
+fn refresh(list: &gtk::Box, location: &Rc<Location>, monitor: &gio::VolumeMonitor, jobs: &Jobs) {
     while let Some(child) = list.first_child() {
         list.remove(&child);
     }
@@ -43,6 +48,13 @@ fn refresh(list: &gtk::Box, location: &Rc<Location>, monitor: &gio::VolumeMonito
             continue;
         }
         let root = mount.root();
+        let title = if root.is_native() {
+            root.parse_name()
+        } else if super::remote_folder(&root.uri()).is_ok() {
+            root.uri()
+        } else {
+            mount.name()
+        };
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         row.append(&gtk::Image::from_gicon(&mount.symbolic_icon()));
         row.append(
@@ -55,7 +67,8 @@ fn refresh(list: &gtk::Box, location: &Rc<Location>, monitor: &gio::VolumeMonito
         );
         let button = gtk::Button::builder()
             .child(&row)
-            .tooltip_text(root.parse_name())
+            .tooltip_text(title.as_str())
+            .hexpand(true)
             .css_classes(["odyssey-place"])
             .build();
         button.connect_clicked(glib::clone!(
@@ -63,6 +76,84 @@ fn refresh(list: &gtk::Box, location: &Rc<Location>, monitor: &gio::VolumeMonito
             location,
             move |_| location.open_file(root.clone())
         ));
-        list.append(&button);
+        let place = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        place.append(&button);
+        if mount.can_unmount() {
+            let action =
+                crate::tool_button::<gtk::Button>("Disconnect volume", "media-eject-symbolic");
+            action.set_tooltip_text(Some(&format!("Disconnect {title}")));
+            action.connect_clicked(glib::clone!(
+                #[weak]
+                location,
+                #[strong]
+                jobs,
+                move |button| {
+                    let Some(parent) = button.root().and_downcast::<gtk::Window>() else {
+                        return;
+                    };
+                    let directory = location.directory.clone();
+                    let jobs = jobs.clone();
+                    let mount = mount.clone();
+                    let title = title.clone();
+                    let button = button.clone();
+                    button.set_sensitive(false);
+                    glib::spawn_future_local(async move {
+                        disconnect(&parent, &directory, &mount, &title, &jobs).await;
+                        button.set_sensitive(true);
+                    });
+                }
+            ));
+            place.append(&action);
+        }
+        list.append(&place);
     }
+}
+
+async fn disconnect(
+    parent: &gtk::Window,
+    directory: &crate::Directory,
+    mount: &gio::Mount,
+    title: &str,
+    jobs: &Jobs,
+) {
+    let root = mount.root();
+    let busy = || crate::network::busy(&root) || (root.is_native() && !jobs.is_idle());
+    let wait =
+        "Volume in use. Wait for transfers to finish or cancel them in Operations, then try again.";
+    if busy() {
+        directory.set_status_text(wait);
+        return;
+    }
+    let panes = crate::network::panes_on(&root);
+    let dialog = gtk::MessageDialog::builder()
+        .modal(true)
+        .transient_for(parent)
+        .destroy_with_parent(true)
+        .text(format!("Disconnect {title}?"))
+        .secondary_text(format!("Open panes using this volume: {panes}. They will return to Home. Saved bookmarks will remain."))
+        .build();
+    dialog.add_button("Cancel", gtk::ResponseType::Cancel);
+    dialog.add_button("Disconnect", gtk::ResponseType::Accept);
+    dialog.set_default_response(gtk::ResponseType::Cancel);
+    let response = dialog.run_future().await;
+    dialog.close();
+    if response != gtk::ResponseType::Accept {
+        return;
+    }
+    if busy() {
+        directory.set_status_text(wait);
+        return;
+    }
+    directory.set_status_text("Disconnecting volume…");
+    // No force flag or backend force-unmount prompt. The monitor's removal
+    // event reconciles matching panes including those in other windows.
+    let result = mount
+        .unmount_with_operation_future(gio::MountUnmountFlags::NONE, None::<&gio::MountOperation>)
+        .await;
+    directory.set_status_text(match result {
+        Ok(()) => "Volume disconnected.",
+        Err(error) if error.matches(gio::IOErrorEnum::Busy) => wait,
+        Err(error) if error.matches(gio::IOErrorEnum::Cancelled) => "Disconnect cancelled.",
+        Err(_) => "Could not disconnect this volume. Close any open files and try again.",
+    });
 }

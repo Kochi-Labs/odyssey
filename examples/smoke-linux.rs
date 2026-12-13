@@ -15,7 +15,7 @@ use std::{
 };
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
-const HELP: &str = "Usage: smoke-linux [--files N] [--existing-folder PATH] [--dolphin | --nautilus] [--max-load-ms N] [--navigation] [--sorting] BINARY\n\nObserve the completed file count on a private Linux desktop and print main-process measurements as JSON.\n\n  BINARY      Path to the file manager executable\n  --dolphin   Measure KDE Dolphin (skip Odyssey navigation checks)\n  --nautilus  Measure GNOME Files (Nautilus, at least one visible file)\n  --files N   Number of visible empty files (default 1000, plus one hidden file)\n  --existing-folder PATH  Measure an existing folder without creating files (Odyssey, requires --files N with the known nonzero visible count)\n  --max-load-ms N  Require launch to observed count in under N milliseconds\n  --navigation  Also measure first populated frames, in-window navigation and post-scroll memory (Odyssey, at least one visible file)\n  --sorting  Measure Size, reversed Size and Modified through the first reordered row (Odyssey, at least three files)\n  -h, --help  Show this help";
+const HELP: &str = "Usage: smoke-linux [--files N] [--ready-desktop] [--existing-folder PATH] [--dolphin | --nautilus] [--max-load-ms N] [--navigation] [--sorting] BINARY\n\nObserve the completed file count on a private Linux desktop and print main-process measurements as JSON.\n\n  BINARY      Path to the file manager executable\n  --dolphin   Measure KDE Dolphin (skip Odyssey navigation checks)\n  --nautilus  Measure GNOME Files (Nautilus, at least one visible file)\n  --files N   Number of visible empty files (default 1000, plus one hidden file)\n  --ready-desktop  Wait for a Wayland round trip before launching (requires wayland-info)\n  --existing-folder PATH  Measure an existing folder without creating files (Odyssey, requires --files N with the known nonzero visible count)\n  --max-load-ms N  Require launch to observed count in under N milliseconds\n  --navigation  Also measure first populated frames, in-window navigation and post-scroll memory (Odyssey, at least one visible file)\n  --sorting  Measure Size, reversed Size and Modified through the first reordered row (Odyssey, at least three files)\n  -h, --help  Show this help";
 const REGISTRY: &str = "org.a11y.atspi.Registry";
 const ACCESSIBLE: &str = "org.a11y.atspi.Accessible";
 const DISPLAY: &str = "odyssey-headless";
@@ -32,6 +32,7 @@ struct Options {
     files: usize,
     existing_folder: Option<PathBuf>,
     session: bool,
+    ready_desktop: bool,
     application: Application,
     navigation: bool,
     sorting: bool,
@@ -44,6 +45,7 @@ fn options() -> Result<Option<Options>> {
     let mut files = None;
     let mut existing_folder = None;
     let mut session = false;
+    let mut ready_desktop = false;
     let mut application = Application::Odyssey;
     let mut navigation = false;
     let mut sorting = false;
@@ -66,6 +68,7 @@ fn options() -> Result<Option<Options>> {
         match arg.to_str() {
             Some("-h" | "--help") => return Ok(None),
             Some("--session") => session = true,
+            Some("--ready-desktop") => ready_desktop = true,
             Some("--dolphin" | "--nautilus") => {
                 let selected = if arg == "--dolphin" {
                     Application::Dolphin
@@ -126,6 +129,7 @@ fn options() -> Result<Option<Options>> {
         files,
         existing_folder,
         session,
+        ready_desktop,
         application,
         navigation,
         sorting,
@@ -712,8 +716,10 @@ fn measure(
     } else {
         "generated"
     };
+    let ready_desktop = opts.ready_desktop;
     println!(
         r#"{{
+  "ready_desktop": {ready_desktop},
   "application": "{app_name:?}",
   "observed_count_label": "{count_text}",
   "binary_sha256": "{digest}",
@@ -827,6 +833,17 @@ fn session(opts: &Options) -> Result<()> {
         )?;
         Ok((reply.get::<(bool,)>() == Some((true,))).then_some(()))
     })?;
+    // The socket exists before KWin starts servicing clients. Preserve
+    // the historical cold-compositor run and label the two modes separately.
+    if opts.ready_desktop {
+        let status = Command::new("timeout")
+            .args(["10s", "wayland-info"])
+            .stdout(Stdio::null())
+            .status()?;
+        if !status.success() {
+            return Err("private compositor did not respond to wayland-info".into());
+        }
+    }
     measure(opts, &bus, &address, &folder)
 }
 
@@ -849,6 +866,9 @@ fn isolate(opts: &Options) -> Result<()> {
         .arg(&binary)
         .arg("--files")
         .arg(opts.files.to_string());
+    if opts.ready_desktop {
+        command.arg("--ready-desktop");
+    }
     if let Some(folder) = &opts.existing_folder {
         command
             .arg("--existing-folder")

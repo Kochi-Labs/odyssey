@@ -5,9 +5,15 @@ use gtk::{gio, glib, prelude::*};
 pub(super) mod multiple;
 
 async fn regular_file(file: &gio::File) -> Result<gio::FileInfo, glib::Error> {
+    if !file.is_native() && !crate::inspect::remote(file) {
+        return Err(glib::Error::new(
+            gio::IOErrorEnum::InvalidArgument,
+            "Unsupported file address.",
+        ));
+    }
     let info = file
         .query_info_future(
-            "standard::type,standard::content-type,id::file,access::can-read",
+            "standard::type,standard::is-symlink,standard::content-type,id::file,etag::value,access::can-read",
             gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS,
             glib::Priority::DEFAULT,
         )
@@ -18,13 +24,27 @@ async fn regular_file(file: &gio::File) -> Result<gio::FileInfo, glib::Error> {
             "Permission denied. This file cannot be read.",
         ));
     }
-    if info.file_type() != gio::FileType::Regular {
+    if info.file_type() != gio::FileType::Regular
+        || info.boolean(gio::FILE_ATTRIBUTE_STANDARD_IS_SYMLINK)
+    {
         return Err(glib::Error::new(
             gio::IOErrorEnum::NotRegularFile,
             "Select a regular file to open.",
         ));
     }
     Ok(info)
+}
+
+fn check_revision(original: &gio::FileInfo, current: &gio::FileInfo) -> Result<(), glib::Error> {
+    if current.attribute_string("id::file") != original.attribute_string("id::file")
+        || current.etag() != original.etag()
+    {
+        return Err(glib::Error::new(
+            gio::IOErrorEnum::NotFound,
+            "This file changed. Select it again to open the new version.",
+        ));
+    }
+    Ok(())
 }
 
 async fn launch(
@@ -35,16 +55,90 @@ async fn launch(
 ) -> Result<(), glib::Error> {
     // A missing target must not cause an editor to create a new document.
     let current = regular_file(file).await?;
-    if current.attribute_string("id::file") != original.attribute_string("id::file") {
+    check_revision(original, &current)?;
+    if !file.is_native() && !app.supports_uris() {
         return Err(glib::Error::new(
-            gio::IOErrorEnum::NotFound,
-            "This file was replaced. Select it again to open the new file.",
+            gio::IOErrorEnum::NotSupported,
+            "This application needs a local copy.",
         ));
     }
     app.launch_uris_future(&[&file.uri()], Some(context))
         .await?;
     crate::places::library::remember(file);
     Ok(())
+}
+
+// A local-only app gets neither a GVfs bridge path nor an implicit
+// temporary file. The user owns the download and can recover it after exit.
+async fn download(
+    parent: &gtk::Window,
+    file: &gio::File,
+    original: &gio::FileInfo,
+) -> Result<(), glib::Error> {
+    let dialog = gtk::MessageDialog::builder()
+        .transient_for(parent)
+        .destroy_with_parent(true)
+        .modal(true)
+        .text("Download a local copy?")
+        .secondary_text(format!(
+            "A local file is needed to open {}. Choose a folder, then open the downloaded file there. Edits stay on this computer. To upload a new version, copy it back under a new name.",
+            file.parse_name()
+        ))
+        .build();
+    dialog.add_button("Cancel", gtk::ResponseType::Cancel);
+    dialog.add_button("Choose Folder…", gtk::ResponseType::Accept);
+    dialog.set_default_response(gtk::ResponseType::Cancel);
+    let answer = dialog.run_future().await;
+    dialog.close();
+    if answer != gtk::ResponseType::Accept || !parent.is_visible() {
+        return Ok(());
+    }
+    let chooser = gtk::FileChooserNative::new(
+        Some("Download to a local folder"),
+        Some(parent),
+        gtk::FileChooserAction::SelectFolder,
+        Some("Download"),
+        Some("Cancel"),
+    );
+    chooser.set_modal(true);
+    let answer = chooser.run_future().await;
+    let destination = chooser.file().filter(|f| f.is_native());
+    chooser.destroy();
+    if answer == gtk::ResponseType::Accept && parent.is_visible() {
+        let destination = destination.ok_or_else(|| {
+            glib::Error::new(
+                gio::IOErrorEnum::NotSupported,
+                "Choose a local folder for the download.",
+            )
+        })?;
+        check_revision(original, &regular_file(file).await?)?;
+        crate::network::submit(parent, vec![file.clone()], destination, false);
+    }
+    Ok(())
+}
+
+pub(crate) async fn open_remote(parent: &gtk::Window, file: &gio::File) -> Result<(), glib::Error> {
+    let info = regular_file(file).await?;
+    let handler = file
+        .query_default_handler_future(glib::Priority::DEFAULT)
+        .await;
+    if !parent.is_visible() {
+        return Ok(());
+    }
+    match handler {
+        Ok(app) if app.supports_uris() => {
+            let context = gtk::prelude::WidgetExt::display(parent).app_launch_context();
+            launch(file, &info, &app, context.upcast_ref()).await
+        }
+        Ok(_) => download(parent, file, &info).await,
+        Err(e)
+            if e.matches(gio::IOErrorEnum::NotSupported)
+                || e.matches(gio::IOErrorEnum::NotFound) =>
+        {
+            download(parent, file, &info).await
+        }
+        Err(e) => Err(e),
+    }
 }
 
 async fn prompt(parent: &gtk::Window, file: &gio::File) -> Result<(), glib::Error> {
@@ -105,6 +199,9 @@ async fn prompt(parent: &gtk::Window, file: &gio::File) -> Result<(), glib::Erro
                 "The selected application is no longer available.",
             )
         })?;
+        if !file.is_native() && !app.supports_uris() {
+            return download(parent, file, &info).await;
+        }
         let context = gtk::prelude::WidgetExt::display(parent).app_launch_context();
         launch(file, &info, &app, context.upcast_ref()).await?;
     }

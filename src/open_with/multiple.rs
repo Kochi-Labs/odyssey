@@ -105,6 +105,9 @@ async fn open_documents(parent: gtk::Window, files: Vec<gio::File>) {
             let app = file
                 .query_default_handler_future(glib::Priority::DEFAULT)
                 .await?;
+            if !file.is_native() && !app.supports_uris() {
+                return super::download(&parent, &file, &original).await;
+            }
             super::launch(&file, &original, &app, context.upcast_ref()).await
         }
         .await;

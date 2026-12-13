@@ -50,12 +50,16 @@ jobs:
       - name: Install authenticated share fixtures and GVfs backends
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends libgtk-4-dev gvfs gvfs-daemons gvfs-backends glib-networking dbus-daemon xvfb xauth openssh-client openssl rclone python3 util-linux
-          dpkg-query -W gvfs-backends glib-networking openssh-client openssl rclone
+          # Only the unprivileged loopback fixture should start Samba.
+          sudo systemctl mask --runtime smbd nmbd samba-ad-dc
+          sudo apt-get install -y --no-install-recommends samba samba-common-bin libgtk-4-dev gvfs gvfs-daemons gvfs-backends glib-networking dbus-daemon xvfb xauth openssh-client openssl rclone python3 util-linux
+          dpkg-query -W samba gvfs-backends glib-networking openssh-client openssl rclone
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Run twice with fresh servers and private sessions
         run: |
           xvfb-run -a scripts/network-tests.sh
+          xvfb-run -a scripts/samba-tests.sh
           xvfb-run -a scripts/network-tests.sh
+          xvfb-run -a scripts/samba-tests.sh
