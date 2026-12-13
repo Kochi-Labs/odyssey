@@ -53,7 +53,7 @@ Omit the path to open your home directory. Use **Back** (Alt+Left) or **Forward*
 
 Press **F5** or **Ctrl+R**, or choose **View → Refresh Folder**, to reread the active folder. Refresh keeps the current filter and surviving selections. It also retries a folder that failed to open. Press **F1** or choose **View → Keyboard Shortcuts** to search commands by name or key.
 
-Choose **Places → Recent** for the desktop's shared GTK recent-file list, or **Places → Starred** for files saved in Odyssey. Right-click a regular file and choose **Star File**. Both views offer **Open** and **Show in Folder**. If a document has moved or its volume is offline, Odyssey reports the unavailable location. **Unstar** removes the saved reference.
+Choose **Places → Recent** for the desktop's shared GTK recent-file list, or **Places → Starred** for files saved in Odyssey. Each opens in the active pane, with the folder header, Places sidebar and Back and Forward navigation. Right-click a regular file and choose **Star File**. Both views offer **Open** and **Show in Folder**. If a document has moved or its volume is offline, Odyssey reports the unavailable location. **Unstar** removes the saved reference.
 
 Odyssey honors the desktop GTK recent-history setting and private entries. For remote addresses with login details, query parameters or fragments, Recent shows the public location. **Open** uses the original link for that request. Odyssey skips saving these addresses in Recent and Starred. **Clear Recent History…** asks before clearing the shared GTK list for all applications. Starred references are stored in the user data directory and persist across launches.
 

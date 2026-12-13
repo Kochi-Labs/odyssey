@@ -118,7 +118,7 @@ pub(super) fn sidebar(location: &Rc<Location>) -> gtk::Box {
             }
         }
     ));
-    library::append_buttons(&menu);
+    library::append_buttons(&menu, directory);
     menu.append(&trash);
     mounts::install(&menu, location);
     bookmarks::install(&menu, location);

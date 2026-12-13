@@ -88,6 +88,23 @@ enum Place {
     Starred,
 }
 impl Place {
+    fn uri(self) -> &'static str {
+        match self {
+            Self::Recent => "odyssey-library:///recent",
+            Self::Starred => "odyssey-library:///starred",
+        }
+    }
+
+    fn for_file(file: &gio::File) -> Option<Self> {
+        if !file.has_uri_scheme("odyssey-library") {
+            return None;
+        }
+        let uri = file.uri();
+        [Self::Recent, Self::Starred]
+            .into_iter()
+            .find(|place| uri == place.uri())
+    }
+
     fn title(self) -> &'static str {
         match self {
             Self::Recent => "Recent",
@@ -102,14 +119,56 @@ impl Place {
     }
 }
 
-pub(super) fn append_buttons(menu: &gtk::Box) {
+pub(crate) fn title(folder: &gio::File) -> Option<&'static str> {
+    Place::for_file(folder).map(Place::title)
+}
+
+pub(super) fn append_buttons(menu: &gtk::Box, directory: &crate::Directory) {
     for (place, icon) in [
         (Place::Recent, "document-open-recent-symbolic"),
         (Place::Starred, "starred-symbolic"),
     ] {
         let button = super::place_button(place.title(), icon);
         button.set_action_name(Some(&format!("win.{}", place.action())));
+        directory.watch_folder(glib::clone!(
+            #[weak]
+            button,
+            move |directory| {
+                let current = directory.file().as_ref().and_then(Place::for_file);
+                if current == Some(place) {
+                    button.add_css_class("current");
+                } else {
+                    button.remove_css_class("current");
+                }
+            }
+        ));
         menu.append(&button);
+    }
+}
+
+// The page owns the active panel. Action and directory callbacks borrow it weakly,
+// so closing a tab immediately releases its watches, even during an async visit.
+pub(crate) struct LibraryPane {
+    active: Rc<RefCell<Option<Panel>>>,
+    directory: glib::WeakRef<crate::Directory>,
+    folder_watch: Option<glib::SignalHandlerId>,
+}
+
+impl LibraryPane {
+    pub(crate) fn focus_widget(&self) -> Option<gtk::ListView> {
+        self.active
+            .borrow()
+            .as_ref()
+            .map(|panel| panel.list.clone())
+    }
+}
+
+impl Drop for LibraryPane {
+    fn drop(&mut self) {
+        if let (Some(directory), Some(watch)) = (self.directory.upgrade(), self.folder_watch.take())
+        {
+            directory.disconnect(watch);
+        }
     }
 }
 
@@ -118,29 +177,61 @@ pub(crate) fn install(
     actions: &gio::SimpleActionGroup,
     directory: &crate::Directory,
     reveal: impl Fn(&Path) + 'static,
-) {
+    content_host: &gtk::Box,
+    set_library_visible: impl Fn(bool) + 'static,
+) -> LibraryPane {
     let reveal: Rc<dyn Fn(&Path)> = Rc::new(reveal);
+    let active = Rc::new(RefCell::new(None::<Panel>));
     for place in [Place::Recent, Place::Starred] {
         let action = gio::SimpleAction::new(place.action(), None);
-        let visible = glib::WeakRef::<gtk::Window>::new();
         action.connect_activate(glib::clone!(
             #[weak]
-            window,
-            #[weak]
             directory,
-            #[strong]
-            reveal,
-            move |_, _| {
-                if let Some(dialog) = visible.upgrade().filter(|w| w.is_visible()) {
-                    dialog.present();
-                } else {
-                    let dialog = open_view(&window, &directory, place, reveal.clone());
-                    visible.set(Some(&dialog));
-                    dialog.present();
-                }
-            }
+            move |_, _| directory.open(&gio::File::for_uri(place.uri()))
         ));
         actions.add_action(&action);
+    }
+    let refresh = actions
+        .lookup_action("refresh")
+        .and_downcast::<gio::SimpleAction>()
+        .expect("page refresh action");
+    refresh.connect_activate(glib::clone!(
+        #[weak]
+        active,
+        move |_, _| {
+            if let Some(panel) = active.borrow().as_ref() {
+                panel.view.reload();
+            }
+        }
+    ));
+    let update = glib::clone!(
+        #[weak]
+        window,
+        #[weak]
+        content_host,
+        #[weak]
+        active,
+        move |directory: &crate::Directory| {
+            let next = directory.file().as_ref().and_then(Place::for_file);
+            let previous = active.borrow_mut().take();
+            if let Some(panel) = previous {
+                content_host.remove(&panel.widget);
+            }
+            set_library_visible(next.is_some());
+            if let Some(place) = next {
+                let panel = open_view(&window, directory, place, reveal.clone());
+                content_host.append(&panel.widget);
+                let list = panel.list.clone();
+                active.replace(Some(panel));
+                list.grab_focus();
+            }
+        }
+    );
+    update(directory);
+    LibraryPane {
+        active,
+        directory: directory.downgrade(),
+        folder_watch: Some(directory.connect_file_notify(update)),
     }
 }
 
@@ -216,6 +307,7 @@ struct View {
     status: gtk::Label,
     star_read: Cell<StarRead>,
     recent_watch: RefCell<Option<(gtk::RecentManager, glib::SignalHandlerId)>>,
+    confirmation: RefCell<Option<gtk::MessageDialog>>,
 }
 
 impl View {
@@ -310,29 +402,44 @@ impl View {
     }
 }
 
+struct Panel {
+    widget: gtk::Box,
+    list: gtk::ListView,
+    view: Rc<View>,
+    settings_watch: Option<(gtk::Settings, glib::SignalHandlerId, glib::SignalHandlerId)>,
+    monitor: Option<gio::FileMonitor>,
+}
+
+impl Drop for Panel {
+    fn drop(&mut self) {
+        self.view.star_read.set(StarRead::Closed);
+        self.view.disconnect_recent();
+        if let Some((settings, enabled, age)) = self.settings_watch.take() {
+            settings.disconnect(enabled);
+            settings.disconnect(age);
+        }
+        if let Some(monitor) = self.monitor.take() {
+            monitor.cancel();
+        }
+        if let Some(confirm) = self.view.confirmation.take() {
+            confirm.close();
+        }
+    }
+}
+
 fn open_view(
     parent: &gtk::ApplicationWindow,
     directory: &crate::Directory,
     place: Place,
     reveal: Rc<dyn Fn(&Path)>,
-) -> gtk::Window {
-    let dialog = gtk::Window::builder()
-        .title(place.title())
-        .modal(true)
-        .transient_for(parent)
-        .destroy_with_parent(true)
-        .default_width(600)
-        .default_height(440)
-        .build();
+) -> Panel {
     let content = gtk::Box::builder()
+        .name("odyssey-library")
         .orientation(gtk::Orientation::Vertical)
         .spacing(8)
-        .margin_start(12)
-        .margin_end(12)
-        .margin_top(12)
+        .vexpand(true)
         .margin_bottom(12)
         .build();
-    dialog.set_child(Some(&content));
     let model = gio::ListStore::new::<glib::BoxedAnyObject>();
     let selection = gtk::SingleSelection::new(Some(model.clone()));
     let factory = gtk::SignalListItemFactory::new();
@@ -354,6 +461,7 @@ fn open_view(
         label.set_tooltip_text(Some(&display));
     });
     let list = gtk::ListView::new(Some(selection.clone()), Some(factory));
+    list.add_css_class("odyssey-list");
     content.append(
         &gtk::ScrolledWindow::builder()
             .child(&list)
@@ -369,15 +477,8 @@ fn open_view(
         status,
         star_read: Cell::new(StarRead::Idle),
         recent_watch: RefCell::default(),
+        confirmation: RefCell::default(),
     });
-    dialog.connect_hide(glib::clone!(
-        #[weak]
-        view,
-        move |_| {
-            view.star_read.set(StarRead::Closed);
-            view.disconnect_recent();
-        }
-    ));
     let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     content.append(&buttons);
     let open = gtk::Button::with_label("Open");
@@ -403,7 +504,7 @@ fn open_view(
     for (button, open_file) in [(&open, true), (&show, false)] {
         button.connect_clicked(glib::clone!(
             #[weak]
-            dialog,
+            parent,
             #[weak]
             directory,
             #[weak]
@@ -414,7 +515,7 @@ fn open_view(
             reveal,
             move |_| {
                 let Some(uri) = view.selected() else { return };
-                if !buttons.is_sensitive() {
+                if view.star_read.get() == StarRead::Closed || !buttons.is_sensitive() {
                     return;
                 }
                 buttons.set_sensitive(false);
@@ -424,7 +525,7 @@ fn open_view(
                     #[strong]
                     reveal,
                     async move {
-                        visit(&uri, open_file, &dialog, &directory, &view, &*reveal).await;
+                        visit(&uri, open_file, &parent, &directory, &view, &*reveal).await;
                         buttons.set_sensitive(true);
                     }
                 ));
@@ -437,14 +538,16 @@ fn open_view(
     });
     forget.connect_clicked(glib::clone!(
         #[weak]
-        dialog,
+        parent,
         #[strong]
         view,
         move |_| {
-            glib::spawn_future_local(forget_selected(dialog, view.clone()));
+            if view.star_read.get() != StarRead::Closed {
+                glib::spawn_future_local(forget_selected(parent, view.clone()));
+            }
         }
     ));
-    if place == Place::Recent
+    let settings_watch = if place == Place::Recent
         && let Some(settings) = gtk::Settings::default()
     {
         let notify = glib::clone!(
@@ -454,15 +557,11 @@ fn open_view(
         );
         let enabled = settings.connect_gtk_recent_files_enabled_notify(notify.clone());
         let age = settings.connect_gtk_recent_files_max_age_notify(notify);
-        let handlers = std::cell::Cell::new(Some((enabled, age)));
-        dialog.connect_hide(move |_| {
-            if let Some((enabled, age)) = handlers.take() {
-                settings.disconnect(enabled);
-                settings.disconnect(age);
-            }
-        });
-    }
-    if place == Place::Starred
+        Some((settings, enabled, age))
+    } else {
+        None
+    };
+    let monitor = if place == Place::Starred
         && let Ok(monitor) = gio::File::for_path(stars_dir())
             .monitor_directory(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE)
     {
@@ -478,18 +577,24 @@ fn open_view(
                 }
             }
         ));
-        dialog.connect_hide(move |_| {
-            monitor.cancel();
-        });
-    }
+        Some(monitor)
+    } else {
+        None
+    };
     view.reload();
-    dialog
+    Panel {
+        widget: content,
+        list,
+        view,
+        settings_watch,
+        monitor,
+    }
 }
 
 async fn visit(
     uri: &str,
     open_file: bool,
-    dialog: &gtk::Window,
+    parent: &gtk::ApplicationWindow,
     directory: &crate::Directory,
     view: &View,
     reveal: &dyn Fn(&Path),
@@ -510,7 +615,7 @@ async fn visit(
             glib::Priority::DEFAULT,
         )
         .await;
-    if !dialog.is_visible() || view.selected().as_deref() != Some(uri) {
+    if view.star_read.get() == StarRead::Closed || view.selected().as_deref() != Some(uri) {
         return;
     }
     match info {
@@ -531,41 +636,47 @@ async fn visit(
         }
     }
     if open_file {
-        let ctx = gtk::prelude::WidgetExt::display(dialog).app_launch_context();
+        let ctx = gtk::prelude::WidgetExt::display(parent).app_launch_context();
         match gio::AppInfo::launch_default_for_uri_future(uri, Some(&ctx)).await {
             Ok(()) => {
                 if shareable {
                     remember(&file);
                 }
-                dialog.close();
             }
             Err(e) if local_details => view.status.set_label(&format!("Could not open file: {e}")),
             Err(_) => view.status.set_label("Could not open the remote file."),
         }
     } else if let Some(path) = file.path() {
-        dialog.close();
         reveal(&path);
     } else if let Some(folder) = file.parent() {
-        dialog.close();
         directory.open(&folder);
     }
 }
 
-async fn forget_selected(dialog: gtk::Window, view: Rc<View>) {
+async fn forget_selected(parent: gtk::ApplicationWindow, view: Rc<View>) {
+    if view.star_read.get() == StarRead::Closed {
+        return;
+    }
     if view.place == Place::Recent {
+        if let Some(confirm) = view.confirmation.borrow().as_ref() {
+            confirm.present();
+            return;
+        }
         let confirm = gtk::MessageDialog::builder()
             .text("Clear desktop recent-file history?")
             .secondary_text("This removes all entries from the shared GTK recent-file list for all applications.")
             .modal(true)
-            .transient_for(&dialog)
+            .transient_for(&parent)
             .destroy_with_parent(true)
             .build();
         confirm.add_button("Cancel", gtk::ResponseType::Cancel);
         confirm.add_button("Clear History", gtk::ResponseType::Accept);
         confirm.set_default_response(gtk::ResponseType::Cancel);
+        view.confirmation.replace(Some(confirm.clone()));
         let answer = confirm.run_future().await;
+        view.confirmation.take();
         confirm.close();
-        if answer != gtk::ResponseType::Accept {
+        if answer != gtk::ResponseType::Accept || view.star_read.get() == StarRead::Closed {
             return;
         }
         if let Err(error) = gtk::RecentManager::default().purge_items() {
