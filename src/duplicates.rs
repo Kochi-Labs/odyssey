@@ -75,11 +75,10 @@ fn candidates(
     recursive: bool,
     cancel: &gio::Cancellable,
     skipped: &mut usize,
-) -> io::Result<HashMap<u64, Vec<Entry>>> {
+) -> io::Result<Vec<Entry>> {
     let mut dirs = vec![(root.to_owned(), None)];
     let mut visited = HashSet::new();
-    let mut files = HashSet::new();
-    let mut sizes: HashMap<u64, Vec<Entry>> = HashMap::new();
+    let mut files = Vec::new();
     while let Some((dir, expected)) = dirs.pop() {
         running(cancel)?;
         let children = (|| {
@@ -123,16 +122,16 @@ fn candidates(
                 dirs.push((path, Some((meta.dev(), meta.ino()))));
             } else if meta.is_file() {
                 let stamp = Stamp::from(&meta);
-                if files.insert(stamp.id) {
-                    sizes
-                        .entry(stamp.size)
-                        .or_default()
-                        .push(Entry { path, stamp });
-                }
+                files.push(Entry { path, stamp });
             }
         }
     }
-    Ok(sizes)
+    // Size runs need no allocation for unique sizes. Sorting by object ID
+    // within each run also folds hard links and bind aliases without a second
+    // directory-wide hash table.
+    files.sort_unstable_by_key(|entry| (entry.stamp.size, entry.stamp.id));
+    files.dedup_by(|a, b| a.stamp.id == b.stamp.id && a.stamp.size == b.stamp.size);
+    Ok(files)
 }
 
 fn digest(entry: &Entry, buf: &mut [u8], cancel: &gio::Cancellable) -> io::Result<Vec<u8>> {
@@ -200,7 +199,7 @@ fn compare(
 }
 
 fn confirm(
-    entries: Vec<Entry>,
+    entries: impl IntoIterator<Item = Entry>,
     buffers: &mut [Vec<u8>; 2],
     cancel: &gio::Cancellable,
     skipped: &mut usize,
@@ -241,14 +240,24 @@ fn scan(root: &Path, recursive: bool, cancel: &gio::Cancellable) -> io::Result<R
     let mut skipped = 0;
     let mut verified = Vec::new();
     let mut buffers = [vec![0; 64 * 1024], vec![0; 64 * 1024]];
-    for entries in candidates(root, recursive, cancel, &mut skipped)?.into_values() {
+    let mut candidates = candidates(root, recursive, cancel, &mut skipped)?
+        .into_iter()
+        .peekable();
+    while let Some(first) = candidates.next() {
         running(cancel)?;
-        if entries.len() < 2 {
+        let size = first.stamp.size;
+        let Some(second) = candidates.next_if(|entry| entry.stamp.size == size) else {
             continue;
-        }
+        };
+        let pair_only = candidates
+            .peek()
+            .is_none_or(|entry| entry.stamp.size != size);
+        let entries = [first, second].into_iter().chain(std::iter::from_fn(|| {
+            candidates.next_if(|entry| entry.stamp.size == size)
+        }));
         // Two candidates only need one byte comparison. Hash larger buckets to
         // avoid pairwise reads across unrelated files sharing a common size.
-        if entries.len() == 2 || entries[0].stamp.size == 0 {
+        if pair_only || size == 0 {
             verified.extend(confirm(entries, &mut buffers, cancel, &mut skipped)?);
         } else {
             let mut digests: HashMap<Vec<u8>, Vec<Entry>> = HashMap::new();
