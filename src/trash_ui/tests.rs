@@ -153,6 +153,29 @@ fn check_round_trip(home: &Path) {
         })
         .is_some()
     });
+    focus_row(&download);
+    select(&download, true);
+    for (action, title) in [
+        ("win.discard-trash", "Delete from Trash"),
+        ("win.empty-trash", "Empty Trash"),
+    ] {
+        gtk::prelude::WidgetExt::activate_action(&window, action, None).unwrap();
+        let dialog = || {
+            gtk::Window::list_toplevels()
+                .into_iter()
+                .filter_map(|w| w.downcast::<gtk::MessageDialog>().ok())
+                .find(|d| d.is_visible() && d.text().as_deref() == Some(title))
+        };
+        wait_for(|| dialog().is_some());
+        let shown = dialog().unwrap();
+        assert_ne!(
+            shown.default_widget(),
+            shown.widget_for_response(gtk::ResponseType::Accept)
+        );
+        shown.response(gtk::ResponseType::Cancel);
+        wait_for(|| dialog().is_none());
+        assert!(jobs.is_idle() && index(&download).is_some() && index(&folder).is_some());
+    }
     fs::write(source.join(&download), b"occupied").unwrap();
 
     let restore = |both| {
@@ -304,6 +327,30 @@ fn check_round_trip(home: &Path) {
     assert_eq!(
         fs::read(source.join("first-generation")).unwrap(),
         b"occupied"
+    );
+    // The stale job deliberately reused this exact Trash key. Reopen the view
+    // so the confirmed selection refers to the replacement's generation.
+    close_operations();
+    directory.open(&gio::File::for_path(&source));
+    wait_for(|| index("first-generation").is_some());
+    directory.open(&gio::File::for_uri("trash:///"));
+    wait_for(|| index(&download).is_some());
+    select(&download, true);
+    WidgetExt::activate_action(&window, "win.discard-trash", None).unwrap();
+    let delete_dialog = || {
+        gtk::Window::list_toplevels()
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::MessageDialog>().ok())
+            .find(|d| d.is_visible() && d.text().as_deref() == Some("Delete from Trash"))
+    };
+    wait_for(|| delete_dialog().is_some());
+    delete_dialog().unwrap().response(gtk::ResponseType::Accept);
+    wait_for(|| jobs.is_idle() && index(&download).is_none());
+    assert!(!item.query_exists(gio::Cancellable::NONE));
+    assert!(
+        jobs.snapshots()
+            .iter()
+            .any(|j| j.operation == Operation::DiscardTrash && (j.completed, j.failed) == (1, 0))
     );
     // Undo addresses the captured records, regardless of the current view.
     directory.open(&gio::File::for_path(&source));

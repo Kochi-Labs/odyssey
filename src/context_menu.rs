@@ -256,6 +256,16 @@ impl FileMenu {
             }
             menu.append(Some("Paste"), Some("transfer.paste"));
         }
+        if directory
+            .file()
+            .is_some_and(|f| f.has_uri_scheme("trash") && f.parent().is_none())
+        {
+            if target.is_some() {
+                menu.append(Some("Delete Permanently…"), Some("win.discard-trash"));
+            } else {
+                menu.append(Some("Empty Trash…"), Some("win.empty-trash"));
+            }
+        }
         if target.is_some() {
             if let Some(folder) = directory.file() {
                 if folder.has_uri_scheme("trash") {

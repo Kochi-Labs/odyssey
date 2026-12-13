@@ -36,6 +36,7 @@ pub(crate) enum Operation {
     ConvertTo(Arc<Path>),
     Trash,
     Restore,
+    DiscardTrash,
     Rename,
     Undo,
 }
