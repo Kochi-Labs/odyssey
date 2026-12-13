@@ -458,12 +458,23 @@ impl RowQuery {
             return;
         };
         let widths = columns.widths.get();
-        if widths != Widths::NONE && !columns.has_fields() {
+        let had_fields = columns.has_fields();
+        if widths != Widths::NONE && !had_fields {
             columns.name.set_margin_end(0);
             columns.layout_fields(widths);
             columns.bind_fields(&info);
         }
         let remote = if info.has_attribute(crate::directory::REMOTE_DETAILS) {
+            if !info.boolean(crate::directory::REMOTE_DETAILS) {
+                info.set_attribute_boolean(crate::directory::REMOTE_DETAILS, true);
+                // A sort may have filled a field after this row was bound.
+                if had_fields
+                    && (info.has_attribute(gio::FILE_ATTRIBUTE_STANDARD_SIZE)
+                        || info.has_attribute(gio::FILE_ATTRIBUTE_TIME_MODIFIED))
+                {
+                    columns.bind_fields(&info);
+                }
+            }
             if listed_details_cover(&info, widths) {
                 self.finished.set(true);
                 return;
@@ -486,7 +497,11 @@ impl RowQuery {
         // The stored name is an opaque key. Show the original location for
         // visible Trash rows so identical display names can be distinguished.
         let in_trash = file.has_uri_scheme("trash");
-        let attributes = widths.attributes(in_trash);
+        let mut attributes = widths.attributes(in_trash);
+        if remote.is_some() && widths.visible(Field::Modified) {
+            // Match the precision of the sort and grouping keys.
+            attributes.push_str(",time::modified-nsec,time::modified-usec");
+        }
         let flags = if in_trash {
             gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS
         } else {
@@ -625,10 +640,15 @@ mod tests {
         assert!(!listed_details_cover(&info, Widths::defaults(false)));
         let partial = gio::FileInfo::new();
         partial.set_attribute_uint64("time::modified", 42);
+        partial.set_attribute_uint32("time::modified-usec", 123);
         merge_details(&info, &partial);
         assert!(listed_details_cover(&info, Widths::defaults(false)));
         assert_eq!(info.size(), 0);
         assert_eq!(info.attribute_uint64("time::modified"), 42);
+        assert_eq!(
+            crate::scan::SortKey::Modified.value_from_info(&info, info.file_type()),
+            Some((42, 123_000))
+        );
     }
 
     #[test]

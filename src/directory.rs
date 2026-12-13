@@ -50,6 +50,54 @@ struct Snapshot {
     groups: Option<Groups>,
 }
 
+impl Snapshot {
+    fn remote_fields(&self) -> impl Iterator<Item = (SortKey, &SortValues)> {
+        let sort = matches!(self.order.key, SortKey::Size | SortKey::Modified)
+            .then_some((self.order.key, &self.values));
+        let group = self
+            .groups
+            .as_ref()
+            .and_then(|g| g.times.as_ref())
+            .map(|times| (SortKey::Modified, times));
+        sort.into_iter().chain(group)
+    }
+
+    fn fill_remote_fields(&self, info: &gio::FileInfo, index: usize) {
+        for (key, values) in self.remote_fields() {
+            if let Some((value, nanos)) = values.get(index) {
+                match key {
+                    SortKey::Size => info.set_size(value),
+                    SortKey::Modified => {
+                        info.set_attribute_uint64("time::modified", value as u64);
+                        info.set_attribute_uint32("time::modified-nsec", nanos);
+                        info.set_attribute_uint32("time::modified-usec", nanos / 1000);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    fn needs_rebind(&self, info: &gio::FileInfo, index: usize) -> bool {
+        let mut missing = false;
+        for (key, values) in self.remote_fields() {
+            let old = key.value_from_info(info, info.file_type());
+            if old != values.get(index) {
+                if old.is_some() || info.boolean(REMOTE_DETAILS) {
+                    return true;
+                }
+                missing = true;
+            }
+        }
+        // GTK prebinds rows outside the viewport. Seeding a missing
+        // field there avoids rebuilding a whole page for an unseen label.
+        if missing {
+            self.fill_remote_fields(info, index);
+        }
+        false
+    }
+}
+
 #[cfg(test)]
 impl Snapshot {
     fn names(entries: Vec<Entry>) -> Arc<Self> {
@@ -323,19 +371,11 @@ mod imp {
             info.set_file_type(entry.file_type());
             info.set_is_hidden(entry.hidden);
             if self.remote.get() {
-                info.set_attribute_boolean(REMOTE_DETAILS, true);
+                // Presence marks a remote row. The value records whether
+                // the detail view has requested this row's fields yet.
+                info.set_attribute_boolean(REMOTE_DETAILS, false);
                 let index = rows.visible.entry_index(position as usize)?;
-                if let Some((value, nanos)) = rows.snapshot.values.get(index) {
-                    match rows.snapshot.order.key {
-                        SortKey::Size => info.set_size(value),
-                        SortKey::Modified => {
-                            info.set_attribute_uint64("time::modified", value as u64);
-                            info.set_attribute_uint32("time::modified-nsec", nanos);
-                            info.set_attribute_uint32("time::modified-usec", nanos / 1000);
-                        }
-                        _ => {}
-                    }
-                }
+                rows.snapshot.fill_remote_fields(&info, index);
             }
             if let Some(label) = heading {
                 info.set_attribute_string(GROUP_HEADING, label);
@@ -876,28 +916,24 @@ impl Directory {
         } else {
             HashSet::new()
         };
-        // Changing numeric sort columns enumerates the remote folder again.
-        // Compare live row values on the worker so a newer sort key cannot
-        // disagree with a cached label, even if the order stays identical.
-        let mut remote_keys = HashMap::new();
-        let mut remote_rows = None;
-        if self.imp().remote.get()
-            && order.key != SortKey::Name
-            && previous.as_ref().is_some_and(|s| s.order.key != order.key)
-            && !changes.pending()
-        {
-            let mut rows = HashMap::new();
-            for (name, weak) in self.imp().objects.borrow().iter() {
-                if let Some(info) = weak.upgrade() {
-                    rows.insert(name.clone(), weak.clone());
-                    remote_keys.insert(
-                        name.clone(),
-                        order.key.value_from_info(&info, info.file_type()),
-                    );
-                }
-            }
-            remote_rows = Some(rows);
-        }
+        // Numeric sorts and date groups can re-enumerate a remote folder.
+        // Locate just the live rows on the worker, then compare the labels
+        // as they are at publication time, including any in-flight reads.
+        let mut remote_rows = (self.imp().remote.get()
+            && previous.as_ref().is_some_and(|s| {
+                (order.key != SortKey::Name && s.order.key != order.key)
+                    || (grouping.needs_time() && order.key != SortKey::Modified)
+            })
+            && !changes.pending())
+        .then(|| {
+            self.imp()
+                .objects
+                .borrow()
+                .iter()
+                .filter(|(_, weak)| weak.upgrade().is_some())
+                .map(|(name, _)| (name.clone(), None))
+                .collect::<HashMap<_, _>>()
+        });
         let directory = self.downgrade();
         let worker_cancel = cancel.clone();
         let work = gio::spawn_blocking(move || {
@@ -978,21 +1014,20 @@ impl Directory {
                 },
             };
             let result = result.and_then(|(entries, values)| {
-                if !remote_keys.is_empty() {
+                if let Some(rows) = &mut remote_rows {
+                    let mut remaining = rows.len();
                     for (i, entry) in entries.iter().enumerate() {
+                        if remaining == 0 {
+                            break;
+                        }
                         if i % 1024 == 0 {
                             worker_cancel.set_error_if_cancelled()?;
                         }
-                        if let Some(old) = remote_keys.remove(entry.name())
-                            && old != values.get(i)
-                        {
-                            invalidate.push(entry.name().to_owned());
-                        }
-                        if remote_keys.is_empty() {
-                            break;
+                        if let Some(index) = rows.get_mut(entry.name()) {
+                            *index = Some(i);
+                            remaining -= 1;
                         }
                     }
-                    invalidate.extend(remote_keys.into_keys());
                 }
                 let groups = Groups::build(
                     grouping,
@@ -1010,10 +1045,10 @@ impl Directory {
                     groups,
                 })
             });
-            (result, changes, aliased, invalidate)
+            (result, changes, aliased, invalidate, remote_rows)
         });
         glib::spawn_future_local(async move {
-            let (result, mut changed, aliased, invalidate) =
+            let (result, mut changed, aliased, invalidate, remote_rows) =
                 work.await.expect("directory scan worker panicked");
             let Some(directory) = directory.upgrade() else {
                 return;
@@ -1041,13 +1076,15 @@ impl Directory {
                     if state.remote.get() && changed.rescan {
                         // Include rows first visited while refresh was in flight.
                         changed.names.extend(state.objects.borrow().keys().cloned());
-                    } else if let Some(before) = remote_rows {
-                        // Scrolling can bind new rows after the worker has
-                        // taken its copy of the old keys. Rebind those too.
+                    } else if let Some(rows) = remote_rows {
                         for (name, weak) in state.objects.borrow().iter() {
-                            if let Some(now) = weak.upgrade()
-                                && before.get(name).and_then(glib::WeakRef::upgrade).as_ref()
-                                    != Some(&now)
+                            // Rows first bound during the scan have no index.
+                            if let Some(info) = weak.upgrade()
+                                && rows
+                                    .get(name)
+                                    .copied()
+                                    .flatten()
+                                    .is_none_or(|i| snapshot.needs_rebind(&info, i))
                             {
                                 changed.names.insert(name.clone());
                             }
@@ -1417,6 +1454,57 @@ mod tests {
                 assert!(!scan.is_cancelled() && !monitor.is_cancelled());
             })
             .unwrap();
+    }
+
+    #[test]
+    fn remote_sort_only_rebinds_changed_or_visible_details() {
+        let snapshot = Snapshot {
+            order: SortOrder::default().activate(SortKey::Size),
+            values: SortValues::Sizes(vec![42]),
+            ..Snapshot::default()
+        };
+        let row = gio::FileInfo::new();
+        row.set_file_type(gio::FileType::Regular);
+        row.set_attribute_boolean(REMOTE_DETAILS, false);
+        assert!(!snapshot.needs_rebind(&row, 0));
+        assert_eq!(row.size(), 42);
+        row.set_attribute_boolean(REMOTE_DETAILS, true);
+        assert!(!snapshot.needs_rebind(&row, 0));
+        row.set_size(41);
+        assert!(snapshot.needs_rebind(&row, 0));
+        row.remove_attribute(gio::FILE_ATTRIBUTE_STANDARD_SIZE);
+        assert!(snapshot.needs_rebind(&row, 0));
+    }
+
+    #[test]
+    fn remote_month_group_checks_non_heading_dates_even_when_sorted_by_name() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut snapshot = Snapshot::default();
+        for name in ["a", "b"] {
+            std::fs::write(folder.path().join(name), []).unwrap();
+            let info = gio::FileInfo::new();
+            info.set_name(name);
+            info.set_file_type(gio::FileType::Regular);
+            snapshot.entries.push(Entry::from_info(&info));
+        }
+        snapshot.groups = Groups::build(
+            GroupBy::Month,
+            &gio::File::for_path(folder.path()),
+            &snapshot.entries,
+            snapshot.order,
+            &snapshot.values,
+            None,
+            &gio::Cancellable::new(),
+        )
+        .unwrap();
+        let row = gio::FileInfo::new();
+        row.set_file_type(gio::FileType::Regular);
+        row.set_attribute_boolean(REMOTE_DETAILS, true);
+        row.set_attribute_uint64("time::modified", 1);
+        assert!(snapshot.needs_rebind(&row, 1));
+        snapshot.fill_remote_fields(&row, 1);
+        assert!(row.attribute_uint64("time::modified") > 1);
+        assert!(!snapshot.needs_rebind(&row, 1));
     }
 
     #[test]
