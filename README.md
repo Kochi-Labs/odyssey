@@ -131,6 +131,8 @@ In Details view, Odyssey reuses available sort values and keeps the last 128 rem
 
 Choose **Cancel connection** or press **Escape** in the address field to keep the previous folder. After connecting, **Back** and **Forward** retain the remote URI. If the connection drops, restore the network, press **Ctrl+L** and resubmit the address. Bookmarks, previews and file edits are available for local files and folders.
 
+**Properties** shows the access rights reported by the server. If read access is unknown, Odyssey lets you try opening a file. An explicit denial blocks the read. Even on writable shares, local-only commands such as **Move to Trash** stay unavailable. Pressing **Delete** in a remote folder leaves the selection intact.
+
 #### Check WebDAV and offline recovery
 
 With the GVfs WebDAV backend and rclone installed, run a read-only server on the loopback interface.

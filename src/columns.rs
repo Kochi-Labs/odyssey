@@ -430,6 +430,7 @@ impl Tab {
                 let pos = selected.minimum();
                 if let Some(info) = page.directory.item(pos).and_downcast::<gio::FileInfo>()
                     && info.file_type() == gio::FileType::Directory
+                    && page.directory.may_open(pos)
                     && let Some(folder) = page.directory.file_at(pos)
                 {
                     page.directory.open(&folder);

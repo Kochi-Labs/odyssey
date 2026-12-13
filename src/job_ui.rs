@@ -97,7 +97,10 @@ pub(super) fn install(
             let holding = holding.clone();
             glib::spawn_future_local(async move {
                 let answer = chooser.run_future().await;
-                let folder = chooser.file().and_then(|file| file.path());
+                let folder = chooser
+                    .file()
+                    .filter(|f| f.is_native())
+                    .and_then(|file| file.path());
                 chooser.destroy();
                 if answer != gtk::ResponseType::Accept {
                     return;

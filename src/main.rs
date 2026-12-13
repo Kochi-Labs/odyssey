@@ -81,6 +81,12 @@ fn main() -> glib::ExitCode {
     app.run_with_args(&["odyssey"])
 }
 
+// Missing attributes are common on WebDAV. Only an explicit denial blocks
+// an otherwise supported read. The backend still decides at operation time.
+fn read_denied(info: &gio::FileInfo) -> bool {
+    info.has_attribute("access::can-read") && !info.boolean("access::can-read")
+}
+
 fn activate_entry(info: &gio::FileInfo, directory: &Directory, status: &gtk::Label) {
     if directory.is_trash() {
         status.set_label("Restore this item to open it.");
@@ -99,26 +105,43 @@ fn activate_entry(info: &gio::FileInfo, directory: &Directory, status: &gtk::Lab
             let directory = directory.downgrade();
             let folder = file.parent();
             let name = info.display_name();
-            let opened = file.clone();
-            gio::AppInfo::launch_default_for_uri_async(
-                &file.uri(),
-                None::<&gio::AppLaunchContext>,
-                None::<&gio::Cancellable>,
-                move |result| {
-                    if result.is_ok() {
-                        places::library::remember(&opened);
+            glib::spawn_future_local(async move {
+                let result = async {
+                    if !file.is_native() {
+                        let access = file
+                            .query_info_future(
+                                "access::can-read",
+                                gio::FileQueryInfoFlags::NONE,
+                                glib::Priority::DEFAULT,
+                            )
+                            .await?;
+                        if read_denied(&access) {
+                            return Err(glib::Error::new(
+                                gio::IOErrorEnum::PermissionDenied,
+                                "The server denied read access.",
+                            ));
+                        }
                     }
-                    if let (Err(error), Some(status), Some(directory), Some(folder)) =
-                        (result, status.upgrade(), directory.upgrade(), folder)
-                        && directory
-                            .file()
-                            .is_some_and(|current| current.equal(&folder))
-                        && !directory.has_error()
-                    {
-                        status.set_label(&format!("Could not open {name}: {error}"));
-                    }
-                },
-            );
+                    gio::AppInfo::launch_default_for_uri_future(
+                        &file.uri(),
+                        None::<&gio::AppLaunchContext>,
+                    )
+                    .await
+                }
+                .await;
+                if result.is_ok() {
+                    places::library::remember(&file);
+                }
+                if let (Err(error), Some(status), Some(directory), Some(folder)) =
+                    (result, status.upgrade(), directory.upgrade(), folder)
+                    && directory
+                        .file()
+                        .is_some_and(|current| current.equal(&folder))
+                    && !directory.has_error()
+                {
+                    status.set_label(&format!("Could not open {name}: {error}"));
+                }
+            });
         }
         _ => status.set_label("This type of file cannot be opened here."),
     }
@@ -237,6 +260,10 @@ fn browser_page(
                 .and_then(|model| model.item(pos))
                 .and_downcast::<gio::FileInfo>()
             {
+                if !directory.may_open(pos) {
+                    directory.set_status_text("Permission denied. This item cannot be read.");
+                    return;
+                }
                 if info.file_type() == gio::FileType::Directory
                     && !directory.is_trash()
                     && list
@@ -622,6 +649,54 @@ fn browser_page(
     view.install(app, &actions, &file_controls, &files, &list, &rows);
     job_ui::install(app, window, &actions, &controls, jobs, &list, &directory);
     controls.append(&tabs::menu());
+    // Navigation and leaving a search can independently change availability.
+    let update_actions = glib::clone!(
+        #[weak]
+        files,
+        #[weak]
+        actions,
+        move |directory: &Directory| {
+            let visible = files.get_visible();
+            let local = visible && directory.is_local();
+            let trash = visible
+                && directory.is_trash()
+                && directory.file().is_some_and(|f| f.parent().is_none());
+            for (names, enabled) in [
+                (&["select-pattern", "invert-selection"][..], visible),
+                (
+                    &[
+                        "rename",
+                        "new-folder",
+                        "copy-files-to",
+                        "move-to-trash",
+                        "compress",
+                        "extract",
+                        "find-duplicates",
+                    ][..],
+                    local,
+                ),
+                (
+                    &[
+                        "restore-trash",
+                        "restore-trash-to",
+                        "empty-trash",
+                        "discard-trash",
+                    ][..],
+                    trash,
+                ),
+            ] {
+                for name in names {
+                    if let Some(action) = actions
+                        .lookup_action(name)
+                        .and_downcast::<gio::SimpleAction>()
+                    {
+                        action.set_enabled(enabled);
+                    }
+                }
+            }
+        }
+    );
+    directory.watch_folder(update_actions.clone());
     let show_folder = glib::clone!(
         #[weak]
         files,
@@ -630,26 +705,12 @@ fn browser_page(
         #[weak]
         footer_line,
         #[weak]
-        actions,
+        directory,
         move |visible: bool| {
             files.set_visible(visible);
             footer.set_visible(visible);
             footer_line.set_visible(visible);
-            // Accelerators must never act on the concealed folder selection.
-            for name in [
-                "rename",
-                "new-folder",
-                "select-pattern",
-                "invert-selection",
-                "copy-files-to",
-            ] {
-                if let Some(action) = actions
-                    .lookup_action(name)
-                    .and_downcast::<gio::SimpleAction>()
-                {
-                    action.set_enabled(visible);
-                }
-            }
+            update_actions(&directory);
         }
     );
     search.install(

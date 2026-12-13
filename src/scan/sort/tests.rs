@@ -126,6 +126,7 @@ fn equal_display_names_use_raw_bytes_and_missing_keys_stay_last() {
             kind: gio::FileType::Regular.into(),
             hidden: false,
             is_symlink: false,
+            read_denied: false,
         })
         .collect();
     for descending in [true, false] {
@@ -208,6 +209,7 @@ fn cached_reversal_keeps_groups_ties_raw_names_and_missing_rows() {
                 kind: kind.into(),
                 hidden: false,
                 is_symlink: false,
+                read_denied: false,
                 filename: Filename::with_display_name(format!("raw-{i}").into(), label.to_owned()),
             });
         }

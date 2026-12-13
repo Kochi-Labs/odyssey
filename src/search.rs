@@ -325,7 +325,7 @@ impl SearchBar {
         let text = self.entry.text();
         if self.scope.is_active() {
             if let Some(panel) = self.panel.borrow().as_ref()
-                && let Some(root) = directory.file().and_then(|f| f.path())
+                && let Some(root) = directory.local_path()
             {
                 panel.start(root, text.into(), hidden.is_active());
             }

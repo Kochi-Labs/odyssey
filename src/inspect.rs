@@ -42,6 +42,21 @@ fn details(file: &gio::File, info: &gio::FileInfo) -> Vec<(&'static str, String)
         ("Location", file.parse_name().to_string()),
         ("Modified", modified),
     ];
+    if !file.is_native() && !file.has_uri_scheme("trash") {
+        let access = |key: &str| info.has_attribute(key).then(|| info.boolean(key));
+        let label = match (access("access::can-read"), access("access::can-write")) {
+            (Some(true), Some(true)) => "Read and write",
+            (Some(true), Some(false)) => "Read only",
+            (Some(false), Some(true)) => "Write only",
+            (Some(false), Some(false)) => "Access denied",
+            (Some(true), None) => "Readable, write access unknown",
+            (Some(false), None) => "Read denied, write access unknown",
+            (None, Some(true)) => "Writable, read access unknown",
+            (None, Some(false)) => "Write denied, read access unknown",
+            (None, None) => "Unknown",
+        };
+        rows.push(("Access", label.into()));
+    }
     if info.file_type() == gio::FileType::SymbolicLink {
         let target = info.symlink_target().map_or_else(
             || "Unavailable".into(),
@@ -116,7 +131,7 @@ fn properties(list: &gtk::ListView, file: gio::File) {
     let attributes = if file.is_native() {
         format!("{DETAILS},{}", permissions::ATTRIBUTES)
     } else {
-        format!("{DETAILS},id::file")
+        format!("{DETAILS},id::file,access::can-read,access::can-write")
     };
     file.query_info_async(
         &attributes,
@@ -376,6 +391,26 @@ pub(super) fn install(
         move |_| update(&model)
     ));
     let toggle = gio::SimpleAction::new("preview", None);
+    directory.watch_folder(glib::clone!(
+        #[weak]
+        toggle,
+        #[weak]
+        mode,
+        #[weak]
+        preview,
+        #[weak]
+        body,
+        move |dir| {
+            let gallery = mode.state().is_some_and(|s| s.str() == Some("gallery"));
+            toggle.set_enabled(dir.is_local() && !gallery);
+            if !dir.is_local()
+                && !gallery
+                && let Some(panel) = preview.take()
+            {
+                body.remove(&panel.panel);
+            }
+        }
+    ));
     toggle.connect_activate(glib::clone!(
         #[strong]
         preview,
@@ -420,7 +455,7 @@ pub(super) fn install(
             if let Some(panel) = preview.take() {
                 body.remove(&panel.panel);
             }
-            toggle.set_enabled(!gallery);
+            toggle.set_enabled(directory.is_local() && !gallery);
             if gallery {
                 let panel = Preview::new(true);
                 body.insert_child_after(&panel.panel, list.parent().as_ref());
@@ -447,3 +482,25 @@ pub(super) fn install(
 
 #[cfg(test)]
 mod tests;
+
+#[test]
+fn remote_actions_distinguish_read_only_writable_denied_and_unknown_access() {
+    let file = gio::Vfs::local().file_for_uri("dav://example.invalid/item");
+    let info = gio::FileInfo::new();
+    info.set_file_type(gio::FileType::Regular);
+    info.set_display_name("item");
+    let access = || {
+        details(&file, &info)
+            .into_iter()
+            .find(|(name, _)| *name == "Access")
+            .map(|(_, text)| text)
+    };
+    assert_eq!(access().as_deref(), Some("Unknown"));
+    info.set_attribute_boolean("access::can-read", true);
+    info.set_attribute_boolean("access::can-write", false);
+    assert_eq!(access().as_deref(), Some("Read only"));
+    info.set_attribute_boolean("access::can-write", true);
+    assert_eq!(access().as_deref(), Some("Read and write"));
+    info.set_attribute_boolean("access::can-read", false);
+    assert_eq!(access().as_deref(), Some("Write only"));
+}

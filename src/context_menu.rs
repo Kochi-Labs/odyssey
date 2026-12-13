@@ -180,6 +180,7 @@ impl FileMenu {
         }
         let selected = model.selection();
         let targets = selected.clone();
+        let local = directory.is_local();
         let menu = gio::Menu::new();
         let actions = gio::SimpleActionGroup::new();
         if selected.size() == 1 && !directory.is_trash() {
@@ -188,13 +189,15 @@ impl FileMenu {
                 .item(pos)
                 .and_downcast::<gio::FileInfo>()
                 .map(|info| info.file_type());
-            if directory.file().is_some_and(|folder| folder.is_native()) {
+            if local {
                 menu.append(Some("Rename…"), Some("win.rename"));
             }
-            if matches!(
-                kind,
-                Some(gio::FileType::Directory | gio::FileType::Regular)
-            ) {
+            if directory.may_open(pos)
+                && matches!(
+                    kind,
+                    Some(gio::FileType::Directory | gio::FileType::Regular)
+                )
+            {
                 let open = gio::MenuItem::new(Some("Open"), None);
                 open.set_action_and_target_value(
                     Some("list.activate-item"),
@@ -211,19 +214,21 @@ impl FileMenu {
                 if directory.is_regular_file_at(pos)
                     && let Some(file) = directory.file_at(pos)
                 {
-                    add_action(
-                        &actions,
-                        &menu,
-                        "star",
-                        "Star File",
-                        glib::clone!(
-                            #[weak]
-                            directory,
-                            #[strong]
-                            file,
-                            move || crate::places::library::star(&directory, &file)
-                        ),
-                    );
+                    if crate::places::library::can_save(&file.uri()) {
+                        add_action(
+                            &actions,
+                            &menu,
+                            "star",
+                            "Star File",
+                            glib::clone!(
+                                #[weak]
+                                directory,
+                                #[strong]
+                                file,
+                                move || crate::places::library::star(&directory, &file)
+                            ),
+                        );
+                    }
                     add_action(
                         &actions,
                         &menu,
@@ -238,7 +243,7 @@ impl FileMenu {
                 }
             }
         } else if let Some(documents) = Documents::selected(directory, &selected)
-            && !matches!(documents, Documents::Mixed)
+            && !matches!(documents, Documents::Mixed | Documents::Denied)
         {
             add_action(
                 &actions,
@@ -252,7 +257,7 @@ impl FileMenu {
                 ),
             );
         }
-        if directory.file().is_some_and(|f| f.is_native()) {
+        if local {
             if target.is_some() {
                 if selected.size() > 1 {
                     menu.append(Some("Bulk Rename…"), Some("win.rename"));
@@ -291,23 +296,18 @@ impl FileMenu {
                         }
                         menu.append(Some("Delete Permanently…"), Some("win.discard-trash"));
                     }
-                } else {
-                    if folder.is_native()
-                        && (selected.size() > 1 || directory.is_regular_file_at(selected.minimum()))
-                    {
+                } else if local {
+                    if selected.size() > 1 || directory.is_regular_file_at(selected.minimum()) {
                         menu.append(Some("Copy Files To…"), Some("win.copy-files-to"));
                     }
-                    if folder.is_native() {
-                        menu.append(Some("Compress Selection…"), Some("win.compress"));
-                        if selected.size() == 1 && directory.is_regular_file_at(selected.minimum())
-                        {
-                            menu.append(Some("Extract to Folder…"), Some("win.extract"));
-                        }
+                    menu.append(Some("Compress Selection…"), Some("win.compress"));
+                    if selected.size() == 1 && directory.is_regular_file_at(selected.minimum()) {
+                        menu.append(Some("Extract to Folder…"), Some("win.extract"));
                     }
                     menu.append(Some("Move to Trash"), Some("win.move-to-trash"));
                 }
             }
-            if directory.file().is_some_and(|folder| folder.is_native()) {
+            if local {
                 let label = if selected.size() == 1 {
                     "Copy Path"
                 } else {
@@ -362,17 +362,17 @@ impl FileMenu {
                 ),
             );
             if targets.size() == 1 {
-                if directory.file().is_some_and(|f| f.is_native())
-                    && directory.is_regular_file_at(targets.minimum())
-                {
+                if local && directory.is_regular_file_at(targets.minimum()) {
                     crate::convert::append_menu(&menu);
                 }
-                menu.append(Some("Preview"), Some("inspect.preview"));
+                if local {
+                    menu.append(Some("Preview"), Some("inspect.preview"));
+                }
                 menu.append(Some("Properties"), Some("inspect.properties"));
             }
             menu.append(Some("Clear Selection"), Some("list.unselect-all"));
         } else if !directory.is_trash() {
-            if directory.file().is_some_and(|folder| folder.is_native()) {
+            if local {
                 menu.append(Some("New Folder…"), Some("win.new-folder"));
                 menu.append(Some("New Document…"), Some("document.new"));
                 menu.append(Some("Find Identical Files…"), Some("win.find-duplicates"));
@@ -406,7 +406,7 @@ impl FileMenu {
         } else {
             None
         };
-        if let Some(folder) = terminal_folder {
+        if local && let Some(folder) = terminal_folder {
             add_action(
                 &actions,
                 &menu,
@@ -618,7 +618,7 @@ pub(super) fn install(
             }
             if matches!(key, gdk::Key::Delete | gdk::Key::KP_Delete)
                 && (modifiers & gtk::accelerator_get_default_mod_mask()).is_empty()
-                && !directory.is_trash()
+                && directory.is_local()
                 && !directory.selection_model().selection().is_empty()
             {
                 let _ = list.activate_action("win.move-to-trash", None);

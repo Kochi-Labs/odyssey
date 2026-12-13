@@ -244,7 +244,7 @@ fn parsed_location(uri: &str) -> Option<glib::Uri> {
     .then_some(parsed)
 }
 
-fn can_save(uri: &str) -> bool {
+pub(crate) fn can_save(uri: &str) -> bool {
     parsed_location(uri)
         .is_some_and(|u| u.userinfo().is_none() && u.query().is_none() && u.fragment().is_none())
 }
@@ -610,7 +610,7 @@ async fn visit(
     let file = gio::File::for_uri(uri);
     let info = file
         .query_info_future(
-            gio::FILE_ATTRIBUTE_STANDARD_TYPE,
+            "standard::type,access::can-read",
             gio::FileQueryInfoFlags::NONE,
             glib::Priority::DEFAULT,
         )
@@ -619,6 +619,11 @@ async fn visit(
         return;
     }
     match info {
+        Ok(info) if open_file && crate::read_denied(&info) => {
+            view.status
+                .set_label("Permission denied. This file cannot be read.");
+            return;
+        }
         Ok(info) if info.file_type() == gio::FileType::Regular => (),
         Ok(_) => {
             view.status
@@ -646,7 +651,9 @@ async fn visit(
             Err(e) if local_details => view.status.set_label(&format!("Could not open file: {e}")),
             Err(_) => view.status.set_label("Could not open the remote file."),
         }
-    } else if let Some(path) = file.path() {
+    } else if file.is_native()
+        && let Some(path) = file.path()
+    {
         reveal(&path);
     } else if let Some(folder) = file.parent() {
         directory.open(&folder);

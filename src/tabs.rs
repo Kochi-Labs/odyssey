@@ -244,7 +244,7 @@ impl Tabs {
         }
         let pos = selected.minimum();
         let info = model.item(pos)?.downcast::<gio::FileInfo>().ok()?;
-        if info.file_type() != gio::FileType::Directory {
+        if info.file_type() != gio::FileType::Directory || !page.directory.may_open(pos) {
             return None;
         }
         page.directory.file_at(pos)

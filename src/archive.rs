@@ -227,7 +227,10 @@ async fn choose(
     extracting: bool,
 ) {
     let response = chooser.run_future().await;
-    let chosen = chooser.file().and_then(|f| f.path());
+    let chosen = chooser
+        .file()
+        .filter(|f| f.is_native())
+        .and_then(|f| f.path());
     chooser.destroy();
     if response != gtk::ResponseType::Accept {
         return;

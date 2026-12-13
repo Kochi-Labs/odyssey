@@ -174,6 +174,7 @@ pub(super) fn install(
         }
     ));
     group.add_action(&reveal);
+    directory.bind_local_actions(&group);
     body.insert_action_group("siblings", Some(&group));
 }
 

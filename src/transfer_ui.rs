@@ -252,11 +252,7 @@ pub(super) fn install(
         #[strong]
         transfers,
         move |_, _| {
-            let Some(destination) = directory
-                .file()
-                .filter(|f| f.is_native())
-                .and_then(|f| f.path())
-            else {
+            let Some(destination) = directory.local_path() else {
                 return;
             };
             let transfers = transfers.clone();
@@ -284,6 +280,7 @@ pub(super) fn install(
         }
     ));
     group.add_action(&paste);
+    directory.bind_local_actions(&group);
     list.insert_action_group("transfer", Some(&group));
 
     let row_at = Rc::new(row_at);
@@ -323,11 +320,7 @@ pub(super) fn install(
         #[upgrade_or]
         false,
         move |_, drop, x, y| {
-            let Some(mut destination) = directory
-                .file()
-                .filter(|f| f.is_native())
-                .and_then(|f| f.path())
-            else {
+            let Some(mut destination) = directory.local_path() else {
                 return false;
             };
             if let Some(widget) = list.pick(x, y, gtk::PickFlags::DEFAULT)
@@ -351,6 +344,15 @@ pub(super) fn install(
             });
             true
         }
+    ));
+    directory.watch_folder(glib::clone!(
+        #[weak]
+        target,
+        move |directory| target.set_actions(if directory.is_local() {
+            gdk::DragAction::COPY
+        } else {
+            gdk::DragAction::empty()
+        })
     ));
     list.add_controller(target);
 }

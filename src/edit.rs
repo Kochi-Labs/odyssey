@@ -314,11 +314,7 @@ pub(super) fn install(
             #[strong]
             jobs,
             move |_, _| {
-                let Some(folder) = directory
-                    .file()
-                    .filter(|f| f.is_native())
-                    .and_then(|f| f.path())
-                else {
+                let Some(folder) = directory.local_path() else {
                     return;
                 };
                 let (original, regular) = if rename {
@@ -349,7 +345,7 @@ pub(super) fn install(
                 let jobs = jobs.clone();
                 glib::spawn_future_local(async move {
                     if let Some(name) = edit_name(&window, &folder, &original, regular, &jobs).await
-                        && directory.file().and_then(|f| f.path()).as_ref() == Some(&folder)
+                        && directory.local_path().as_ref() == Some(&folder)
                     {
                         directory.refresh_if_unmonitored();
                         reveal(&directory, &list, &hidden, &rows, name);
