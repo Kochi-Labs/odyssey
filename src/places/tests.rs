@@ -242,3 +242,119 @@ fn folder_tree_expands_one_level_and_discards_collapsed_requests() {
         },
     );
 }
+
+#[test]
+#[ignore = "requires GTK and a private D-Bus session"]
+fn breadcrumbs_jump_to_raw_ancestors_and_go_back_once() {
+    crate::tests::in_private_trash_session(
+        "places::tests::breadcrumbs_jump_to_raw_ancestors_and_go_back_once",
+        |home| {
+            gtk::init().unwrap();
+            let raw = home.join(OsStr::from_bytes(b"raw & <tag>_\xff"));
+            let deep = raw.join("middle").join("wide".repeat(50));
+            fs::create_dir_all(&deep).unwrap();
+            let app = gtk::Application::builder()
+                .application_id("io.github.kochi_labs.Odyssey.BreadcrumbTest")
+                .flags(gio::ApplicationFlags::NON_UNIQUE)
+                .build();
+            app.register(gio::Cancellable::NONE).unwrap();
+            let directory = crate::Directory::for_folder(&gio::File::for_path(&deep));
+            crate::show_browser(&app, directory.clone(), &crate::jobs::Jobs::default());
+            let window = app.active_window().unwrap();
+            window.set_default_size(640, 420);
+            let root = window.upcast_ref::<gtk::Widget>();
+            let current = || directory.file().unwrap().path().unwrap();
+            let path = find(root, &|label: &gtk::Label| {
+                label.has_css_class("odyssey-path")
+            })
+            .unwrap();
+            wait_for(|| path.is_mapped() && path.layout().is_ellipsized());
+
+            // A clipped component must remain reachable by keyboard.
+            let parents = find(root, &|menu: &gtk::MenuButton| {
+                menu.tooltip_text().as_deref() == Some("Parent Folders")
+            })
+            .expect("a keyboard route to clipped ancestors");
+            assert!(parents.grab_focus());
+            window.emit_by_name::<()>("activate-focus", &[]);
+            wait_for(|| parents.popover().is_some_and(|p| p.is_mapped()));
+            let menu = parents.popover().unwrap();
+            let target = || {
+                gtk::prelude::RootExt::focus(&window).is_some_and(|item| {
+                    item.is_ancestor(&menu)
+                        && find(&item, &|label: &gtk::Label| {
+                            label.text() == glib::filename_display_basename(&raw)
+                        })
+                        .is_some()
+                })
+            };
+            for _ in 0..4 {
+                if target() {
+                    break;
+                }
+                menu.child_focus(gtk::DirectionType::Down);
+            }
+            assert!(target(), "focus reached the ancestor despite path clipping");
+            window.emit_by_name::<()>("activate-focus", &[]);
+            wait_for(|| current() == raw);
+            root.activate_action("win.back", None).unwrap();
+            wait_for(|| current() == deep);
+            let window = window.downcast::<gtk::ApplicationWindow>().unwrap();
+            assert!(!window.is_action_enabled("back"));
+            assert!(window.is_action_enabled("forward"));
+
+            gtk::prelude::WidgetExt::activate_action(
+                &window,
+                "win.view",
+                Some(&"icons".to_variant()),
+            )
+            .unwrap();
+            let grid = find(window.upcast_ref(), &|grid: &gtk::GridView| {
+                grid.is_visible()
+            })
+            .unwrap();
+            // Tab from Home to the raw ancestor and activate the actual link.
+            directory.open(&gio::File::for_path(deep.parent().unwrap()));
+            wait_for(|| !path.layout().is_ellipsized());
+            assert!(path.text().contains("raw & <tag>_"));
+            assert!(path.grab_focus());
+            assert!(path.child_focus(gtk::DirectionType::TabForward));
+            path.emit_activate_current_link();
+            wait_for(|| current() == raw);
+            wait_for(|| {
+                gtk::prelude::RootExt::focus(&window)
+                    .is_some_and(|w| w == grid || w.is_ancestor(&grid))
+            });
+            assert!(path.grab_focus());
+            path.emit_activate_current_link();
+            wait_for(|| current() == home);
+            gtk::prelude::WidgetExt::activate_action(&window, "win.location", None).unwrap();
+            assert!(!path.is_visible() && !parents.is_visible());
+            let entry = find(window.upcast_ref(), &|e: &gtk::Entry| {
+                e.tooltip_text().as_deref() == Some("Folder location (Ctrl+L)")
+            })
+            .unwrap();
+            assert_eq!(entry.text(), home.to_str().unwrap());
+            entry.set_text("/");
+            entry.emit_activate();
+            wait_for(|| current() == std::path::Path::new("/"));
+            assert!(path.is_visible() && !parents.is_visible());
+            assert_eq!(path.text(), "/");
+            directory.open(&gio::File::for_uri("trash:///"));
+            assert!(!parents.is_visible());
+            assert_eq!(path.text(), "Trash");
+
+            // A dummy GFile lets us inspect remote paths without a network.
+            let remote = gio::Vfs::local()
+                .file_for_uri("dav://sam@example.invalid:8080/April%20notes/Part%201");
+            directory.open(&remote);
+            assert_eq!(
+                path.text(),
+                "dav://sam@example.invalid:8080/April notes/Part 1"
+            );
+            assert!(parents.is_visible());
+            assert_eq!(path.tooltip_text(), Some(remote.uri()));
+            window.close();
+        },
+    );
+}

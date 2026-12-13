@@ -1,4 +1,5 @@
 mod bookmarks;
+mod breadcrumbs;
 mod location;
 mod mounts;
 mod tree;
