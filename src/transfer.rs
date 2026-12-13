@@ -2,7 +2,7 @@
 pub(crate) mod siblings;
 use std::{
     cell::OnceCell,
-    ffi::{OsStr, OsString},
+    ffi::{CString, OsStr, OsString},
     fs::{self, File, Metadata},
     io,
     os::{
@@ -16,7 +16,7 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
-use rustix::fs::{CWD, RenameFlags, renameat_with};
+use rustix::fs::{AtFlags, CWD, RenameFlags, renameat_with, statat};
 
 use crate::job_copy::CopyBatch;
 
@@ -29,7 +29,6 @@ pub(crate) enum Action {
 #[derive(Default)]
 pub(crate) struct Batch {
     destination: OnceCell<io::Result<File>>,
-    files: CopyBatch,
 }
 
 fn directory(path: &Path, flags: i32) -> io::Result<File> {
@@ -116,19 +115,36 @@ impl Batch {
             .get_or_init(|| directory(destination, 0))
             .as_ref()
             .map_err(|e| io::Error::new(e.kind(), e.to_string()))?;
-        let base = pinned(out);
-        let target = base.join(target_name);
-        match fs::symlink_metadata(&target) {
+        match statat(out, target_name, AtFlags::SYMLINK_NOFOLLOW) {
             Ok(_) => {
                 return Err(io::Error::new(
                     io::ErrorKind::AlreadyExists,
                     "Destination already exists. Neither item was replaced.",
                 ));
             }
-            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-            _ => {}
+            Err(rustix::io::Errno::NOENT) => {}
+            Err(error) => return Err(error.into()),
         }
 
+        if action == Action::Copy && meta.is_file() {
+            check(cancel)?;
+            let (input, opened) = CopyBatch::open_source(
+                &parent,
+                Path::new(name),
+                verify.unwrap_or(&mut |_| Ok(())),
+            )?;
+            return CopyBatch::copy_opened(
+                input,
+                &opened,
+                out,
+                &CString::new(target_name.as_bytes())?,
+                progress,
+                || check(cancel),
+            );
+        }
+
+        let base = pinned(out);
+        let target = base.join(target_name);
         if meta.is_dir() && base.canonicalize()?.starts_with(source.canonicalize()?) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -141,15 +157,6 @@ impl Batch {
                 Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {}
                 result => return result,
             }
-        } else if meta.is_file() {
-            return self.files.copy_named(
-                &source,
-                &base,
-                target_name,
-                progress,
-                || check(cancel),
-                verify.unwrap_or(&mut |_| Ok(())),
-            );
         }
 
         // A whole tree is one unit of publication, including on EXDEV.

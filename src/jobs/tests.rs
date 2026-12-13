@@ -376,4 +376,17 @@ fn retry_after_cancellation_copies_only_failed_and_identified_interrupted_items(
     assert_eq!(fs::read(out.join(raw_name)).unwrap(), b"aaa");
     assert!(!out.join("published").exists());
     assert!(!out.join("unvisited").exists());
+
+    // A later retry must still reject a replacement at the interrupted path.
+    fs::remove_file(out.join(raw_name)).unwrap();
+    fs::rename(&paths[2], root.join("original inode")).unwrap();
+    fs::write(&paths[2], b"replacement").unwrap();
+    let replaced = jobs.retry_copy(id).unwrap();
+    wait_idle(&jobs);
+    assert!(
+        jobs.errors(replaced, 0, 10)
+            .iter()
+            .any(|(path, message)| path == &paths[2] && message.contains("Source changed"))
+    );
+    assert!(!out.join(raw_name).exists());
 }

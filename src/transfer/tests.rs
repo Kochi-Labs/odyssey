@@ -197,3 +197,45 @@ fn checked_copy_reads_the_verified_symlink_even_if_renamed() {
     );
     assert_eq!(fs::read_link(source).unwrap(), Path::new("replacement"));
 }
+
+#[test]
+fn regular_copy_uses_one_pinned_destination_and_respects_dangling_conflicts() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("file");
+    let destination = root.path().join("out");
+    fs::write(&source, b"original").unwrap();
+    fs::create_dir(&destination).unwrap();
+    let target = destination.join("file");
+    symlink("missing", &target).unwrap();
+    let batch = Batch::default();
+    let cancel = AtomicBool::new(false);
+    let conflict = batch
+        .transfer(Action::Copy, &source, &destination, &cancel, &mut |_, _| {
+            panic!("a known conflict must not start copying");
+        })
+        .unwrap_err();
+    assert_eq!(conflict.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(fs::read_link(&target).unwrap(), Path::new("missing"));
+    fs::remove_file(&target).unwrap();
+
+    let folder = fs::metadata(&destination).unwrap();
+    batch
+        .transfer(
+            Action::Copy,
+            &source,
+            &destination,
+            &cancel,
+            &mut |copied, _| {
+                if copied == 0 {
+                    let handles = fs::read_dir("/proc/self/fd")
+                        .unwrap()
+                        .filter_map(|entry| fs::metadata(entry.ok()?.path()).ok())
+                        .filter(|meta| same_file(meta, &folder))
+                        .count();
+                    assert_eq!(handles, 1);
+                }
+            },
+        )
+        .unwrap();
+    assert_eq!(fs::read(target).unwrap(), b"original");
+}

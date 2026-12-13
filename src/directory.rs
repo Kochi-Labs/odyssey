@@ -29,6 +29,7 @@ pub(crate) use grouping::GroupBy;
 use grouping::Groups;
 pub(crate) use matcher::FilenameMatcher;
 
+pub(crate) const REMOTE_DETAILS: &str = "odyssey::remote-details";
 pub(crate) const GROUP_HEADING: &str = "odyssey::group-heading";
 
 // Keep filenames in sorted order. GTK requests FileInfo objects only for the
@@ -234,6 +235,7 @@ mod imp {
         pub(super) selection: glib::WeakRef<FileSelection>,
         pub(super) next_cache_sweep: Cell<usize>,
         pub(super) objects: RefCell<HashMap<PathBuf, glib::WeakRef<gio::FileInfo>>>,
+        pub(super) remote: Cell<bool>,
         pub(super) hidden: Cell<bool>,
         #[property(get, set = Self::set_filter_text)]
         pub(super) filter_text: RefCell<String>,
@@ -320,6 +322,21 @@ mod imp {
             info.set_display_name(entry.display_name());
             info.set_file_type(entry.file_type());
             info.set_is_hidden(entry.hidden);
+            if self.remote.get() {
+                info.set_attribute_boolean(REMOTE_DETAILS, true);
+                let index = rows.visible.entry_index(position as usize)?;
+                if let Some((value, nanos)) = rows.snapshot.values.get(index) {
+                    match rows.snapshot.order.key {
+                        SortKey::Size => info.set_size(value),
+                        SortKey::Modified => {
+                            info.set_attribute_uint64("time::modified", value as u64);
+                            info.set_attribute_uint32("time::modified-nsec", nanos);
+                            info.set_attribute_uint32("time::modified-usec", nanos / 1000);
+                        }
+                        _ => {}
+                    }
+                }
+            }
             if let Some(label) = heading {
                 info.set_attribute_string(GROUP_HEADING, label);
             }
@@ -447,7 +464,7 @@ impl Directory {
 
     pub(super) fn refresh_if_unmonitored(&self) {
         if self.imp().monitor.borrow().is_none() && !self.is_library() {
-            self.imp().changes.borrow_mut().rescan = true;
+            self.mark_rescan();
             self.schedule_refresh();
         }
     }
@@ -666,6 +683,11 @@ impl Directory {
         state.ready.set(false);
         self.set_filter_text("");
         state.error.set(false);
+        state.remote.set(
+            ["dav", "davs", "sftp"]
+                .iter()
+                .any(|scheme| folder.has_uri_scheme(scheme)),
+        );
         state.file.replace(Some(folder.clone()));
         state.objects.borrow_mut().clear();
         state.next_cache_sweep.set(0);
@@ -854,6 +876,28 @@ impl Directory {
         } else {
             HashSet::new()
         };
+        // Changing numeric sort columns enumerates the remote folder again.
+        // Compare live row values on the worker so a newer sort key cannot
+        // disagree with a cached label, even if the order stays identical.
+        let mut remote_keys = HashMap::new();
+        let mut remote_rows = None;
+        if self.imp().remote.get()
+            && order.key != SortKey::Name
+            && previous.as_ref().is_some_and(|s| s.order.key != order.key)
+            && !changes.pending()
+        {
+            let mut rows = HashMap::new();
+            for (name, weak) in self.imp().objects.borrow().iter() {
+                if let Some(info) = weak.upgrade() {
+                    rows.insert(name.clone(), weak.clone());
+                    remote_keys.insert(
+                        name.clone(),
+                        order.key.value_from_info(&info, info.file_type()),
+                    );
+                }
+            }
+            remote_rows = Some(rows);
+        }
         let directory = self.downgrade();
         let worker_cancel = cancel.clone();
         let work = gio::spawn_blocking(move || {
@@ -934,6 +978,22 @@ impl Directory {
                 },
             };
             let result = result.and_then(|(entries, values)| {
+                if !remote_keys.is_empty() {
+                    for (i, entry) in entries.iter().enumerate() {
+                        if i % 1024 == 0 {
+                            worker_cancel.set_error_if_cancelled()?;
+                        }
+                        if let Some(old) = remote_keys.remove(entry.name())
+                            && old != values.get(i)
+                        {
+                            invalidate.push(entry.name().to_owned());
+                        }
+                        if remote_keys.is_empty() {
+                            break;
+                        }
+                    }
+                    invalidate.extend(remote_keys.into_keys());
+                }
                 let groups = Groups::build(
                     grouping,
                     &folder,
@@ -978,6 +1038,21 @@ impl Directory {
                 Ok(snapshot) => {
                     let snapshot = Arc::new(snapshot);
                     changed.names.extend(invalidate);
+                    if state.remote.get() && changed.rescan {
+                        // Include rows first visited while refresh was in flight.
+                        changed.names.extend(state.objects.borrow().keys().cloned());
+                    } else if let Some(before) = remote_rows {
+                        // Scrolling can bind new rows after the worker has
+                        // taken its copy of the old keys. Rebind those too.
+                        for (name, weak) in state.objects.borrow().iter() {
+                            if let Some(now) = weak.upgrade()
+                                && before.get(name).and_then(glib::WeakRef::upgrade).as_ref()
+                                    != Some(&now)
+                            {
+                                changed.names.insert(name.clone());
+                            }
+                        }
+                    }
                     directory.publish_edits(
                         directory.rows_for(snapshot),
                         &changed.names,
@@ -1017,6 +1092,9 @@ impl Directory {
         let state = self.imp();
         let old = state.rows.replace(next);
         let new = state.rows.borrow();
+        if state.remote.get() && new.snapshot.entries.is_empty() {
+            state.objects.borrow_mut().clear();
+        }
         let common = old.visible.len().min(new.visible.len());
         let same_snapshot = changed.is_empty() && old.shares_snapshot(&new);
         let same = |a: usize, b: usize| {
@@ -1339,6 +1417,39 @@ mod tests {
                 assert!(!scan.is_cancelled() && !monitor.is_cancelled());
             })
             .unwrap();
+    }
+
+    #[test]
+    fn remote_sorted_rows_reuse_keys_until_refresh() {
+        let model: Directory = glib::Object::new();
+        model
+            .imp()
+            .file
+            .replace(Some(gio::File::for_uri("dav://example.test/")));
+        model.imp().remote.set(true);
+        let info = gio::FileInfo::new();
+        info.set_name("file");
+        info.set_file_type(gio::FileType::Regular);
+        let publish = |size| {
+            let snapshot = Snapshot {
+                entries: vec![Entry::from_info(&info)],
+                order: SortOrder::default().activate(SortKey::Size),
+                values: SortValues::Sizes(vec![size]),
+                groups: None,
+            };
+            let changed = model.imp().changes.take();
+            model.publish(model.rows_for(Arc::new(snapshot)), &changed.names);
+            model.item(0).and_downcast::<gio::FileInfo>().unwrap()
+        };
+        let old = publish(10);
+        assert!(old.has_attribute(REMOTE_DETAILS));
+        assert_eq!(old.size(), 10);
+        model.mark_rescan();
+        let new = publish(20);
+        assert_ne!(old, new);
+        assert_eq!(new.size(), 20);
+        model.publish(Rows::default(), &HashSet::new());
+        assert_eq!(publish(30).size(), 30);
     }
 
     #[test]
