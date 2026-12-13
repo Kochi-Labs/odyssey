@@ -1,7 +1,8 @@
-//! Local clipboard, chooser and drop transfers run only on the jobs worker.
+//! File transfers, duplicates and symbolic links run on the jobs worker.
+pub(crate) mod siblings;
 use std::{
     cell::OnceCell,
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     fs::{self, File, Metadata},
     io,
     os::{
@@ -65,6 +66,19 @@ impl Batch {
         cancel: &AtomicBool,
         progress: &mut dyn FnMut(u64, u64),
     ) -> io::Result<()> {
+        let name = source.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+        self.transfer_as(action, source, destination, name, cancel, progress)
+    }
+
+    fn transfer_as(
+        &self,
+        action: Action,
+        source: &Path,
+        destination: &Path,
+        target_name: &OsStr,
+        cancel: &AtomicBool,
+        progress: &mut dyn FnMut(u64, u64),
+    ) -> io::Result<()> {
         check(cancel)?;
         let out = self
             .destination
@@ -73,7 +87,7 @@ impl Batch {
             .map_err(|e| io::Error::new(e.kind(), e.to_string()))?;
         let base = pinned(out);
         let name = source.file_name().ok_or(io::ErrorKind::InvalidInput)?;
-        let target = base.join(name);
+        let target = base.join(target_name);
         match fs::symlink_metadata(&target) {
             Ok(_) => {
                 return Err(io::Error::new(
@@ -101,7 +115,9 @@ impl Batch {
                 result => return result,
             }
         } else if meta.is_file() {
-            return self.files.copy_file(&source, &base, cancel, progress);
+            return self
+                .files
+                .copy_named(&source, &base, target_name, progress, || check(cancel));
         }
 
         // A whole tree is one unit of publication, including on EXDEV.

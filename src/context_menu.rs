@@ -237,6 +237,13 @@ impl FileMenu {
                 }
                 menu.append(Some("Copy"), Some("transfer.copy"));
                 menu.append(Some("Cut"), Some("transfer.cut"));
+                if directory.can_duplicate(&selected) {
+                    menu.append(Some("Duplicate"), Some("siblings.duplicate"));
+                    menu.append(Some("Create Symbolic Link"), Some("siblings.link"));
+                }
+                if selected.size() == 1 && directory.is_symlink_at(selected.minimum()) {
+                    menu.append(Some("Show Target"), Some("siblings.show-target"));
+                }
             }
             menu.append(Some("Paste"), Some("transfer.paste"));
         }

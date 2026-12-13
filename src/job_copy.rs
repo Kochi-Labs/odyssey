@@ -62,7 +62,7 @@ impl CopyBatch {
         Self::default().copy_named(source, parent, basename, &mut |_, _| {}, || Ok(()))
     }
 
-    fn copy_named(
+    pub(crate) fn copy_named(
         &self,
         source: &Path,
         destination: &Path,

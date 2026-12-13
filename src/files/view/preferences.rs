@@ -90,7 +90,7 @@ thread_local! {
     };
 }
 
-fn enqueue(task: impl Future<Output = ()> + 'static) {
+pub(super) fn enqueue(task: impl Future<Output = ()> + 'static) {
     QUEUE.with(|queue| queue.unbounded_send(Box::pin(task)).unwrap());
 }
 

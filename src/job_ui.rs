@@ -231,6 +231,8 @@ impl JobRow {
         let heading = match &snapshot.operation {
             Operation::CopyTo(path) => format!("Copy to {}", glib::filename_display_name(path)),
             Operation::MoveTo(path) => format!("Move to {}", glib::filename_display_name(path)),
+            Operation::Duplicate => "Duplicate".to_owned(),
+            Operation::CreateLinks => "Create symbolic links".to_owned(),
             Operation::Compress(path) => {
                 format!("Compress to {}", glib::filename_display_name(path))
             }
@@ -299,6 +301,8 @@ impl JobRow {
         let verb = match snapshot.operation {
             Operation::CopyTo(_) => "copied",
             Operation::MoveTo(_) => "moved",
+            Operation::Duplicate => "duplicated",
+            Operation::CreateLinks => "linked",
             Operation::Compress(_) => "compressed",
             Operation::Extract(_) => "extracted",
             Operation::ConvertTo(_) => "converted",

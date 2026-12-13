@@ -20,6 +20,7 @@ mod places;
 mod scan;
 mod search;
 mod selection;
+mod siblings;
 mod style;
 mod tabs;
 mod terminal;
@@ -493,33 +494,44 @@ fn browser_page(
     app.set_accels_for_action("win.location", &["<Control>l"]);
     actions.add_action(&address.action());
     edit::install(window, &actions, &list, &directory, &hidden, &rows, jobs);
-    search::install(
-        app,
-        window,
-        &actions,
-        &controls,
-        &directory,
-        &hidden,
-        glib::clone!(
-            #[weak]
-            directory,
-            #[weak]
-            list,
-            #[weak]
-            hidden,
-            #[strong]
-            rows,
-            move |path| {
-                directory.open(&gio::File::for_path(path.parent().unwrap()));
-                edit::reveal(
+    let reveal = glib::clone!(
+        #[weak]
+        directory,
+        #[weak]
+        list,
+        #[weak]
+        hidden,
+        #[weak]
+        view,
+        #[strong]
+        rows,
+        move |path: &std::path::Path| {
+            directory.open(&gio::File::for_path(path.parent().unwrap_or(path)));
+            // Opening the current folder skips loading, leaving any previous
+            // status message in place until the next scan.
+            if directory.is_ready() {
+                directory.update_count();
+            }
+            if let Some(name) = path.file_name() {
+                let rows = rows.clone();
+                edit::reveal_with_focus(
                     &directory,
                     &list,
                     &hidden,
-                    &rows,
-                    path.file_name().unwrap().into(),
+                    name.into(),
+                    move |list, pos| {
+                        let widget = view.file_widget(list);
+                        if widget.is_mapped() {
+                            view.file_rows(&rows).focus_position(widget, pos);
+                        }
+                    },
                 );
             }
-        ),
+        }
+    );
+    siblings::install(&body, &directory, jobs, reveal.clone());
+    search::install(
+        app, window, &actions, &controls, &directory, &hidden, reveal,
     );
     actions.add_action(&back);
     actions.add_action(&forward);

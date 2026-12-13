@@ -53,6 +53,19 @@ pub(super) fn reveal(
     rows: &Rc<FileMenu>,
     name: PathBuf,
 ) {
+    let rows = rows.clone();
+    reveal_with_focus(directory, list.as_ref(), hidden, name, move |list, pos| {
+        rows.focus_position(list, pos);
+    });
+}
+
+pub(super) fn reveal_with_focus<W: IsA<gtk::Widget>>(
+    directory: &Directory,
+    list: &W,
+    hidden: &gtk::ToggleButton,
+    name: PathBuf,
+    focus: impl FnOnce(&W, u32) + 'static,
+) {
     let folder = directory.file();
     let (tx, mut updates) = mpsc::channel(1);
     let tx = RefCell::new(tx);
@@ -60,11 +73,11 @@ pub(super) fn reveal(
         let _ = tx.borrow_mut().try_send(());
     });
     let directory = directory.downgrade();
-    let list = list.as_ref().downgrade();
+    let list = list.downgrade();
     let hidden = hidden.downgrade();
-    let rows = rows.clone();
     glib::spawn_future_local(async move {
         let _ = glib::future_with_timeout(Duration::from_secs(10), async {
+            crate::files::View::wait_for_preferences().await;
             loop {
                 if let (Some(dir), Some(list), Some(hidden)) =
                     (directory.upgrade(), list.upgrade(), hidden.upgrade())
@@ -72,7 +85,9 @@ pub(super) fn reveal(
                     if dir.file() != folder || dir.has_error() {
                         break;
                     }
-                    if let Some((is_hidden, position)) = dir.find_child(&name) {
+                    if !dir.is_reordering()
+                        && let Some((is_hidden, position)) = dir.find_child(&name)
+                    {
                         if is_hidden {
                             hidden.set_active(true);
                         }
@@ -84,7 +99,7 @@ pub(super) fn reveal(
                         }
                         if let Some((_, Some(pos))) = dir.find_child(&name) {
                             dir.selection_model().select_item(pos, true);
-                            rows.focus_position(&list, pos);
+                            focus(&list, pos);
                         }
                         break;
                     }

@@ -408,6 +408,30 @@ impl Directory {
         Some(self.file()?.child(entry.name()))
     }
 
+    pub(super) fn is_symlink_at(&self, position: u32) -> bool {
+        self.imp()
+            .rows
+            .borrow()
+            .at(position as usize)
+            .is_some_and(|e| e.is_symlink)
+    }
+
+    pub(super) fn can_duplicate(&self, selected: &gtk::Bitset) -> bool {
+        let Some((iter, first)) = gtk::BitsetIter::init_first(selected) else {
+            return false;
+        };
+        let rows = self.imp().rows.borrow();
+        std::iter::once(first).chain(iter).all(|i| {
+            rows.at(i as usize).is_some_and(|e| {
+                e.is_symlink
+                    || matches!(
+                        e.file_type(),
+                        gio::FileType::Regular | gio::FileType::Directory
+                    )
+            })
+        })
+    }
+
     pub(super) fn is_regular_file_at(&self, position: u32) -> bool {
         self.imp()
             .rows
@@ -540,6 +564,10 @@ impl Directory {
             scan.cancel();
         }
         state.changes.take();
+    }
+
+    pub(super) fn is_reordering(&self) -> bool {
+        self.imp().sort_requested.get()
     }
 
     pub(super) fn is_ready(&self) -> bool {
@@ -979,7 +1007,7 @@ impl Directory {
         self.imp().error.get()
     }
 
-    fn update_count(&self) {
+    pub(super) fn update_count(&self) {
         let count = self.n_items();
         match count {
             0 if self.imp().rows.borrow().snapshot.entries.is_empty() => {

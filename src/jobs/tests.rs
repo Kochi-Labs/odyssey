@@ -205,3 +205,50 @@ fn errors_are_paged_in_submission_order_and_new_batches_restart_worker() {
         jobs.dismiss(id);
     }
 }
+
+#[test]
+fn cancelling_queued_links_skips_every_item_and_keeps_conflicts_intact() {
+    use crate::transfer::siblings::{Kind, Plan};
+    use std::{
+        ffi::OsStr,
+        fs,
+        os::unix::{ffi::OsStrExt, fs::symlink},
+    };
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path();
+    let raw = OsStr::from_bytes(b"broken-\xff");
+    symlink("missing", root.join(raw)).unwrap();
+    fs::create_dir(root.join("folder")).unwrap();
+    let paths = [root.join(raw), root.join("folder")];
+    let plan = || Plan::prepare(root, paths.iter().cloned(), Kind::Link).unwrap();
+    let jobs = Jobs::default();
+    let (resume, gate) = gate();
+    jobs.enqueue_operation(
+        Operation::CopyTo(root.into()),
+        [root.join("placeholder")],
+        move |_, _, _| {
+            gate.recv_timeout(DEADLINE).unwrap();
+            Ok(())
+        },
+    )
+    .unwrap();
+    let id = plan().submit(&jobs).unwrap();
+    jobs.cancel(id);
+    resume.send(()).unwrap();
+    wait_idle(&jobs);
+    assert!(jobs.snapshots()[1].cancelled);
+    assert_eq!(fs::read_dir(root).unwrap().count(), 2);
+
+    let request = plan();
+    let taken = root.join("Link to folder");
+    fs::write(&taken, b"occupied").unwrap();
+    request.submit(&jobs).unwrap();
+    wait_idle(&jobs);
+    let result = &jobs.snapshots()[2];
+    assert_eq!((result.completed, result.failed), (1, 1));
+    assert_eq!(fs::read(taken).unwrap(), b"occupied");
+    assert_eq!(
+        fs::read_link(root.join(OsStr::from_bytes(b"Link to broken-\xff"))).unwrap(),
+        Path::new(raw)
+    );
+}
