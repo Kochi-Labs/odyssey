@@ -1,10 +1,19 @@
 //! Event-driven disk space and selection totals. No periodic filesystem reads.
 use std::{
-    cell::Cell, collections::HashSet, fs, os::unix::fs::MetadataExt, path::PathBuf, rc::Rc,
+    cell::Cell,
+    collections::HashSet,
+    ffi::{CStr, OsStr},
+    os::fd::AsFd,
+    os::unix::ffi::OsStrExt,
+    path::Path,
+    rc::Rc,
     time::Duration,
 };
 
 use gtk::{gio, glib, prelude::*};
+use rustix::fs::{
+    AtFlags, CWD, Dir, FileType, Mode, OFlags, Stat, fstat, lstat, open, openat, statat,
+};
 
 use crate::{Directory, selection::FileSelection};
 
@@ -59,53 +68,103 @@ struct Sizes {
 }
 
 impl Sizes {
-    fn measure(
-        paths: impl Iterator<Item = PathBuf>,
+    fn measure<'a>(
+        folder: &Path,
+        names: impl Iterator<Item = &'a CStr>,
         recursive: bool,
         cancel: &gio::Cancellable,
     ) -> Option<Self> {
+        if cancel.is_cancelled() {
+            return None;
+        }
         let mut total = Self::default();
         let mut pending = Vec::new();
         let mut visited = HashSet::new();
-        let mut visit = |total: &mut Self, path: PathBuf, pending: &mut Vec<PathBuf>| {
-            match fs::symlink_metadata(&path) {
-                Ok(meta) if meta.is_file() => {
-                    total.bytes += u128::from(meta.len());
+        // Check the directory identity again when we take it off the stack.
+        let mut visit = |total: &mut Self, result: rustix::io::Result<Stat>| {
+            match result {
+                Ok(meta) if FileType::from_raw_mode(meta.st_mode) == FileType::RegularFile => {
+                    total.bytes += meta.st_size as u128;
                     total.files += 1;
                 }
-                Ok(meta) if meta.is_dir() => {
+                Ok(meta) if FileType::from_raw_mode(meta.st_mode) == FileType::Directory => {
                     total.folders = true;
-                    if recursive && visited.insert((meta.dev(), meta.ino())) {
-                        pending.push(path);
-                    } else {
-                        total.skipped = true;
+                    if recursive && visited.insert((meta.st_dev, meta.st_ino)) {
+                        return Some((meta.st_dev, meta.st_ino));
                     }
+                    total.skipped = true;
                 }
                 Ok(_) => total.skipped = true,
                 Err(_) => total.unavailable = true,
             }
+            None
         };
-        for path in paths {
+        // Resolve the user's folder once, including an explicit symlink.
+        // A descriptor can be unavailable even when individual lookups work.
+        #[cfg(target_os = "linux")]
+        let access = OFlags::PATH;
+        #[cfg(not(target_os = "linux"))]
+        let access = OFlags::RDONLY;
+        let parent = open(
+            folder,
+            access | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .ok();
+        for name in names {
             if cancel.is_cancelled() {
                 return None;
             }
-            visit(&mut total, path, &mut pending);
+            let path = || folder.join(OsStr::from_bytes(name.to_bytes()));
+            let metadata = match &parent {
+                Some(fd) => statat(fd, name, AtFlags::SYMLINK_NOFOLLOW),
+                None => lstat(path()),
+            };
+            if let Some(id) = visit(&mut total, metadata) {
+                let relative = match parent {
+                    Some(_) => Path::new(OsStr::from_bytes(name.to_bytes())).to_owned(),
+                    None => path(),
+                };
+                pending.push((relative, id));
+            }
         }
-        while let Some(folder) = pending.pop() {
+        // Keep one anchor, regardless of depth or fan-out. Never follow a
+        // replacement link or enumerate a different directory after a rename.
+        let anchor = parent.as_ref().map_or(CWD, AsFd::as_fd);
+        let flags = OFlags::DIRECTORY | OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW;
+        while let Some((path, id)) = pending.pop() {
             if cancel.is_cancelled() {
                 return None;
             }
-            let Ok(entries) = fs::read_dir(folder) else {
+            let Ok(fd) = openat(anchor, &path, flags, Mode::empty()) else {
                 total.unavailable = true;
                 continue;
             };
-            for entry in entries {
+            if !fstat(&fd).is_ok_and(|s| (s.st_dev, s.st_ino) == id) {
+                total.unavailable = true;
+                continue;
+            }
+            let Ok(mut entries) = Dir::new(fd) else {
+                total.unavailable = true;
+                continue;
+            };
+            while let Some(entry) = entries.next() {
                 if cancel.is_cancelled() {
                     return None;
                 }
-                match entry {
-                    Ok(entry) => visit(&mut total, entry.path(), &mut pending),
-                    Err(_) => total.unavailable = true,
+                let Ok(entry) = entry else {
+                    total.unavailable = true;
+                    break;
+                };
+                let name = entry.file_name();
+                if name == c"." || name == c".." {
+                    continue;
+                }
+                let metadata = entries
+                    .fd()
+                    .and_then(|fd| statat(fd, name, AtFlags::SYMLINK_NOFOLLOW));
+                if let Some(child) = visit(&mut total, metadata) {
+                    pending.push((path.join(OsStr::from_bytes(name.to_bytes())), child));
                 }
             }
         }
@@ -189,9 +248,12 @@ impl Indicators {
                 total.set_label("Size unknown");
                 return;
             };
-            let measured = gio::spawn_blocking(move || Sizes::measure(paths, recursive, &cancel))
-                .await
-                .expect("selection measurement worker panicked");
+            let measured = gio::spawn_blocking(move || {
+                let (folder, names) = paths.basenames();
+                Sizes::measure(folder, names, recursive, &cancel)
+            })
+            .await
+            .expect("selection measurement worker panicked");
             if let Some(sizes) = measured {
                 folders.set_visible(sizes.folders);
                 total.set_label(&sizes.summary(recursive));
@@ -265,6 +327,7 @@ pub(super) fn install(footer: &gtk::Box, directory: &Directory, selection: &File
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{ffi::CString, fs};
 
     #[test]
     fn missing_free_space_differs_from_a_full_filesystem() {
@@ -291,18 +354,15 @@ mod tests {
         std::os::unix::fs::symlink(&root, folder.join("loop")).unwrap();
         std::os::unix::fs::symlink(&file, folder.join("link")).unwrap();
         let cancel = gio::Cancellable::new();
-        let measure = |paths: &[&PathBuf], recursive| {
-            Sizes::measure(paths.iter().copied().cloned(), recursive, &cancel).unwrap()
+        let measure = |names: &[&CStr], recursive| {
+            Sizes::measure(&root, names.iter().copied(), recursive, &cancel).unwrap()
         };
         assert_eq!(
-            measure(&[&empty], false).summary(false),
+            measure(&[c"empty"], false).summary(false),
             glib::format_size(0)
         );
-        assert_eq!(
-            measure(&[&root.join("gone")], false).summary(false),
-            "Size unknown"
-        );
-        let selected = [&empty, &file, &folder];
+        assert_eq!(measure(&[c"gone"], false).summary(false), "Size unknown");
+        let selected = [c"empty", c"file", c"folder"];
         let initial = measure(&selected, false);
         assert_eq!((initial.files, initial.bytes), (2, 3));
         assert!(initial.folders);
@@ -317,22 +377,54 @@ mod tests {
     }
 
     #[test]
+    fn selection_totals_stay_in_the_open_folder_when_a_root_link_changes() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("root");
+        let other = tmp.path().join("other");
+        let alias = tmp.path().join("alias");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(&other).unwrap();
+        symlink(&root, &alias).unwrap();
+        fs::write(root.join("first"), b"abc").unwrap();
+        let raw = OsStr::from_bytes(b"name-\xff");
+        fs::hard_link(root.join("first"), root.join(raw)).unwrap();
+        symlink("first", root.join("link")).unwrap();
+        fs::write(other.join(raw), b"different").unwrap();
+        fs::create_dir(root.join("sub")).unwrap();
+        fs::write(root.join("sub/item"), b"original").unwrap();
+        symlink(".", other.join("sub")).unwrap();
+        let selected = [c"sub", c"first", c"name-\xff", c"link", c"missing"];
+        let names = selected.into_iter().inspect(|name| {
+            if name.to_bytes() == raw.as_bytes() {
+                fs::remove_file(&alias).unwrap();
+                symlink(&other, &alias).unwrap();
+            }
+        });
+        let totals = Sizes::measure(&alias, names, true, &gio::Cancellable::new()).unwrap();
+        assert_eq!((totals.files, totals.bytes), (3, 14));
+        assert!(totals.skipped && totals.unavailable);
+    }
+
+    #[test]
     fn large_selection_can_be_cancelled_between_files() {
         let file = std::env::current_exe().unwrap();
         let size = fs::metadata(&file).unwrap().len();
-        let paths = std::iter::repeat_n(file, 100_000);
+        let folder = file.parent().unwrap();
+        let name = CString::new(file.file_name().unwrap().as_bytes()).unwrap();
+        let names = std::iter::repeat_n(name.as_c_str(), 100_000);
         let cancel = gio::Cancellable::new();
-        let measured = Sizes::measure(paths.clone(), false, &cancel).unwrap();
+        let measured = Sizes::measure(folder, names.clone(), false, &cancel).unwrap();
         assert_eq!(measured.files, 100_000);
         assert_eq!(measured.bytes, u128::from(size) * 100_000);
         let mut seen = 0;
-        let interrupted = paths.inspect(|_| {
+        let interrupted = names.inspect(|_| {
             seen += 1;
             if seen == 5 {
                 cancel.cancel();
             }
         });
-        assert!(Sizes::measure(interrupted, false, &cancel).is_none());
+        assert!(Sizes::measure(folder, interrupted, false, &cancel).is_none());
         assert_eq!(seen, 5);
     }
 }

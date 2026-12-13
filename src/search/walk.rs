@@ -7,6 +7,7 @@ use rustix::{
     io::Errno,
 };
 
+use super::Paths;
 use crate::{directory::FilenameMatcher, scan::hidden_names};
 
 /// Return the number of inaccessible entries. Only pending directories and
@@ -17,11 +18,14 @@ pub(super) fn walk(
     text: &str,
     show_hidden: bool,
     cancel: &gio::Cancellable,
-    mut found: impl FnMut(&std::path::Path, &OsStr) -> bool,
+    mut emit: impl FnMut(Paths) -> bool,
 ) -> usize {
     if text.is_empty() || cancel.is_cancelled() {
         return 0;
     }
+    let mut packet = Paths::default();
+    let mut first = true;
+    let mut flush = |packet: &mut Paths| packet.len() == 0 || emit(std::mem::take(packet));
     let query = FilenameMatcher::new(text);
     let utf8 = glib::filename_charsets().0;
     let mut pending = vec![root];
@@ -63,7 +67,16 @@ pub(super) fn walk(
             skipped += 1;
             continue;
         };
-        while let Some(result) = children.next() {
+        loop {
+            // Flush before a potentially slow buffer refill. Never hold a
+            // sparse result while waiting for more I/O or the next directory.
+            #[cfg(target_os = "linux")]
+            if children.is_buffer_empty() && !flush(&mut packet) {
+                return skipped;
+            }
+            let Some(result) = children.next() else {
+                break;
+            };
             if cancel.is_cancelled() {
                 return skipped;
             }
@@ -84,6 +97,7 @@ pub(super) fn walk(
                 continue;
             }
             let kind = match entry.file_type() {
+                FileType::Unknown if !flush(&mut packet) => return skipped,
                 FileType::Unknown => match statat(&fd, raw, AtFlags::SYMLINK_NOFOLLOW) {
                     Ok(stat) => FileType::from_raw_mode(stat.st_mode),
                     Err(_) => {
@@ -96,14 +110,23 @@ pub(super) fn walk(
             if kind == FileType::Directory {
                 pending.push(folder.join(name));
             }
-            let matches = if utf8 && let Some(name) = name.to_str() {
-                query.matches(name)
+            let matches = if utf8 {
+                query.matches_filename(name)
             } else {
                 query.matches(&glib::filename_display_name(name))
             };
-            if matches && !found(&folder, name) {
-                return skipped;
+            if matches {
+                packet.push(&folder, name);
+                if first || packet.len() == super::PACKET_SIZE || cfg!(not(target_os = "linux")) {
+                    first = false;
+                    if !flush(&mut packet) {
+                        return skipped;
+                    }
+                }
             }
+        }
+        if !flush(&mut packet) {
+            return skipped;
         }
     }
     skipped
@@ -130,8 +153,8 @@ mod tests {
             "TRACE",
             true,
             &gio::Cancellable::new(),
-            |folder, name| {
-                hits.push(folder.join(name));
+            |paths| {
+                hits.extend((0..paths.len()).map(|i| paths.get(i).unwrap()));
                 true
             },
         );

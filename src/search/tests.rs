@@ -27,8 +27,8 @@ fn recursive_search_preserves_duplicate_names_and_skips_hidden_subtrees_and_link
             "port",
             hidden,
             &gio::Cancellable::new(),
-            |folder, name| {
-                hits.push(folder.join(name));
+            |paths| {
+                hits.extend((0..paths.len()).map(|i| paths.get(i).unwrap()));
                 true
             },
         );
@@ -40,8 +40,8 @@ fn recursive_search_preserves_duplicate_names_and_skips_hidden_subtrees_and_link
 
     let cancel = gio::Cancellable::new();
     let mut count = 0;
-    walk(root.clone(), "port", true, &cancel, |_, _| {
-        count += 1;
+    walk(root.clone(), "port", true, &cancel, |paths| {
+        count += paths.len();
         cancel.cancel();
         true
     });
@@ -57,8 +57,8 @@ fn recursive_search_preserves_duplicate_names_and_skips_hidden_subtrees_and_link
             "port",
             false,
             &gio::Cancellable::new(),
-            |_, _| {
-                count += 1;
+            |paths| {
+                count += paths.len();
                 true
             },
         );
@@ -73,22 +73,58 @@ fn search_wakes_on_sparse_hits_and_cancellation_releases_a_full_queue() {
     use std::sync::Arc;
     let matches = Arc::new(Matches::new());
     let (send, mut receive) = mpsc::unbounded();
-    assert!(matches.push(Path::new(""), "one".as_ref(), &send));
-    assert!(matches.push(Path::new(""), "two".as_ref(), &send));
+    let packet = |name: &str| {
+        let mut paths = Paths::default();
+        paths.push(Path::new(""), name.as_ref());
+        paths
+    };
+    assert!(matches.push(packet("one"), &send));
+    assert!(matches.push(packet("two"), &send));
     receive.try_recv().unwrap();
     let paths = matches.take();
-    assert_eq!(paths.get(0), Some("one".into()));
-    assert_eq!(paths.get(1), Some("two".into()));
+    assert_eq!(paths[0].get(0), Some("one".into()));
+    assert_eq!(paths[1].get(0), Some("two".into()));
     assert!(receive.try_recv().is_err());
 
-    for _ in 0..1024 {
-        assert!(matches.push(Path::new(""), "batch".as_ref(), &send));
+    for _ in 0..2 {
+        let mut batch = Paths::default();
+        for _ in 0..PACKET_SIZE {
+            batch.push(Path::new(""), "batch".as_ref());
+        }
+        assert!(matches.push(batch, &send));
     }
     let worker = {
         let matches = matches.clone();
-        std::thread::spawn(move || matches.push(Path::new(""), "pending".as_ref(), &send))
+        std::thread::spawn(move || matches.push(packet("pending"), &send))
     };
     matches.close();
     assert!(!worker.join().unwrap());
-    assert_eq!(matches.take().len(), 0);
+    assert!(matches.take().is_empty());
+}
+
+#[test]
+fn search_streams_first_hit_then_bounded_packets_and_a_partial_tail() {
+    let root = tempfile::tempdir().unwrap();
+    for i in 0..1030 {
+        fs::write(root.path().join(format!("hit-{i}")), []).unwrap();
+    }
+    let mut sizes = Vec::new();
+    let mut hits = std::collections::HashSet::new();
+    let skipped = walk(
+        root.path().to_owned(),
+        "hit",
+        false,
+        &gio::Cancellable::new(),
+        |paths| {
+            sizes.push(paths.len());
+            for i in 0..paths.len() {
+                assert!(hits.insert(paths.get(i).unwrap()));
+            }
+            true
+        },
+    );
+    assert_eq!(skipped, 0);
+    assert_eq!(hits.len(), 1030);
+    assert_eq!(sizes[0], 1);
+    assert!(sizes.iter().all(|&size| (1..=PACKET_SIZE).contains(&size)));
 }
