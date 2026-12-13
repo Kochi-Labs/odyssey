@@ -71,6 +71,8 @@ For a regular file, choose **Change only the extension** to preview the full nam
 
 ### Open a path and pin folders
 
+Click a folder in the path below the heading to jump to it, or use **Tab** and **Enter** to follow a link. **Parents** lists all ancestors, nearest first, including folders hidden by a narrow window. Use the arrow keys and **Enter** to choose one. **Alt+Left** returns to the original folder in one step.
+
 Press **Ctrl+L**, enter an absolute local path or one starting with `~/`, then press **Enter**. Spaces are literal. **Escape** returns to the file list. A missing or unreadable folder leaves the current location and history intact. **Back** returns to the previous folder after a successful visit.
 
 Open a folder and choose **Places → Pin Folder**. Use the pencil beside a bookmark to rename or remove it. A missing target stays pinned so you can retry after reconnecting a drive. Odyssey saves local bookmarks in `$XDG_CONFIG_HOME/odyssey/bookmarks.ini` (normally `~/.config/odyssey/bookmarks.ini`).

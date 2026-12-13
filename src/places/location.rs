@@ -91,7 +91,7 @@ async fn check_folder(
 // Typed locations and bookmarks use the same check. Only a successful
 // open reaches Directory (and therefore the existing navigation history).
 pub(crate) struct Location {
-    pub label: gtk::Label,
+    path: gtk::Box,
     entry: gtk::Entry,
     error: gtk::Label,
     focus_files: Box<dyn Fn()>,
@@ -109,13 +109,7 @@ impl Drop for Location {
 impl Location {
     pub fn new(directory: &Directory, focus_files: impl Fn() + 'static) -> Rc<Self> {
         let location = Rc::new(Self {
-            label: gtk::Label::builder()
-                .xalign(0.0)
-                .selectable(true)
-                .single_line_mode(true)
-                .css_classes(["odyssey-path"])
-                .ellipsize(gtk::pango::EllipsizeMode::Start)
-                .build(),
+            path: gtk::Box::new(gtk::Orientation::Horizontal, 5),
             entry: gtk::Entry::builder()
                 .placeholder_text("Folder path or SFTP / WebDAV address")
                 .tooltip_text("Folder location (Ctrl+L)")
@@ -137,6 +131,7 @@ impl Location {
                 .build(),
             pending: RefCell::default(),
         });
+        super::breadcrumbs::install(&location.path, &location);
         location.cancel_button.connect_clicked(glib::clone!(
             #[weak]
             location,
@@ -195,7 +190,7 @@ impl Location {
     }
 
     pub fn append_to(&self, heading: &gtk::Box) {
-        heading.append(&self.label);
+        heading.append(&self.path);
         heading.append(&self.entry);
         heading.append(&self.cancel_button);
         heading.append(&self.error);
@@ -217,7 +212,7 @@ impl Location {
                 }
             });
             location.entry.set_text(text.as_deref().unwrap_or(""));
-            location.label.hide();
+            location.path.hide();
             location.entry.set_visible(true);
             location.entry.grab_focus();
             location.entry.select_region(0, -1);
@@ -238,7 +233,7 @@ impl Location {
     fn dismiss(&self) {
         self.cancel();
         self.entry.hide();
-        self.label.set_visible(true);
+        self.path.set_visible(true);
     }
 
     fn show_error(&self, message: &str) {
