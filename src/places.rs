@@ -1,5 +1,6 @@
 mod bookmarks;
 mod breadcrumbs;
+pub(crate) mod library;
 mod location;
 mod mounts;
 mod tree;
@@ -117,6 +118,7 @@ pub(super) fn sidebar(location: &Rc<Location>) -> gtk::Box {
             }
         }
     ));
+    library::append_buttons(&menu);
     menu.append(&trash);
     mounts::install(&menu, location);
     bookmarks::install(&menu, location);
