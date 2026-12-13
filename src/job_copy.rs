@@ -125,6 +125,15 @@ impl CopyBatch {
                 break;
             }
         }
+        metadata
+            .modified()
+            .and_then(|mtime| output.set_modified(mtime))
+            .map_err(|error| {
+                io::Error::new(
+                    error.kind(),
+                    format!("Could not preserve the file's modification time: {error}"),
+                )
+            })?;
         checkpoint()?;
         stage.publish(&output, &pinned.directory, &name)
     }

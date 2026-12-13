@@ -570,6 +570,9 @@ pub(crate) fn verify_display(app: &gtk::Application, directory: &Directory) {
         .and_downcast::<gtk::SpinButton>()
         .unwrap();
     assert!(width.grab_focus());
+    // Wayland registers the first focused text input asynchronously. Let the
+    // compositor process that request before the test closes the editor.
+    display.sync();
     width.set_value(100.);
     dialog.response(gtk::ResponseType::Accept);
     assert_eq!(view.preferences[0].get().0, [0, 128, 100, 0, 0]);

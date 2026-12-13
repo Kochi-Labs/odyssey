@@ -20,6 +20,35 @@ For the desktop Trash view and restore, install the GVfs GIO module and Trash se
 cargo run --release --locked -- ~/Downloads
 ```
 
+### Install the desktop launcher for your user
+
+Run these commands from the repository root. The launcher uses the `odyssey` executable on your **desktop session’s PATH**. If you just added `$HOME/.local/bin` to your login PATH, sign out and back in before testing. The `desktop-file-utils` package supplies the validation and MIME database commands.
+
+```sh
+cargo build --release --locked
+data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
+app_id=io.github.kochi_labs.Odyssey
+desktop-file-validate "data/$app_id.desktop"
+install -Dm755 target/release/odyssey "$HOME/.local/bin/odyssey"
+install -Dm644 "data/$app_id.svg" "$data_home/icons/hicolor/scalable/apps/$app_id.svg"
+install -Dm644 "data/$app_id.desktop" "$data_home/applications/$app_id.desktop"
+update-desktop-database "$data_home/applications"
+```
+
+Choose **Odyssey** from the application menu to open Home. For a local folder, choose **Open With → Odyssey** where the desktop offers folder handlers. You can check the same launch with `gio launch "$data_home/applications/$app_id.desktop" "/path/to/Folder With Spaces"`. Set a preferred file manager separately in your desktop settings if desired.
+
+To remove this user-local installation, run the following. If you selected Odyssey as your default, choose another file manager in desktop settings first.
+
+```sh
+data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
+app_id=io.github.kochi_labs.Odyssey
+rm -f "$HOME/.local/bin/odyssey" "$data_home/applications/$app_id.desktop" \
+    "$data_home/icons/hicolor/scalable/apps/$app_id.svg"
+update-desktop-database "$data_home/applications"
+```
+
+### Browse a folder
+
 Omit the path to open your home directory. Use **Back** (Alt+Left) or **Forward** (Alt+Right) to return to your previous position. Each tab remembers the focused item and scroll position for up to 128 visits. **Up** (Alt+Up) highlights the folder you just left. If an item disappeared or is hidden, Odyssey scrolls nearby without selecting a different file. **Places** opens Home, configured personal folders, or File System. **Show hidden** (Ctrl+H) reveals dotfiles and entries named in a local folder’s `.hidden` file.
 
 Press **F5** or **Ctrl+R**, or choose **View → Refresh Folder**, to reread the active folder. Refresh keeps the current filter and surviving selections. It also retries a folder that failed to open. Press **F1** or choose **View → Keyboard Shortcuts** to search commands by name or key.
@@ -118,6 +147,8 @@ Open the **Tabs** menu or press **Ctrl+T** to open the current location in anoth
 
 Select one item and press **Alt+Enter** for **Properties**, or open its menu with a right-click, **Shift+F10** or the **Menu** key. The dialog shows its type, size in bytes when available, location, modification time and any symbolic link target. A folder’s size describes the directory entry itself.
 
+For a regular file, choose **Calculate** under **SHA-256** to read it on a background worker. Use **Copy Digest**, or paste a published checksum into **Expected digest** and choose **Compare**. You can cancel a calculation or close Properties. Remote locations must provide a verifiable file version.
+
 **Properties** shows the owner, group and Unix permission bits for local files and folders. To run your own script, select **Execute** in the **Owner** row and choose **Apply Permissions**. For a folder, **Read** lists names and **Execute** allows entering the folder and accessing items by name. Changes affect the selected item, including any hard links to it. Its children keep their existing permissions.
 
 Closing the dialog discards unapplied edits. Only the owner or an administrator can edit permissions. Odyssey checks the item’s identity again before saving and reports any failure in the dialog. Symbolic links show their target without offering permission edits.
@@ -205,6 +236,8 @@ With the file list focused, select files or folders and press **Delete** or choo
 
 Open **Places → Trash**, select items, then choose **Restore** from the context menu (**Shift+F10** from the keyboard). Hover over a name to see its original path when two entries look alike. If another item occupies the destination, choose **Keep in Trash** or enter a different filename to restore alongside it. Odyssey attempts the rest of the batch before asking about conflicts.
 
+For one item, choose **Restore To…** to pick another local folder on the same filesystem, including when its original folder has been removed. The chooser shows the original filename. If that name is occupied, you can keep the item in Trash or rename it in the chosen folder.
+
 Odyssey uses the desktop’s Trash locations and recorded original paths. Restore publishes each file, folder or symlink with a single no-overwrite rename. A missing original parent, inaccessible volume or unsupported move leaves the item in Trash. [Desktop Trash specification](https://specifications.freedesktop.org/trash/latest/) · [GIO Trash](https://docs.gtk.org/gio/method.File.trash.html) · [GVfs restore implementation](https://github.com/GNOME/gvfs/blob/master/daemon/trashlib/trashitem.c)
 
 Opening Trash starts its GVfs monitor on demand. Additions and removals refresh the affected rows. Ordinary folder entries use the existing compact filename storage, and the Trash view shares the file-operation worker used for copies.
@@ -226,6 +259,8 @@ To work in the same folder, select local files, folders or symbolic links and ri
 For a single symbolic link, **Show Target** opens its containing folder and selects the resolved target without launching it. Relative targets are resolved from the link’s folder. A missing target or loop leaves the current folder open and displays the error in the status bar.
 
 For a destination picker, right-click a regular file or a group of files and choose **Copy Files To…**. Press **Ctrl+J** or open **Operations** to see the destination, progress and any per-file errors. You can navigate away and return while the job continues.
+
+Copies of local regular files keep the source modification time to the precision supported by the destination filesystem. If setting that time fails, Operations reports the error and the file stays unpublished.
 
 Jobs run in submission order. Cancelling a queued job skips it entirely. Cancelling a running job keeps copies already published, discards the unfinished copy and skips the remaining files. If the destination name already exists, Odyssey leaves it untouched, reports that item and continues. Folder copies include hidden items and preserve symlinks without following them. A special file, a folder nested more than 256 levels deep or a destination inside the source prevents publication of that tree. A finished job stays in Operations until you dismiss it.
 
