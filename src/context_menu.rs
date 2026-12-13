@@ -14,6 +14,10 @@ pub(super) struct FileMenu {
 
 impl FileMenu {
     fn row_at(&self, widget: &gtk::Widget) -> Option<(u32, gtk::Widget)> {
+        // Treat a heading like the background for context menus and transfers.
+        if widget.has_css_class("odyssey-group-heading") {
+            return None;
+        }
         self.rows.borrow().iter().find_map(|row| {
             let item = row.upgrade()?;
             let parent = item.child()?.parent()?;
@@ -480,6 +484,23 @@ pub(super) fn install(
         let menu = menu.clone();
         move |widget| menu.row_at(widget).map(|row| row.0)
     });
+    // A heading shares its list item with the first file. Claim presses on
+    // the label before GTK selects or activates the file underneath it.
+    let heading = gtk::GestureClick::new();
+    heading.set_propagation_phase(gtk::PropagationPhase::Capture);
+    heading.connect_pressed(glib::clone!(
+        #[weak]
+        list,
+        move |gesture, _, x, y| {
+            if list
+                .pick(x, y, gtk::PickFlags::DEFAULT)
+                .is_some_and(|widget| widget.has_css_class("odyssey-group-heading"))
+            {
+                gesture.set_state(gtk::EventSequenceState::Claimed);
+            }
+        }
+    ));
+    list.add_controller(heading);
     // Capture the secondary button before GtkListView changes its selection.
     let click = gtk::GestureClick::new();
     click.set_button(gdk::BUTTON_SECONDARY);

@@ -178,6 +178,17 @@ Click **Name**, **Size** or **Modified**, or focus the header with **Tab** and p
 
 The order follows you as you navigate in that window. Folders stay first in either direction. Within each group, unavailable values come last and equal sizes or timestamps use ascending filename order. Size compares file bytes and Modified compares timestamps, including fractions of a second when the filesystem supplies them.
 
+### Group a folder
+
+Choose **View → Group By**. Each heading keeps the current sort order beneath it. The arrow keys, **Shift** selection, **Ctrl+A** and file actions work across headings.
+
+- **Kind** uses the file type and name. **Unknown** covers unrecognized files.
+- **Extension** uses the last suffix and ignores case. `photo.JPG` and `scan.jpg` appear together. Folders stay separate, and `.env` and unsuffixed names appear under **No extension**.
+- **Modified Date** groups by local calendar day. **Month modified** groups by month and year. The newest dates come first and unavailable timestamps appear under **Unknown**.
+- **Related formats** puts `cover.jpg`, `cover.png` and `cover.svg` under **cover**. Unmatched files go under **Other files**. This uses filenames only and leaves the files in place.
+
+Odyssey remembers grouping automatically for each local folder in `$XDG_CONFIG_HOME/odyssey/views/groups`. Choose **None** to clear that folder’s grouping and return to the flat list. Grouping in Trash and remote locations lasts for the current visit.
+
 ### Trash and restore
 
 With the file list focused, select files or folders and press **Delete** or choose **Move to Trash**. This also works for partial downloads. Failed items stay at their source and appear under **Operations** (**Ctrl+J**). Odyssey has no permanent-delete fallback.

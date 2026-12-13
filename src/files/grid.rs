@@ -233,6 +233,7 @@ impl Tile {
             .build();
         tile.append(&icon);
         tile.append(&name);
+        super::group_heading(item, &tile);
         item.set_child(Some(&tile));
         Self {
             item: item.downgrade(),

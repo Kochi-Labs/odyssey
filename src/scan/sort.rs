@@ -73,7 +73,7 @@ impl SortOrder {
 
 // Sizes occupy one i64, with -1 reserved for unavailable values. File
 // timestamps keep signed seconds and nanoseconds (including pre-epoch dates).
-type Value = Option<(i64, u32)>;
+pub(super) type Value = Option<(i64, u32)>;
 
 // Exact signed seconds and 30 nanosecond bits cover roughly 544 years.
 // Promote the entire column only if a filesystem supplies a date outside
@@ -111,7 +111,7 @@ impl SortValues {
         }
     }
 
-    fn get(&self, i: usize) -> Value {
+    pub(crate) fn get(&self, i: usize) -> Value {
         match self {
             Self::Names => None,
             Self::Sizes(values) => (values[i] >= 0).then(|| (values[i], 0)),
@@ -326,6 +326,7 @@ pub(super) fn native_values(
     entries: &[Entry],
     key: SortKey,
     cancel: &gio::Cancellable,
+    mut cached: impl FnMut(&Entry) -> Option<Value>,
 ) -> Result<SortValues, glib::Error> {
     let mut values = SortValues::with_capacity(key, entries.len());
     if key == SortKey::Name {
@@ -341,9 +342,10 @@ pub(super) fn native_values(
         if i % 64 == 0 {
             cancel.set_error_if_cancelled()?;
         }
-        let value = dir
-            .as_ref()
-            .and_then(|dir| key.native_value(dir, &mut name, entry));
+        let value = cached(entry).unwrap_or_else(|| {
+            dir.as_ref()
+                .and_then(|dir| key.native_value(dir, &mut name, entry))
+        });
         values.push(value);
     }
     Ok(values)
@@ -370,7 +372,7 @@ pub(crate) fn resort(
     } else if folder.is_native()
         && let Some(path) = folder.path()
     {
-        native_values(&path, entries, order.key, cancel)?
+        native_values(&path, entries, order.key, cancel, |_| None)?
     } else {
         // Re-enumerate the virtual directory with the requested attribute in
         // each batch instead of issuing a synchronous IPC call for every row.
@@ -423,7 +425,7 @@ pub(crate) fn merge_sorted(
 
 #[cfg(test)]
 thread_local! {
-    static SORT_QUERIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static SORT_QUERIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]

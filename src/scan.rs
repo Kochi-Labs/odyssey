@@ -1,5 +1,8 @@
 mod sort;
 
+#[cfg(test)]
+pub(crate) use sort::SORT_QUERIES;
+
 pub(crate) use sort::{SortKey, SortOrder, SortValues, merge_sorted, resort};
 
 use std::{
@@ -209,6 +212,14 @@ impl Entry {
 
     pub(super) fn display_name(&self) -> &str {
         self.filename.display_name()
+    }
+
+    pub(super) fn grouping_name(&self) -> &Path {
+        // A Trash key may be completely unrelated to the original filename.
+        match self.filename {
+            Filename::Trash(_) => Path::new(self.display_name()),
+            _ => self.name(),
+        }
     }
 
     pub(super) fn sort_key(&self) -> (bool, &str, &Path) {
@@ -513,6 +524,32 @@ fn gio_entries(
     Ok((entries.finish(), values))
 }
 
+// The sort and grouping keys can be different. Preserve sort order while
+// collecting modification times in one worker pass, including on GIO mounts.
+pub(crate) fn modified_values(
+    folder: &gio::File,
+    entries: &[Entry],
+    cancel: &gio::Cancellable,
+    cached: impl FnMut(&Entry) -> Option<sort::Value>,
+) -> Result<SortValues, glib::Error> {
+    if folder.is_native()
+        && let Some(path) = folder.path()
+    {
+        return sort::native_values(&path, entries, SortKey::Modified, cancel, cached);
+    }
+    let (remote, times) = gio_entries(folder, SortKey::Modified, cancel)?;
+    let by_name: std::collections::HashMap<_, _> = remote
+        .iter()
+        .enumerate()
+        .map(|(i, entry)| (entry.name(), times.get(i)))
+        .collect();
+    let mut values = SortValues::with_capacity(SortKey::Modified, entries.len());
+    for entry in entries {
+        values.push(by_name.get(entry.name()).copied().flatten());
+    }
+    Ok(values)
+}
+
 pub(crate) fn scan_sorted(
     folder: &gio::File,
     order: SortOrder,
@@ -523,7 +560,7 @@ pub(crate) fn scan_sorted(
         && let Some(path) = folder.path()
     {
         let mut entries = native_entries(&path, cancel)?;
-        let mut values = sort::native_values(&path, &entries, order.key, cancel)?;
+        let mut values = sort::native_values(&path, &entries, order.key, cancel, |_| None)?;
         values.arrange(&mut entries, order, cancel)?;
         return Ok((entries, values));
     }

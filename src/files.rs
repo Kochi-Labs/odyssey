@@ -351,6 +351,41 @@ impl RowQuery {
     }
 }
 
+// A heading belongs to the first visible file in a section. GTK recycles
+// that file as a unit, keeping arrows, ranges and context menus file-only.
+fn group_heading(item: &gtk::ListItem, container: &gtk::Box) {
+    let label = OnceCell::<gtk::Label>::new();
+    item.connect_item_notify(glib::clone!(
+        #[weak]
+        container,
+        move |item| {
+            let title = item
+                .item()
+                .and_downcast::<gio::FileInfo>()
+                .and_then(|info| info.attribute_string(crate::directory::GROUP_HEADING));
+            if let Some(title) = title {
+                let heading = label.get_or_init(|| {
+                    let heading = gtk::Label::builder()
+                        .accessible_role(gtk::AccessibleRole::Heading)
+                        .xalign(0.)
+                        .single_line_mode(true)
+                        .ellipsize(gtk::pango::EllipsizeMode::Middle)
+                        .max_width_chars(1)
+                        .css_classes(["odyssey-group-heading"])
+                        .build();
+                    container.prepend(&heading);
+                    heading
+                });
+                heading.set_label(&title);
+                heading.set_tooltip_text(Some(&title));
+                heading.set_visible(true);
+            } else if let Some(heading) = label.get() {
+                heading.set_visible(false);
+            }
+        }
+    ));
+}
+
 pub(super) fn entry_rows(view: &Rc<View>) -> gtk::SignalListItemFactory {
     let factory = gtk::SignalListItemFactory::new();
     let view = view.clone();
@@ -359,7 +394,10 @@ pub(super) fn entry_rows(view: &Rc<View>) -> gtk::SignalListItemFactory {
         view.track(&columns);
         columns.row.add_css_class("odyssey-file-row");
         columns.name.add_css_class("odyssey-file-name");
-        item.set_child(Some(&columns.row));
+        let container = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        container.append(&columns.row);
+        group_heading(item, &container);
+        item.set_child(Some(&container));
         let query = columns.query.clone();
         columns.row.connect_map(glib::clone!(
             #[weak]
