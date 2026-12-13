@@ -25,7 +25,7 @@ pub(super) struct Changes {
     pub edits: Vec<NameEdit>,
     pub names: HashSet<PathBuf>,
     pub rescan: bool,
-    // Only a metadata-sorted native folder needs this short-lived journal.
+    // Only metadata-based sorting or grouping needs this native journal.
     written: HashSet<PathBuf>,
     detached: HashSet<PathBuf>,
 }
@@ -177,7 +177,9 @@ pub(super) fn reconcile(
     changes: &Changes,
     cancel: &gio::Cancellable,
 ) -> Result<Option<(Vec<Entry>, SortValues)>, glib::Error> {
-    let native_attributes = if previous.order.key == SortKey::Name {
+    let metadata = previous.order.key != SortKey::Name
+        || previous.groups.as_ref().is_some_and(|g| g.times.is_some());
+    let native_attributes = if !metadata {
         "standard::name,standard::display-name,standard::type,standard::is-symlink"
     } else {
         "standard::name,standard::display-name,standard::type,standard::is-symlink,unix::nlink"
@@ -208,7 +210,7 @@ pub(super) fn reconcile(
                 let entry = if let Some(hidden) = &hidden {
                     // Linux reports a write under one name even when other
                     // entries refer to the same inode and their sort keys change.
-                    if previous.order.key != SortKey::Name
+                    if metadata
                         && info.file_type() == gio::FileType::Regular
                         && info.attribute_uint32("unix::nlink") > 1
                     {

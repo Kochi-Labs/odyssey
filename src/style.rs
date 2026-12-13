@@ -86,6 +86,7 @@ listview.odyssey-list > row:selected {
     background-color: alpha(@od_accent, 0.17);
     color: @od_ink;
 }
+.odyssey-group-heading { color: @od_accent; font-weight: 600; border-bottom: 1px solid @od_line; padding: 8px 6px 7px; }
 .odyssey-file-detail { color: alpha(@od_ink, 0.72); font-size: 0.92em; }
 .odyssey-file-icon { color: alpha(@od_ink, 0.72); }
 .odyssey-folder-icon { color: @od_accent; }

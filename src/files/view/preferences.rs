@@ -1,4 +1,6 @@
 //! View preferences are snapshots. Only explicit menu actions write them.
+mod grouping;
+
 use std::{
     cell::Cell,
     fs,
@@ -27,7 +29,7 @@ fn folder_key(file: &gio::File) -> Option<String> {
         .map(Into::into)
 }
 
-fn read(path: &Path) -> Option<Layout> {
+fn read_setting(path: &Path) -> Option<String> {
     // A valid entry is a short line. Reject oversized or special files
     // without letting a bad setting stall queued saves.
     let file = fs::File::options()
@@ -42,6 +44,11 @@ fn read(path: &Path) -> Option<Layout> {
     if file.take(64).read_to_string(&mut data).ok()? == 64 {
         return None;
     }
+    Some(data)
+}
+
+fn read(path: &Path) -> Option<Layout> {
+    let data = read_setting(path)?;
     let mut parts = data.split_whitespace();
     if parts.next()? != "v1" {
         return None;
@@ -52,6 +59,10 @@ fn read(path: &Path) -> Option<Layout> {
 }
 
 fn save(path: &Path, layout: Layout) -> io::Result<()> {
+    write_setting(path, &format!("v1 {} {}", layout.mode(), layout.zoom))
+}
+
+fn write_setting(path: &Path, setting: &str) -> io::Result<()> {
     let parent = path.parent().unwrap();
     fs::DirBuilder::new()
         .recursive(true)
@@ -60,7 +71,7 @@ fn save(path: &Path, layout: Layout) -> io::Result<()> {
     // A separate atomic replacement for each key keeps independent windows
     // and processes from overwriting each other's folder choices.
     let mut temp = tempfile::NamedTempFile::new_in(parent)?;
-    writeln!(temp, "v1 {} {}", layout.mode(), layout.zoom)?;
+    writeln!(temp, "{setting}")?;
     temp.persist(path)?;
     Ok(())
 }
@@ -114,6 +125,7 @@ pub(super) fn install(
     let Some(directory) = view.directory.upgrade() else {
         return;
     };
+    grouping::install(view, &directory, app, actions);
     let menu = gio::Menu::new();
     let folder = gio::SimpleAction::new("save-folder-view", None);
     let default = gio::SimpleAction::new("save-default-view", None);

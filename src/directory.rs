@@ -1,4 +1,7 @@
 mod changes;
+mod grouping;
+#[cfg(test)]
+mod grouping_tests;
 #[cfg(test)]
 mod sort_tests;
 
@@ -21,6 +24,10 @@ use crate::scan::{Entry, SortKey, SortOrder, SortValues, resort, scan_sorted};
 use crate::selection::FileSelection;
 pub(super) use changes::NameEdit;
 use changes::{Changes, affected_hard_links, link_target_changed, linked_manifest, reconcile};
+pub(crate) use grouping::GroupBy;
+use grouping::Groups;
+
+pub(crate) const GROUP_HEADING: &str = "odyssey::group-heading";
 
 // Keep filenames in sorted order. GTK requests FileInfo objects only for the
 // rows it needs, and gets the same object while another consumer holds it.
@@ -31,12 +38,13 @@ pub(super) struct Rows {
 }
 
 // Keep keys aligned with the exact entries they describe across worker and
-// filter changes. Name order retains no size or timestamp array.
+// filter changes. Flat name order retains no size or timestamp array.
 #[derive(Default)]
 struct Snapshot {
     entries: Vec<Entry>,
     values: SortValues,
     order: SortOrder,
+    groups: Option<Groups>,
 }
 
 #[cfg(test)]
@@ -82,6 +90,11 @@ enum VisibleRows {
     Range(Range<usize>),
     Split(Range<usize>, Range<usize>),
     Indexed(Vec<usize>),
+    Grouped {
+        indices: Vec<usize>,
+        positions: Vec<usize>,
+        headings: HashMap<usize, Arc<str>>,
+    },
 }
 
 impl Default for VisibleRows {
@@ -118,11 +131,18 @@ impl VisibleRows {
         Self::Indexed(first.chain(second).chain(positions).collect())
     }
 
+    fn heading(&self, position: usize) -> Option<&str> {
+        match self {
+            Self::Grouped { headings, .. } => headings.get(&position).map(AsRef::as_ref),
+            _ => None,
+        }
+    }
+
     fn len(&self) -> usize {
         match self {
             Self::Range(range) => range.len(),
             Self::Split(first, second) => first.len() + second.len(),
-            Self::Indexed(indices) => indices.len(),
+            Self::Indexed(indices) | Self::Grouped { indices, .. } => indices.len(),
         }
     }
 
@@ -137,7 +157,9 @@ impl VisibleRows {
                     (offset < second.len()).then(|| second.start + offset)
                 }
             }
-            Self::Indexed(indices) => indices.get(position).copied(),
+            Self::Indexed(indices) | Self::Grouped { indices, .. } => {
+                indices.get(position).copied()
+            }
         }
     }
 
@@ -156,6 +178,10 @@ impl VisibleRows {
                 }
             }
             Self::Indexed(indices) => indices.binary_search(&entry_index).ok(),
+            Self::Grouped { positions, .. } => positions
+                .get(entry_index)
+                .copied()
+                .filter(|&i| i != usize::MAX),
         }
     }
 }
@@ -198,6 +224,7 @@ mod imp {
         #[property(get, set = Self::set_filter_text)]
         pub(super) filter_text: RefCell<String>,
         pub(super) sort: Cell<SortOrder>,
+        pub(super) group: Cell<GroupBy>,
         pub(super) sort_requested: Cell<bool>,
         pub(super) error: Cell<bool>,
         pub(super) ready: Cell<bool>,
@@ -255,11 +282,13 @@ mod imp {
         fn item(&self, position: u32) -> Option<glib::Object> {
             let rows = self.rows.borrow();
             let entry = rows.at(position as usize)?;
+            let heading = rows.visible.heading(position as usize);
             let mut objects = self.objects.borrow_mut();
             if let Some(info) = objects.get(entry.name()).and_then(glib::WeakRef::upgrade)
                 && entry.kind == info.file_type()
                 && info.is_hidden() == entry.hidden
                 && info.display_name().as_str() == entry.display_name()
+                && info.attribute_string(GROUP_HEADING).as_deref() == heading
             {
                 return Some(info.upcast());
             }
@@ -268,6 +297,9 @@ mod imp {
             info.set_display_name(entry.display_name());
             info.set_file_type(entry.file_type());
             info.set_is_hidden(entry.hidden);
+            if let Some(label) = heading {
+                info.set_attribute_string(GROUP_HEADING, label);
+            }
             let child = self.file.borrow().as_ref()?.child(entry.name());
             info.set_attribute_object("standard::file", &child);
             // A long scroll can visit every row without republishing the model.
@@ -454,13 +486,25 @@ impl Directory {
         let state = self.imp();
         let order = self.sort_order().activate(key);
         state.sort.set(order);
+        self.reorder();
+        order
+    }
+
+    pub(crate) fn group_by(&self, choice: GroupBy) {
+        if self.imp().group.replace(choice) != choice {
+            self.reorder();
+        }
+    }
+
+    fn reorder(&self) {
+        let state = self.imp();
         state.sort_requested.set(true);
         if let Some(task) = state.refresh.take() {
             task.abort();
         }
         if state.warmup.borrow().is_some() {
             // Trash registers its monitor before scanning with the latest order.
-            return order;
+            return;
         }
         let active = state.scan.borrow().clone();
         if let Some(active) = active {
@@ -470,7 +514,6 @@ impl Directory {
         } else {
             self.start_scan();
         }
-        order
     }
 
     #[cfg(test)]
@@ -511,6 +554,7 @@ impl Directory {
         self.stop();
         let state = self.imp();
         state.sort_requested.set(false);
+        state.group.set(GroupBy::None);
         if !folder.has_uri_scheme("trash") && state.sort.get().key == SortKey::Deleted {
             state.sort.set(SortOrder::default());
         }
@@ -590,6 +634,7 @@ impl Directory {
                         && let Some(name) = name.as_deref()
                         && name != Path::new(".hidden")
                         && directory.sort_order().key == SortKey::Name
+                        && !directory.imp().group.get().needs_time()
                         && directory.imp().ready.get()
                         && directory.imp().scan.borrow().is_none()
                         && !directory.imp().linked_manifest.get()
@@ -603,7 +648,11 @@ impl Directory {
                             file,
                             other,
                             event,
-                            directory.sort_order().key,
+                            if directory.imp().group.get().needs_time() {
+                                SortKey::Modified
+                            } else {
+                                directory.sort_order().key
+                            },
                         );
                     }
                     if directory.imp().changes.borrow().pending() {
@@ -667,6 +716,7 @@ impl Directory {
         self.imp().scan.replace(Some(cancel.clone()));
         let changes = self.imp().changes.take();
         let order = self.sort_order();
+        let grouping = self.imp().group.get();
         let previous = self
             .imp()
             .ready
@@ -677,7 +727,8 @@ impl Directory {
             .is_some_and(|snapshot| snapshot.order == order)
             && !changes.rescan
             && !changes.names.is_empty();
-        let detached_write = order.key != SortKey::Name && changes.has_detached_writes();
+        let detached_write =
+            (order.key != SortKey::Name || grouping.needs_time()) && changes.has_detached_writes();
         let bound: HashSet<_> = if incremental || detached_write {
             self.imp()
                 .objects
@@ -718,15 +769,21 @@ impl Directory {
                 // rescan repairs every key; reload details for the bound rows.
                 invalidate.extend(bound.iter().cloned());
             }
+            let mut prior = None;
             let result = match previous.as_deref() {
-                Some(snapshot) if !changes.pending() => resort(
-                    &folder,
-                    &snapshot.entries,
-                    snapshot.order,
-                    &snapshot.values,
-                    order,
-                    &worker_cancel,
-                ),
+                Some(snapshot) if !changes.pending() => {
+                    if snapshot.order == order {
+                        prior = Some((snapshot, &queried));
+                    }
+                    resort(
+                        &folder,
+                        &snapshot.entries,
+                        snapshot.order,
+                        &snapshot.values,
+                        order,
+                        &worker_cancel,
+                    )
+                }
                 Some(snapshot)
                     if incremental
                         && !detached_write
@@ -743,7 +800,10 @@ impl Directory {
                         &changes,
                         &worker_cancel,
                     ) {
-                        Ok(Some(entries)) => Ok(entries),
+                        Ok(Some(entries)) => {
+                            prior = Some((snapshot, &queried));
+                            Ok(entries)
+                        }
                         Ok(None) => {
                             if let Some(path) = &path {
                                 invalidate
@@ -756,6 +816,23 @@ impl Directory {
                 }
                 _ => scan_sorted(&folder, order, &worker_cancel),
             };
+            let result = result.and_then(|(entries, values)| {
+                let groups = Groups::build(
+                    grouping,
+                    &folder,
+                    &entries,
+                    order,
+                    &values,
+                    prior,
+                    &worker_cancel,
+                )?;
+                Ok(Snapshot {
+                    entries,
+                    values,
+                    order,
+                    groups,
+                })
+            });
             (result, changes, aliased, invalidate)
         });
         glib::spawn_future_local(async move {
@@ -781,12 +858,8 @@ impl Directory {
             state.ready.set(result.is_ok());
             let requested = state.sort_requested.replace(false);
             match result {
-                Ok((entries, values)) => {
-                    let snapshot = Arc::new(Snapshot {
-                        entries,
-                        values,
-                        order,
-                    });
+                Ok(snapshot) => {
+                    let snapshot = Arc::new(snapshot);
                     changed.names.extend(invalidate);
                     directory.publish_edits(
                         directory.rows_for(snapshot),
@@ -830,7 +903,9 @@ impl Directory {
         let common = old.visible.len().min(new.visible.len());
         let same = |a: usize, b: usize| {
             let entry = old.at(a).expect("old visible position");
-            Some(entry) == new.at(b) && !changed.contains(entry.name())
+            Some(entry) == new.at(b)
+                && !changed.contains(entry.name())
+                && old.visible.heading(a) == new.visible.heading(b)
         };
         let prefix = (0..common).take_while(|&i| same(i, i)).count();
         let suffix = (0..common - prefix)
@@ -864,16 +939,19 @@ impl Directory {
         let text = state.filter_text.borrow();
         let query = (!text.is_empty()).then(|| glib::casefold(text.as_str()));
         let entries = &snapshot.entries;
-        let visible = if show_hidden && query.is_none() {
+        let include = |i: usize| {
+            let entry = &entries[i];
+            (show_hidden || !entry.hidden)
+                && query
+                    .as_ref()
+                    .is_none_or(|q| matches_filename(entry.display_name(), q))
+        };
+        let visible = if let Some(groups) = &snapshot.groups {
+            groups.visible(entries.len(), include)
+        } else if show_hidden && query.is_none() {
             VisibleRows::Range(0..entries.len())
         } else {
-            VisibleRows::from_positions((0..entries.len()).filter(|&i| {
-                let entry = &entries[i];
-                (show_hidden || !entry.hidden)
-                    && query
-                        .as_ref()
-                        .is_none_or(|q| matches_filename(entry.display_name(), q))
-            }))
+            VisibleRows::from_positions((0..entries.len()).filter(|&i| include(i)))
         };
         Rows { snapshot, visible }
     }
