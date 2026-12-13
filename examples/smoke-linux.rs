@@ -616,7 +616,8 @@ fn measure(
     let idle_start = Instant::now();
     thread::sleep(Duration::from_secs(3));
     let idle_s = idle_start.elapsed().as_secs_f64();
-    let ticks = cpu_ticks(pid)? - before;
+    let settled_ticks = cpu_ticks(pid)?;
+    let ticks = settled_ticks - before;
     let status = fs::read_to_string(format!("/proc/{pid}/status"))?;
     let resident_mib = memory_mib(&status, "VmRSS:")?;
     let peak_resident_mib = memory_mib(&status, "VmHWM:")?;
@@ -699,6 +700,7 @@ fn measure(
     } else {
         String::new()
     };
+    let settled_cpu_ms = 1000. * settled_ticks as f64 / hz as f64;
     let launch_cpu_s = launch_cpu_ms / 1000.;
     let digest =
         glib::compute_checksum_for_data(glib::ChecksumType::Sha256, &fs::read(&opts.binary)?)
@@ -720,6 +722,7 @@ fn measure(
   "launch_to_observed_count_ms": {elapsed_ms:.1},
   "launch_cpu_ticks": {launch_ticks},
   "launch_cpu_ms": {launch_cpu_ms:.1},
+  "settled_cpu_ms": {settled_cpu_ms:.1},
   "launch_cpu_s": {launch_cpu_s:.2},
   "resident_mib": {resident_mib:.2},
   "peak_resident_mib": {peak_resident_mib:.2},

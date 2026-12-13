@@ -34,10 +34,11 @@ struct Columns {
     widths: Cell<Widths>,
     item: glib::WeakRef<gtk::ListItem>,
     query: Rc<RowQuery>,
+    details_dirty: Rc<Cell<bool>>,
 }
 
 impl Columns {
-    fn new(item: &gtk::ListItem) -> Self {
+    fn new(item: &gtk::ListItem, details_dirty: Rc<Cell<bool>>) -> Self {
         let row = gtk::Box::builder()
             .spacing(GUTTER)
             .margin_start(16)
@@ -63,6 +64,7 @@ impl Columns {
             widths: Cell::new(Widths::NONE),
             item: item.downgrade(),
             query: Rc::default(),
+            details_dirty,
         }
     }
 
@@ -111,7 +113,9 @@ impl Columns {
 
     fn bind_item(self: &Rc<Self>, item: &gtk::ListItem) {
         self.query.cancel();
-        self.query.loaded.set(false);
+        self.query.finished.set(false);
+        #[cfg(test)]
+        self.query.requests.set(0);
         let Some(info) = item.item().and_downcast::<gio::FileInfo>() else {
             self.row.set_visible(false);
             return;
@@ -121,7 +125,7 @@ impl Columns {
         self.name.set_label(&name);
         self.name.set_tooltip_text(Some(&name));
         self.bind_details(&info);
-        self.query.load(item, self);
+        self.details_dirty.set(true);
     }
 
     fn bind_details(&self, info: &gio::FileInfo) {
@@ -286,7 +290,9 @@ fn column_headings(directory: &Directory) -> (gtk::Box, gtk::Label) {
 #[derive(Default)]
 struct RowQuery {
     request: RefCell<Option<gio::Cancellable>>,
-    loaded: Cell<bool>,
+    finished: Cell<bool>,
+    #[cfg(test)]
+    requests: Cell<usize>,
 }
 
 impl RowQuery {
@@ -296,10 +302,19 @@ impl RowQuery {
         }
     }
 
-    fn load(self: &Rc<Self>, item: &gtk::ListItem, columns: &Rc<Columns>) {
-        if !columns.row.is_mapped() || self.loaded.get() || self.request.borrow().is_some() {
+    fn load(self: &Rc<Self>, list: &gtk::ListView, columns: &Rc<Columns>) {
+        if !columns.row.is_mapped() || self.finished.get() || self.request.borrow().is_some() {
             return;
         }
+        let Some(bounds) = columns.row.compute_bounds(list) else {
+            return;
+        };
+        if bounds.y() >= list.height() as f32 || bounds.y() + bounds.height() <= 0. {
+            return;
+        }
+        let Some(item) = columns.item.upgrade() else {
+            return;
+        };
         let Some(info) = item.item().and_downcast::<gio::FileInfo>() else {
             return;
         };
@@ -321,6 +336,8 @@ impl RowQuery {
         } else {
             gio::FileQueryInfoFlags::NONE
         };
+        #[cfg(test)]
+        self.requests.set(self.requests.get() + 1);
         file.query_info_async(
             &attributes,
             flags,
@@ -336,8 +353,10 @@ impl RowQuery {
                         return;
                     }
                     state.request.take();
+                    // A failed read must not retry on every scroll. A fresh
+                    // binding (including refresh) permits another attempt.
+                    state.finished.set(true);
                     if let Ok(details) = result {
-                        state.loaded.set(true);
                         columns.bind_details(&details);
                         if in_trash && let Some(path) = crate::trash::original_path(&details) {
                             columns
@@ -386,7 +405,7 @@ pub(super) fn entry_rows(view: &Rc<View>) -> gtk::SignalListItemFactory {
     let factory = gtk::SignalListItemFactory::new();
     let view = view.clone();
     factory.connect_setup(move |_, item| {
-        let columns = Rc::new(Columns::new(item));
+        let columns = Rc::new(Columns::new(item, view.details_dirty.clone()));
         view.track(&columns);
         columns.row.add_css_class("odyssey-file-row");
         columns.name.add_css_class("odyssey-file-name");
@@ -402,15 +421,8 @@ pub(super) fn entry_rows(view: &Rc<View>) -> gtk::SignalListItemFactory {
             container
         });
         let query = columns.query.clone();
-        columns.row.connect_map(glib::clone!(
-            #[weak]
-            item,
-            #[weak]
-            columns,
-            #[strong]
-            query,
-            move |_| query.load(&item, &columns)
-        ));
+        let dirty = view.details_dirty.clone();
+        columns.row.connect_map(move |_| dirty.set(true));
         columns.row.connect_unmap(glib::clone!(
             #[strong]
             query,
