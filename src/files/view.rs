@@ -741,6 +741,12 @@ pub(crate) fn verify_display(app: &gtk::Application, directory: &Directory) {
     // a horizontal container. Buffered names still expose the actual file.
     for row in view.rows.borrow().iter().filter_map(Weak::upgrade) {
         assert_eq!(row.row.get().is_some(), row.icon.get().is_some());
+        if row.icon.get().is_none() {
+            assert!(
+                row.name.tooltip_text().is_none(),
+                "eager tooltip in overscan"
+            );
+        }
         if row.row.get().is_none()
             && let Some(item) = row.item.upgrade()
         {
@@ -763,6 +769,10 @@ pub(crate) fn verify_display(app: &gtk::Application, directory: &Directory) {
         adjustment.page_size()
     );
     wait_for(|| first.query.request.borrow().is_none());
+    assert_eq!(
+        first.name.tooltip_text().as_deref(),
+        Some(first.name.text().as_str())
+    );
     let size = first.fields[super::Field::Size as usize]
         .get()
         .expect("visible size column");
@@ -828,6 +838,10 @@ pub(crate) fn verify_display(app: &gtk::Application, directory: &Directory) {
     {
         let columns = last().unwrap();
         assert!(columns.icon.get().is_some());
+        assert_eq!(
+            columns.name.tooltip_text().as_deref(),
+            Some(columns.name.text().as_str())
+        );
         assert_eq!(columns.name.margin_start(), 0);
         assert_eq!(
             columns.item.upgrade().unwrap().child().as_ref(),
