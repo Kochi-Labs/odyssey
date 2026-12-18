@@ -270,21 +270,9 @@ impl Columns {
     fn bind_fields(&self, info: &gio::FileInfo) {
         for field in FIELDS.into_iter().filter(|f| self.widths.get().visible(*f)) {
             let label = self.fields[field as usize].get().expect("visible detail");
-            let value = field.format(info);
+            let (value, tooltip) = field.format(info);
             label.set_label(value.as_deref().unwrap_or("—"));
-            let tooltip = if field == Field::Modified {
-                info.modification_date_time()
-                    .and_then(|d| d.to_local().ok())
-                    .and_then(|d| d.format("%c").ok())
-                    .map(Into::into)
-            } else {
-                value
-            };
-            label.set_tooltip_text(Some(&format!(
-                "{} {}",
-                field.title(),
-                tooltip.as_deref().unwrap_or("unavailable")
-            )));
+            label.set_tooltip_text(Some(&tooltip));
         }
     }
 }
