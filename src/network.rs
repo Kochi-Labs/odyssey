@@ -43,6 +43,7 @@ struct Job {
     total: usize,
     skipped: Cell<usize>,
     retained: Cell<usize>,
+    streamed: Cell<u64>,
     state: Cell<State>,
     cancel: RefCell<gio::Cancellable>,
     message: RefCell<String>,
@@ -211,6 +212,7 @@ impl Job {
             cancel: RefCell::default(),
             skipped: Cell::new(0),
             retained: Cell::new(0),
+            streamed: Cell::new(0),
             message: RefCell::default(),
             labels: RefCell::default(),
         })
@@ -224,6 +226,12 @@ impl Job {
             self.total,
             self.skipped.get()
         );
+        if self.streamed.get() > 0 {
+            text.push_str(&format!(
+                " · {} streamed",
+                glib::format_size(self.streamed.get())
+            ));
+        }
         if self.retained.get() > 0 {
             text.push_str(&format!(
                 "\n{} copied, original retained",
@@ -373,15 +381,17 @@ async fn run(job: Rc<Job>) {
         let worker_cancel = cancel.clone();
         let record = job.journal.borrow().clone();
         let (mut send, mut recv) = mpsc::channel(0);
+        let mut streamed = job.streamed.get();
         let worker = gio::spawn_blocking(move || {
             let result = copy::transfer(
                 &mut item,
                 Some(&record),
                 &mut buffer,
                 &worker_cancel,
-                &mut |n, total| {
+                &mut |n, total, delta| {
+                    streamed = streamed.saturating_add(delta as u64);
                     if last.elapsed() >= Duration::from_millis(100) {
-                        let _ = send.try_send((n, total));
+                        let _ = send.try_send((n, total, streamed));
                         last = Instant::now();
                     }
                 },
@@ -389,9 +399,13 @@ async fn run(job: Rc<Job>) {
             if matches!(result, Ok(Outcome::Done | Outcome::Retained)) {
                 record.discard();
             }
-            (item, result, buffer, last)
+            (item, result, buffer, last, streamed)
         });
-        while let Some((n, total)) = recv.next().await {
+        while let Some((n, total, streamed)) = recv.next().await {
+            job.streamed.set(streamed);
+            if job.labels.borrow().is_empty() {
+                continue;
+            }
             let text = if total < 0 {
                 job.status(&format!("Current file · {n} bytes"))
             } else {
@@ -406,11 +420,12 @@ async fn run(job: Rc<Job>) {
                 }
             });
         }
-        let Ok((item, result, returned, updated)) = worker.await else {
+        let Ok((item, result, returned, updated, streamed)) = worker.await else {
             job.state.set(State::Failed);
             job.message.replace("Network worker failed.".into());
             break;
         };
+        job.streamed.set(streamed);
         buffer = returned;
         last = updated;
         if matches!(result, Ok(Outcome::Done | Outcome::Retained)) {
