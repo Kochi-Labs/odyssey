@@ -69,7 +69,7 @@ pub(super) fn watch(directory: &Directory, folder: &gio::File) -> Setup {
             match event {
                 Event::Changed(file, other, kind) => dir.changed(&file, other.as_ref(), kind),
                 Event::Unsupported => {
-                    dir.imp().monitor.take();
+                    dir.monitor_unsupported();
                     break;
                 }
                 Event::Reconcile => {
