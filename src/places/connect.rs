@@ -131,6 +131,7 @@ async fn choose(parent: &gtk::Window) -> Option<gio::File> {
         account: gtk::Entry::new(),
         path: gtk::Entry::new(),
         preview: gtk::Label::builder()
+            .accessible_role(gtk::AccessibleRole::Status)
             .wrap(true)
             .wrap_mode(gtk::pango::WrapMode::Char)
             .xalign(0.)
@@ -179,7 +180,13 @@ async fn choose(parent: &gtk::Window) -> Option<gio::File> {
     ));
     form.update();
     grid.attach(&form.preview, 0, 5, 2, 1);
-    grid.attach(&discovery(&form.host), 0, 6, 2, 1);
+    grid.attach(
+        &discovery(&form.host, || gio::File::for_uri("network:///")),
+        0,
+        6,
+        2,
+        1,
+    );
     let passwords = gtk::Button::with_label("Manage Saved Passwords");
     passwords.connect_clicked(|button| {
         button.set_sensitive(false);
@@ -218,13 +225,14 @@ async fn choose(parent: &gtk::Window) -> Option<gio::File> {
         .map(|uri| gio::File::for_uri(&uri.to_str()))
 }
 
-fn discovery(host: &gtk::Entry) -> gtk::Box {
+fn discovery(host: &gtk::Entry, root: impl Fn() -> gio::File + Clone + 'static) -> gtk::Box {
     let area = gtk::Box::new(gtk::Orientation::Vertical, 6);
     let controls = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     let start = gtk::Button::with_mnemonic("_Discover Servers");
     let cancel = gtk::Button::with_label("Stop");
     cancel.set_visible(false);
     let status = gtk::Label::builder()
+        .accessible_role(gtk::AccessibleRole::Status)
         .wrap(true)
         .xalign(0.)
         .max_width_chars(40)
@@ -278,8 +286,9 @@ fn discovery(host: &gtk::Entry) -> gtk::Box {
             let rows = rows.clone();
             let status = status.clone();
             let cancel = cancel.clone();
+            let root = root.clone();
             pending.replace(Some(glib::spawn_future_local(async move {
-                let message = discover(&rows, &host)
+                let message = discover(&rows, &host, root())
                     .await
                     .unwrap_or("Network discovery unavailable. Enter a server address above.");
                 status.set_text(message);
@@ -291,18 +300,71 @@ fn discovery(host: &gtk::Entry) -> gtk::Box {
 }
 
 fn unique_target(uri: &str, seen: &mut HashSet<String>) -> Option<glib::GString> {
-    let uri = remote_folder(uri).ok()?.uri();
-    seen.insert(uri.trim_end_matches('/').into()).then_some(uri)
+    // Skip exact repeat advertisements before parsing or involving GVfs.
+    // A new spelling must still pass validation and backend normalization.
+    let advertised = uri.trim_end_matches('/');
+    if seen.contains(advertised) {
+        return None;
+    }
+    let target = remote_folder(uri).ok()?.uri();
+    let canonical = target.trim_end_matches('/');
+    if !seen.insert(canonical.into()) {
+        return None;
+    }
+    // SMB can canonicalize the case of a share. Remember at most one
+    // original spelling for each of the 128 displayed destinations.
+    if advertised != canonical {
+        seen.insert(advertised.into());
+    }
+    Some(target)
 }
 
-async fn discover(rows: &gtk::Box, host: &gtk::Entry) -> Result<&'static str, glib::Error> {
+fn append_target(
+    rows: &gtk::Box,
+    host: &gtk::Entry,
+    info: &gio::FileInfo,
+    seen: &mut HashSet<String>,
+) -> bool {
+    let Some(uri) = info
+        .attribute_string(gio::FILE_ATTRIBUTE_STANDARD_TARGET_URI)
+        .and_then(|uri| unique_target(&uri, seen))
+    else {
+        return false;
+    };
+    let label = gtk::Label::builder()
+        .label(uri.as_str())
+        .xalign(0.)
+        .single_line_mode(true)
+        .ellipsize(gtk::pango::EllipsizeMode::Middle)
+        .max_width_chars(42)
+        .build();
+    let select = gtk::Button::builder()
+        .child(&label)
+        .tooltip_text(uri.as_str())
+        .build();
+    select.connect_clicked(glib::clone!(
+        #[weak]
+        host,
+        move |_| {
+            host.set_text(&uri);
+            host.grab_focus();
+        }
+    ));
+    rows.append(&select);
+    true
+}
+
+async fn discover(
+    rows: &gtk::Box,
+    host: &gtk::Entry,
+    root: gio::File,
+) -> Result<&'static str, glib::Error> {
     let mut seen: HashSet<String> = gio::VolumeMonitor::get()
         .mounts()
         .into_iter()
         .filter(|mount| !mount.is_shadowed())
         .map(|mount| mount.root().uri().trim_end_matches('/').into())
         .collect();
-    let root = gio::File::for_uri("network:///");
     let priority = glib::Priority::DEFAULT_IDLE;
     let entries = root
         .enumerate_children_future(
@@ -318,32 +380,9 @@ async fn discover(rows: &gtk::Box, host: &gtk::Entry) -> Result<&'static str, gl
             break;
         }
         for info in batch {
-            let Some(uri) = info
-                .attribute_string(gio::FILE_ATTRIBUTE_STANDARD_TARGET_URI)
-                .and_then(|uri| unique_target(&uri, &mut seen))
-            else {
+            if !append_target(rows, host, &info, &mut seen) {
                 continue;
-            };
-            let label = gtk::Label::builder()
-                .label(uri.as_str())
-                .xalign(0.)
-                .single_line_mode(true)
-                .ellipsize(gtk::pango::EllipsizeMode::Middle)
-                .max_width_chars(42)
-                .build();
-            let select = gtk::Button::builder()
-                .child(&label)
-                .tooltip_text(uri.as_str())
-                .build();
-            select.connect_clicked(glib::clone!(
-                #[weak]
-                host,
-                move |_| {
-                    host.set_text(&uri);
-                    host.grab_focus();
-                }
-            ));
-            rows.append(&select);
+            }
             count += 1;
             if count == 128 {
                 entries.close_future(priority).await?;
@@ -461,5 +500,60 @@ mod tests {
         }
         assert!(unique_target("smb://nas/other", &mut seen).is_some());
         assert!(unique_target("smb://nas/other", &mut seen).is_none());
+    }
+
+    #[test]
+    #[ignore = "requires a private GTK display and D-Bus"]
+    fn offline_discovery_refresh_and_advertised_share_selection() {
+        use crate::tests::{find, in_private_trash_session, wait_for};
+        in_private_trash_session(
+            "places::connect::tests::offline_discovery_refresh_and_advertised_share_selection",
+            |home| {
+                gtk::init().unwrap();
+                let host = gtk::Entry::new();
+                let calls = Rc::new(std::cell::Cell::new(0));
+                let root = gio::File::for_path(home);
+                let requests = calls.clone();
+                let controls = discovery(&host, move || {
+                    let i = requests.get();
+                    requests.set(i + 1);
+                    if i == 0 {
+                        root.clone()
+                    } else {
+                        gio::Vfs::local().file_for_uri("network:///")
+                    }
+                });
+                let area = controls.upcast_ref();
+                let start = find::<gtk::Button>(area, &|button| {
+                    button.label().as_deref() == Some("_Discover Servers")
+                })
+                .unwrap();
+                let status = find::<gtk::Label>(area, &|label| {
+                    label.property::<gtk::AccessibleRole>("accessible-role")
+                        == gtk::AccessibleRole::Status
+                })
+                .unwrap();
+                assert_eq!(calls.get(), 0);
+                start.emit_clicked();
+                assert_eq!(status.text(), "Looking for servers…");
+                wait_for(|| status.text() == "No new servers found.");
+                start.emit_clicked();
+                wait_for(|| status.text().contains("unavailable"));
+                assert_eq!(calls.get(), 2);
+
+                let rows = gtk::Box::new(gtk::Orientation::Vertical, 0);
+                let info = gio::FileInfo::new();
+                let mut seen = HashSet::new();
+                let uri = "smb://nas/share/Quarter%20Notes";
+                info.set_attribute_string(gio::FILE_ATTRIBUTE_STANDARD_TARGET_URI, uri);
+                assert!(append_target(&rows, &host, &info, &mut seen));
+                assert!(!append_target(&rows, &host, &info, &mut seen));
+                assert!(host.text().is_empty());
+                let choose = rows.first_child().and_downcast::<gtk::Button>().unwrap();
+                assert!(choose.next_sibling().is_none());
+                choose.emit_clicked();
+                assert_eq!(host.text(), remote_folder(uri).unwrap().uri());
+            },
+        );
     }
 }
