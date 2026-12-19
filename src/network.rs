@@ -102,8 +102,12 @@ impl Drop for Editing {
     }
 }
 
-pub(crate) fn busy(root: &gio::File) -> bool {
+pub(crate) fn editing(root: &gio::File) -> bool {
     EDITS.with_borrow(|folders| folders.iter().any(|f| f.equal(root) || f.has_prefix(root)))
+}
+
+pub(crate) fn busy(root: &gio::File) -> bool {
+    editing(root)
         || JOBS.with_borrow(|jobs| {
             jobs.iter().any(|job| {
                 matches!(
@@ -178,6 +182,23 @@ pub(crate) fn submit(
     let _ = window.activate_action("win.operations", None);
     schedule();
     true
+}
+
+// Keep a transfer queued while the test drives GTK callbacks. A real SMB
+// download may finish before the confirmation dialog receives its reply.
+#[cfg(test)]
+pub(crate) fn with_queued_transfer(source: gio::File, target: gio::File, check: impl FnOnce()) {
+    let item = Item {
+        source,
+        target,
+        moving: false,
+        started: false,
+        version: None,
+    };
+    let job = Job::new(VecDeque::from([item]), Journal::new(), State::Waiting);
+    JOBS.with_borrow_mut(|jobs| jobs.push(job.clone()));
+    check();
+    JOBS.with_borrow_mut(|jobs| jobs.retain(|other| !Rc::ptr_eq(other, &job)));
 }
 
 impl Job {
@@ -497,7 +518,9 @@ pub(crate) fn panel() -> gtk::Box {
     panel
 }
 
-pub(crate) fn panes_on(root: &gio::File) -> usize {
+// Keep only weak identities across a disconnect confirmation. A tab can
+// close while another one opens, leaving the same count but different users.
+pub(crate) fn panes_on(root: &gio::File) -> Vec<glib::WeakRef<Directory>> {
     DIRECTORIES.with_borrow(|dirs| {
         dirs.iter()
             .filter_map(glib::WeakRef::upgrade)
@@ -505,7 +528,8 @@ pub(crate) fn panes_on(root: &gio::File) -> usize {
                 d.file()
                     .is_some_and(|f| f.equal(root) || f.has_prefix(root))
             })
-            .count()
+            .map(|dir| dir.downgrade())
+            .collect()
     })
 }
 

@@ -136,7 +136,7 @@ fn loopback_samba() {
         // GTK may retain window actions, controllers and models after close.
         (initial, tabs, window)
     };
-    wait_for(|| crate::network::panes_on(&private) == 0);
+    wait_for(|| crate::network::panes_on(&private).is_empty());
     drop(retained);
     directory.open(&nested.parent().unwrap());
     wait_for(|| directory.file().unwrap().equal(&first) && directory.is_ready());
@@ -160,14 +160,18 @@ fn loopback_samba() {
     assert!(other.directory.file().unwrap().equal(&public));
     connect("private", Some(&password));
     assert!(directory.file().unwrap().equal(&private));
-    let window = gtk::Window::builder().child(&menu).build();
-    window.present();
-    crate::network::watch(&directory);
-    crate::network::watch(&other.directory);
-    other.open_file(first);
-    wait_for(|| crate::network::panes_on(&private) == 2);
+    // Keep the guest share open on the same host while two real browser
+    // windows use the private share. The fixture retains the login prompt.
+    let app = gtk::Application::builder()
+        .application_id("io.github.kochi_labs.Odyssey.DisconnectTest")
+        .flags(gio::ApplicationFlags::NON_UNIQUE)
+        .build();
+    app.register(gio::Cancellable::NONE).unwrap();
+    let left = crate::show_browser(&app, Directory::for_folder(&private), &jobs).initial_page();
+    let window = app.windows().pop().unwrap();
+    let widget = window.upcast_ref::<gtk::Widget>();
     let action = || {
-        crate::tests::find(menu.upcast_ref(), &|button: &gtk::Button| {
+        crate::tests::find(widget, &|button: &gtk::Button| {
             button.is_sensitive()
                 && button.tooltip_text().is_some_and(|text| {
                     text.starts_with("Disconnect ") && text.contains("/private")
@@ -180,20 +184,72 @@ fn loopback_samba() {
             .filter_map(|widget| widget.downcast::<gtk::MessageDialog>().ok())
             .find(|dialog| dialog.is_mapped())
     };
-    for response in [gtk::ResponseType::Cancel, gtk::ResponseType::Accept] {
+    let confirm = || {
         wait_for(|| action().is_some());
         action().unwrap().emit_clicked();
         wait_for(|| prompt().is_some());
-        let confirm = prompt().unwrap();
-        assert!(confirm.secondary_text().unwrap().contains("volume: 2"));
-        confirm.response(response);
-        wait_for(|| prompt().is_none());
-        if response == gtk::ResponseType::Cancel {
-            assert_eq!(crate::network::panes_on(&private), 2);
-        }
+        prompt().unwrap()
+    };
+    wait_for(|| left.directory.is_ready() && window.is_mapped());
+    let operations = crate::tests::find(widget, &|b: &gtk::MenuButton| {
+        b.label().as_deref() == Some("Operations")
+    })
+    .unwrap();
+    let check_blocked = || {
+        wait_for(|| operations.popover().is_some_and(|p| p.is_mapped()));
+        assert!(prompt().is_none());
+        assert!(left.directory.status().contains("Volume in use"));
+        assert!(left.directory.file().unwrap().equal(&private));
+        operations.popdown();
+        wait_for(|| !operations.popover().unwrap().is_mapped());
+    };
+    let source = nested.child("report #1.txt");
+    let target = local.child("download");
+    crate::network::with_queued_transfer(source.clone(), target.clone(), || {
+        assert!(!crate::network::busy(&public));
+        wait_for(|| action().is_some());
+        action().unwrap().emit_clicked();
+        check_blocked();
+    });
+    let pending = confirm();
+    crate::network::with_queued_transfer(target, source, || {
+        pending.response(gtk::ResponseType::Accept);
+        check_blocked();
+    });
+
+    // The first confirmation cannot authorize a newly opened pane.
+    let pending = confirm();
+    assert!(pending.secondary_text().unwrap().contains("volume: 1"));
+    let right = crate::show_browser(&app, Directory::for_folder(&first), &jobs).initial_page();
+    wait_for(|| right.directory.is_ready());
+    pending.response(gtk::ResponseType::Accept);
+    wait_for(|| left.directory.status().contains("Another pane"));
+    assert_eq!(crate::network::panes_on(&private).len(), 2);
+
+    let pending = confirm();
+    assert!(pending.secondary_text().unwrap().contains("volume: 2"));
+    pending.response(gtk::ResponseType::Cancel);
+    wait_for(|| left.directory.status() == "Disconnect cancelled.");
+    assert_eq!(crate::network::panes_on(&private).len(), 2);
+
+    confirm().response(gtk::ResponseType::Accept);
+    wait_for(|| crate::network::panes_on(&local).len() == 2);
+    assert!(other.directory.file().unwrap().equal(&public));
+    assert!(!crate::network::busy(&private));
+    // Reauthenticate once, then retry the second window's exact subfolder.
+    connect("private", Some(&password));
+    assert!(directory.file().unwrap().equal(&private));
+    let retry = crate::tests::find(right.pane.upcast_ref(), &|b: &gtk::Button| {
+        b.label().as_deref() == Some("Retry") && b.is_visible()
+    })
+    .unwrap();
+    retry.emit_clicked();
+    wait_for(|| right.directory.is_ready() && right.directory.file().unwrap().equal(&first));
+    assert!(left.directory.file().unwrap().equal(&local));
+    for window in app.windows() {
+        window.close();
     }
-    wait_for(|| crate::network::panes_on(&local) == 2);
-    window.close();
+    wait_for(|| crate::network::panes_on(&private).is_empty());
     other.directory.stop();
     directory.stop();
     fs::File::create_new(home.join("passed")).unwrap();

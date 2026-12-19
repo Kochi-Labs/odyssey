@@ -50,10 +50,13 @@ fn refresh(list: &gtk::Box, location: &Rc<Location>, monitor: &gio::VolumeMonito
         let root = mount.root();
         let title = if root.is_native() {
             root.parse_name()
-        } else if super::remote_folder(&root.uri()).is_ok() {
-            root.uri()
         } else {
-            mount.name()
+            let uri = root.uri();
+            if super::location::remote_uri(&uri).is_ok() {
+                uri
+            } else {
+                mount.name()
+            }
         };
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         row.append(&gtk::Image::from_gicon(&mount.symbolic_icon()));
@@ -117,11 +120,25 @@ async fn disconnect(
     jobs: &Jobs,
 ) {
     let root = mount.root();
-    let busy = || crate::network::busy(&root) || (root.is_native() && !jobs.is_idle());
-    let wait =
-        "Volume in use. Wait for transfers to finish or cancel them in Operations, then try again.";
-    if busy() {
-        directory.set_status_text(wait);
+    // Another window can start work while the confirmation is open.
+    // Keep cancellation in Operations so the user chooses exactly which
+    // job to stop. An edit is not cancellable from that panel.
+    let blocked = || {
+        if !crate::network::busy(&root) && (!root.is_native() || jobs.is_idle()) {
+            return false;
+        }
+        if crate::network::editing(&root) {
+            directory
+                .set_status_text("Volume in use. Wait for the edit to finish, then try again.");
+        } else {
+            directory.set_status_text(
+                "Volume in use. Wait for transfers or cancel them in Operations, then try again.",
+            );
+            let _ = parent.activate_action("win.operations", None);
+        }
+        true
+    };
+    if blocked() {
         return;
     }
     let panes = crate::network::panes_on(&root);
@@ -130,7 +147,7 @@ async fn disconnect(
         .transient_for(parent)
         .destroy_with_parent(true)
         .text(format!("Disconnect {title}?"))
-        .secondary_text(format!("Open panes using this volume: {panes}. They will return to Home. Saved bookmarks will remain."))
+        .secondary_text(format!("Open panes using this volume: {}. They will return to Home. Saved bookmarks will remain.", panes.len()))
         .build();
     dialog.add_button("Cancel", gtk::ResponseType::Cancel);
     dialog.add_button("Disconnect", gtk::ResponseType::Accept);
@@ -138,10 +155,17 @@ async fn disconnect(
     let response = dialog.run_future().await;
     dialog.close();
     if response != gtk::ResponseType::Accept {
+        directory.set_status_text("Disconnect cancelled.");
         return;
     }
-    if busy() {
-        directory.set_status_text(wait);
+    if blocked() {
+        return;
+    }
+    if crate::network::panes_on(&root)
+        .iter()
+        .any(|pane| !panes.contains(pane))
+    {
+        directory.set_status_text("Another pane now uses this volume. Review them and try again.");
         return;
     }
     directory.set_status_text("Disconnecting volume…");
@@ -152,7 +176,9 @@ async fn disconnect(
         .await;
     directory.set_status_text(match result {
         Ok(()) => "Volume disconnected.",
-        Err(error) if error.matches(gio::IOErrorEnum::Busy) => wait,
+        Err(error) if error.matches(gio::IOErrorEnum::Busy) => {
+            "Volume in use. Close any open files or transfers and try again."
+        }
         Err(error) if error.matches(gio::IOErrorEnum::Cancelled) => "Disconnect cancelled.",
         Err(_) => "Could not disconnect this volume. Close any open files and try again.",
     });
