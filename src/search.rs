@@ -144,10 +144,19 @@ impl Panel {
                 }
             });
             let mut slice = Instant::now();
+            let mut sparse = false;
             while receiver.next().await.is_some() {
+                // Publish the first hit immediately. When each folder supplies
+                // only a handful of hits, combine subsequent notifications
+                // without making the worker wait for another directory.
+                if sparse {
+                    glib::timeout_future(Duration::from_millis(2)).await;
+                }
                 let Some(panel) = weak.upgrade() else { return };
+                let before = panel.results.n_items();
                 panel.results.append(incoming.take());
                 let count = panel.results.n_items();
+                sparse = before > 0 && count.saturating_sub(before) < 32;
                 if count == 1 || slice.elapsed() >= Duration::from_millis(4) {
                     panel.status.set_label(&format!("Searching… {count} found"));
                     drop(panel);

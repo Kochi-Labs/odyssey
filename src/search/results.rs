@@ -14,12 +14,31 @@ use std::{
 pub(super) struct Paths {
     directories: Vec<(usize, PathBuf)>,
     names: Vec<u8>,
-    ends: Vec<usize>,
+    // Byte offsets only increase. Most packets of 512 hits fit in 64 KiB.
+    // Keep any larger offsets in a suffix without repacking earlier hits.
+    ends: Vec<u16>,
+    wide_ends: Vec<usize>,
 }
 
 impl Paths {
     pub(super) fn len(&self) -> usize {
-        self.ends.len()
+        self.ends.len() + self.wide_ends.len()
+    }
+
+    fn push_end(&mut self, end: usize) {
+        if let Ok(short) = u16::try_from(end) {
+            self.ends.push(short);
+        } else {
+            self.wide_ends.push(end);
+        }
+    }
+
+    fn end(&self, index: usize) -> usize {
+        if index < self.ends.len() {
+            usize::from(self.ends[index])
+        } else {
+            self.wide_ends[index - self.ends.len()]
+        }
     }
 
     pub(super) fn push(&mut self, parent: &Path, name: &OsStr) {
@@ -28,10 +47,10 @@ impl Paths {
             .last()
             .is_none_or(|(_, dir)| dir.as_os_str() != parent.as_os_str())
         {
-            self.directories.push((self.ends.len(), parent.to_owned()));
+            self.directories.push((self.len(), parent.to_owned()));
         }
         self.names.extend_from_slice(name.as_bytes());
-        self.ends.push(self.names.len());
+        self.push_end(self.names.len());
     }
 
     // A slow filesystem can force a flush before every metadata lookup.
@@ -48,14 +67,23 @@ impl Paths {
             }
         }
         let bytes = self.names.len();
-        self.ends
-            .extend(other.ends.into_iter().map(|end| bytes + end));
+        for end in other
+            .ends
+            .into_iter()
+            .map(usize::from)
+            .chain(other.wide_ends)
+        {
+            self.push_end(bytes + end);
+        }
         self.names.extend(other.names);
     }
 
     pub(super) fn get(&self, position: usize) -> Option<PathBuf> {
-        let &end = self.ends.get(position)?;
-        let start = position.checked_sub(1).map_or(0, |i| self.ends[i]);
+        if position >= self.len() {
+            return None;
+        }
+        let end = self.end(position);
+        let start = position.checked_sub(1).map_or(0, |i| self.end(i));
         let group = self
             .directories
             .partition_point(|(first, _)| *first <= position)
@@ -207,6 +235,11 @@ mod tests {
         assert!(
             batches
                 .iter()
+                .all(|(_, batch)| batch.wide_ends.capacity() == 0)
+        );
+        assert!(
+            batches
+                .iter()
                 .all(|(_, batch)| batch.directories.len() <= 2)
         );
         for (i, dir) in [(0, "a"), (49_999, "a"), (50_000, "b"), (99_999, "b")] {
@@ -215,6 +248,32 @@ mod tests {
                 .and_downcast::<glib::BoxedAnyObject>()
                 .unwrap();
             assert_eq!(*row.borrow::<PathBuf>(), Path::new(dir).join(raw));
+        }
+    }
+
+    #[test]
+    fn large_packets_keep_exact_offsets_across_push_and_merge() {
+        let full = OsStr::from_bytes(&[0xff; 255]);
+        let byte = OsStr::from_bytes(b"\xfe");
+        for split in [0, 256, 257, 258] {
+            let mut paths = Paths::default();
+            let mut tail = Paths::default();
+            for i in 0..259 {
+                let packet = if i < split { &mut paths } else { &mut tail };
+                let (parent, name) = match i {
+                    0..=256 => ("a", full),
+                    257 => ("b", byte),
+                    _ => ("c", full),
+                };
+                packet.push(Path::new(parent), name);
+            }
+            paths.extend(tail);
+            assert_eq!(paths.ends.last(), Some(&u16::MAX));
+            assert_eq!(paths.wide_ends, [65_536, 65_791]);
+            assert_eq!(paths.get(256), Some(Path::new("a").join(full)));
+            assert_eq!(paths.get(257), Some(Path::new("b").join(byte)));
+            assert_eq!(paths.get(258), Some(Path::new("c").join(full)));
+            assert_eq!(paths.get(259), None);
         }
     }
 

@@ -23,6 +23,9 @@ use crate::{
 };
 
 const GUTTER: i32 = 12;
+// GTK binds rows before the first allocation. Cover the initial 620px
+// window even at minimum Compact zoom (12px icon + 4px vertical margins).
+const INITIAL_ICON_ROWS: u32 = 40;
 
 pub(super) fn is_filmstrip(widget: &gtk::Widget) -> bool {
     widget
@@ -32,7 +35,7 @@ pub(super) fn is_filmstrip(widget: &gtk::Widget) -> bool {
 
 struct Columns {
     row: gtk::Box,
-    icon: gtk::Image,
+    icon: OnceCell<gtk::Image>,
     name: gtk::Label,
     fields: [OnceCell<gtk::Label>; FIELDS.len()],
     widths: Cell<Widths>,
@@ -43,26 +46,18 @@ struct Columns {
 
 impl Columns {
     fn new(item: &gtk::ListItem, details_dirty: Rc<Cell<bool>>) -> Self {
-        let row = gtk::Box::builder()
-            .spacing(GUTTER)
-            .margin_start(16)
-            .margin_end(16)
-            .build();
-        let name = gtk::Label::builder()
-            .xalign(0.0)
-            .hexpand(true)
-            .single_line_mode(true)
-            .ellipsize(gtk::pango::EllipsizeMode::Middle)
-            .build();
-        let icon = gtk::Image::builder()
-            .accessible_role(gtk::AccessibleRole::Presentation)
-            .css_classes(["odyssey-file-icon"])
-            .build();
-        row.append(&icon);
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, GUTTER);
+        row.set_margin_start(16);
+        row.set_margin_end(16);
+        let name = gtk::Label::new(None);
+        name.set_xalign(0.);
+        name.set_hexpand(true);
+        name.set_single_line_mode(true);
+        name.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
         row.append(&name);
         Self {
             row,
-            icon,
+            icon: OnceCell::new(),
             name,
             fields: Default::default(),
             widths: Cell::new(Widths::NONE),
@@ -76,7 +71,14 @@ impl Columns {
         let margin = if layout.compact() { 2 } else { 7 };
         self.row.set_margin_top(margin);
         self.row.set_margin_bottom(margin);
-        self.icon.set_pixel_size(layout.icon_size());
+        if let Some(icon) = self.icon.get() {
+            icon.set_pixel_size(layout.icon_size());
+        } else {
+            // Reserve both axes so inserting the icon cannot shift the name
+            // or change the estimated scroll range.
+            self.name.set_height_request(layout.icon_size());
+            self.name.set_margin_start(layout.icon_size() + GUTTER);
+        }
         let previous = self.widths.replace(widths);
         if previous == widths {
             return;
@@ -100,7 +102,15 @@ impl Columns {
             .any(|&field| widths.visible(field) != previous.visible(field))
             && let Some(item) = self.item.upgrade()
         {
-            self.bind_item(&item);
+            // Changing visible fields invalidates the metadata request,
+            // but the item, name, tooltip and icon have not changed.
+            self.reset_query();
+            if self.has_fields()
+                && let Some(info) = item.item().and_downcast::<gio::FileInfo>()
+            {
+                self.bind_fields(&info);
+            }
+            self.details_dirty.set(true);
         }
     }
 
@@ -138,11 +148,15 @@ impl Columns {
         }
     }
 
-    fn bind_item(self: &Rc<Self>, item: &gtk::ListItem) {
+    fn reset_query(&self) {
         self.query.cancel();
         self.query.finished.set(false);
         #[cfg(test)]
         self.query.requests.set(0);
+    }
+
+    fn bind_item(self: &Rc<Self>, item: &gtk::ListItem) {
+        self.reset_query();
         let Some(info) = item.item().and_downcast::<gio::FileInfo>() else {
             self.row.set_visible(false);
             return;
@@ -151,12 +165,37 @@ impl Columns {
         let name = info.display_name();
         self.name.set_label(&name);
         self.name.set_tooltip_text(Some(&name));
+        if item.position() < INITIAL_ICON_ROWS {
+            self.ensure_icon();
+        }
         self.bind_details(&info);
         self.details_dirty.set(true);
     }
 
+    fn ensure_icon(&self) -> &gtk::Image {
+        self.icon.get_or_init(|| {
+            let icon = gtk::Image::builder()
+                .accessible_role(gtk::AccessibleRole::Presentation)
+                .css_classes(["odyssey-file-icon"])
+                .pixel_size(self.name.height_request())
+                .build();
+            self.name.set_margin_start(0);
+            self.name.set_height_request(-1);
+            self.row.prepend(&icon);
+            icon
+        })
+    }
+
     fn bind_details(&self, info: &gio::FileInfo) {
-        let icon = &self.icon;
+        if let Some(icon) = self.icon.get() {
+            Self::bind_icon(icon, info);
+        }
+        if self.has_fields() {
+            self.bind_fields(info);
+        }
+    }
+
+    fn bind_icon(icon: &gtk::Image, info: &gio::FileInfo) {
         if info.file_type() == gio::FileType::Directory {
             icon.set_icon_name(Some("folder-symbolic"));
             icon.add_css_class("odyssey-folder-icon");
@@ -169,10 +208,6 @@ impl Columns {
             } else {
                 icon.set_icon_name(Some("text-x-generic-symbolic"));
             }
-        }
-
-        if self.has_fields() {
-            self.bind_fields(info);
         }
     }
 
@@ -469,13 +504,24 @@ impl RowQuery {
         let Some(bounds) = columns.row.compute_bounds(list) else {
             return;
         };
-        if bounds.y() >= list.height() as f32 || bounds.y() + bounds.height() <= 0. {
+        let height = list.height() as f32;
+        let bottom = bounds.y() + bounds.height();
+        let visible = bounds.y() < height && bottom > 0.;
+        if !visible {
             // GTK keeps some offscreen rows mapped. Release their remote
             // slots on completion so a new page can make progress.
             if busy {
                 self.cancel();
             }
-            return;
+            // Prepare one page of icons ahead of scrolling, using only the
+            // listing. Keep metadata reads strictly inside the viewport.
+            if columns.icon.get().is_some()
+                || bounds.height() <= 0.
+                || bounds.y() >= height * 2.
+                || bottom <= -height
+            {
+                return;
+            }
         }
         if busy {
             return;
@@ -486,6 +532,12 @@ impl RowQuery {
         let Some(info) = item.item().and_downcast::<gio::FileInfo>() else {
             return;
         };
+        if columns.icon.get().is_none() {
+            Columns::bind_icon(columns.ensure_icon(), &info);
+        }
+        if !visible {
+            return;
+        }
         let Some(file) = info
             .attribute_object("standard::file")
             .and_downcast::<gio::File>()
