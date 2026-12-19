@@ -29,6 +29,10 @@ test = true
 name = "compare-launch"
 test = true
 
+[[example]]
+name = "network-fixture"
+test = true
+
 [dev-dependencies]
 crc32fast = "1"
 serde_json = "1"

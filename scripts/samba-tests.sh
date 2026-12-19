@@ -3,14 +3,12 @@ set -euo pipefail
 
 # A private Samba account database and loopback-only port. Nothing is installed
 # into the user's keyring or the system Samba configuration.
-for tool in cargo python3 smbd pdbedit openssl setsid timeout dbus-run-session; do
+for tool in cargo smbd pdbedit openssl setsid timeout dbus-run-session; do
     command -v "$tool" >/dev/null || { echo "Missing Samba test dependency: $tool" >&2; exit 1; }
 done
 (( EUID != 0 )) || { echo "Run the fixture as an unprivileged user." >&2; exit 1; }
-binary=$(cargo test --locked --bin odyssey --no-run --message-format=json-render-diagnostics |
-    python3 -c 'import json, sys
-[test] = [record["executable"] for record in map(json.loads, sys.stdin) if record.get("executable")]
-print(test)')
+fixture=$(cargo run --quiet --locked --example network-fixture -- path)
+binary=$("$fixture" test-binary)
 umask 077
 root=$(mktemp -d)
 pid=
@@ -33,10 +31,7 @@ export XDG_CONFIG_HOME="$root/config" XDG_CACHE_HOME="$root/cache" XDG_STATE_HOM
 mkdir -p "$XDG_RUNTIME_DIR" "$root/samba" "$root/share/Quarter Notes/旧"
 printf 'sample\n' > "$root/share/Quarter Notes/旧/Report #1.txt"
 user=$(id -un)
-port=$(python3 -c 'import socket
-with socket.socket() as s:
-    s.bind(("127.0.0.1", 0))
-    print(s.getsockname()[1])')
+port=$("$fixture" port)
 cat > "$root/smb.conf" <<EOF
 [global]
     interfaces = 127.0.0.1
@@ -75,17 +70,7 @@ printf '%s\n%s\n' "$secret" "$secret" | pdbedit -s "$root/smb.conf" -t -a "$user
 printf '%s' "$secret" > "$root/odyssey-smb-fixture"
 setsid smbd -F --no-process-group -s "$root/smb.conf" --debug-stdout >"$root/server.log" 2>&1 &
 pid=$!
-python3 - "$port" <<'PY'
-import socket, sys, time
-for _ in range(100):
-    try:
-        with socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=.1):
-            break
-    except OSError:
-        time.sleep(.05)
-else:
-    sys.exit("Samba failed to start")
-PY
+"$fixture" wait-samba "$port"
 kill -0 "$pid"
 export ODYSSEY_SMB_PORT=$port ODYSSEY_SMB_USER=$user
 timeout -k 5s 60s dbus-run-session -- "$binary" --ignored --exact places::location::smb::loopback_samba --nocapture

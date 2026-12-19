@@ -303,8 +303,11 @@ fn fixture(
         }
         "davs" => {
             command
-                .arg("python3")
-                .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/test-webdav.py"))
+                .arg(
+                    std::env::var_os("ODYSSEY_NETWORK_FIXTURE")
+                        .expect("run scripts/network-tests.sh"),
+                )
+                .arg("serve-davs")
                 .arg(addr.port().to_string());
             command.env("ODYSSEY_PASSWORD", password);
             let pin = fs::read_to_string(home.join("fingerprint")).unwrap();

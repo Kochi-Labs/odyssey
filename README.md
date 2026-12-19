@@ -184,7 +184,16 @@ ODYSSEY_TEST_WEBDAV_PORT=18765 cargo test --locked --bin odyssey places::locatio
 
 Run `scripts/network-tests.sh` from the repository root on a GTK display, or use `xvfb-run -a scripts/network-tests.sh` on a headless machine. The Linux checks workflow lists the Ubuntu packages for this job. Ordinary tests need neither rclone nor a network connection.
 
-The checks use temporary homes, private D-Bus sessions and loopback servers. They cover sign-in cancellation, a missing backend and failed navigation. The writable SFTP test interrupts a 16 MiB download by stopping the server, reloads the checkpoint, reconnects and verifies every byte. Run `scripts/samba-tests.sh` separately with Samba and the GVfs SMB backend. CI runs both scripts twice. For delayed WebDAV timings, run `python3 scripts/measure-webdav.py` on a GTK display with the GVfs WebDAV backend. Add `--search` to measure the recursive walker with zero, sparse and full matches. The probe consumes each batch immediately and reports process RSS without retaining the result model.
+The checks use temporary homes, private D-Bus sessions and loopback servers. They cover sign-in cancellation, a missing backend and failed navigation. The writable SFTP test interrupts a 16 MiB download by stopping the server, reloads the checkpoint, reconnects and verifies every byte. Run `scripts/samba-tests.sh` separately with Samba and the GVfs SMB backend. CI runs both scripts twice.
+
+For delayed WebDAV measurements, run the [Rust fixture](examples/network-fixture.rs) on a GTK display with the GVfs WebDAV backend. The fixture launches the release test executable for each folder size in a private D-Bus session.
+
+```sh
+cargo run --locked --example network-fixture -- measure
+cargo run --locked --example network-fixture -- measure --search
+```
+
+The search command measures the recursive walker with zero, sparse and full matches. It consumes each batch immediately and reports process RSS without retaining the result model.
 
 ### Browse in tabs
 
@@ -386,7 +395,7 @@ In ten alternating pairs of instrumented release builds, scrolling 50 pages took
 
 ### Delayed WebDAV listing
 
-The original `scripts/measure-webdav.py` probe opened each folder from an existing window in a private GVfs session on the same machine. The loopback server added 10 ms per OPTIONS and PROPFIND. These are single observations on `d88a83e`. Both runs used one OPTIONS, three PROPFINDs and zero GETs.
+The original probe opened each folder from an existing window in a private GVfs session on the same machine. The loopback server added 10 ms per OPTIONS and PROPFIND. These are single observations on `d88a83e`. Both runs used one OPTIONS, three PROPFINDs and zero GETs.
 
 | Entries | First populated paint | Full count | Process CPU | Final RSS |
 | ---: | ---: | ---: | ---: | ---: |
@@ -395,7 +404,7 @@ The original `scripts/measure-webdav.py` probe opened each folder from an existi
 
 The model publishes sorted rows together. A 2 ms poll observes the count, so the paint callback can run first. CPU and RSS include sorting by Size in both directions, sorting by Modified and scrolling to the end and back. They exclude the server, GVfs and compositor.
 
-The current probe also enables Type, groups by month and tracks the largest gap between 10 ms GTK timer callbacks. Run `python3 scripts/measure-webdav.py` in a GTK session. The fixture uses a common file size and modification time. Odyssey stores each repeated value once per batch of up to 255 rows. Distinct values use packed columns. Files with a display label different from their original filename retain both names and their listing metadata.
+The [current probe](#run-authenticated-network-checks) also enables Type, groups by month and tracks the largest gap between 10 ms GTK timer callbacks. The fixture uses a common file size and modification time. Odyssey stores each repeated value once per batch of up to 255 rows. Distinct values use packed columns. Files with a display label different from their original filename retain both names and their listing metadata.
 
 We repeated the current probe on battery in ten alternating pairs per size (`384861e` and `adfa78e`). Every listing used one OPTIONS and three PROPFIND requests, with no GET or HEAD requests. Resident memory fell in every pair. At 100,000 entries, median RSS fell from 72.11 to 71.28 MiB. Median count time rose from 4.111 to 4.169 s, although the new build finished sooner in six pairs. Median CPU time through scrolling rose from 2.903 to 2.957 s. The median largest gap between GTK callbacks rose from 21.3 to 23.9 ms.
 
