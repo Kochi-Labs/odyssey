@@ -185,6 +185,7 @@ pub(super) fn install(
     list: &gtk::ListView,
     rows: &Rc<FileMenu>,
     view: &Rc<crate::files::View>,
+    toolbar: &gtk::Box,
 ) {
     directory.connect_local(
         "navigation-cancelled",
@@ -228,6 +229,8 @@ pub(super) fn install(
         ),
     );
     directory.connect_status_notify(glib::clone!(
+        #[weak]
+        toolbar,
         #[strong]
         history,
         #[weak]
@@ -250,6 +253,7 @@ pub(super) fn install(
                 dir,
                 view.file_widget(&list),
                 view.file_rows(&rows),
+                toolbar.downgrade(),
             );
         }
     ));
@@ -263,6 +267,7 @@ fn restore(
     dir: &Directory,
     list: &gtk::Widget,
     rows: &Rc<FileMenu>,
+    toolbar: glib::WeakRef<gtk::Box>,
 ) {
     let visit = generation.get();
     let Some(file) = dir.file().map(|f| f.child(&anchor.name)) else {
@@ -316,6 +321,7 @@ fn restore(
                         })
                 {
                     if highlight
+                        && toolbar.upgrade().is_some_and(|bar| bar.is_mapped())
                         && dir.file_at(position).is_some_and(|f| f.equal(&file))
                         && dir.selection_model().is_selected(position)
                     {
