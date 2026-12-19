@@ -4,11 +4,15 @@ Odyssey is a native Linux file explorer written in Rust with GTK4. It lists fold
 
 ## Odyssey vs. Dolphin and Nautilus
 
+On battery with the desktop running, Odyssey listed **100,000 files in 218.7 ms** and used **60.89 MiB** of resident memory. Both folder sizes finished within 244 ms in every measured launch on a running desktop.
+
 | List a 1,000-file folder | List a 100,000-file folder | Resident RAM at 100,000 files | CPU time to list 100,000 files |
 | :---: | :---: | :---: | :---: |
-| **0.23 s** desktop ready<br>**0.84 s** including KWin<br>Dolphin 0.79 s<br>Nautilus 1.52 s | **0.22 s** desktop ready<br>**0.85 s** including KWin<br>Dolphin 2.48 s<br>Nautilus 4.17 s | **60.89 MiB** desktop ready<br>**60.97 MiB** including KWin<br>Dolphin 213.16 MiB<br>Nautilus 252.88 MiB | **0.210 s** desktop ready<br>**0.240 s** including KWin<br>Dolphin 7.74 s<br>Nautilus 4.95 s |
+| **226.5 ms** desktop ready<br>**836.3 ms** including KWin<br>Dolphin 790 ms<br>Nautilus 1,520 ms | **218.7 ms** desktop ready<br>**847.0 ms** including KWin<br>Dolphin 2,480 ms<br>Nautilus 4,170 ms | **60.89 MiB** desktop ready<br>**60.97 MiB** including KWin<br>Dolphin 213.16 MiB<br>Nautilus 252.88 MiB | **210 ms** desktop ready<br>**240 ms** including KWin<br>Dolphin 7,740 ms<br>Nautilus 4,950 ms |
 
-We measured **Odyssey** on battery. Each figure is the median of ten fresh launches per folder and timing mode. **Desktop ready** starts Odyssey after KWin responds. **Including KWin** keeps the original timer, which includes the wait for a newly started compositor. Dolphin 26.08.2 and GNOME Files (Nautilus) 50.4 are historical results from three launches each using the original timer. Their power conditions were not matched. [Benchmark details](#benchmark-details)
+**Desktop ready** measures opening Odyssey after KWin, the desktop compositor, responds. **Including KWin** also counts the wait for a newly started compositor. Both stop when the full sorted count is available through accessibility. Odyssey’s figures are medians of ten fresh launches per folder and mode, with warm filesystem caches.
+
+The historical figures for Dolphin 26.08.2 and GNOME Files (Nautilus) 50.4 come from three launches each using the timer that includes KWin. We did not match power conditions across applications. [Battery results](#battery-performance) · [Browsing 100,000 files](#browsing-100000-files-on-battery) · [Reproduce the measurements](#reproduce-the-measurements)
 
 ## Run locally
 
@@ -365,9 +369,17 @@ We compared `6a9ad11` and `4c96afe` on battery with the CPU preference at `balan
 
 **100,000 files.** Median launch time fell from 229.9 to 218.7 ms, with the candidate faster in seven pairs. The slowest launch fell from 265.7 to 236.1 ms. Median first populated frame went from 158.0 to 146.6 ms and **Back** from 363.7 to 344.5 ms. Median CPU at the count fell from 230 to 210 ms and cumulative CPU four seconds later from 230 to 220 ms. Median RSS rose from 60.62 to 60.89 MiB and the highest peak from 60.79 to 61.25 MiB. The launch fixture opens an ungrouped list, so it does not measure the grouped index savings.
 
-**Including KWin.** We ran the candidate ten more times per size with the original timer, which includes waiting for the private compositor. At 1,000 files the median was 836.3 ms (929.5 ms slowest) with a first populated frame at 783.0 ms. At 100,000 files the median was 847.0 ms (903.3 ms slowest) with a first populated frame at 774.6 ms. All 20 missed both the 600 ms and 700 ms targets. Median CPU at 100,000 files was 240 ms through the count and 240 ms four seconds later. Both launch modes missed the 150 ms CPU goal at 100,000 files.
+**Including KWin.** We ran the candidate ten more times per size with the original timer, which includes waiting for the private compositor. At 1,000 files the median was 836.3 ms (929.5 ms slowest) with a first populated frame at 783.0 ms. At 100,000 files the median was 847.0 ms (903.3 ms slowest) with a first populated frame at 774.6 ms. All 20 missed both the 600 ms and 700 ms targets. Median CPU at 100,000 files was 240 ms through the count and 240 ms four seconds later. The [150 ms CPU goal](https://github.com/Kochi-Labs/odyssey/issues/140) remains open. With the desktop ready, Odyssey used 60 ms more CPU time than the target at 100,000 files.
 
 All 60 three-second idle samples recorded zero CPU ticks. CPU counters advance in 10 ms steps. The timed release grew from 6,063,976 to 6,092,240 bytes. Two test additions brought the final build to 6,092,048 bytes. The timed and final builds were byte-identical after removing symbols and the build ID. [Raw measurements and checks](https://github.com/Kochi-Labs/odyssey/pull/172)
+
+### Browsing 100,000 files on battery
+
+We compared the same revisions in ten alternating pairs of instrumented release builds. Each pair used the same 100,000-file folder in private KWin sessions. The figures below are medians. [Raw browsing measurements](https://github.com/Kochi-Labs/odyssey/pull/172)
+
+- **Scrolling.** After 50 pages, resident memory fell from 78.16 to 75.37 MiB. It was lower in all ten pairs. Scrolling took 818.7 ms, up from 811.8 ms, and CPU time rose from 503.1 to 507.6 ms.
+- **Filtering and selection.** Filtering took 33.0 ms, down from 33.9 ms. Selecting all files took 7.9 ms, down from 8.2 ms. Calculating their total size took 227.6 ms, up from 223.3 ms.
+- **Sorting.** Reversing name order after browsing took 221.8 ms, up from 204.3 ms. In ten additional pairs that tested sorting immediately after the first file size appeared, descending order improved from 205.6 to 202.9 ms and ascending order from 212.1 to 205.8 ms. The slowdown appeared only in the longer sequence.
 
 ### Previous battery comparison
 
