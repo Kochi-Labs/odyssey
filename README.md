@@ -712,6 +712,10 @@ target/release/examples/compare-launch target/odyssey-before target/release/odys
 
 The Rust tool alternates launch order in ten pairs per folder size. Use a new output path for each run. It verifies the binaries, counts, idle CPU ticks and power settings. The time limit applies to every candidate launch. The CPU limit applies to the median for each size. It also checks the first frame, full count, **Back**, launch and settled CPU, and resident and peak memory against the baseline. The default tolerances are 10% for time and CPU, with at least one clock tick or 10 ms for CPU, and 2% for memory.
 
+To measure whole-laptop energy, unplug the laptop, keep display brightness and background work steady and run `"$bench" --energy --stress 500 --files 100000 target/release/odyssey`. The Rust tool samples a single system battery’s Linux `energy_now` counter during each launch cycle and during 60 seconds of idle time on either side. The desktop and fixture are ready before measurement. A cycle includes the fresh process, count and frame checks, normal shutdown, compositor and test harness.
+
+Gross joules per launch equal the discharge in µWh times 0.0036 divided by the number of launches. The incremental estimate subtracts the average idle power times seconds per launch. The JSON includes raw discharge, duration, observed step size and the half-range between idle estimates. That range reflects idle drift only. Background activity, counter quantization and sensor lag can still affect the estimate. Repeat the run and compare the spread. The tool rejects observed power transitions, increasing energy, long sampling gaps and short or coarse measurements. Increase the launch count if the active window is under 60 seconds.
+
 To measure other installed file managers, repeat these commands with each folder size.
 
 ```sh

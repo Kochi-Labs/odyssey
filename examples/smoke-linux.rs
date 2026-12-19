@@ -18,7 +18,7 @@ use std::{
 mod stress;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
-const HELP: &str = "Usage: smoke-linux [--files N] [--stress N] [--ready-desktop] [--existing-folder PATH] [--dolphin | --nautilus] [--max-load-ms N] [--navigation] [--sorting] BINARY\n\nObserve the completed file count on a private Linux desktop and print main-process measurements as JSON.\n\n  BINARY      Path to the file manager executable\n  --dolphin   Measure KDE Dolphin (skip Odyssey navigation checks)\n  --nautilus  Measure GNOME Files (Nautilus, at least one visible file)\n  --files N   Number of visible empty files (default 1000, plus one hidden file)\n  --stress N  Require N fresh Odyssey launches, populated frames and clean exits on a ready desktop\n  --ready-desktop  Wait for a Wayland round trip before launching (requires wayland-info)\n  --existing-folder PATH  Measure an existing folder without creating files (Odyssey, requires --files N with the known nonzero visible count)\n  --max-load-ms N  Require launch to observed count in under N milliseconds\n  --navigation  Also measure first populated frames, in-window navigation and post-scroll memory (Odyssey, at least one visible file)\n  --sorting  Measure Size, reversed Size and Modified through the first reordered row (Odyssey, at least three files)\n  -h, --help  Show this help";
+const HELP: &str = "Usage: smoke-linux [--files N] [--stress N [--energy]] [--ready-desktop] [--existing-folder PATH] [--dolphin | --nautilus] [--max-load-ms N] [--navigation] [--sorting] BINARY\n\nObserve the completed file count on a private Linux desktop and print main-process measurements as JSON.\n\n  BINARY      Path to the file manager executable\n  --dolphin   Measure KDE Dolphin (skip Odyssey navigation checks)\n  --nautilus  Measure GNOME Files (Nautilus, at least one visible file)\n  --files N   Number of visible empty files (default 1000, plus one hidden file)\n  --energy  Measure battery discharge around a stress run (requires a single discharging battery and at least 60 s of launches)\n  --stress N  Require N fresh Odyssey launches, populated frames and clean exits on a ready desktop\n  --ready-desktop  Wait for a Wayland round trip before launching (requires wayland-info)\n  --existing-folder PATH  Measure an existing folder without creating files (Odyssey, requires --files N with the known nonzero visible count)\n  --max-load-ms N  Require launch to observed count in under N milliseconds\n  --navigation  Also measure first populated frames, in-window navigation and post-scroll memory (Odyssey, at least one visible file)\n  --sorting  Measure Size, reversed Size and Modified through the first reordered row (Odyssey, at least three files)\n  -h, --help  Show this help";
 const REGISTRY: &str = "org.a11y.atspi.Registry";
 const ACCESSIBLE: &str = "org.a11y.atspi.Accessible";
 const DISPLAY: &str = "odyssey-headless";
@@ -34,6 +34,7 @@ struct Options {
     binary: PathBuf,
     files: usize,
     existing_folder: Option<PathBuf>,
+    energy: bool,
     stress: Option<NonZeroU64>,
     session: bool,
     ready_desktop: bool,
@@ -48,6 +49,7 @@ fn options() -> Result<Option<Options>> {
     let mut binary = None;
     let mut files = None;
     let mut existing_folder = None;
+    let mut energy = false;
     let mut stress = None;
     let mut session = false;
     let mut ready_desktop = false;
@@ -72,6 +74,7 @@ fn options() -> Result<Option<Options>> {
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("-h" | "--help") => return Ok(None),
+            Some("--energy") => energy = true,
             Some("--stress") => {
                 stress = Some(
                     args.next()
@@ -137,6 +140,9 @@ fn options() -> Result<Option<Options>> {
     if sorting && (application != Application::Odyssey || files < 3) {
         return Err("--sorting requires Odyssey and at least three visible files".into());
     }
+    if energy && stress.is_none() {
+        return Err("--energy requires --stress N".into());
+    }
     if stress.is_some()
         && (files == 0
             || application != Application::Odyssey
@@ -149,6 +155,7 @@ fn options() -> Result<Option<Options>> {
         );
     }
     Ok(Some(Options {
+        energy,
         stress,
         binary: binary.ok_or("missing executable")?,
         files,
@@ -899,6 +906,9 @@ fn isolate(opts: &Options) -> Result<()> {
     }
     if let Some(runs) = opts.stress {
         command.arg("--stress").arg(runs.to_string());
+        if opts.energy {
+            command.arg("--energy");
+        }
     }
     if let Some(folder) = &opts.existing_folder {
         command
