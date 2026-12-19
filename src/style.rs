@@ -46,7 +46,6 @@ button.odyssey-place.current, button.odyssey-tool:checked {
     color: @od_ink;
     background: alpha(@od_accent, 0.17);
 }
-button.odyssey-place.current { font-weight: 700; }
 button.odyssey-place.current image, button.odyssey-tool:checked image { color: @od_accent; }
 button.odyssey-tool {
     min-width: 30px;
@@ -84,7 +83,7 @@ listview.odyssey-list > row:selected {
     background-color: alpha(@od_accent, 0.17);
     color: @od_ink;
 }
-.odyssey-group-heading { color: @od_accent; font-weight: 700; border-bottom: 1px solid @od_line; padding: 8px 6px 7px; }
+.odyssey-group-heading { color: @od_accent; border-bottom: 1px solid @od_line; padding: 8px 6px 7px; }
 .odyssey-file-detail { color: alpha(@od_ink, 0.72); }
 .odyssey-file-icon { color: alpha(@od_ink, 0.72); }
 .odyssey-folder-icon { color: @od_accent; }
