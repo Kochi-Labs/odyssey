@@ -585,13 +585,62 @@ fn gio_entries(
 // Keep stalled kernel calls from growing GIO's shared worker pool or
 // exhausting it for unrelated UI operations. Queued requests check their
 // cancellation token before touching the filesystem.
-pub(crate) fn worker<T: Send + 'static>(
+fn worker<T: Send + 'static>(
     task: impl FnOnce() -> T + Send + 'static,
 ) -> impl Future<Output = std::thread::Result<T>> {
     static POOL: std::sync::OnceLock<glib::ThreadPool> = std::sync::OnceLock::new();
     POOL.get_or_init(|| glib::ThreadPool::shared(Some(4)).expect("directory worker pool"))
         .push_future(task)
         .expect("directory worker")
+}
+
+// A cancelled kernel read can outlive its pane. Repeatedly opening that
+// same mount path must not consume every worker. Wait for that path on the
+// caller's main context, without probing the mount or blocking a pool slot.
+// The first visit still dispatches synchronously, before GTK starts up.
+pub(crate) fn folder_worker<T: Send + 'static>(
+    folder: gio::File,
+    cancel: gio::Cancellable,
+    task: impl FnOnce() -> T + Send + 'static,
+) -> impl Future<Output = std::thread::Result<T>> {
+    use futures_util::{future::Either, lock::Mutex};
+    use std::{cell::RefCell, collections::HashMap, sync::Weak};
+
+    thread_local! {
+        static ACTIVE: RefCell<HashMap<PathBuf, Weak<Mutex<()>>>> = RefCell::default();
+    }
+    let path = folder.is_native().then(|| folder.path()).flatten();
+    let slot = path.map(|path| {
+        ACTIVE.with_borrow_mut(|active| {
+            if let Some(slot) = active.get(&path).and_then(Weak::upgrade) {
+                return slot;
+            }
+            active.retain(|_, entry| entry.strong_count() != 0);
+            let slot = Arc::new(Mutex::new(()));
+            active.insert(path, Arc::downgrade(&slot));
+            slot
+        })
+    });
+    let dispatch = move |guard| {
+        worker(move || {
+            let _guard = guard;
+            task()
+        })
+    };
+    let guard = slot.as_ref().and_then(|slot| slot.try_lock_owned());
+    if let Some(slot) = slot
+        && guard.is_none()
+    {
+        return Either::Right(async move {
+            // A cancelled scan still returns its captured change journal.
+            // The task checks cancellation before touching the filesystem.
+            let guard = gio::CancellableFuture::new(slot.lock_owned(), cancel)
+                .await
+                .ok();
+            dispatch(guard).await
+        });
+    }
+    Either::Left(dispatch(guard))
 }
 
 // A typed remote location must be readable before navigation commits. Keep

@@ -67,7 +67,8 @@ pub(super) fn watch(directory: &Directory, folder: &gio::File) -> Setup {
     });
     let folder = folder.clone();
     let deadline = Instant::now() + SETUP_BUDGET;
-    context(folder.is_native()).spawn(async move {
+    let queued = cancel.clone();
+    let install = context(folder.is_native()).spawn(async move {
         if cancel.is_cancelled() {
             return;
         }
@@ -98,6 +99,10 @@ pub(super) fn watch(directory: &Directory, folder: &gio::File) -> Setup {
             monitor.cancel();
         });
     });
+    // If another mount is stuck in monitor_directory, remove abandoned
+    // setup sources now. Waiting for the context to drain would retain a
+    // folder, channel and UI receiver for every superseded visit.
+    queued.connect_cancelled(move |_| install.abort());
     setup
 }
 
@@ -121,6 +126,8 @@ fn stalled_setup_allows_navigation_and_reconciles_the_unwatched_interval() {
         let (scan, monitor) = directory.pending_read();
         directory.open(&gio::File::for_path(second.path()));
         assert!(scan.is_cancelled() && monitor.is_cancelled());
+        let abandoned = monitor.downgrade();
+        drop(monitor);
         ui.block_on(async {
             glib::future_with_timeout(Duration::from_secs(2), async {
                 let mut beats = 0;
@@ -129,6 +136,7 @@ fn stalled_setup_allows_navigation_and_reconciles_the_unwatched_interval() {
                     beats += 1;
                 }
                 assert!(beats > 1);
+                assert!(abandoned.upgrade().is_none(), "queued watch still retained");
                 assert_eq!(directory.n_items(), 0);
                 std::fs::write(second.path().join("new"), []).unwrap();
                 resume.send(()).unwrap();
@@ -138,6 +146,82 @@ fn stalled_setup_allows_navigation_and_reconciles_the_unwatched_interval() {
                 assert_eq!(
                     directory.file_at(0).unwrap().path(),
                     Some(second.path().join("new"))
+                );
+            })
+            .await
+            .unwrap();
+        });
+    })
+    .unwrap();
+}
+
+#[test]
+fn blocked_enumeration_leaves_workers_for_other_paths() {
+    let ui = glib::MainContext::new();
+    ui.with_thread_default(|| {
+        let share = tempfile::tempdir().unwrap();
+        let local = tempfile::tempdir().unwrap();
+        std::fs::write(share.path().join("old"), []).unwrap();
+        std::fs::write(local.path().join("local"), []).unwrap();
+        let remote = gio::File::for_path(share.path());
+        let fast = gio::File::for_path(local.path());
+        let (started, wait) = sync::channel();
+        let (resume, blocked) = sync::channel();
+        // Hold a directory iterator between reads as if getdents had
+        // stalled. The worker cannot observe cancellation until released.
+        let token = gio::Cancellable::new();
+        let path = share.path().to_owned();
+        let stalled = crate::scan::folder_worker(remote.clone(), token.clone(), move || {
+            let mut entries = std::fs::read_dir(path).unwrap();
+            let first = entries.next().unwrap().unwrap().file_name();
+            started.send(()).unwrap();
+            blocked.recv_timeout(Duration::from_secs(5)).unwrap();
+            first
+        });
+        wait.recv_timeout(Duration::from_secs(2)).unwrap();
+        token.cancel();
+        let start = Instant::now();
+        ui.block_on(async {
+            glib::future_with_timeout(Duration::from_secs(3), async {
+                let mut panes = Vec::new();
+                for _ in 0..8 {
+                    panes.push(Directory::for_folder(&remote));
+                }
+                let active = panes.pop().unwrap();
+                // Exercise queued cancellation and the late old completion.
+                let mut beats = 0;
+                for _ in 0..4 {
+                    glib::timeout_future(Duration::from_millis(5)).await;
+                    beats += 1;
+                }
+                let (scan, monitor) = active.pending_read();
+                active.open(&fast);
+                assert!(scan.is_cancelled() && monitor.is_cancelled());
+                let other = Directory::for_folder(&fast);
+                while !active.is_ready() || !other.is_ready() {
+                    glib::timeout_future(Duration::from_millis(5)).await;
+                    beats += 1;
+                }
+                assert!(panes.iter().all(|pane| !pane.is_ready()));
+                eprintln!(
+                    "local panes ready after {:?}, {beats} heartbeats during stall",
+                    start.elapsed()
+                );
+                std::fs::rename(share.path().join("old"), share.path().join("new")).unwrap();
+                resume.send(()).unwrap();
+                assert_eq!(stalled.await.unwrap(), "old");
+                while panes.iter().any(|pane| !pane.is_ready()) {
+                    glib::timeout_future(Duration::from_millis(5)).await;
+                }
+                for pane in panes {
+                    assert_eq!(
+                        pane.file_at(0).unwrap().basename().unwrap(),
+                        Path::new("new")
+                    );
+                }
+                assert_eq!(
+                    active.file_at(0).unwrap().basename().unwrap(),
+                    Path::new("local")
                 );
             })
             .await
