@@ -3,7 +3,7 @@
 mod checksum;
 mod permissions;
 mod preview;
-pub(crate) use preview::thumbnail;
+pub(crate) use preview::{thumbnail, thumbnail_candidate};
 
 pub(crate) fn remote(file: &gio::File) -> bool {
     !file.is_native() && crate::places::remote_folder(&file.uri()).is_ok()
