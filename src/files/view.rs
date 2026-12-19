@@ -661,6 +661,17 @@ pub(crate) fn verify_display(app: &gtk::Application, directory: &Directory) {
         .filter_map(Weak::upgrade)
         .find(|row| row.item.upgrade().is_some_and(|item| item.position() == 0))
         .expect("first visible row");
+    let icon_rows = view
+        .rows
+        .borrow()
+        .iter()
+        .filter_map(Weak::upgrade)
+        .filter(|row| row.icon.get().is_some())
+        .count();
+    assert!(
+        icon_rows <= (super::INITIAL_ICON_ROWS as usize).max(2 * visible_limit),
+        "{icon_rows} icons allocated before scrolling"
+    );
     let detail_rows = view
         .rows
         .borrow()
@@ -681,6 +692,8 @@ pub(crate) fn verify_display(app: &gtk::Application, directory: &Directory) {
     assert_eq!(size.tooltip_text().as_deref(), Some("Size unavailable"));
     wait_for(|| size.width() > 0);
     assert_eq!(first.name.margin_end(), 0);
+    assert_eq!(first.name.margin_start(), 0);
+    assert_eq!(first.icon.get().unwrap().width(), 20);
     // Compare against a row still in GTK's overscan buffer, if present.
     // Loading Size and Modified must leave the same space for Name.
     if let Some(buffered) = view
@@ -688,7 +701,8 @@ pub(crate) fn verify_display(app: &gtk::Application, directory: &Directory) {
         .borrow()
         .iter()
         .filter_map(Weak::upgrade)
-        .find(|row| row.row.is_mapped() && !row.has_fields() && row.name.width() > 0)
+        .filter(|row| row.row.is_mapped() && !row.has_fields() && row.name.width() > 0)
+        .min_by_key(|row| row.icon.get().is_some())
     {
         let [size, modified, ..] = first.widths.get().0;
         assert_eq!(
@@ -696,6 +710,10 @@ pub(crate) fn verify_display(app: &gtk::Application, directory: &Directory) {
             size + modified + 2 * super::GUTTER
         );
         assert_eq!(buffered.name.width(), first.name.width());
+        assert_eq!(buffered.row.height(), first.row.height());
+        if buffered.icon.get().is_none() {
+            assert_eq!(buffered.name.margin_start(), 20 + super::GUTTER);
+        }
     }
     adjustment.set_value(1.);
     wait_for(|| !view.details_dirty.get());
@@ -720,6 +738,8 @@ pub(crate) fn verify_display(app: &gtk::Application, directory: &Directory) {
     wait_for(|| last().is_some_and(|row| row.query.requests.get() > 0));
     {
         let columns = last().unwrap();
+        assert!(columns.icon.get().is_some());
+        assert_eq!(columns.name.margin_start(), 0);
         assert_eq!(
             columns.item.upgrade().unwrap().child().as_ref(),
             Some(columns.row.upcast_ref())
@@ -733,9 +753,10 @@ pub(crate) fn verify_display(app: &gtk::Application, directory: &Directory) {
             .iter()
             .any(|a| a == "win.zoom-reset")
     );
+    let icon_width = || last().and_then(|row| row.icon.get().map(|icon| icon.width()));
     list.activate_action("win.view", Some(&"compact".to_variant()))
         .unwrap();
-    wait_for(|| visible() && !view.headings.is_visible() && last().unwrap().icon.width() == 16);
+    wait_for(|| visible() && !view.headings.is_visible() && icon_width() == Some(16));
     assert!(
         !last().unwrap().fields[super::Field::Size as usize]
             .get()
@@ -749,12 +770,12 @@ pub(crate) fn verify_display(app: &gtk::Application, directory: &Directory) {
     for _ in 0..4 {
         list.activate_action("win.zoom-in", None).unwrap();
     }
-    wait_for(|| visible() && last().unwrap().icon.width() == 48);
+    wait_for(|| visible() && icon_width() == Some(48));
     list.activate_action("win.zoom-reset", None).unwrap();
-    wait_for(|| visible() && last().unwrap().icon.width() == 16);
+    wait_for(|| visible() && icon_width() == Some(16));
     list.activate_action("win.view", Some(&"details".to_variant()))
         .unwrap();
-    wait_for(|| visible() && view.headings.is_visible() && last().unwrap().icon.width() == 20);
+    wait_for(|| visible() && view.headings.is_visible() && icon_width() == Some(20));
     assert_eq!(rows.focused_position(&list), Some(99_999));
     list.activate_action("win.view", Some(&"icons".to_variant()))
         .unwrap();
