@@ -4,7 +4,7 @@ use std::{cell::RefCell, collections::HashSet, rc::Rc};
 
 use gtk::{gio, glib, prelude::*};
 
-use super::{Location, remote_folder};
+use super::{Location, location::remote_uri, remote_folder};
 
 pub(super) fn install(menu: &gtk::Box, location: &Rc<Location>) {
     let button = super::place_button("Connect to Server", "network-server-symbolic");
@@ -33,10 +33,10 @@ fn destination(
     port: &str,
     path: &str,
     user: &str,
-) -> Result<gio::File, &'static str> {
+) -> Result<glib::Uri, &'static str> {
     let host = host.trim();
     if host.contains("://") {
-        return remote_folder(host);
+        return remote_uri(host);
     }
     let host = host
         .strip_prefix('[')
@@ -69,7 +69,7 @@ fn destination(
         None,
         None,
     );
-    remote_folder(&uri)
+    remote_uri(&uri)
 }
 
 struct Form {
@@ -83,7 +83,7 @@ struct Form {
 }
 
 impl Form {
-    fn file(&self) -> Result<gio::File, &'static str> {
+    fn uri(&self) -> Result<glib::Uri, &'static str> {
         let scheme = ["sftp", "davs", "dav", "smb"][self.protocol.selected() as usize];
         destination(
             scheme,
@@ -100,10 +100,11 @@ impl Form {
         for field in [&self.port, &self.path, &self.account] {
             field.set_sensitive(manual);
         }
-        let file = self.file();
-        self.connect.set_sensitive(file.is_ok());
-        match file {
-            Ok(file) => self.preview.set_text(&file.uri()),
+        // A keystroke only needs a validated preview. Defer GVfs to Connect.
+        let uri = self.uri();
+        self.connect.set_sensitive(uri.is_ok());
+        match uri {
+            Ok(uri) => self.preview.set_text(&uri.to_str()),
             Err(message) => self.preview.set_text(message),
         }
     }
@@ -119,7 +120,12 @@ async fn choose(parent: &gtk::Window) -> Option<gio::File> {
         .build();
     dialog.add_button("Cancel", gtk::ResponseType::Cancel);
     let form = Rc::new(Form {
-        protocol: gtk::DropDown::from_strings(&["SFTP", "WebDAV (HTTPS)", "WebDAV (HTTP)", "SMB"]),
+        protocol: gtk::DropDown::from_strings(&[
+            "SFTP",
+            "WebDAV (HTTPS)",
+            "WebDAV (HTTP)",
+            "SMB (Windows / NAS)",
+        ]),
         host: gtk::Entry::new(),
         port: gtk::Entry::new(),
         account: gtk::Entry::new(),
@@ -207,8 +213,9 @@ async fn choose(parent: &gtk::Window) -> Option<gio::File> {
     let response = dialog.run_future().await;
     dialog.close();
     (response == gtk::ResponseType::Accept)
-        .then(|| form.file().ok())
+        .then(|| form.uri().ok())
         .flatten()
+        .map(|uri| gio::File::for_uri(&uri.to_str()))
 }
 
 fn discovery(host: &gtk::Entry) -> gtk::Box {
@@ -424,13 +431,15 @@ mod tests {
     fn form_escapes_components_and_validates_pasted_addresses() {
         let destination =
             |host, port, user| destination("smb", host, port, "a b/Report 旧 #1", user);
-        let file = destination("[::1]", "1445", "sam").unwrap();
-        let parsed = glib::Uri::parse(&file.uri(), glib::UriFlags::NONE).unwrap();
+        let address = destination("[::1]", "1445", "sam").unwrap();
+        let parsed = glib::Uri::parse(&address.to_str(), glib::UriFlags::NONE).unwrap();
         assert_eq!(parsed.host().as_deref(), Some("::1"));
         assert_eq!(parsed.port(), 1445);
         assert_eq!(parsed.path(), "/a b/Report 旧 #1");
         let uri = "sftp://a@example.invalid:2222/A%20B%23";
-        assert_eq!(destination(uri, "", "").unwrap().uri(), uri);
+        assert_eq!(destination(uri, "", "").unwrap().to_str(), uri);
+        let smb = "smb://reader@nas:1445/Quarter%20Notes/Report%20%231%25.txt";
+        assert_eq!(destination(smb, "", "").unwrap().to_str(), smb);
         for bad in [
             "sftp://a:secret@host/",
             "smb://host/?secret",

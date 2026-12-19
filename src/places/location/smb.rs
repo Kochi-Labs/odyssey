@@ -95,10 +95,46 @@ fn loopback_samba() {
             )
             .is_err()
     );
-    fs::write(home.join("share/Quarter Notes/旧/Second.txt"), "updated").unwrap();
+    // The NAS changes only letter case. A refresh must preserve the new
+    // spelling and escaped characters even on a case-insensitive share.
+    let shared = home.join("share/Quarter Notes/旧");
+    fs::rename(shared.join("Report #1.txt"), shared.join("report #1.txt")).unwrap();
+    fs::write(shared.join("Second.txt"), "a much larger file").unwrap();
     directory.refresh();
-    wait_for(|| directory.n_items() == 2);
+    wait_for(|| directory.is_ready() && directory.n_items() == 2);
+    let name = |i| directory.file_at(i).unwrap().basename().unwrap();
+    assert!((0..2).any(|i| name(i) == Path::new("report #1.txt")));
     directory.sort_by(SortKey::Size);
+    wait_for(|| !directory.is_reordering());
+    assert_eq!(name(0), Path::new("Second.txt"));
+    directory.sort_by(SortKey::Size);
+    wait_for(|| !directory.is_reordering());
+    assert_eq!(name(0), Path::new("report #1.txt"));
+    // Opening the same subfolder in a new tab must reuse the mount.
+    {
+        let app = gtk::Application::builder()
+            .application_id("io.github.kochi_labs.Odyssey.SambaTest")
+            .flags(gio::ApplicationFlags::NON_UNIQUE)
+            .build();
+        app.register(gio::Cancellable::NONE).unwrap();
+        let tabs = crate::show_browser(&app, Directory::for_folder(&nested), &jobs);
+        let initial = tabs.initial_page();
+        wait_for(|| initial.directory.is_ready());
+        let window = app.windows().pop().unwrap();
+        let browser = window.upcast_ref::<gtk::Widget>();
+        browser.activate_action("win.new-tab", None).unwrap();
+        let notebook = crate::tests::find::<gtk::Notebook>(browser, &|_| true).unwrap();
+        assert_eq!(notebook.current_page(), Some(1));
+        let page = notebook.nth_page(Some(1)).unwrap();
+        let list = crate::tests::find::<gtk::ListView>(&page, &|w| w.has_css_class("odyssey-list"))
+            .unwrap();
+        let model = list.model().unwrap();
+        wait_for(|| model.n_items() == 2);
+        browser.activate_action("win.close-tab", None).unwrap();
+        assert!(initial.directory.file().unwrap().equal(&nested));
+        window.close();
+    }
+    wait_for(|| crate::network::panes_on(&private) == 0);
     directory.open(&nested.parent().unwrap());
     wait_for(|| directory.file().unwrap().equal(&first) && directory.is_ready());
 
