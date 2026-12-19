@@ -58,7 +58,7 @@ jobs:
           sudo apt-get update -qq
           # Only the unprivileged loopback fixture should start Samba.
           sudo systemctl mask --runtime smbd nmbd samba-ad-dc
-          sudo apt-get install -y --no-install-recommends samba samba-common-bin libgtk-4-dev gvfs gvfs-daemons gvfs-backends glib-networking dbus-daemon xvfb xauth openssh-client openssl rclone python3 util-linux
+          sudo apt-get install -y --no-install-recommends samba samba-common-bin libgtk-4-dev gvfs gvfs-daemons gvfs-backends glib-networking dbus-daemon xvfb xauth openssh-client openssl rclone util-linux
           dpkg-query -W samba gvfs-backends glib-networking openssh-client openssl rclone
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:

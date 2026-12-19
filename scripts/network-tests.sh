@@ -1,15 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-for tool in cargo python3 openssl ssh ssh-keygen rclone setpriv timeout dbus-run-session; do
+for tool in cargo openssl ssh ssh-keygen rclone setpriv timeout dbus-run-session; do
     command -v "$tool" >/dev/null || { echo "Missing network test dependency: $tool" >&2; exit 1; }
 done
 
 # Build before replacing HOME. Each case gets its own bus and GVfs daemon.
-binary=$(cargo test --locked --bin odyssey --no-run --message-format=json-render-diagnostics |
-    python3 -c 'import json, sys
-[test] = [record["executable"] for record in map(json.loads, sys.stdin) if record.get("executable")]
-print(test)')
+fixture=$(cargo run --quiet --locked --example network-fixture -- path)
+binary=$("$fixture" test-binary)
+export ODYSSEY_NETWORK_FIXTURE="$fixture"
 umask 077
 root=$(mktemp -d)
 cleanup() {

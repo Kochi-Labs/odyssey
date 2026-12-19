@@ -151,7 +151,7 @@ fn link_and_recursive_destinations_are_rejected() {
 }
 
 #[test]
-#[ignore = "run with scripts/measure-webdav.py on a private desktop"]
+#[ignore = "run with cargo run --locked --example network-fixture -- measure on a private desktop"]
 fn delayed_listing() {
     let Ok(port) = std::env::var("ODYSSEY_MEASURE_DAV_PORT") else {
         return;

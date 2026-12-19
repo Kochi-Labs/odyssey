@@ -380,7 +380,7 @@ fn gio_walk_hidden_unicode_hits_stop_immediately_on_cancel() {
 }
 
 #[test]
-#[ignore = "run with scripts/measure-webdav.py --search"]
+#[ignore = "run with cargo run --locked --example network-fixture -- measure --search"]
 fn delayed_remote() {
     use std::time::Instant;
     let Ok(port) = std::env::var("ODYSSEY_MEASURE_DAV_PORT") else {
