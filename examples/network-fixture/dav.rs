@@ -57,6 +57,7 @@ struct Request {
     path: String,
     children: bool,
     authorized: bool,
+    range: Option<usize>,
 }
 
 fn request(input: impl Read, auth: Option<&str>) -> io::Result<Request> {
@@ -70,6 +71,7 @@ fn request(input: impl Read, auth: Option<&str>) -> io::Result<Request> {
         path: parts.next().ok_or_else(invalid)?.to_owned(),
         children: false,
         authorized: auth.is_none(),
+        range: None,
     };
     let mut length = 0;
     loop {
@@ -81,6 +83,11 @@ fn request(input: impl Read, auth: Option<&str>) -> io::Result<Request> {
         let value = value.trim();
         if key.eq_ignore_ascii_case("depth") {
             req.children = value == "1";
+        } else if key.eq_ignore_ascii_case("range") {
+            req.range = value
+                .strip_prefix("bytes=")
+                .and_then(|s| s.strip_suffix('-'))
+                .and_then(|s| s.parse().ok());
         } else if key.eq_ignore_ascii_case("content-length") {
             length = value.parse::<u64>().map_err(|_| invalid())?;
         } else if key.eq_ignore_ascii_case("authorization") && auth == Some(value) {
@@ -93,12 +100,64 @@ fn request(input: impl Read, auth: Option<&str>) -> io::Result<Request> {
     Ok(req)
 }
 
+// A directly addressed synthetic file keeps the navigation fixture's
+// root listing unchanged. Each 8 KiB block has a different byte value.
+fn download(req: &Request, mut out: impl Write) -> io::Result<bool> {
+    const SIZE: usize = 512 * 1024;
+    const TAG: &str = "\"odyssey-test-1\"";
+    if req.method == "PROPFIND" {
+        let mut xml = String::from(START);
+        resource(
+            &mut xml,
+            "/resume.bin",
+            false,
+            &format!(
+                "<D:getcontentlength>{SIZE}</D:getcontentlength><D:getetag>{TAG}</D:getetag><D:getcontenttype>application/octet-stream</D:getcontenttype>"
+            ),
+        );
+        write!(
+            out,
+            "HTTP/1.0 207 Multi-Status\r\nContent-Type: application/xml\r\n\r\n{xml}{END}"
+        )?;
+        return Ok(false);
+    }
+    let start = req.range.unwrap_or(0);
+    if start >= SIZE {
+        write!(
+            out,
+            "HTTP/1.0 416 Range Not Satisfiable\r\nContent-Range: bytes */{SIZE}\r\nContent-Length: 0\r\n\r\n"
+        )?;
+        return Ok(false);
+    }
+    if req.range.is_some() {
+        write!(
+            out,
+            "HTTP/1.0 206 Partial Content\r\nContent-Range: bytes {start}-{}/{SIZE}\r\n",
+            SIZE - 1
+        )?;
+    } else {
+        write!(out, "HTTP/1.0 200 OK\r\n")?;
+    }
+    write!(
+        out,
+        "ETag: {TAG}\r\nAccept-Ranges: bytes\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\n\r\n",
+        SIZE - start
+    )?;
+    if req.method == "GET" {
+        for n in (start / 8192)..(SIZE / 8192) {
+            let block = [n as u8; 8192];
+            out.write_all(&block[start.saturating_sub(n * 8192)..])?;
+        }
+    }
+    Ok(false)
+}
+
 fn reply(req: &Request, mut out: impl Write, listing: Option<&str>) -> io::Result<bool> {
     let path = req.path.trim_end_matches('/');
     let status = if !req.authorized {
         "401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"share\""
     } else if req.method == "OPTIONS" {
-        "200 OK\r\nDAV: 1\r\nAllow: OPTIONS, PROPFIND"
+        "200 OK\r\nDAV: 1\r\nAllow: OPTIONS, PROPFIND, GET, HEAD"
     } else if req.method != "PROPFIND" {
         "405 Method Not Allowed"
     } else if listing.is_none() && path == "/denied" {
@@ -139,6 +198,31 @@ fn reply(req: &Request, mut out: impl Write, listing: Option<&str>) -> io::Resul
     };
     write!(out, "HTTP/1.0 {status}\r\nContent-Length: 0\r\n\r\n")?;
     Ok(false)
+}
+
+// The GVfs download stream doesn't inherit the certificate decision
+// from the DAV mount. Keep this fixture loopback-only and credential-free.
+pub(super) fn serve_download(port: u16) -> Result {
+    let marker = std::env::var("ODYSSEY_TEST_RANGE")?;
+    for stream in TcpListener::bind((Ipv4Addr::LOCALHOST, port))?.incoming() {
+        let stream = stream?;
+        stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+        stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+        let Ok(req) = request(&stream, None) else {
+            continue;
+        };
+        if req.path.trim_end_matches('/') == "/resume.bin"
+            && matches!(req.method.as_str(), "PROPFIND" | "GET" | "HEAD")
+        {
+            if req.method == "GET" {
+                std::fs::write(&marker, req.range.unwrap_or(0).to_string())?;
+            }
+            let _ = download(&req, &stream);
+        } else {
+            let _ = reply(&req, &stream, None);
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn authenticated(port: u16) -> Result {

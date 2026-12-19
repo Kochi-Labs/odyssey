@@ -253,6 +253,176 @@ fn delayed_listing() {
     window.close();
 }
 
+pub(crate) fn dav_download(home: &Path, share: &gio::File) {
+    let target = home.join("download.bin");
+    let mut request = item(share.child("resume.bin"), gio::File::for_path(&target));
+    let cancel = gio::Cancellable::new();
+    let meta = copy::info(&request.source, &cancel).unwrap();
+    let record = Journal::new();
+    let stopped = transfer(&mut request, Some(&record), &cancel, &mut |n, _| {
+        if n >= 128 * 1024 {
+            cancel.cancel();
+        }
+    });
+    assert!(stopped.unwrap_err().matches(gio::IOErrorEnum::Cancelled));
+    let saved = record.offset() as i64;
+    assert!((128 * 1024..512 * 1024).contains(&saved) && !target.exists());
+    let mut verified = 0;
+    let mut appended = 0;
+    let result = copy::transfer(
+        &mut request,
+        Some(&record),
+        &mut Vec::new(),
+        &gio::Cancellable::new(),
+        &mut |done, _, delta| {
+            if done == saved {
+                verified += delta as i64;
+            } else {
+                appended += delta as i64;
+            }
+            assert_eq!(done, saved + appended);
+        },
+    );
+    assert!(matches!(result.unwrap(), Outcome::Done));
+    let start: i64 = fs::read_to_string(home.join("last-dav-range"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    println!(
+        "WebDAV ETag={:?} saved={saved} last_GET_offset={start} verified={verified} appended={appended}",
+        meta.attribute_string("etag::value")
+    );
+    assert_eq!(
+        start, saved,
+        "server did not receive the expected byte range"
+    );
+    assert_eq!(verified, 0);
+    assert_eq!(saved + appended, 512 * 1024);
+    let bytes = fs::read(&target).unwrap();
+    assert_eq!(bytes.len(), 512 * 1024);
+    for (i, block) in bytes.as_chunks::<8192>().0.iter().enumerate() {
+        assert!(block.iter().all(|&byte| byte == i as u8));
+    }
+    record.discard();
+
+    // A fully written checkpoint still needs publication. Trying to fetch
+    // an empty suffix would trigger HTTP 416 on this server.
+    let end = home.join("complete.bin");
+    let mut complete = item(request.source.clone(), gio::File::for_path(&end));
+    let cancel = gio::Cancellable::new();
+    let stopped = transfer(&mut complete, Some(&record), &cancel, &mut |done, total| {
+        if done == total {
+            cancel.cancel();
+        }
+    });
+    assert!(stopped.unwrap_err().matches(gio::IOErrorEnum::Cancelled));
+    assert_eq!(record.offset(), bytes.len() as u64);
+    fs::remove_file(home.join("last-dav-range")).unwrap();
+    transfer(
+        &mut complete,
+        Some(&record),
+        &gio::Cancellable::new(),
+        &mut |_, _| panic!("unexpected GET"),
+    )
+    .unwrap();
+    assert!(!home.join("last-dav-range").exists());
+    assert_eq!(fs::read(end).unwrap(), bytes);
+    record.discard();
+}
+
+fn paused_download(local: &Path, remote: &gio::File, expected: &[u8]) {
+    use std::os::unix::fs::FileExt;
+    let target = local.join("paused");
+    let mut request = item(remote.clone(), gio::File::for_path(&target));
+    let record = Journal::new();
+    let mut received = 0;
+    // A validation read counts towards bandwidth but never advances the
+    // saved position. Pause twice to verify both paths.
+    for stop_at in [128 * 1024, 512 * 1024] {
+        let cancel = gio::Cancellable::new();
+        let saved = received;
+        let mut validated = 0;
+        let result = copy::transfer(
+            &mut request,
+            Some(&record),
+            &mut Vec::new(),
+            &cancel,
+            &mut |done, _, delta| {
+                if done == saved as i64 {
+                    validated += delta;
+                } else {
+                    received += delta;
+                }
+                assert_eq!(done, received as i64);
+                if received >= stop_at {
+                    cancel.cancel();
+                }
+            },
+        );
+        assert!(result.unwrap_err().matches(gio::IOErrorEnum::Cancelled));
+        assert_eq!(record.offset(), received as u64);
+        assert_eq!(validated, saved);
+        assert!(!target.exists());
+    }
+    let stage = fs::read_dir(local)
+        .unwrap()
+        .flatten()
+        .find(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with(".odyssey-transfer-")
+        })
+        .unwrap()
+        .path();
+    let partial = stage.join("payload");
+    assert_eq!(fs::read(&partial).unwrap(), &expected[..received]);
+    let pause = gio::Cancellable::new();
+    let stopped = transfer(&mut request, Some(&record), &pause, &mut |done, _| {
+        assert_eq!(done, received as i64);
+        pause.cancel();
+    });
+    assert!(stopped.unwrap_err().matches(gio::IOErrorEnum::Cancelled));
+    assert_eq!(record.offset(), received as u64);
+    // Rewrite a byte far from the boundary and a byte in the suffix on
+    // the disposable server. SFTP reports the same metadata for both.
+    let backing = local.parent().unwrap().join("share/upload-recovery");
+    let file = fs::File::options().write(true).open(backing).unwrap();
+    let modified = file.metadata().unwrap().modified().unwrap();
+    file.write_all_at(&[expected[0] ^ 1], 0).unwrap();
+    file.write_all_at(&[expected[received] ^ 1], received as u64)
+        .unwrap();
+    file.set_modified(modified).unwrap();
+    let active = gio::Cancellable::new();
+    assert_eq!(
+        copy::revision(&copy::info(remote, &active).unwrap()),
+        request.version
+    );
+    let changed = transfer(&mut request, Some(&record), &active, &mut |done, _| {
+        assert_eq!(done, received as i64);
+    });
+    assert!(copy::diagnostic(&changed.unwrap_err()).contains("Source contents changed"));
+    assert!(!target.exists());
+    assert_eq!(fs::read(&partial).unwrap(), &expected[..received]);
+    let mut retry = || {
+        transfer(
+            &mut request,
+            Some(&record),
+            &gio::Cancellable::new(),
+            &mut |_, _| panic!("unexpected streaming"),
+        )
+    };
+    fs::write(&target, b"other client").unwrap();
+    assert!(copy::diagnostic(&retry().unwrap_err()).contains("already exists"));
+    assert_eq!(fs::read(&target).unwrap(), b"other client");
+    fs::remove_file(&target).unwrap();
+    // Same size, same inode, different bytes must never be published.
+    fs::write(&partial, vec![255; received]).unwrap();
+    assert!(copy::diagnostic(&retry().unwrap_err()).contains("Saved download"));
+    assert!(!target.exists());
+    record.discard();
+    assert!(!stage.exists() && journal::load().is_empty());
+}
+
 // Called only in the disposable, authenticated SFTP session.
 pub(crate) fn lost_connection(
     local: &Path,
@@ -302,12 +472,15 @@ pub(crate) fn lost_connection(
         );
         record.discard();
     }
+    paused_download(local, &dest, &fs::read(&source).unwrap());
     let target = local.join("recovered");
     let mut request = item(share.child("interrupted"), gio::File::for_path(&target));
     let cancel = gio::Cancellable::new();
     let mut stop = Some(stop);
     let record = Journal::new();
+    let mut saved = 0;
     let result = transfer(&mut request, Some(&record), &cancel, &mut |done, total| {
+        saved = done;
         if done >= 1024 * 1024
             && done < total
             && let Some(stop) = stop.take()
@@ -328,10 +501,49 @@ pub(crate) fn lost_connection(
     assert_eq!(recovered.len(), 1);
     let (record, mut request) = recovered.pop().unwrap();
     assert!(request.source.equal(&share.child("interrupted")));
+    assert_eq!(record.offset(), saved as u64);
+    // An abrupt exit can leave uncheckpointed data after the saved prefix.
+    let stage = fs::read_dir(local)
+        .unwrap()
+        .flatten()
+        .find(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with(".odyssey-transfer-")
+        })
+        .unwrap()
+        .path();
+    let mut tail = fs::File::options()
+        .append(true)
+        .open(stage.join("payload"))
+        .unwrap();
+    std::io::Write::write_all(&mut tail, b"uncommitted").unwrap();
+    drop(tail);
+    let mut streamed = 0;
+    let mut validated = 0;
+    let mut progress = |done, total, delta: usize| {
+        if done == saved {
+            validated += delta as i64;
+        } else {
+            streamed += delta as i64;
+        }
+        assert_eq!(done, saved + streamed, "rewrote the saved prefix");
+        assert_eq!(total, 16 * 1024 * 1024);
+    };
     assert!(matches!(
-        transfer(&mut request, Some(&record), &cancel, &mut |_, _| {}).unwrap(),
+        copy::transfer(
+            &mut request,
+            Some(&record),
+            &mut Vec::new(),
+            &cancel,
+            &mut progress
+        )
+        .unwrap(),
         Outcome::Done
     ));
+    assert_eq!(saved + streamed, 16 * 1024 * 1024);
+    assert_eq!(validated, saved);
+    assert!(saved >= 1024 * 1024 && streamed > 0);
     record.discard();
     assert!(journal::load().is_empty());
     use std::io::Read;
@@ -342,6 +554,11 @@ pub(crate) fn lost_connection(
         file.read_exact(&mut block).unwrap();
         assert!(block.iter().all(|&b| b == n as u8));
     }
+    assert!(fs::read_dir(local).unwrap().flatten().all(|e| {
+        !e.file_name()
+            .to_string_lossy()
+            .starts_with(".odyssey-transfer-")
+    }));
 }
 
 #[test]

@@ -210,6 +210,29 @@ fn exercise(
     check_listing();
     if scheme == "sftp" {
         crate::file_manager::tests::check_remote_launches(&directory.file().unwrap());
+    } else {
+        let addr = TcpListener::bind(("127.0.0.1", 0))
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let mut command = Command::new("setpriv");
+        command
+            .args(["--pdeathsig", "KILL"])
+            .arg(std::env::var_os("ODYSSEY_NETWORK_FIXTURE").unwrap())
+            .arg("serve-dav-download")
+            .arg(addr.port().to_string())
+            .env_clear()
+            .env("ODYSSEY_TEST_RANGE", home.join("last-dav-range"));
+        let _server = Server::start(&mut command, addr, "dav");
+        let share = remote_folder(&format!("dav://{addr}/")).unwrap();
+        glib::MainContext::default()
+            .block_on(check_folder(
+                share.clone(),
+                gio::MountOperation::new,
+                SortKey::Name,
+            ))
+            .unwrap();
+        crate::network::tests::dav_download(home, &share);
     }
     directory.open(local);
     request("missing-folder", Some(&password));
