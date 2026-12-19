@@ -76,6 +76,7 @@ fn authenticated_shares() {
         glib::MainContext::default()
             .block_on(check_folder(share.clone(), move || prompt, SortKey::Name))
             .unwrap();
+        crate::network::edit::tests::remote_edits(&share);
         crate::network::tests::round_trip(&folder, &share);
         let mut restarted = None;
         crate::network::tests::lost_connection(
