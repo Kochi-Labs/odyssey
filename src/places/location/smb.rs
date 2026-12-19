@@ -33,6 +33,8 @@ fn loopback_samba() {
         let secret = secret.map(str::to_owned);
         let attempted = Cell::new(false);
         prompt.connect_ask_password(move |op, _, _, _, _| {
+            // The fixture supplies the only reply, including for guest access.
+            op.stop_signal_emission_by_name("ask-password");
             if attempted.replace(true) {
                 op.reply(gio::MountOperationResult::Aborted);
                 return;
