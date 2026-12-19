@@ -188,6 +188,9 @@ pub(super) fn confirm_remote(page: &Rc<Page>, uri: &str, names: HashSet<PathBuf>
     let page = Rc::downgrade(page);
     glib::spawn_future_local(async move {
         let response = dialog.run_future().await;
+        // GTK 4.14 can otherwise disconnect from an already finalized parent
+        // when the last reference to the closed dialog is dropped.
+        dialog.set_transient_for(gtk::Window::NONE);
         dialog.close();
         if response == gtk::ResponseType::Accept
             && let Some(active) = page.upgrade()
