@@ -215,6 +215,7 @@ pub(crate) fn prompt(
                             &list,
                             &hidden,
                             name,
+                            None,
                             move |list, pos| {
                                 if list.is_mapped()
                                     && active.upgrade().is_some_and(|button| button.is_mapped())

@@ -237,6 +237,10 @@ fn show_items_on_private_bus() {
             assert_eq!(app.windows().len(), 4);
             wait_for(|| directory.is_ready());
             assert!(directory.selection_model().selection().is_empty());
+            directory.set_filter_text("unmatched");
+            after_load(&page, HashSet::from([first.file_name().unwrap().into()]));
+            wait_for(|| directory.selection_model().selection().size() == 1);
+            assert!(directory.filter_text().is_empty());
             for w in app.windows() {
                 w.close();
             }
@@ -249,8 +253,8 @@ fn show_items_on_private_bus() {
 #[test]
 fn remote_requests_preserve_hosts_and_reject_mixed_unsafe_input() {
     let uris = [
-        "sftp://sam@one.invalid:2222/x/a%20b",
-        "sftp://sam@two.invalid:2222/x/a%20b",
+        "sftp://sam@one.invalid:2222/x/a%20b%23%E6%97%A5",
+        "sftp://sam@two.invalid:2222/x/a%20b%23%E6%97%A5",
         "file:///tmp/a",
     ]
     .map(String::from);
@@ -259,7 +263,7 @@ fn remote_requests_preserve_hosts_and_reject_mixed_unsafe_input() {
     assert!(
         remote
             .values()
-            .all(|names| names.contains(Path::new("a b")))
+            .all(|names| names.contains(Path::new("a b#日")))
     );
     assert!(
         requests(

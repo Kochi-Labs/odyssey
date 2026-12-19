@@ -33,6 +33,10 @@ fn reveal(page: &Rc<Page>, names: &HashSet<PathBuf>) {
         page.hidden.set_active(true);
         selected = directory.requested_rows(names).0;
     }
+    if selected.size() < names.len() as u64 && !directory.filter_text().is_empty() {
+        directory.set_filter_text("");
+        selected = directory.requested_rows(names).0;
+    }
     let model = directory.selection_model();
     model.set_selection(&selected, &gtk::Bitset::new_range(0, model.n_items()));
     let missing = names.len() - selected.size() as usize;
@@ -68,7 +72,7 @@ fn reveal(page: &Rc<Page>, names: &HashSet<PathBuf>) {
                 .is_some_and(|row| row.equal(&file))
                 && page.directory.selection_model().is_selected(pos)
             {
-                let _ = widget.activate_action("list.scroll-to-item", Some(&pos.to_variant()));
+                page.view.file_rows(&page.rows).focus_position(widget, pos);
             }
             glib::ControlFlow::Break
         }
@@ -77,7 +81,7 @@ fn reveal(page: &Rc<Page>, names: &HashSet<PathBuf>) {
 
 fn after_load(page: &Rc<Page>, names: HashSet<PathBuf>) {
     let directory = &page.directory;
-    if directory.is_ready() {
+    if directory.ready_for_reveal() {
         reveal(page, &names);
         return;
     }
@@ -85,8 +89,7 @@ fn after_load(page: &Rc<Page>, names: HashSet<PathBuf>) {
         return;
     }
     let parent = directory.file();
-    // The next status publishes the initial scan (including an empty or
-    // unreadable folder), or announces navigation away. Consume it only once.
+    // Intermediate status updates can arrive before the new rows publish.
     let handler = Rc::new(Cell::new(None));
     handler.set(Some(directory.connect_status_notify(glib::clone!(
         #[strong]
@@ -94,10 +97,13 @@ fn after_load(page: &Rc<Page>, names: HashSet<PathBuf>) {
         #[weak]
         page,
         move |dir| {
+            if dir.file() == parent && !dir.has_error() && !dir.ready_for_reveal() {
+                return;
+            }
             if let Some(id) = handler.take() {
                 dir.disconnect(id);
             }
-            if dir.is_ready() && dir.file() == parent {
+            if dir.ready_for_reveal() && dir.file() == parent {
                 reveal(&page, &names);
             }
         }

@@ -851,6 +851,14 @@ impl Directory {
         self.imp().ready.get()
     }
 
+    // Opening the current remote parent keeps its old rows visible while
+    // the new listing is sorted. Those rows cannot confirm a reveal request.
+    pub(super) fn ready_for_reveal(&self) -> bool {
+        self.is_ready()
+            && !self.is_reordering()
+            && (!self.imp().remote.get() || self.imp().scan.borrow().is_none())
+    }
+
     pub fn open(&self, folder: &gio::File) {
         self.open_then(folder, |_| {});
     }
@@ -1747,6 +1755,22 @@ mod tests {
         snapshot.fill_remote_fields(&row, 1);
         assert!(row.attribute_uint64("time::modified") > 1);
         assert!(!snapshot.needs_rebind(&row, 1));
+    }
+
+    #[test]
+    fn remote_reveal_waits_for_replacement_listing_and_sort() {
+        let model: Directory = glib::Object::new();
+        model.imp().remote.set(true);
+        model.imp().ready.set(true);
+        assert!(model.ready_for_reveal());
+        model.imp().scan.replace(Some(gio::Cancellable::new()));
+        assert!(model.is_ready());
+        assert!(!model.ready_for_reveal());
+        model.imp().scan.take();
+        model.imp().sort_requested.set(true);
+        assert!(!model.ready_for_reveal());
+        model.imp().sort_requested.set(false);
+        assert!(model.ready_for_reveal());
     }
 
     #[test]

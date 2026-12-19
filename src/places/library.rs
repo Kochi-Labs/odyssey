@@ -249,6 +249,18 @@ pub(crate) fn can_save(uri: &str) -> bool {
         .is_some_and(|u| u.userinfo().is_none() && u.query().is_none() && u.fragment().is_none())
 }
 
+// Validate the original entry before any GFile normalization could hide
+// credentials. Copying must never resolve a GVfs path or mount a share.
+fn copyable_location(uri: &str) -> Option<glib::GString> {
+    if !can_save(uri) {
+        return None;
+    }
+    if uri.starts_with("file:") {
+        return Some(gio::File::for_path(crate::file_manager::local_uri(uri)?).uri());
+    }
+    Some(super::location::remote_uri(uri).ok()?.to_str())
+}
+
 fn label_for_uri(uri: &str) -> String {
     let Some(parsed) = parsed_location(uri) else {
         return "Private file location".into();
@@ -490,6 +502,30 @@ fn open_view(
     });
     buttons.append(&open);
     buttons.append(&show);
+    let copy = gtk::Button::with_label("Copy Location (URI)");
+    buttons.append(&copy);
+    selection
+        .bind_property("selected-item", &copy, "sensitive")
+        .transform_to(|_, item: Option<glib::Object>| {
+            Some(
+                item.and_downcast::<glib::BoxedAnyObject>()
+                    .and_then(|row| copyable_location(&row.borrow::<String>()))
+                    .is_some(),
+            )
+        })
+        .sync_create()
+        .build();
+    copy.connect_clicked(glib::clone!(
+        #[weak]
+        view,
+        move |button| {
+            if view.star_read.get() != StarRead::Closed
+                && let Some(uri) = view.selected().and_then(|uri| copyable_location(&uri))
+            {
+                button.clipboard().set_text(&uri);
+            }
+        }
+    ));
     buttons.append(&forget);
     let needs_selection = [&open, &show]
         .into_iter()
@@ -599,6 +635,9 @@ async fn visit(
     view: &View,
     reveal: &dyn Fn(&gio::File),
 ) {
+    if view.star_read.get() == StarRead::Closed || view.selected().as_deref() != Some(uri) {
+        return;
+    }
     let shareable = can_save(uri);
     let local_details =
         shareable && glib::filename_from_uri(uri).is_ok_and(|(_, host)| host.is_none());

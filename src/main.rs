@@ -690,15 +690,24 @@ fn browser_page(
                     directory.update_count();
                 }
 
-                edit::reveal_with_focus(directory, &list, &hidden, name, move |list, pos| {
-                    let Some(view) = view.upgrade() else {
-                        return;
-                    };
-                    let widget = view.file_widget(list);
-                    if widget.is_mapped() && toolbar.upgrade().is_some_and(|bar| bar.is_mapped()) {
-                        view.file_rows(&rows).focus_position(widget, pos);
-                    }
-                });
+                edit::reveal_with_focus(
+                    directory,
+                    &list,
+                    &hidden,
+                    name,
+                    (!directory.is_local()).then_some("Requested item unavailable"),
+                    move |list, pos| {
+                        let Some(view) = view.upgrade() else {
+                            return;
+                        };
+                        let widget = view.file_widget(list);
+                        if widget.is_mapped()
+                            && toolbar.upgrade().is_some_and(|bar| bar.is_mapped())
+                        {
+                            view.file_rows(&rows).focus_position(widget, pos);
+                        }
+                    },
+                );
             });
         }
     );
@@ -816,6 +825,7 @@ fn browser_page(
         title,
         places,
         list,
+        rows,
         directory,
         actions,
     }
