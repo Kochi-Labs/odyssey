@@ -7,7 +7,7 @@ use crate::Directory;
 use copy::Outcome;
 use futures_channel::mpsc;
 use futures_util::StreamExt;
-use gtk::{gio, glib, prelude::*};
+use gtk::{gdk, gio, glib, prelude::*};
 use journal::Journal;
 use std::{
     cell::{Cell, RefCell},
@@ -43,6 +43,8 @@ struct Job {
     total: usize,
     skipped: Cell<usize>,
     retained: Cell<usize>,
+    move_requested: bool,
+    cut: RefCell<Option<(gdk::Clipboard, glib::WeakRef<gdk::ContentProvider>)>>,
     streamed: Cell<u64>,
     state: Cell<State>,
     cancel: RefCell<gio::Cancellable>,
@@ -156,6 +158,16 @@ pub(crate) fn submit(
     destination: gio::File,
     moving: bool,
 ) -> bool {
+    submit_with_owner(window, sources, destination, moving, None)
+}
+
+pub(crate) fn submit_with_owner(
+    window: &gtk::Window,
+    sources: Vec<gio::File>,
+    destination: gio::File,
+    moving: bool,
+    owner: Option<&gdk::ContentProvider>,
+) -> bool {
     let safe =
         |file: &gio::File| file.is_native() || crate::places::remote_folder(&file.uri()).is_ok();
     if !safe(&destination) || sources.is_empty() {
@@ -179,6 +191,10 @@ pub(crate) fn submit(
         .collect();
     let Some(items) = items else { return false };
     let job = Job::new(items, Journal::new(), State::Waiting);
+    if moving && let Some(owner) = owner {
+        job.cut
+            .replace(Some((window.clipboard(), owner.downgrade())));
+    }
     JOBS.with_borrow_mut(|jobs| jobs.push(job));
     let _ = window.activate_action("win.operations", None);
     schedule();
@@ -220,6 +236,8 @@ impl Job {
     fn new(items: VecDeque<Item>, journal: Journal, state: State) -> Rc<Self> {
         Rc::new(Self {
             total: items.len(),
+            move_requested: items.front().is_some_and(|i| i.moving),
+            cut: RefCell::default(),
             items: RefCell::new(items),
             journal: RefCell::new(journal),
             state: Cell::new(state),
@@ -230,6 +248,17 @@ impl Job {
             message: RefCell::default(),
             labels: RefCell::default(),
         })
+    }
+
+    fn finish_cut(&self) {
+        if let Some((clipboard, owner)) = self.cut.take()
+            && self.skipped.get() == 0
+            && self.retained.get() == 0
+            && let Some(owner) = owner.upgrade()
+            && clipboard.content().as_ref() == Some(&owner)
+        {
+            let _ = clipboard.set_content(gdk::ContentProvider::NONE);
+        }
     }
 
     fn status(&self, progress: &str) -> String {
@@ -248,7 +277,7 @@ impl Job {
         }
         if self.retained.get() > 0 {
             text.push_str(&format!(
-                "\n{} copied, original retained",
+                "\n{} copied, original retained. Compare both locations before removing anything.",
                 self.retained.get()
             ));
         }
@@ -394,6 +423,7 @@ async fn run(job: Rc<Job>) {
         if job.items.borrow().is_empty() {
             job.items.take();
             job.state.set(State::Finished);
+            job.finish_cut();
             break;
         }
         let mut item = job.items.borrow().front().unwrap().clone();
@@ -448,7 +478,7 @@ async fn run(job: Rc<Job>) {
         buffer = returned;
         last = updated;
         if matches!(result, Ok(Outcome::Done | Outcome::Retained)) {
-            if matches!(result, Ok(Outcome::Retained)) {
+            if matches!(result, Ok(Outcome::Retained)) || (job.move_requested && !item.moving) {
                 job.retained.set(job.retained.get() + 1);
             }
             if item.moving

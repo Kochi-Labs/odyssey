@@ -72,6 +72,37 @@ pub(crate) fn round_trip(local: &Path, share: &gio::File) {
     assert!(matches!(copy(&mut download).unwrap(), Outcome::Done));
     assert_eq!(fs::read(dest.join("large")).unwrap(), bytes);
     assert!(dest.join("empty").is_dir() && dest.join(".hidden").is_file());
+    if !share.is_native() {
+        let original = source.join("large");
+        let server_file = share.child("move-upload");
+        let mut up = item(gio::File::for_path(&original), server_file.clone());
+        up.moving = true;
+        assert!(matches!(copy(&mut up).unwrap(), Outcome::Retained));
+        assert_eq!(fs::read(&original).unwrap(), bytes);
+        let renamed = share.child("move-renamed");
+        let mut same = item(server_file.clone(), renamed.clone());
+        same.moving = true;
+        let can_rename = copy::identifiable(&copy::info(&server_file, &cancel).unwrap());
+        let result = copy(&mut same).unwrap();
+        assert_eq!(matches!(result, Outcome::Done), can_rename);
+        assert_eq!(
+            server_file.query_exists(gio::Cancellable::NONE),
+            !can_rename
+        );
+        let down_path = local.join("move-download");
+        let mut down = item(renamed.clone(), gio::File::for_path(&down_path));
+        down.moving = true;
+        assert!(matches!(copy(&mut down).unwrap(), Outcome::Retained));
+        assert_eq!(fs::read(down_path).unwrap(), bytes);
+        assert_eq!(
+            renamed
+                .load_contents(gio::Cancellable::NONE)
+                .unwrap()
+                .0
+                .as_ref(),
+            bytes
+        );
+    }
     let check = local.join("existing");
     let mut conflict = item(remote.child("large"), gio::File::for_path(&check));
     fs::write(&check, b"other client").unwrap();
@@ -330,6 +361,30 @@ fn operations_skip_and_keep_both_preserve_completed_items() {
             let destination = home.join("target");
             fs::create_dir(&source).unwrap();
             fs::create_dir(&destination).unwrap();
+            let clipboard = gdk::Display::default().unwrap().clipboard();
+            let cut = gdk::ContentProvider::for_value(&"original cut".to_value());
+            let other = gdk::ContentProvider::for_value(&"replacement".to_value());
+            for (skipped, retained, replaced) in
+                [(1, 0, false), (0, 1, false), (0, 0, true), (0, 0, false)]
+            {
+                clipboard.set_content(Some(&cut)).unwrap();
+                let job = Job::new(VecDeque::new(), Journal::new(), State::Finished);
+                job.cut.replace(Some((clipboard.clone(), cut.downgrade())));
+                job.skipped.set(skipped);
+                job.retained.set(retained);
+                if replaced {
+                    clipboard.set_content(Some(&other)).unwrap();
+                }
+                job.finish_cut();
+                let expected = if replaced {
+                    Some(&other)
+                } else if skipped + retained > 0 {
+                    Some(&cut)
+                } else {
+                    None
+                };
+                assert_eq!(clipboard.content().as_ref(), expected);
+            }
             let names = ["first", "second", "third"];
             let files = names.map(|name| {
                 fs::write(source.join(name), name).unwrap();
