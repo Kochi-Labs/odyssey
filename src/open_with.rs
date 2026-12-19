@@ -3,6 +3,11 @@
 use gtk::{gio, glib, prelude::*};
 
 pub(super) mod multiple;
+mod working_copy;
+#[cfg(test)]
+pub(crate) use working_copy::check_remote_edits;
+
+const ATTRIBUTES: &str = "standard::type,standard::is-symlink,standard::content-type,standard::size,id::file,etag::value,time::modified,time::modified-usec,access::can-read";
 
 async fn regular_file(file: &gio::File) -> Result<gio::FileInfo, glib::Error> {
     if !file.is_native() && !crate::inspect::remote(file) {
@@ -13,7 +18,7 @@ async fn regular_file(file: &gio::File) -> Result<gio::FileInfo, glib::Error> {
     }
     let info = file
         .query_info_future(
-            "standard::type,standard::is-symlink,standard::content-type,id::file,etag::value,access::can-read",
+            ATTRIBUTES,
             gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS,
             glib::Priority::DEFAULT,
         )
@@ -37,7 +42,10 @@ async fn regular_file(file: &gio::File) -> Result<gio::FileInfo, glib::Error> {
 
 fn check_revision(original: &gio::FileInfo, current: &gio::FileInfo) -> Result<(), glib::Error> {
     if current.attribute_string("id::file") != original.attribute_string("id::file")
-        || current.etag() != original.etag()
+        || current.attribute_string("etag::value") != original.attribute_string("etag::value")
+        || current.has_attribute("standard::size") != original.has_attribute("standard::size")
+        || (current.has_attribute("standard::size") && current.size() != original.size())
+        || crate::network::revision(current) != crate::network::revision(original)
     {
         return Err(glib::Error::new(
             gio::IOErrorEnum::NotFound,
@@ -68,28 +76,46 @@ async fn launch(
     Ok(())
 }
 
-// A local-only app gets neither a GVfs bridge path nor an implicit
-// temporary file. The user owns the download and can recover it after exit.
+// Offer private working copies only when the account and revision are
+// known. A user-managed download remains available for other backends.
 async fn download(
     parent: &gtk::Window,
     file: &gio::File,
     original: &gio::FileInfo,
+    app: Option<&gio::AppInfo>,
 ) -> Result<(), glib::Error> {
+    let working = app.zip(working_copy::Copy::new(file, original));
+    let mut explanation = format!(
+        "{} requires a local file. Choose a download folder to keep your own copy.",
+        file.parse_name()
+    );
+    if let Some((_, copy)) = &working {
+        explanation.push_str(&format!(
+            "\n\nOpen a private working copy at {}. Return here to upload edits under a new name or remove the copy.",
+            copy.path().display()
+        ));
+    }
     let dialog = gtk::MessageDialog::builder()
         .transient_for(parent)
         .destroy_with_parent(true)
         .modal(true)
         .text("Download a local copy?")
-        .secondary_text(format!(
-            "A local file is needed to open {}. Choose a folder, then open the downloaded file there. Edits stay on this computer. To upload a new version, copy it back under a new name.",
-            file.parse_name()
-        ))
+        .secondary_text(explanation)
         .build();
     dialog.add_button("Cancel", gtk::ResponseType::Cancel);
     dialog.add_button("Choose Folder…", gtk::ResponseType::Accept);
+    if working.is_some() {
+        dialog.add_button("Working Copy…", gtk::ResponseType::Apply);
+    }
     dialog.set_default_response(gtk::ResponseType::Cancel);
     let answer = dialog.run_future().await;
     dialog.close();
+    if answer == gtk::ResponseType::Apply
+        && parent.is_visible()
+        && let Some((app, copy)) = working
+    {
+        return working_copy::manage(parent, file, app, copy).await;
+    }
     if answer != gtk::ResponseType::Accept || !parent.is_visible() {
         return Ok(());
     }
@@ -130,12 +156,12 @@ pub(crate) async fn open_remote(parent: &gtk::Window, file: &gio::File) -> Resul
             let context = gtk::prelude::WidgetExt::display(parent).app_launch_context();
             launch(file, &info, &app, context.upcast_ref()).await
         }
-        Ok(_) => download(parent, file, &info).await,
+        Ok(app) => download(parent, file, &info, Some(&app)).await,
         Err(e)
             if e.matches(gio::IOErrorEnum::NotSupported)
                 || e.matches(gio::IOErrorEnum::NotFound) =>
         {
-            download(parent, file, &info).await
+            download(parent, file, &info, None).await
         }
         Err(e) => Err(e),
     }
@@ -200,7 +226,7 @@ async fn prompt(parent: &gtk::Window, file: &gio::File) -> Result<(), glib::Erro
             )
         })?;
         if !file.is_native() && !app.supports_uris() {
-            return download(parent, file, &info).await;
+            return download(parent, file, &info, Some(&app)).await;
         }
         let context = gtk::prelude::WidgetExt::display(parent).app_launch_context();
         launch(file, &info, &app, context.upcast_ref()).await?;

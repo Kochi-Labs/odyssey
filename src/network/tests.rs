@@ -551,3 +551,20 @@ fn conflicts_preserve_folders_mixed_types_and_full_length_names() {
         assert_eq!(fs::read(temp.path().join("b/original")).unwrap(), b"other");
     }
 }
+
+#[test]
+fn suspended_uploads_protect_the_local_working_copy_until_discarded() {
+    let local = gio::File::for_path("/tmp/odyssey-test-working-copy");
+    for state in [State::Paused, State::Failed, State::Conflict] {
+        let job = Job::new(
+            VecDeque::from([item(local.clone(), gio::File::for_uri("sftp://host/copy"))]),
+            Journal::new(),
+            state,
+        );
+        JOBS.with_borrow_mut(|jobs| jobs.push(job.clone()));
+        assert!(needs_source(&local));
+        assert!(!busy(&local));
+        job.discard();
+        assert!(!needs_source(&local));
+    }
+}

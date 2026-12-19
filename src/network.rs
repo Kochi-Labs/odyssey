@@ -5,6 +5,7 @@ pub(crate) mod edit;
 mod journal;
 use crate::Directory;
 use copy::Outcome;
+pub(crate) use copy::revision;
 use futures_channel::mpsc;
 use futures_util::StreamExt;
 use gtk::{gdk, gio, glib, prelude::*};
@@ -107,6 +108,19 @@ impl Drop for Editing {
 
 pub(crate) fn editing(root: &gio::File) -> bool {
     EDITS.with_borrow(|folders| folders.iter().any(|f| f.equal(root) || f.has_prefix(root)))
+}
+
+// A paused, failed or conflicted transfer still needs its source. This
+// differs from busy(), which allows disconnecting a stalled share.
+pub(crate) fn needs_source(file: &gio::File) -> bool {
+    JOBS.with_borrow(|jobs| {
+        jobs.iter().any(|job| {
+            job.items
+                .borrow()
+                .iter()
+                .any(|item| item.source.equal(file))
+        })
+    })
 }
 
 pub(crate) fn busy(root: &gio::File) -> bool {
