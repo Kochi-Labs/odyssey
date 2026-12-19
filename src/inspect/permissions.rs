@@ -157,7 +157,15 @@ pub(super) fn install(grid: &gtk::Grid, row: i32, file: &gio::File, info: &gio::
         match result {
             Ok(Ok((target, mode))) => {
                 grid.remove(&status);
-                editor(&grid, row, directory, target, mode);
+                editor(
+                    &grid,
+                    row,
+                    directory,
+                    target.identity.editable(),
+                    mode,
+                    move |before, after| target.apply(before, after),
+                    || {},
+                );
             }
             Ok(Err(error)) => status.set_label(&format!("Could not read permissions. {error}")),
             Err(_) => status.set_label("Could not read permissions."),
@@ -165,12 +173,19 @@ pub(super) fn install(grid: &gtk::Grid, row: i32, file: &gio::File, info: &gio::
     });
 }
 
-fn editor(grid: &gtk::Grid, row: i32, directory: bool, target: Target, mode: u32) {
+pub(super) fn editor(
+    grid: &gtk::Grid,
+    row: i32,
+    directory: bool,
+    editable: bool,
+    mode: u32,
+    change: impl Fn(u32, u32) -> io::Result<u32> + Send + Sync + 'static,
+    saved: impl Fn() + 'static,
+) {
     let title = message("Permissions");
     title.add_css_class("heading");
     title.set_margin_top(8);
     grid.attach(&title, 0, row, 2, 1);
-    let editable = target.identity.editable();
     let matrix = gtk::Grid::builder()
         .column_spacing(12)
         .row_spacing(4)
@@ -233,12 +248,14 @@ fn editor(grid: &gtk::Grid, row: i32, directory: bool, target: Target, mode: u32
     }
     grid.attach(&status, 0, row + 3, 2, 1);
     grid.attach(&apply, 0, row + 4, 2, 1);
-    let target = Arc::new(target);
+    let change = Arc::new(change);
+    let saved = Rc::new(saved);
     apply.connect_clicked(move |button| {
         button.set_sensitive(false);
         matrix.set_sensitive(false);
         status.set_label("Applying permissions…");
-        let target = target.clone();
+        let change = change.clone();
+        let saved = saved.clone();
         let before = baseline.get();
         let after = requested.get();
         glib::spawn_future_local(glib::clone!(
@@ -255,7 +272,7 @@ fn editor(grid: &gtk::Grid, row: i32, directory: bool, target: Target, mode: u32
             #[strong]
             status,
             async move {
-                let result = gio::spawn_blocking(move || target.apply(before, after)).await;
+                let result = gio::spawn_blocking(move || change(before, after)).await;
                 matrix.set_sensitive(true);
                 match result {
                     Ok(Ok(mode)) => {
@@ -265,6 +282,7 @@ fn editor(grid: &gtk::Grid, row: i32, directory: bool, target: Target, mode: u32
                             check.set_active(mode & bit != 0);
                         }
                         status.set_label("Permissions saved.");
+                        saved();
                     }
                     failure => {
                         let error = failure.ok().and_then(Result::err).map_or_else(
