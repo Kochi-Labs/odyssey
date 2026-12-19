@@ -82,6 +82,24 @@ class LaunchComparison(unittest.TestCase):
         self.assertEqual(self.check("--pairs", "1", "--max-load-ms", "199"), 1)
         self.assertEqual(self.messages.getvalue().count("MISSED"), 2)
 
+    def test_cpu_budget_is_strict_and_per_size_even_when_relative_checks_pass(self):
+        original = self.smoke
+        small = iter([80, 80, 100])
+        large = iter([80, 90, 90])
+
+        def sample(command):
+            if command[-1] == self.binaries[1]:
+                values = small if command[2] == "1000" else large
+                self.candidate["launch_cpu_ms"] = next(values)
+            return original(command)
+
+        self.smoke = sample
+        self.assertEqual(self.check("--pairs", "3", "--max-cpu-ms", "90"), 1)
+        output = self.messages.getvalue()
+        self.assertNotIn("REGRESSION", output)
+        self.assertEqual(output.count("MISSED"), 1)
+        self.assertIn("100000 candidate median CPU 90.00 ms (target < 90 ms) MISSED", output)
+
     def test_median_ignores_isolated_outlier(self):
         original = self.smoke
         times = iter([2000, 210, 210] * 2)

@@ -72,6 +72,12 @@ def compare(files, samples, args):
         print(f"{files} slowest candidate {slowest:.2f} ms (target < {args.max_load_ms} ms)"
               + (" MISSED" if missed else ""))
         failed |= missed
+    if args.max_cpu_ms is not None:
+        cpu = median(row["launch_cpu_ms"] for row in samples["candidate"])
+        missed = cpu >= args.max_cpu_ms
+        print(f"{files} candidate median CPU {cpu:.2f} ms (target < {args.max_cpu_ms} ms)"
+              + (" MISSED" if missed else ""))
+        failed |= missed
     return failed
 
 
@@ -114,6 +120,8 @@ def main():
                         help="wait for the private desktop before timing each launch")
     parser.add_argument("--pairs", type=int, default=10, help="per folder size (default 10)")
     parser.add_argument("--max-load-ms", type=int, help="require every candidate launch below this time")
+    parser.add_argument("--max-cpu-ms", type=int,
+                        help="require candidate median CPU through the full count below this time per size")
     parser.add_argument("--time-pct", type=float, default=10, help="elapsed tolerance (default 10%%)")
     parser.add_argument("--cpu-pct", type=float, default=10, help="CPU tolerance (default 10%%, at least 10 ms)")
     parser.add_argument("--rss-pct", type=float, default=2, help="RSS tolerance (default 2%%)")
@@ -122,6 +130,8 @@ def main():
         parser.error("pairs must be positive")
     if args.max_load_ms is not None and args.max_load_ms < 1:
         parser.error("max-load-ms must be positive")
+    if args.max_cpu_ms is not None and args.max_cpu_ms < 1:
+        parser.error("max-cpu-ms must be positive")
     for pct in (args.time_pct, args.cpu_pct, args.rss_pct):
         if not math.isfinite(pct) or pct < 0:
             parser.error("tolerances must be finite nonnegative percentages")
