@@ -65,6 +65,14 @@ pub(crate) fn watch(dir: &Directory) {
     });
 }
 
+// A closed page is no longer a transfer refresh target or an open pane,
+// even when GTK still retains its model for a frame or a pending callback.
+pub(crate) fn unwatch(dir: &Directory) {
+    DIRECTORIES.with_borrow_mut(|dirs| {
+        dirs.retain(|entry| entry.upgrade().is_some_and(|live| live != *dir));
+    });
+}
+
 fn refresh(folder: &gio::File) {
     DIRECTORIES.with_borrow(|dirs| {
         for dir in dirs.iter().filter_map(glib::WeakRef::upgrade) {

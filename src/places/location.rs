@@ -587,7 +587,18 @@ impl Location {
                     {
                         location.directory.mark_stale();
                     }
-                    location.show_retry(visit, connection_error(&error));
+                    let message = if error.matches(gio::IOErrorEnum::NotSupported)
+                        && file.has_uri_scheme("smb")
+                        && !gio::Vfs::default()
+                            .supported_uri_schemes()
+                            .iter()
+                            .any(|scheme| scheme == "smb")
+                    {
+                        "Windows and NAS shares require the GVfs SMB backend. Install it and restart the desktop session."
+                    } else {
+                        connection_error(&error)
+                    };
+                    location.show_retry(visit, message);
                 }
             }
         });

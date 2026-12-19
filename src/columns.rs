@@ -154,6 +154,16 @@ impl Tab {
         self.active.borrow().clone()
     }
 
+    pub fn stop(&self) {
+        if let Some(strip) = self.strip.borrow().as_ref() {
+            for page in &strip.pages {
+                page.stop();
+            }
+        } else {
+            self.active.borrow().stop();
+        }
+    }
+
     pub fn layout(&self, wide: bool) {
         self.wide.set(wide);
         if self.strip.borrow().is_none() {

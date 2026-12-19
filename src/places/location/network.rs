@@ -53,6 +53,11 @@ fn authenticated_shares() {
         wait_for(|| location.pending.borrow().is_none());
         check_local();
         assert!(location.error.text().contains("GVfs backend"));
+        location.entry.set_text("smb://127.0.0.1/share");
+        location.entry.emit_activate();
+        wait_for(|| location.pending.borrow().is_none());
+        check_local();
+        assert!(location.error.text().contains("GVfs SMB backend"));
     } else if scheme == "writable" {
         let addr = TcpListener::bind(("127.0.0.1", 0))
             .unwrap()

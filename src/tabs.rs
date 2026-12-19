@@ -28,6 +28,11 @@ pub(super) struct Page {
 }
 
 impl Page {
+    pub(super) fn stop(&self) {
+        crate::network::unwatch(&self.directory);
+        self.directory.stop();
+    }
+
     pub fn focus_files(&self) {
         if let Some(list) = self
             .search
@@ -48,7 +53,7 @@ impl Drop for Page {
     fn drop(&mut self) {
         // A controller or pending callback may briefly retain the view.
         // Stop work immediately even in that case.
-        self.directory.stop();
+        self.stop();
     }
 }
 
@@ -117,6 +122,20 @@ pub(super) fn install(
         title: RefCell::default(),
         wide: Cell::new(None),
     });
+    // Some GTK versions retain window actions (and thus the tab controller)
+    // after close. Release the monitors while the window is still valid.
+    window.connect_close_request(glib::clone!(
+        #[weak]
+        tabs,
+        #[upgrade_or]
+        glib::Propagation::Proceed,
+        move |_| {
+            for tab in tabs.pages.borrow().iter() {
+                tab.stop();
+            }
+            glib::Propagation::Proceed
+        }
+    ));
     tabs.book.connect_switch_page(glib::clone!(
         #[weak]
         tabs,
@@ -332,7 +351,7 @@ impl Tabs {
             });
         }
         self.book.remove_page(Some(index));
-        self.pages.borrow_mut().remove(index as usize);
+        self.pages.borrow_mut().remove(index as usize).stop();
         self.book.set_show_tabs(count > 2);
     }
 }
