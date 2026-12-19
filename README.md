@@ -727,6 +727,16 @@ To measure other installed file managers, repeat these commands with each folder
 "$bench" --ready-desktop --files 100000 --nautilus "$(command -v nautilus)"
 ```
 
+To measure 50 full-page jumps in Details, use a private display with default preferences. Point `ODYSSEY_BROWSE_FIXTURE` at a directory containing 100,000 visible empty files named `entry-000000` through `entry-099999`. Run the benchmark alone.
+
+```sh
+ODYSSEY_BROWSE_FIXTURE=/absolute/path/to/listing GIO_USE_VFS=local GSK_RENDERER=cairo \
+  GTK_THEME=Adwaita GSETTINGS_BACKEND=memory GTK_A11Y=none GDK_DEBUG=no-portals \
+  cargo test --release --locked --bin odyssey -- --ignored --exact tests::scroll::fifty_pages --test-threads=1 --nocapture
+```
+
+On AC power, ten alternating release pairs on Fedora 44 with GTK 4.22.5 and a Core Ultra 5 125H compared `daefaa1` with deferred local metadata reads during consecutive large jumps. Median process CPU fell **38.6%**, from 386.5 to 237.3 ms. Median elapsed time for 50 painted pages went from 820.3 to 821.5 ms. The median slowest frame went from 20.8 to 21.1 ms. CPU includes 250 ms of settling after the last page. All 20 runs checked the last page’s file sizes. The scrolling microbenchmark disables accessibility. The launch measurements use AT-SPI.
+
 To verify live updates against a fresh scan after a burst of edits, run `cargo test --locked monitor_burst_matches_a_fresh_scan`.
 
 For a first visit to a prepared directory, pass its known visible count. The benchmark opens the directory as supplied and records the first populated frame, observed count, CPU and RSS. It leaves the folder contents alone. The cache state depends on how you prepared the filesystem.

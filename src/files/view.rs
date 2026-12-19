@@ -546,16 +546,28 @@ impl View {
                 let Some(clock) = list.frame_clock() else {
                     return;
                 };
+                let motion = ScrollMotion::default();
                 let id = clock.connect_after_paint(glib::clone!(
                     #[weak]
                     list,
                     #[weak]
                     view,
-                    move |_| {
+                    move |clock| {
                         if list.is_mapped() && view.details_dirty.replace(false) {
+                            // During consecutive large jumps the page will be gone by
+                            // the time an asynchronous detail read can be painted.
+                            // Keep names and icons current, then revisit the viewport
+                            // on the very next frame, even if scrolling has stopped.
+                            let y = list.vadjustment().expect("file scroller").value();
+                            let rapid_scroll =
+                                motion.rapid(y, list.height(), clock.frame_counter());
+                            if rapid_scroll {
+                                view.details_dirty.set(true);
+                                clock.request_phase(gtk::gdk::FrameClockPhase::UPDATE);
+                            }
                             let reads = view.reads.borrow().clone();
                             for row in view.rows.borrow().iter().filter_map(Weak::upgrade) {
-                                row.query.load(&list, &row, &reads);
+                                row.query.load(&list, &row, &reads, rapid_scroll);
                             }
                         }
                     }
@@ -568,6 +580,21 @@ impl View {
                 clock.disconnect(id);
             }
         });
+    }
+}
+
+#[derive(Default)]
+struct ScrollMotion {
+    offset: Cell<f64>,
+    last_jump: Cell<Option<i64>>,
+}
+
+impl ScrollMotion {
+    fn rapid(&self, y: f64, height: i32, frame: i64) -> bool {
+        let distance = (y - self.offset.replace(y)).abs();
+        let jump = height > 0 && distance >= f64::from(height) / 2.;
+        let previous = self.last_jump.replace(jump.then_some(frame));
+        jump && previous == Some(frame - 1)
     }
 }
 
@@ -763,6 +790,12 @@ pub(crate) fn verify_display(app: &gtk::Application, directory: &Directory) {
             })
         })
     };
+    // Cross a transient page first. A stationary final page must still get
+    // its details without waiting for another adjustment change.
+    let clock = window.frame_clock().unwrap();
+    let start = clock.frame_counter();
+    adjustment.set_value(adjustment.upper() / 2.);
+    wait_for(|| clock.frame_counter() > start);
     adjustment.set_value(adjustment.upper() - adjustment.page_size());
     wait_for(visible);
     wait_for(|| last().is_some_and(|row| row.query.requests.get() > 0));
@@ -893,6 +926,20 @@ pub(crate) fn verify_display(app: &gtk::Application, directory: &Directory) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_consecutive_large_jumps_defer_details() {
+        let motion = ScrollMotion::default();
+        assert!(!motion.rapid(500., 500, 1));
+        assert!(motion.rapid(1000., 500, 2));
+        assert!(motion.rapid(750., 500, 3));
+        assert!(!motion.rapid(750., 500, 4));
+        assert!(!motion.rapid(250., 500, 5));
+        assert!(!motion.rapid(750., 500, 7));
+        assert!(!motion.rapid(749., 500, 8));
+        assert!(!motion.rapid(749., 0, 9));
+        assert!(!motion.rapid(749., 0, 10));
+    }
 
     #[test]
     fn zoom_is_bounded_and_reset_tracks_density() {

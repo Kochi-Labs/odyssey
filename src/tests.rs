@@ -1,3 +1,5 @@
+mod scroll;
+
 use std::path::Path;
 
 use super::*;
