@@ -232,6 +232,177 @@ pub(crate) fn prompt(
     });
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Removal {
+    Trash,
+    Permanent,
+}
+
+impl Removal {
+    fn allowed(self, meta: &gio::FileInfo) -> bool {
+        let key = match self {
+            Self::Trash => "access::can-trash",
+            Self::Permanent => "access::can-delete",
+        };
+        meta.has_attribute(key) && meta.boolean(key)
+    }
+
+    fn submit(self, file: &gio::File, cancel: &gio::Cancellable) -> Result<(), glib::Error> {
+        match self {
+            Self::Trash => file.trash(Some(cancel)),
+            Self::Permanent => file.delete(Some(cancel)),
+        }
+    }
+}
+
+struct RemovalPlan {
+    items: Vec<(gio::File, String)>,
+    trash: bool,
+    permanent: bool,
+}
+
+impl RemovalPlan {
+    fn inspect(
+        files: Vec<gio::File>,
+        mut info: impl FnMut(&gio::File) -> Option<gio::FileInfo>,
+    ) -> Option<Self> {
+        let mut plan = Self {
+            items: Vec::with_capacity(files.len()),
+            trash: true,
+            permanent: true,
+        };
+        for file in files {
+            let meta = info(&file)?;
+            if !editable(&meta) || !copy::identifiable(&meta) {
+                return None;
+            }
+            plan.trash &= Removal::Trash.allowed(&meta);
+            plan.permanent &= Removal::Permanent.allowed(&meta);
+            if !plan.trash && !plan.permanent {
+                return None;
+            }
+            plan.items.push((file, copy::revision(&meta)?));
+        }
+        (!plan.items.is_empty()).then_some(plan)
+    }
+
+    fn current(&self, dir: &Directory, folder: &gio::File) -> bool {
+        if !writable(dir) || !dir.file().is_some_and(|f| f.equal(folder)) {
+            return false;
+        }
+        let selected = dir.selection_model().selection();
+        selected.size() == self.items.len() as u64
+            && gtk::BitsetIter::init_first(&selected).is_some_and(|(iter, first)| {
+                std::iter::once(first)
+                    .chain(iter)
+                    .zip(&self.items)
+                    .all(|(pos, (file, _))| {
+                        !dir.is_symlink_at(pos)
+                            && dir.may_open(pos)
+                            && dir.file_at(pos).is_some_and(|f| f.equal(file))
+                    })
+            })
+    }
+
+    async fn confirm(&self, window: &gtk::Window, folder: &gio::File) -> Option<Removal> {
+        let count = self.items.len();
+        let noun = if count == 1 { "item" } else { "items" };
+        let mut details = folder.uri().to_string();
+        for (file, _) in self.items.iter().take(3) {
+            details.push('\n');
+            details.push_str(&file.uri());
+        }
+        if count > 3 {
+            details.push_str(&format!("\n… and {} more", count - 3));
+        }
+        if self.trash {
+            // GFile::trash returns no remote key for a safe restore or Undo.
+            // Local trash:/// belongs to a different namespace.
+            let dialog = gtk::MessageDialog::builder()
+                .transient_for(window)
+                .destroy_with_parent(true)
+                .modal(true)
+                .text(format!("Move {count} {noun} to Server Trash?"))
+                .secondary_text(format!("{details}\nRecover from this account’s Trash on the server. Odyssey cannot undo this move."))
+                .build();
+            dialog.add_button("Cancel", gtk::ResponseType::Cancel);
+            if self.permanent {
+                dialog.add_button("Delete Permanently…", gtk::ResponseType::Accept);
+            }
+            dialog.add_button("Move to Server Trash", gtk::ResponseType::Apply);
+            dialog.set_default_response(gtk::ResponseType::Cancel);
+            let answer = dialog.run_future().await;
+            dialog.close();
+            match answer {
+                gtk::ResponseType::Apply => return Some(Removal::Trash),
+                gtk::ResponseType::Accept if self.permanent => (),
+                _ => return None,
+            }
+        }
+        if !self.permanent || !window.is_visible() {
+            return None;
+        }
+        let dialog = gtk::MessageDialog::builder()
+            .transient_for(window)
+            .destroy_with_parent(true)
+            .modal(true)
+            .text(format!("Permanently delete {count} {noun} from the share?"))
+            .secondary_text(format!(
+                "{details}\nThis bypasses Trash and cannot be undone."
+            ))
+            .build();
+        dialog.add_button("Cancel", gtk::ResponseType::Cancel);
+        dialog
+            .add_button("Delete Permanently", gtk::ResponseType::Accept)
+            .add_css_class("destructive-action");
+        dialog.set_default_response(gtk::ResponseType::Cancel);
+        let answer = dialog.run_future().await;
+        dialog.close();
+        (answer == gtk::ResponseType::Accept).then_some(Removal::Permanent)
+    }
+
+    fn execute(
+        self,
+        action: Removal,
+        mut info: impl FnMut(&gio::File) -> Option<gio::FileInfo>,
+        mut submit: impl FnMut(Removal, &gio::File) -> Result<(), glib::Error>,
+    ) -> Result<(), String> {
+        let total = self.items.len();
+        for (done, (file, version)) in self.items.into_iter().enumerate() {
+            let valid = info(&file).is_some_and(|meta| {
+                editable(&meta)
+                    && copy::identifiable(&meta)
+                    && action.allowed(&meta)
+                    && copy::revision(&meta).as_ref() == Some(&version)
+            });
+            if !valid {
+                return Err(format!(
+                    "Confirmed {done} of {total}. {} not attempted. Identity or permissions could not be verified for {}.",
+                    total - done,
+                    file.uri()
+                ));
+            }
+            if let Err(error) = submit(action, &file) {
+                let reason = match error.kind::<gio::IOErrorEnum>() {
+                    Some(
+                        gio::IOErrorEnum::PermissionDenied
+                        | gio::IOErrorEnum::NotSupported
+                        | gio::IOErrorEnum::ReadOnly
+                        | gio::IOErrorEnum::NotEmpty,
+                    ) => "The server refused the request",
+                    _ => "The outcome is unknown. Check the server before retrying",
+                };
+                return Err(format!(
+                    "Confirmed {done} of {total}. {} not attempted. {reason}.\n{}",
+                    total - done - 1,
+                    file.uri()
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
 pub(crate) fn remove(parent: &gtk::Widget, directory: &Directory) {
     if !writable(directory) {
         return;
@@ -245,117 +416,77 @@ pub(crate) fn remove(parent: &gtk::Widget, directory: &Directory) {
     let Some(window) = parent.root().and_downcast::<gtk::Window>() else {
         return;
     };
+    let window = window.downgrade();
     let dir = directory.downgrade();
     glib::spawn_future_local(async move {
-        let total = files.len();
-        let Ok(checked) = gio::spawn_blocking(move || {
+        let plan = gio::spawn_blocking(move || {
             let cancel = gio::Cancellable::new();
-            files
-                .into_iter()
-                .filter_map(|f| {
-                    let meta = copy::info(&f, &cancel).ok()?;
-                    if !copy::identifiable(&meta) {
-                        return None;
-                    }
-                    let version = copy::revision(&meta)?;
-                    Some((
-                        f,
-                        version,
-                        meta.boolean("access::can-trash"),
-                        meta.boolean("access::can-delete"),
-                    ))
-                })
-                .collect::<Vec<_>>()
+            RemovalPlan::inspect(files, |file| copy::info(file, &cancel).ok())
         })
-        .await
+        .await;
+        let Some(dir) = dir
+            .upgrade()
+            .filter(|dir| dir.file().is_some_and(|f| f.equal(&folder)))
         else {
             return;
         };
-        let Some(dir) = dir.upgrade() else { return };
-        if !writable(&dir) || !dir.file().is_some_and(|f| f.equal(&folder)) {
+        let Some(window) = window.upgrade().filter(|w| w.is_visible()) else {
             return;
-        }
-        let can_trash = checked.len() == total && checked.iter().all(|(_, _, trash, _)| *trash);
-        let can_delete = checked.len() == total && checked.iter().all(|(_, _, _, delete)| *delete);
-        if !can_trash && !can_delete {
+        };
+        let Ok(Some(plan)) = plan else {
             dir.set_status_text(
-                "The share does not confirm removal access and versions for every item.",
+                "Cannot verify one safe removal method for every item. Select items separately.",
             );
             return;
+        };
+        if !plan.current(&dir, &folder) {
+            return;
         }
+        let Some(action) = plan.confirm(&window, &folder).await else {
+            return;
+        };
+        if !window.is_visible() || !plan.current(&dir, &folder) {
+            return;
+        }
+        let total = plan.items.len();
+        let _busy = super::Editing::start(&folder);
+        let _hold = gio::Application::default().map(|app| app.hold());
+        let result = gio::spawn_blocking(move || {
+            let cancel = gio::Cancellable::new();
+            plan.execute(
+                action,
+                |file| copy::info(file, &cancel).ok(),
+                |op, file| op.submit(file, &cancel),
+            )
+        })
+        .await;
+        refresh(&folder);
+        if !window.is_visible() {
+            return;
+        }
+        let message = match result {
+            Ok(Ok(())) => {
+                if dir.file().is_some_and(|f| f.equal(&folder)) {
+                    dir.set_status_text(&format!("Confirmed {total} removals."));
+                }
+                return;
+            }
+            Ok(Err(message)) => message,
+            Err(_) => format!("Outcome unknown. Check {} before retrying.", folder.uri()),
+        };
         let dialog = gtk::MessageDialog::builder()
             .transient_for(&window)
             .destroy_with_parent(true)
             .modal(true)
-            .text(format!("Remove {total} selected items?"))
-            .secondary_text(format!(
-                "{}\n{}\nPermanent deletion cannot be undone.{}",
-                folder.uri(),
-                checked[0].0.uri(),
-                if can_trash {
-                    " Recover trashed files through the server’s Trash."
-                } else {
-                    ""
-                }
-            ))
+            .text(match action {
+                Removal::Trash => "Move to Server Trash stopped",
+                Removal::Permanent => "Permanent deletion stopped",
+            })
+            .secondary_text(message)
+            .buttons(gtk::ButtonsType::Close)
             .build();
-        dialog.add_button("Cancel", gtk::ResponseType::Cancel);
-        if can_trash {
-            dialog.add_button("Move to Server Trash", gtk::ResponseType::Apply);
-        }
-        if can_delete {
-            dialog
-                .add_button("Delete Permanently", gtk::ResponseType::Accept)
-                .add_css_class("destructive-action");
-        }
-        dialog.set_default_response(gtk::ResponseType::Cancel);
-        let answer = dialog.run_future().await;
-        dialog.close();
-        let trash = match answer {
-            gtk::ResponseType::Apply if can_trash => true,
-            gtk::ResponseType::Accept if can_delete => false,
-            _ => return,
-        };
-        if !writable(&dir) || !dir.file().is_some_and(|f| f.equal(&folder)) {
-            return;
-        }
-        let _busy = super::Editing::start(&folder);
-        let _hold = gio::Application::default().map(|app| app.hold());
-        let done = gio::spawn_blocking(move || {
-            let cancel = gio::Cancellable::new();
-            let mut done = 0;
-            for (file, version, _, _) in checked {
-                let Ok(meta) = unchanged(&file, &version, &cancel) else {
-                    break;
-                };
-                let key = if trash {
-                    "access::can-trash"
-                } else {
-                    "access::can-delete"
-                };
-                if !meta.boolean(key) {
-                    break;
-                }
-                let result = if trash {
-                    file.trash(Some(&cancel))
-                } else {
-                    file.delete(Some(&cancel))
-                };
-                if result.is_err() {
-                    break;
-                }
-                done += 1;
-            }
-            done
-        })
-        .await
-        .unwrap_or(0);
-        refresh(&folder);
-        if dir.file().is_some_and(|f| f.equal(&folder)) {
-            dir.set_status_text(&format!(
-                "Confirmed {done} of {total} removals. Check the refreshed folder."
-            ));
-        }
+        dialog.connect_response(|dialog, _| dialog.close());
+        dialog.present();
     });
 }
 
@@ -402,6 +533,121 @@ pub(crate) mod tests {
         let message = reconcile(lost, &target, &gio::Cancellable::new()).unwrap_err();
         assert!(message.contains("exists"));
         assert_eq!(fs::read(target.path().unwrap()).unwrap(), b"server data");
+    }
+
+    fn metadata(trash: bool, permanent: bool) -> gio::FileInfo {
+        let info = gio::FileInfo::new();
+        info.set_file_type(gio::FileType::Regular);
+        info.set_attribute_string("id::file", "test-object");
+        info.set_attribute_string("etag::value", "test-version");
+        info.set_attribute_boolean("access::can-trash", trash);
+        info.set_attribute_boolean("access::can-delete", permanent);
+        info
+    }
+
+    #[test]
+    fn removal_requires_common_permissions_and_stable_identity() {
+        let folder = gio::File::for_uri("sftp://reader@example.org/share");
+        let first = folder.child("first");
+        let second = folder.child("second");
+        assert!(RemovalPlan::inspect(Vec::new(), |_| unreachable!()).is_none());
+        assert!(
+            RemovalPlan::inspect(vec![first.clone(), second], |file| Some(metadata(
+                file.equal(&first),
+                !file.equal(&first)
+            )))
+            .is_none()
+        );
+        let weak = metadata(true, true);
+        weak.remove_attribute("id::file");
+        assert!(RemovalPlan::inspect(vec![first.clone()], |_| Some(weak.clone())).is_none());
+
+        let replaced = metadata(true, true);
+        replaced.set_attribute_string("id::file", "replacement");
+        let link = metadata(true, true);
+        link.set_attribute_boolean("standard::is-symlink", true);
+        for changed in [replaced, link, metadata(true, false)] {
+            let plan =
+                RemovalPlan::inspect(vec![first.clone()], |_| Some(metadata(false, true))).unwrap();
+            assert!(plan.permanent && !plan.trash);
+            let report = plan
+                .execute(
+                    Removal::Permanent,
+                    |_| Some(changed.clone()),
+                    |_, _| panic!("must not submit a removal after the object or access changed"),
+                )
+                .unwrap_err();
+            assert!(report.contains("1 not attempted"));
+        }
+    }
+
+    #[test]
+    fn interrupted_trash_stops_at_first_unknown_without_delete_fallback() {
+        let folder = gio::File::for_uri("sftp://reader@example.org/share");
+        let files = ["first", "second", "last"].map(|name| folder.child(name));
+        let plan = RemovalPlan::inspect(files.to_vec(), |_| Some(metadata(true, true))).unwrap();
+        let mut calls = 0;
+        let report = plan
+            .execute(
+                Removal::Trash,
+                |_| Some(metadata(true, true)),
+                |op, file| {
+                    assert_eq!(op, Removal::Trash);
+                    calls += 1;
+                    if file.equal(&files[1]) {
+                        Err(glib::Error::new(gio::IOErrorEnum::TimedOut, "lost reply"))
+                    } else {
+                        Ok(())
+                    }
+                },
+            )
+            .unwrap_err();
+        assert_eq!(calls, 2);
+        assert!(report.contains("Confirmed 1 of 3. 1 not attempted"));
+        assert!(report.contains("unknown") && report.contains("second"));
+    }
+
+    fn cancel_removal(window: &gtk::Window, file: gio::File) {
+        use crate::tests::wait_for;
+        use std::cell::Cell;
+        let current = || {
+            gtk::Window::list_toplevels()
+                .into_iter()
+                .filter_map(|w| w.downcast::<gtk::MessageDialog>().ok())
+                .find(|d| d.is_mapped())
+        };
+        for trash in [true, false] {
+            let plan =
+                RemovalPlan::inspect(vec![file.clone()], |_| Some(metadata(trash, true))).unwrap();
+            let cancelled = Rc::new(Cell::new(false));
+            let done = cancelled.clone();
+            let folder = file.parent().unwrap();
+            let window = window.clone();
+            glib::spawn_future_local(async move {
+                let choice = plan.confirm(&window, &folder).await;
+                done.set(choice.is_none());
+            });
+            wait_for(|| current().is_some());
+            let dialog = current().unwrap();
+            assert_eq!(
+                dialog
+                    .widget_for_response(gtk::ResponseType::Apply)
+                    .is_some(),
+                trash
+            );
+            if trash {
+                dialog.response(gtk::ResponseType::Accept);
+                wait_for(|| current().is_some_and(|d| d != dialog));
+            }
+            let permanent = current().unwrap();
+            assert!(
+                permanent
+                    .widget_for_response(gtk::ResponseType::Apply)
+                    .is_none()
+            );
+            permanent.response(gtk::ResponseType::Cancel);
+            wait_for(|| cancelled.get());
+        }
     }
 
     // Called only in the disposable writable SFTP session.
@@ -478,6 +724,7 @@ pub(crate) mod tests {
                 .child("New %20 # α")
                 .query_exists(gio::Cancellable::NONE)
         );
+        cancel_removal(&window, share.child("new %20 # α"));
         window.close();
     }
 }
