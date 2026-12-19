@@ -246,8 +246,11 @@ impl Columns {
     }
 
     fn bind_icon(icon: &gtk::Image, info: &gio::FileInfo) {
+        // Setting an unchanged icon name clears GTK's cached paintable.
         if info.file_type() == gio::FileType::Directory {
-            icon.set_icon_name(Some("folder-symbolic"));
+            if icon.icon_name().as_deref() != Some("folder-symbolic") {
+                icon.set_icon_name(Some("folder-symbolic"));
+            }
             icon.add_css_class("odyssey-folder-icon");
         } else {
             icon.remove_css_class("odyssey-folder-icon");
@@ -255,7 +258,7 @@ impl Columns {
                 info.attribute_string(gio::FILE_ATTRIBUTE_STANDARD_FAST_CONTENT_TYPE)
             {
                 icon.set_from_gicon(&gio::content_type_get_symbolic_icon(&content_type));
-            } else {
+            } else if icon.icon_name().as_deref() != Some("text-x-generic-symbolic") {
                 icon.set_icon_name(Some("text-x-generic-symbolic"));
             }
         }
@@ -587,7 +590,13 @@ impl RowQuery {
         }
     }
 
-    fn load(self: &Rc<Self>, list: &gtk::ListView, columns: &Rc<Columns>, reads: &Rc<DetailReads>) {
+    fn load(
+        self: &Rc<Self>,
+        list: &gtk::ListView,
+        columns: &Rc<Columns>,
+        reads: &Rc<DetailReads>,
+        rapid_scroll: bool,
+    ) {
         if !columns.content().is_mapped() || self.finished.get() {
             return;
         }
@@ -626,7 +635,7 @@ impl RowQuery {
         if columns.icon.get().is_none() {
             Columns::bind_icon(columns.ensure_icon(&item), &info);
         }
-        if !visible {
+        if !visible || (rapid_scroll && !info.has_attribute(crate::directory::REMOTE_DETAILS)) {
             return;
         }
         let Some(file) = info
