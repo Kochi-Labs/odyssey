@@ -1,4 +1,6 @@
 use super::*;
+#[path = "energy.rs"]
+mod energy;
 
 pub(super) fn run(
     opts: &Options,
@@ -28,16 +30,21 @@ pub(super) fn run(
         close_window(bus, app.0.id(), &count.0)?;
         wait_for_exit(&mut app, Duration::from_secs(10))
     };
+    let mut meter = opts.energy.then(energy::Meter::start).transpose()?;
     for i in 1..=runs.get() {
         launch().map_err(|e| format!("launch {i}/{runs}: {e}"))?;
+        if let Some(meter) = &mut meter {
+            meter.sample()?;
+        }
         if i % 100 == 0 {
             eprintln!("{i}/{runs} clean exits");
         }
     }
-    println!(
-        "{}",
-        serde_json::json!({"clean_launches":runs.get(),"visible_files":opts.files,"binary_sha256":digest.as_str()})
-    );
+    let mut report = serde_json::json!({"clean_launches":runs.get(),"visible_files":opts.files,"binary_sha256":digest.as_str()});
+    if let Some(meter) = meter {
+        report["battery"] = meter.finish(runs)?;
+    }
+    println!("{report}");
     Ok(())
 }
 
