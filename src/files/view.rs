@@ -193,8 +193,8 @@ impl View {
                 .get()
                 .fit(self.viewport.get(), layout.icon_size())
         };
-        self.visible.set(widths);
-        self.layout.set(layout);
+        let previous_widths = self.visible.replace(widths);
+        let previous = self.layout.replace(layout);
         self.headings.set_visible(layout.mode == Mode::Details);
         self.name.set_margin_start(layout.icon_size() + GUTTER);
         let headings =
@@ -204,6 +204,14 @@ impl View {
             heading.set_width_request(width);
         }
         show_sort_order(&self.headings, directory.sort_order());
+        // A folder change can update the sort indicator without changing
+        // row geometry. Newly created rows get their layout in track().
+        if previous_widths == widths
+            && previous.compact() == layout.compact()
+            && previous.icon_size() == layout.icon_size()
+        {
+            return;
+        }
         for row in self.rows.borrow().iter().filter_map(Weak::upgrade) {
             row.apply_layout(layout, widths);
         }
@@ -780,11 +788,14 @@ pub(crate) fn verify_display(app: &gtk::Application, directory: &Directory) {
     list.activate_action("win.view", Some(&"icons".to_variant()))
         .unwrap();
     wait_for(|| view.grid.focused_position() == Some(99_999));
+    let grid_rows = view.grid.visible_rows().unwrap().clone();
+    assert!(grid_rows.tracked_rows() > 0);
     assert!(!view.headings.is_visible());
     assert!(selected.equals(&model.selection()));
     list.activate_action("win.view", Some(&"details".to_variant()))
         .unwrap();
     wait_for(visible);
+    assert_eq!(grid_rows.tracked_rows(), 0);
     assert!(selected.equals(&model.selection()));
     assert_eq!(model.n_items(), 100_000);
 

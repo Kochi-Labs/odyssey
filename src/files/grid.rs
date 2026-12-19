@@ -300,8 +300,12 @@ impl Tile {
         tile.append(&icon);
         tile.append(&name);
         item.set_child(Some(&tile));
-        super::group_heading(item, |item| {
-            item.child().and_downcast::<gtk::Box>().expect("grid tile")
+        let heading = OnceCell::new();
+        item.connect_item_notify(move |item| {
+            let info = item.item().and_downcast::<gio::FileInfo>();
+            super::group_heading(&heading, info.as_ref(), || {
+                item.child().and_downcast::<gtk::Box>().expect("grid tile")
+            });
         });
         Self {
             item: item.downgrade(),

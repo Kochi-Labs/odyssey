@@ -35,6 +35,7 @@ pub(super) fn is_filmstrip(widget: &gtk::Widget) -> bool {
 
 struct Columns {
     row: gtk::Box,
+    heading: OnceCell<gtk::Label>,
     icon: OnceCell<gtk::Image>,
     name: gtk::Label,
     fields: [OnceCell<gtk::Label>; FIELDS.len()],
@@ -57,6 +58,7 @@ impl Columns {
         row.append(&name);
         Self {
             row,
+            heading: OnceCell::new(),
             icon: OnceCell::new(),
             name,
             fields: Default::default(),
@@ -157,7 +159,18 @@ impl Columns {
 
     fn bind_item(self: &Rc<Self>, item: &gtk::ListItem) {
         self.reset_query();
-        let Some(info) = item.item().and_downcast::<gio::FileInfo>() else {
+        let info = item.item().and_downcast::<gio::FileInfo>();
+        // Ordinary rows need only the horizontal columns. Once an item hosts
+        // a heading, keep its vertical wrapper and recycle the heading label.
+        group_heading(&self.heading, info.as_ref(), || {
+            let row = item.child().expect("details row");
+            item.set_child(gtk::Widget::NONE);
+            let container = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            container.append(&row);
+            item.set_child(Some(&container));
+            container
+        });
+        let Some(info) = info else {
             self.row.set_visible(false);
             return;
         };
@@ -658,33 +671,31 @@ impl RowQuery {
 
 // A heading belongs to the first visible file in a section. GTK recycles
 // that file as a unit, keeping arrows, ranges and context menus file-only.
-fn group_heading(item: &gtk::ListItem, container: impl Fn(&gtk::ListItem) -> gtk::Box + 'static) {
-    let label = OnceCell::<gtk::Label>::new();
-    item.connect_item_notify(move |item| {
-        let title = item
-            .item()
-            .and_downcast::<gio::FileInfo>()
-            .and_then(|info| info.attribute_string(crate::directory::GROUP_HEADING));
-        if let Some(title) = title {
-            let heading = label.get_or_init(|| {
-                let heading = gtk::Label::builder()
-                    .accessible_role(gtk::AccessibleRole::Heading)
-                    .xalign(0.)
-                    .single_line_mode(true)
-                    .ellipsize(gtk::pango::EllipsizeMode::Middle)
-                    .max_width_chars(1)
-                    .css_classes(["odyssey-group-heading"])
-                    .build();
-                container(item).prepend(&heading);
-                heading
-            });
-            heading.set_label(&title);
-            heading.set_tooltip_text(Some(&title));
-            heading.set_visible(true);
-        } else if let Some(heading) = label.get() {
-            heading.set_visible(false);
-        }
-    });
+fn group_heading(
+    label: &OnceCell<gtk::Label>,
+    info: Option<&gio::FileInfo>,
+    container: impl FnOnce() -> gtk::Box,
+) {
+    let title = info.and_then(|info| info.attribute_string(crate::directory::GROUP_HEADING));
+    if let Some(title) = title {
+        let heading = label.get_or_init(|| {
+            let heading = gtk::Label::builder()
+                .accessible_role(gtk::AccessibleRole::Heading)
+                .xalign(0.)
+                .single_line_mode(true)
+                .ellipsize(gtk::pango::EllipsizeMode::Middle)
+                .max_width_chars(1)
+                .css_classes(["odyssey-group-heading"])
+                .build();
+            container().prepend(&heading);
+            heading
+        });
+        heading.set_label(&title);
+        heading.set_tooltip_text(Some(&title));
+        heading.set_visible(true);
+    } else if let Some(heading) = label.get() {
+        heading.set_visible(false);
+    }
 }
 
 pub(super) fn entry_rows(view: &Rc<View>) -> gtk::SignalListItemFactory {
@@ -696,16 +707,6 @@ pub(super) fn entry_rows(view: &Rc<View>) -> gtk::SignalListItemFactory {
         columns.row.add_css_class("odyssey-file-row");
         columns.name.add_css_class("odyssey-file-name");
         item.set_child(Some(&columns.row));
-        // Ordinary rows need only the horizontal columns. Once an item hosts
-        // a heading, keep its vertical wrapper and recycle the heading label.
-        group_heading(item, |item| {
-            let row = item.child().expect("details row");
-            item.set_child(gtk::Widget::NONE);
-            let container = gtk::Box::new(gtk::Orientation::Vertical, 0);
-            container.append(&row);
-            item.set_child(Some(&container));
-            container
-        });
         let query = columns.query.clone();
         let dirty = view.details_dirty.clone();
         columns.row.connect_map(move |_| dirty.set(true));

@@ -1,4 +1,4 @@
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use gtk::{gdk, gio, glib, prelude::*};
 
@@ -8,17 +8,25 @@ use crate::{Directory, open_with::multiple::Documents};
 // the gesture, using only the widgets GTK has actually created.
 #[derive(Default)]
 pub(super) struct FileMenu {
-    rows: RefCell<Vec<glib::WeakRef<gtk::ListItem>>>,
+    // GTK tears down a whole page of items when switching views. Use the
+    // object's address only as an identity key for its setup/teardown pair.
+    // The weak value keeps this registry from owning the row.
+    rows: RefCell<HashMap<*mut gtk::ffi::GtkListItem, glib::WeakRef<gtk::ListItem>>>,
     popup: RefCell<Option<(glib::WeakRef<gtk::PopoverMenu>, gtk::Bitset)>>,
 }
 
 impl FileMenu {
+    #[cfg(test)]
+    pub(crate) fn tracked_rows(&self) -> usize {
+        self.rows.borrow().len()
+    }
+
     fn row_at(&self, widget: &gtk::Widget) -> Option<(u32, gtk::Widget)> {
         // Treat a heading like the background for context menus and transfers.
         if widget.has_css_class("odyssey-group-heading") {
             return None;
         }
-        self.rows.borrow().iter().find_map(|row| {
+        self.rows.borrow().values().find_map(|row| {
             let item = row.upgrade()?;
             let parent = item.child()?.parent()?;
             (item.position() != gtk::INVALID_LIST_POSITION
@@ -35,7 +43,7 @@ impl FileMenu {
     pub(super) fn bound_row(&self, position: u32) -> Option<gtk::Widget> {
         self.rows
             .borrow()
-            .iter()
+            .values()
             .filter_map(glib::WeakRef::upgrade)
             .find(|item| item.position() == position)?
             .child()?
@@ -55,7 +63,12 @@ impl FileMenu {
             .map(|r| r.0);
         let horizontal = crate::files::is_filmstrip(list);
         let mut best = None;
-        for item in self.rows.borrow().iter().filter_map(glib::WeakRef::upgrade) {
+        for item in self
+            .rows
+            .borrow()
+            .values()
+            .filter_map(glib::WeakRef::upgrade)
+        {
             let pos = item.position();
             if pos == gtk::INVALID_LIST_POSITION {
                 continue;
@@ -558,15 +571,18 @@ pub(super) fn install(
     factory.connect_setup(glib::clone!(
         #[strong]
         menu,
-        move |_, item| menu.rows.borrow_mut().push(item.downgrade())
+        move |_, item| {
+            menu.rows
+                .borrow_mut()
+                .insert(item.as_ptr(), item.downgrade());
+        }
     ));
     factory.connect_teardown(glib::clone!(
         #[strong]
         menu,
-        move |_, item| menu
-            .rows
-            .borrow_mut()
-            .retain(|row| row.upgrade().is_some_and(|row| row != *item))
+        move |_, item| {
+            menu.rows.borrow_mut().remove(&item.as_ptr());
+        }
     ));
     crate::transfer_ui::install(list, directory, jobs, {
         let menu = menu.clone();
