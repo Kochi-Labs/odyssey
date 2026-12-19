@@ -228,25 +228,6 @@ impl Groups {
     }
 
     pub(super) fn visible(&self, count: usize, include: impl Fn(usize) -> bool) -> VisibleRows {
-        let mut indices = Vec::with_capacity(count);
-        let mut positions = vec![usize::MAX; count];
-        let mut headings = HashMap::new();
-        for (heading, group) in &self.sections {
-            let first = indices.len();
-            for &i in group {
-                if include(i) {
-                    positions[i] = indices.len();
-                    indices.push(i);
-                }
-            }
-            if indices.len() > first {
-                headings.insert(first, heading.clone());
-            }
-        }
-        VisibleRows::Grouped {
-            indices,
-            positions,
-            headings,
-        }
+        VisibleRows::grouped(count, &self.sections, include)
     }
 }

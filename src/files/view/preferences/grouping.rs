@@ -38,6 +38,9 @@ pub(super) fn install(
             let directory = directory.downgrade();
             let revision = revision.clone();
             enqueue(async move {
+                if revision.get() != request || directory.upgrade().is_none() {
+                    return;
+                }
                 let value = gio::spawn_blocking(move || read_setting(&path(key)))
                     .await
                     .expect("group preference worker panicked");

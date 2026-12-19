@@ -1,6 +1,7 @@
 use std::{
     cell::{Cell, RefCell},
     collections::VecDeque,
+    rc::{Rc, Weak},
 };
 
 use gtk::{gdk, gio, glib, prelude::*};
@@ -9,11 +10,29 @@ const WORKERS: usize = 2;
 const CACHE_LIMIT: usize = 96;
 const QUEUE_LIMIT: usize = 256;
 
+pub(super) enum Handle {
+    Cached,
+    Requested(gio::Cancellable),
+}
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        if let Self::Requested(cancel) = self {
+            cancel.cancel();
+        }
+    }
+}
+
 struct Request {
     info: gio::FileInfo,
     file: gio::File,
     icon: glib::WeakRef<gtk::Image>,
     cancel: gio::Cancellable,
+}
+
+struct WaitingGrid {
+    tiles: Weak<super::Tiles>,
+    grid: glib::WeakRef<gtk::GridView>,
 }
 
 // All windows share the GTK main thread and its two decoder slots. A cached
@@ -24,36 +43,50 @@ struct Pool {
     cache: RefCell<VecDeque<(gio::FileInfo, gdk::Texture)>>,
     queue: RefCell<VecDeque<Request>>,
     active: Cell<usize>,
+    waiting: RefCell<Vec<WaitingGrid>>,
 }
 
 thread_local! { static POOL: Pool = Pool::default(); }
 
-pub(super) fn request(
-    info: gio::FileInfo,
-    file: gio::File,
-    icon: &gtk::Image,
-) -> Option<gio::Cancellable> {
+pub(super) fn request(info: &gio::FileInfo, file: &gio::File, icon: &gtk::Image) -> Option<Handle> {
     POOL.with(|pool| {
-        if let Some((_, texture)) = pool.cache.borrow().iter().find(|(key, _)| *key == info) {
+        if let Some((_, texture)) = pool.cache.borrow().iter().find(|(key, _)| key == info) {
             icon.set_paintable(Some(texture));
-            return None;
+            return Some(Handle::Cached);
         }
         let mut queue = pool.queue.borrow_mut();
-        queue.retain(|work| !work.cancel.is_cancelled());
+        if queue.len() >= QUEUE_LIMIT {
+            queue.retain(|work| !work.cancel.is_cancelled());
+        }
         if queue.len() >= QUEUE_LIMIT {
             return None;
         }
         let cancel = gio::Cancellable::new();
         queue.push_back(Request {
-            info,
-            file,
+            info: info.clone(),
+            file: file.clone(),
             icon: icon.downgrade(),
             cancel: cancel.clone(),
         });
         drop(queue);
         pool.dispatch();
-        Some(cancel)
+        Some(Handle::Requested(cancel))
     })
+}
+
+// A large viewport or several windows may fill the shared queue. Wake each
+// affected grid once when a batch drains, even if every image failed to load.
+pub(super) fn when_available(tiles: &Rc<super::Tiles>, grid: &gtk::GridView) {
+    POOL.with(|pool| {
+        let mut waiting = pool.waiting.borrow_mut();
+        let tiles = Rc::downgrade(tiles);
+        if !waiting.iter().any(|other| other.tiles.ptr_eq(&tiles)) {
+            waiting.push(WaitingGrid {
+                tiles,
+                grid: grid.downgrade(),
+            });
+        }
+    });
 }
 
 impl Pool {
@@ -98,5 +131,52 @@ impl Pool {
                 });
             });
         }
+        if self.queue.borrow().len() <= QUEUE_LIMIT / 2 {
+            for WaitingGrid { tiles, grid } in self.waiting.borrow_mut().drain(..) {
+                if let (Some(tiles), Some(grid)) = (tiles.upgrade(), grid.upgrade()) {
+                    tiles.dirty.set(true);
+                    grid.queue_draw();
+                }
+            }
+        }
     }
+}
+
+#[test]
+#[ignore = "requires GTK and a private session bus"]
+fn cancelled_queue_wakes_waiting_grid_once() {
+    crate::tests::in_private_trash_session(
+        "files::grid::thumbnails::cancelled_queue_wakes_waiting_grid_once",
+        |home| {
+            gtk::init().unwrap();
+            let grid = gtk::GridView::builder().build();
+            let tiles = Rc::new(super::Tiles::default());
+            let icon = gtk::Image::new();
+            let info = gio::FileInfo::new();
+            let file = gio::File::for_path(home.join("unused.png"));
+            POOL.with(|pool| {
+                // Occupy both slots without launching decoders or reading files.
+                pool.active.set(WORKERS);
+                let queued: Vec<_> = (0..QUEUE_LIMIT)
+                    .map(|_| request(&info, &file, &icon).unwrap())
+                    .collect();
+                for _ in 0..2 {
+                    assert!(request(&info, &file, &icon).is_none());
+                    when_available(&tiles, &grid);
+                }
+                assert_eq!(pool.waiting.borrow().len(), 1);
+                pool.dispatch();
+                assert!(!tiles.dirty.get());
+
+                drop(queued);
+                pool.active.set(0);
+                pool.dispatch();
+                assert!(pool.queue.borrow().is_empty());
+                assert_eq!(pool.active.get(), 0);
+                assert!(tiles.dirty.replace(false));
+                pool.dispatch();
+                assert!(!tiles.dirty.get());
+            });
+        },
+    );
 }

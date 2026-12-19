@@ -5,7 +5,12 @@ edition = "2024"
 license = "GPL-3.0-only"
 description = "A native Linux directory browser"
 
+[workspace]
+members = ["crates/odyssey-core"]
+default-members = [".", "crates/odyssey-core"]
+
 [dependencies]
+odyssey-core = { path = "crates/odyssey-core" }
 png = "0.18"
 futures-channel = "0.3"
 futures-util = { version = "0.3", default-features = false }

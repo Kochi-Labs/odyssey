@@ -561,10 +561,19 @@ dependencies = [
  "futures-util",
  "gtk4",
  "libc",
+ "odyssey-core",
  "png",
  "rustix",
  "tempfile",
  "zip",
+]
+
+[[package]]
+name = "odyssey-core"
+version = "0.1.0"
+dependencies = [
+ "rustix",
+ "tempfile",
 ]
 
 [[package]]

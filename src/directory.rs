@@ -11,7 +11,6 @@ use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     ffi::{CStr, OsStr},
-    ops::Range,
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
     rc::{Rc, Weak},
@@ -20,6 +19,7 @@ use std::{
 };
 
 use gtk::{gio, glib, prelude::*, subclass::prelude::*};
+use odyssey_core::VisibleRows;
 
 #[cfg(test)]
 use crate::scan::scan;
@@ -151,106 +151,6 @@ impl Iterator for SelectedPaths {
 }
 
 impl ExactSizeIterator for SelectedPaths {}
-
-enum VisibleRows {
-    Range(Range<usize>),
-    Split(Range<usize>, Range<usize>),
-    Indexed(Vec<usize>),
-    Grouped {
-        indices: Vec<usize>,
-        positions: Vec<usize>,
-        headings: HashMap<usize, Arc<str>>,
-    },
-}
-
-impl Default for VisibleRows {
-    fn default() -> Self {
-        Self::Range(0..0)
-    }
-}
-
-impl VisibleRows {
-    // A single hidden group can split even a very large sorted folder into
-    // two visible runs. Both directions of lookup stay constant-time.
-    fn from_positions(positions: impl Iterator<Item = usize>) -> Self {
-        fn next_run(
-            positions: &mut std::iter::Peekable<impl Iterator<Item = usize>>,
-        ) -> Option<Range<usize>> {
-            let start = positions.next()?;
-            let mut end = start + 1;
-            while positions.next_if_eq(&end).is_some() {
-                end += 1;
-            }
-            Some(start..end)
-        }
-
-        let mut positions = positions.peekable();
-        let Some(first) = next_run(&mut positions) else {
-            return Self::default();
-        };
-        let Some(second) = next_run(&mut positions) else {
-            return Self::Range(first);
-        };
-        if positions.peek().is_none() {
-            return Self::Split(first, second);
-        }
-        Self::Indexed(first.chain(second).chain(positions).collect())
-    }
-
-    fn heading(&self, position: usize) -> Option<&str> {
-        match self {
-            Self::Grouped { headings, .. } => headings.get(&position).map(AsRef::as_ref),
-            _ => None,
-        }
-    }
-
-    fn len(&self) -> usize {
-        match self {
-            Self::Range(range) => range.len(),
-            Self::Split(first, second) => first.len() + second.len(),
-            Self::Indexed(indices) | Self::Grouped { indices, .. } => indices.len(),
-        }
-    }
-
-    fn entry_index(&self, position: usize) -> Option<usize> {
-        match self {
-            Self::Range(range) => (position < range.len()).then(|| range.start + position),
-            Self::Split(first, second) => {
-                if position < first.len() {
-                    Some(first.start + position)
-                } else {
-                    let offset = position - first.len();
-                    (offset < second.len()).then(|| second.start + offset)
-                }
-            }
-            Self::Indexed(indices) | Self::Grouped { indices, .. } => {
-                indices.get(position).copied()
-            }
-        }
-    }
-
-    fn position(&self, entry_index: usize) -> Option<usize> {
-        match self {
-            Self::Range(range) => range
-                .contains(&entry_index)
-                .then(|| entry_index - range.start),
-            Self::Split(first, second) => {
-                if first.contains(&entry_index) {
-                    Some(entry_index - first.start)
-                } else {
-                    second
-                        .contains(&entry_index)
-                        .then(|| first.len() + (entry_index - second.start))
-                }
-            }
-            Self::Indexed(indices) => indices.binary_search(&entry_index).ok(),
-            Self::Grouped { positions, .. } => positions
-                .get(entry_index)
-                .copied()
-                .filter(|&i| i != usize::MAX),
-        }
-    }
-}
 
 impl Rows {
     pub(super) fn shares_snapshot(&self, other: &Self) -> bool {
@@ -1401,7 +1301,7 @@ impl Directory {
         let visible = if let Some(groups) = &snapshot.groups {
             groups.visible(entries.len(), include)
         } else if show_hidden && query.is_none() {
-            VisibleRows::Range(0..entries.len())
+            VisibleRows::all(entries.len())
         } else {
             VisibleRows::from_positions((0..entries.len()).filter(|&i| include(i)))
         };
@@ -1969,47 +1869,24 @@ mod tests {
                 })
                 .collect(),
         );
+        let sections = [
+            (Arc::from("A"), vec![5]),
+            (Arc::from("B"), vec![2, 3]),
+            (Arc::from("C"), vec![1, 4]),
+            (Arc::from("D"), vec![0]),
+        ];
         let grouped = Rows {
             snapshot: snapshot.clone(),
-            visible: VisibleRows::Grouped {
-                indices: vec![5, 2, 3, 1, 4, 0],
-                positions: vec![5, 3, 1, 2, 4, 0],
-                headings: HashMap::new(),
-            },
+            visible: VisibleRows::grouped(6, &sections, |_| true),
         };
         let filtered = Rows {
             snapshot,
-            visible: VisibleRows::Grouped {
-                indices: vec![5, 3, 4, 0],
-                positions: vec![3, usize::MAX, usize::MAX, 1, 2, 0],
-                headings: HashMap::new(),
-            },
+            visible: VisibleRows::grouped(6, &sections, |i| !matches!(i, 1 | 2)),
         };
         assert_eq!(grouped.position_in(1, &filtered), None);
         assert_eq!(grouped.position_in(2, &filtered), Some(1));
         assert_eq!(filtered.position_in(2, &grouped), Some(4));
         assert_eq!(filtered.position_in(3, &grouped), Some(5));
-    }
-
-    #[test]
-    fn visible_positions_round_trip_across_hidden_gaps() {
-        assert!(matches!(
-            VisibleRows::from_positions((0..100_000).filter(|&i| i != 50_000)),
-            VisibleRows::Split(..)
-        ));
-        for mask in 0_u16..256 {
-            let positions: Vec<_> = (0..8).filter(|i| mask & (1 << i) != 0).collect();
-            let visible = VisibleRows::from_positions(positions.iter().copied());
-            assert_eq!(visible.len(), positions.len());
-            assert_eq!(
-                matches!(visible, VisibleRows::Range(_)),
-                positions.windows(2).all(|pair| pair[1] == pair[0] + 1)
-            );
-            for i in 0..8 {
-                assert_eq!(visible.entry_index(i), positions.get(i).copied());
-                assert_eq!(visible.position(i), positions.iter().position(|&p| p == i));
-            }
-        }
     }
 
     #[test]
