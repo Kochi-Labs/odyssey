@@ -39,6 +39,14 @@ pub(crate) fn in_private_trash_session(test_name: &str, check: impl FnOnce(&Path
     if env::var_os("XAUTHORITY").is_none() {
         child.env("XAUTHORITY", glib::home_dir().join(".Xauthority"));
     }
+    // This test opens and tears down four windows on a private display.
+    // Use the same software renderer as the desktop benchmark when the
+    // caller did not explicitly select one (including on headless X11).
+    if test_name == "file_manager::tests::show_items_on_private_bus"
+        && env::var_os("GSK_RENDERER").is_none()
+    {
+        child.env("GSK_RENDERER", "cairo");
+    }
     let result = child
         .arg("--")
         .arg(env::current_exe().unwrap())
@@ -71,9 +79,10 @@ pub(crate) fn in_private_trash_session(test_name: &str, check: impl FnOnce(&Path
             Err(error) => panic!("could not clean up {}: {error}", session.display()),
         }
     }
+    let status = result.unwrap();
     assert!(
-        result.unwrap().success() && passed,
-        "{test_name} failed in private Trash session"
+        status.success() && passed,
+        "{test_name} failed in private Trash session ({status}, completed assertions: {passed})"
     );
 }
 
