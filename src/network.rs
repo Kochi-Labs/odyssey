@@ -1,6 +1,7 @@
 //! One network item at a time across panes, independent of the local worker.
 //! All model changes happen on GTK's thread. Workers only own GIO handles.
 mod copy;
+mod download;
 pub(crate) mod edit;
 mod journal;
 use crate::Directory;
@@ -302,13 +303,24 @@ impl Job {
         if self.state.get() == State::Running {
             text.push_str(progress);
         }
+        let saved = if matches!(self.state.get(), State::Paused | State::Failed) {
+            self.journal.borrow().offset()
+        } else {
+            0
+        };
+        if saved > 0 {
+            text.push_str(&format!("{saved} bytes saved. "));
+        }
         text.push_str(match self.state.get() {
             State::Waiting => "Queued",
-            State::Running => "\nPausing requires restarting the current item from the beginning.",
+            State::Running => "\nSingle-file downloads can resume after verification.",
             State::Pausing => "Pausing…",
             State::Cancelling => "Cancelling…",
+            State::Paused | State::Failed if saved > 0 => {
+                "Recovery checks the source and saved data first."
+            }
             State::Paused => "Paused. Resume restarts this item from the beginning.",
-            State::Failed => "Retry restarts this item after checking the source.",
+            State::Failed => "Retry checks the source before restarting this item.",
             State::Conflict => "Choose how to resolve the conflict.",
             State::Cancelled => "Cancelled",
             State::Finished => "Finished",

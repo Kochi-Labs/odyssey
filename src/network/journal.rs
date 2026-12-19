@@ -1,5 +1,5 @@
 //! One atomic checkpoint per active item. No file contents or login details.
-use super::Item;
+use super::{Item, download::Checkpoint};
 use gtk::{gio, glib, prelude::*};
 use std::{
     fs,
@@ -13,7 +13,12 @@ pub(super) struct Journal {
     pub path: PathBuf,
     // The application supports concurrent instances. Only an orphaned
     // checkpoint may be offered for recovery in a different process.
-    lock: std::sync::Arc<std::sync::Mutex<Option<fs::File>>>,
+    lock: std::sync::Arc<std::sync::Mutex<Option<Record>>>,
+}
+
+struct Record {
+    handle: fs::File,
+    download: Option<Checkpoint>,
 }
 
 fn root() -> PathBuf {
@@ -32,7 +37,20 @@ impl Journal {
         }
     }
 
-    pub fn save(&self, item: &Item) -> io::Result<()> {
+    pub fn checkpoint(&self) -> Option<Checkpoint> {
+        self.lock.lock().unwrap().as_ref()?.download.clone()
+    }
+
+    pub fn offset(&self) -> u64 {
+        self.lock
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|r| r.download.as_ref())
+            .map_or(0, |d| d.offset)
+    }
+
+    pub fn save(&self, item: &Item, download: Option<&Checkpoint>) -> io::Result<()> {
         let Some(version) = &item.version else {
             return Ok(());
         };
@@ -55,16 +73,29 @@ impl Journal {
             item.target.uri(),
             version
         )?;
+        if let Some(download) = download {
+            writeln!(file, "{download}")?;
+        }
+        let mut guard = self.lock.lock().unwrap();
+        if guard.as_ref().is_some_and(|r| !owns(&r.handle, &self.path)) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
         let handle = file.persist(&self.path)?;
-        *self.lock.lock().unwrap() = Some(handle);
+        *guard = Some(Record {
+            handle,
+            download: download.cloned(),
+        });
         Ok(())
     }
 
     pub fn discard(&self) {
         let mut guard = self.lock.lock().unwrap();
-        if let Some(handle) = guard.as_ref()
-            && owns(handle, &self.path)
+        if let Some(record) = guard.as_ref()
+            && owns(&record.handle, &self.path)
         {
+            if let Some(partial) = &record.download {
+                partial.discard();
+            }
             let _ = fs::remove_file(&self.path);
         }
         guard.take();
@@ -73,7 +104,7 @@ impl Journal {
 
 const MAX_BYTES: u64 = 65536;
 
-fn owns(handle: &fs::File, path: &std::path::Path) -> bool {
+pub(super) fn owns(handle: &fs::File, path: &std::path::Path) -> bool {
     let (Ok(open), Ok(link)) = (handle.metadata(), fs::symlink_metadata(path)) else {
         return false;
     };
@@ -85,7 +116,7 @@ fn owns(handle: &fs::File, path: &std::path::Path) -> bool {
         && (open.dev(), open.ino()) == (link.dev(), link.ino())
 }
 
-fn parse(s: &str) -> Option<Item> {
+fn parse(s: &str) -> Option<(Item, Option<Checkpoint>)> {
     let mut lines = s.lines();
     let file = |uri: &str| {
         if let Ok((path, None)) = glib::filename_from_uri(uri) {
@@ -97,6 +128,13 @@ fn parse(s: &str) -> Option<Item> {
     let source = file(lines.next()?)?;
     let target = file(lines.next()?)?;
     let version = lines.next()?;
+    let download = match lines.next() {
+        Some(line) if !source.is_native() && target.is_native() => {
+            Some(Checkpoint::parse(line, target.path()?)?)
+        }
+        Some(_) => return None,
+        None => None,
+    };
     if lines.next().is_some()
         || (source.is_native() && target.is_native())
         || version.len() != 64
@@ -104,13 +142,16 @@ fn parse(s: &str) -> Option<Item> {
     {
         return None;
     }
-    Some(Item {
-        source,
-        target,
-        version: Some(version.into()),
-        moving: false,
-        started: true,
-    })
+    Some((
+        Item {
+            source,
+            target,
+            version: Some(version.into()),
+            moving: false,
+            started: true,
+        },
+        download,
+    ))
 }
 
 pub(super) fn load() -> Vec<(Journal, Item)> {
@@ -150,11 +191,14 @@ pub(super) fn load() -> Vec<(Journal, Item)> {
             if text.len() as u64 > MAX_BYTES {
                 return None;
             }
-            let item = parse(&text)?;
+            let (item, download) = parse(&text)?;
             Some((
                 Journal {
                     path,
-                    lock: std::sync::Arc::new(std::sync::Mutex::new(Some(handle))),
+                    lock: std::sync::Arc::new(std::sync::Mutex::new(Some(Record {
+                        handle,
+                        download,
+                    }))),
                 },
                 item,
             ))
@@ -175,6 +219,30 @@ fn credentials_and_local_replays_are_rejected() {
 }
 
 #[test]
+fn download_records_require_a_safe_stage_name_and_local_target() {
+    let header = format!("sftp://host/a\nfile:///tmp/b\n{}\n", "a".repeat(64));
+    assert!(parse(&header).unwrap().1.is_none());
+    let line = format!(
+        "download-v1 {} 1 2 3 4 5 {}",
+        glib::uuid_string_random(),
+        "f".repeat(64)
+    );
+    let valid = format!("{header}{line}");
+    let (_, Some(saved)) = parse(&valid).unwrap() else {
+        panic!()
+    };
+    assert_eq!(saved.to_string(), line);
+    for bad in [
+        valid.replace("file:///tmp/b", "sftp://host/b"),
+        valid.replace("download-v1 ", "download-v1 ../"),
+        valid.replace(" 5 ", " -5 "),
+        format!("{valid}\nextra"),
+    ] {
+        assert!(parse(&bad).is_none());
+    }
+}
+
+#[test]
 fn discard_leaves_replaced_checkpoints_alone() {
     let dir = tempfile::tempdir().unwrap();
     let mut record = Journal::new();
@@ -184,7 +252,10 @@ fn discard_leaves_replaced_checkpoints_alone() {
         .persist(&record.path)
         .unwrap();
     assert!(owns(&file, &record.path));
-    *record.lock.lock().unwrap() = Some(file);
+    *record.lock.lock().unwrap() = Some(Record {
+        handle: file,
+        download: None,
+    });
     fs::rename(&record.path, dir.path().join("old")).unwrap();
     fs::write(&record.path, "other instance").unwrap();
     record.discard();

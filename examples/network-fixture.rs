@@ -93,9 +93,10 @@ fn main() -> Result<()> {
         ["port"] => println!("{}", TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?.local_addr()?.port()),
         ["wait-samba", port] => wait_samba(port.parse()?)?,
         ["serve-davs", port] => dav::authenticated(port.parse()?)?,
+        ["serve-dav-download", port] => dav::serve_download(port.parse()?)?,
         ["measure"] => measure("network::tests::delayed_listing")?,
         ["measure", "--search"] => measure("search::walk::delayed_remote")?,
-        _ => return Err("usage: network-fixture measure [--search] | path | test-binary | port | wait-samba PORT | serve-davs PORT".into()),
+        _ => return Err("usage: network-fixture measure [--search] | path | test-binary | port | wait-samba PORT | serve-davs PORT | serve-dav-download PORT".into()),
     }
     Ok(())
 }

@@ -194,17 +194,52 @@ impl Batch {
 pub(super) struct Stage {
     path: PathBuf,
     directory: File,
+    cleanup: Cleanup,
+}
+
+enum Cleanup {
+    Tree,
+    Retain,
+    EmptyOnly,
 }
 
 impl Stage {
     // Remote downloads use the same private staging and pinned parent
     // descriptors as native copies. Keep both handles through publication.
-    pub(super) fn download(parent: &Path) -> io::Result<(File, Self, PathBuf, PathBuf)> {
+    pub(super) fn download(
+        parent: &Path,
+        resume: Option<&str>,
+    ) -> io::Result<(File, Self, PathBuf, PathBuf)> {
         let handle = directory(parent, 0)?;
         let base = pinned(&handle);
-        let stage = Self::new(&base)?;
+        let stage = match resume {
+            None => Self::new(&base)?,
+            Some(id) if gtk::glib::uuid_string_is_valid(id) => Self::open(
+                base.join(format!(".odyssey-transfer-{id}")),
+                Cleanup::Retain,
+            )?,
+            Some(_) => return Err(io::ErrorKind::InvalidInput.into()),
+        };
         let data = pinned(&stage.directory).join("payload");
         Ok((handle, stage, base, data))
+    }
+
+    pub(super) fn id(&self) -> &str {
+        self.path
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .strip_prefix(".odyssey-transfer-")
+            .unwrap()
+    }
+
+    pub(super) fn retain(&mut self) {
+        self.cleanup = Cleanup::Retain;
+    }
+
+    pub(super) fn remove_if_empty(&mut self) {
+        self.cleanup = Cleanup::EmptyOnly;
     }
 
     fn new(parent: &Path) -> io::Result<Self> {
@@ -213,26 +248,44 @@ impl Stage {
             gtk::glib::uuid_string_random()
         ));
         fs::DirBuilder::new().mode(0o700).create(&path)?;
+        Self::open(path, Cleanup::Tree)
+    }
+
+    fn open(path: PathBuf, cleanup: Cleanup) -> io::Result<Self> {
         let directory = directory(&path, libc::O_NOFOLLOW)?;
         let metadata = directory.metadata()?;
         // SAFETY: geteuid takes no arguments.
         if metadata.uid() != unsafe { libc::geteuid() } || metadata.mode() & 0o077 != 0 {
-            let _ = fs::remove_dir(&path);
+            if matches!(cleanup, Cleanup::Tree) {
+                let _ = fs::remove_dir(&path);
+            }
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "Destination cannot provide private transfer staging",
             ));
         }
-        Ok(Self { path, directory })
+        Ok(Self {
+            path,
+            directory,
+            cleanup,
+        })
     }
 }
 
 impl Drop for Stage {
     fn drop(&mut self) {
+        if matches!(self.cleanup, Cleanup::Retain) {
+            return;
+        }
         if let (Ok(named), Ok(open)) = (fs::symlink_metadata(&self.path), self.directory.metadata())
             && same_file(&named, &open)
         {
-            let _ = fs::remove_dir_all(&self.path);
+            if matches!(self.cleanup, Cleanup::EmptyOnly) {
+                // Only the journal can identify and discard a saved prefix.
+                let _ = fs::remove_dir(&self.path);
+            } else {
+                let _ = fs::remove_dir_all(&self.path);
+            }
         }
     }
 }

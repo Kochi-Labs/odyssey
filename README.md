@@ -135,7 +135,7 @@ Open **Places → Connect to Server** to enter a host, account, port and folder 
 | --- | --- | --- |
 | SFTP | `odyssey 'sftp://sam@host/reports'` | Authentication, denied access, navigation, upload, download, conflicts and interrupted download recovery |
 | SMB | `smb://server/share/Quarter%20Notes` | Guest and authenticated access, rejected login, read-only and denied shares, reconnect and disconnect across panes |
-| WebDAV | `davs://host/share` or `dav://host:8080/share` | HTTPS authentication, denial, interrupted listing, reconnect and delayed HTTP listings |
+| WebDAV | `davs://host/share` or `dav://host:8080/share` | HTTPS authentication, denial, interrupted listing, reconnect, delayed HTTP listings and HTTP range recovery |
 
 Use **davs** for HTTPS. Omit passwords, queries and fragments. Enter credentials and review trust requests in the desktop prompts. **Manage Saved Passwords** opens the desktop password manager where available. **Pin Folder** saves the address, including the account and path. Use the pencil to rename, reorder or remove a pin. Removing a pin leaves credentials in the keyring.
 
@@ -153,7 +153,13 @@ Use **Copy To**, drag between panes, or press **Ctrl+C** and **Ctrl+V**. **Opera
 
 Use **Cut** and **Paste**, or choose **Move Here**. Odyssey clears its cut clipboard only if every network item moved and the clipboard is still unchanged. A move can rename directly on the same mount when the backend supplies a stable identity and version. If it must copy across filesystems, Odyssey keeps the original and reports that in **Operations**. Verify the copy before deciding whether to remove the source.
 
-**Pause** interrupts the current item. Reconnect and choose **Resume** or **Retry** to copy that item from the beginning. Completed top-level items stay in place. After restarting Odyssey, open **Operations** to review interrupted items. Private checkpoints in `$XDG_STATE_HOME/odyssey/network` (default `~/.local/state/odyssey/network`) store source and target addresses and a metadata fingerprint for the active item. They omit queued items and file contents. Recovery always requires user action and retries as a copy. If the destination appeared during the interruption, Odyssey blocks replay. Compare the two locations and choose **Skip** for a completed item or **Discard** to forget the checkpoint and remaining queue. A changed or unverifiable source may require a fresh selection. Servers with coarse timestamps may miss changes of the same size.
+**Pause** interrupts the current item. Reconnect and choose **Resume** or **Retry** in **Operations**. For a single file download with a known size and revision, Odyssey checks the source revision and verifies the saved bytes locally using SHA-256. It writes only the remaining bytes. Folders and uploads restart the current item. Completed items stay in place.
+
+On seekable WebDAV streams with a strong HTTP entity tag, Odyssey seeks directly to the saved offset. For SFTP, SMB and other streams without that guarantee, Odyssey reads the saved portion from the server again and compares its SHA-256 checksum before continuing. These checks count toward bytes streamed while the file position stays fixed. A mismatch stops recovery even when the server reports the original size and timestamp.
+
+After restarting Odyssey, open **Operations** to review interrupted items. Recovery requires your action and retries as a copy. A private `.odyssey-transfer-…` folder beside the destination holds the unfinished download. Checkpoints in `$XDG_STATE_HOME/odyssey/network` (default `~/.local/state/odyssey/network`) store the active item's addresses and metadata, plus the staging identity, byte offset and checksum for a resumable download. Odyssey records progress every 8 MiB and on pause or connection loss. After a sudden exit, it downloads any bytes beyond the last checkpoint again.
+
+If the destination appeared during the interruption, Odyssey blocks replay. Compare the two locations and choose **Skip** for a completed item or **Discard** to forget the checkpoint and remaining queue. A changed source or damaged partial download may require a fresh selection. Server timestamps alone cannot identify every change made while a transfer is running.
 
 Cancelled downloads release their local staging directory. An interrupted upload may leave a hidden `.odyssey-…` sibling. Inspect the path reported in **Operations** before removing it. Odyssey cannot safely delete a remote partial that another client may have replaced.
 
@@ -184,7 +190,7 @@ ODYSSEY_TEST_WEBDAV_PORT=18765 cargo test --locked --bin odyssey places::locatio
 
 Run `scripts/network-tests.sh` from the repository root on a GTK display, or use `xvfb-run -a scripts/network-tests.sh` on a headless machine. The Linux checks workflow lists the Ubuntu packages for this job. Ordinary tests need neither rclone nor a network connection.
 
-The checks use temporary homes, private D-Bus sessions and loopback servers. They cover sign-in cancellation, a missing backend and failed navigation. The writable SFTP test interrupts a 16 MiB download by stopping the server, reloads the checkpoint, reconnects and verifies every byte. Run `scripts/samba-tests.sh` separately with Samba and the GVfs SMB backend. CI runs both scripts twice.
+The checks use temporary homes, private D-Bus sessions and loopback servers. They cover sign-in cancellation, a missing backend and failed navigation. A credential-free WebDAV fixture verifies that the HTTP range request starts at the saved byte and checks the finished file. The writable SFTP test interrupts a 16 MiB download by stopping the server, reloads the checkpoint and reconnects. It checks validation traffic, the offset where writing resumes and every byte of the finished file. It also tests repeated pauses, a same-size source rewrite with the original timestamp, a new destination file and corrupted saved data. Run `scripts/samba-tests.sh` separately with Samba and the GVfs SMB backend. CI runs both scripts twice.
 
 For delayed WebDAV measurements, run the [Rust fixture](examples/network-fixture.rs) on a GTK display with the GVfs WebDAV backend. The fixture launches the release test executable for each folder size in a private D-Bus session.
 

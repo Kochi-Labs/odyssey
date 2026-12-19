@@ -45,7 +45,7 @@ pub(crate) fn revision(value: &gio::FileInfo) -> Option<String> {
 
 // Compare the same fields used by the durable checkpoint. A child
 // needs no serialized fingerprint while both snapshots are still in memory.
-fn same_revision(a: &gio::FileInfo, b: &gio::FileInfo) -> bool {
+pub(super) fn same_revision(a: &gio::FileInfo, b: &gio::FileInfo) -> bool {
     a.file_type() == b.file_type()
         && ["standard::size", "time::modified", "time::modified-usec"]
             .iter()
@@ -109,6 +109,20 @@ fn regular_or_folder(meta: &gio::FileInfo) -> Result<()> {
     Ok(())
 }
 
+// Retain one high-water buffer for the batch. Exact growth keeps
+// intermediate sizes below the cap.
+pub(super) fn prepare_buffer(buffer: &mut Vec<u8>, total: i64) {
+    const MAX: usize = 128 * 1024;
+    let needed = usize::try_from(total)
+        .unwrap_or(MAX)
+        .clamp(4096, MAX)
+        .next_power_of_two();
+    if buffer.len() < needed {
+        buffer.reserve_exact(needed - buffer.len());
+        buffer.resize(needed, 0);
+    }
+}
+
 fn copy_tree(
     from: &gio::File,
     to: &gio::File,
@@ -149,17 +163,7 @@ fn copy_tree(
         } else {
             -1
         };
-        // Allocate only for regular files. Retain one high-water buffer for
-        // the batch. Exact growth keeps intermediate sizes below the cap.
-        const MAX: usize = 128 * 1024;
-        let needed = usize::try_from(total)
-            .unwrap_or(MAX)
-            .clamp(4096, MAX)
-            .next_power_of_two();
-        if buffer.len() < needed {
-            buffer.reserve_exact(needed - buffer.len());
-            buffer.resize(needed, 0);
-        }
+        prepare_buffer(buffer, total);
         loop {
             cancel.set_error_if_cancelled()?;
             let n = if let Some(file) = &mut local {
@@ -330,8 +334,22 @@ pub(super) fn transfer(
     }
     item.started = true;
     if let Some(journal) = journal {
+        if parent.is_native()
+            && !source.is_native()
+            && item.version.is_some()
+            && meta.file_type() == gio::FileType::Regular
+            && meta.has_attribute("standard::size")
+            && meta.size() > 0
+        {
+            super::download::transfer(item, &meta, journal, buffer, cancel, progress)?;
+            return Ok(if item.moving {
+                Outcome::Retained
+            } else {
+                Outcome::Done
+            });
+        }
         journal
-            .save(item)
+            .save(item, None)
             .map_err(|_| error("Cannot save private recovery information."))?;
     }
     if item.moving
@@ -359,7 +377,7 @@ pub(super) fn transfer(
     }
     if parent.is_native() {
         let (_parent, _stage, base, path) =
-            crate::transfer::Stage::download(&parent.path().unwrap())
+            crate::transfer::Stage::download(&parent.path().unwrap(), None)
                 .map_err(|_| error("Could not create a private local staging folder."))?;
         let data = gio::File::for_path(path);
         copy_tree(source, &data, &meta, 0, buffer, cancel, progress)?;
