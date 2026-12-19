@@ -4,13 +4,13 @@ Odyssey is a native Linux file explorer written in Rust with GTK4. It lists fold
 
 ## Odyssey vs. Dolphin and Nautilus
 
-On a running desktop, Odyssey listed **100,000 files in 217.8 ms** on battery and used **59.50 MiB** of resident memory. The slowest of 20 launches on a running desktop took 277.3 ms.
+On a running desktop, Odyssey listed **100,000 files in 218.6 ms** on battery and used **58.53 MiB** of resident memory. The slowest of 30 launches on a running desktop took 277.1 ms.
 
 | List a 1,000-file folder | List a 100,000-file folder | Resident RAM at 100,000 files | CPU time to list 100,000 files |
 | :---: | :---: | :---: | :---: |
-| **222.5 ms** desktop ready<br>**827.0 ms** including KWin<br>Dolphin 790 ms<br>Nautilus 1,520 ms | **217.8 ms** desktop ready<br>**812.1 ms** including KWin<br>Dolphin 2,480 ms<br>Nautilus 4,170 ms | **59.50 MiB** desktop ready<br>**59.43 MiB** including KWin<br>Dolphin 213.16 MiB<br>Nautilus 252.88 MiB | **200 ms** desktop ready<br>**205 ms** including KWin<br>Dolphin 7,740 ms<br>Nautilus 4,950 ms |
+| **217.8 ms** desktop ready<br>**851.8 ms** including KWin<br>Dolphin 790 ms<br>Nautilus 1,520 ms | **218.6 ms** desktop ready<br>**818.8 ms** including KWin<br>Dolphin 2,480 ms<br>Nautilus 4,170 ms | **58.53 MiB** desktop ready<br>**58.51 MiB** including KWin<br>Dolphin 213.16 MiB<br>Nautilus 252.88 MiB | **220 ms** desktop ready<br>**230 ms** including KWin<br>Dolphin 7,740 ms<br>Nautilus 4,950 ms |
 
-**Desktop ready** measures opening Odyssey after KWin, the desktop compositor, responds. **Including KWin** also counts the wait for a newly started compositor. Both stop when the full sorted count is available through accessibility. Odyssey’s figures are medians of ten fresh launches per folder and mode, with warm filesystem caches.
+**Desktop ready** measures opening Odyssey after KWin, the desktop compositor, responds. **Including KWin** also counts the wait for a newly started compositor. Both stop when the full sorted count is available through accessibility. Odyssey’s figures are medians of ten fresh launches per folder and mode with warm filesystem caches, except for 100,000 files on a running desktop, where we used 20 launches.
 
 The historical figures for Dolphin 26.08.2 and GNOME Files (Nautilus) 50.4 come from three launches each using the timer that includes KWin. We did not match power conditions across applications. [Battery results](#battery-performance) · [Browsing 100,000 files](#browsing-100000-files-on-battery) · [Reproduce the measurements](#reproduce-the-measurements)
 
@@ -361,43 +361,37 @@ Size and Modified collect the active sort field on a background worker. On Linux
 
 ### Battery performance
 
-We compared `c878714` and `e9fa65e` on battery using Fedora 44, Linux 7.3.9, Core Ultra 5 125H, Btrfs/NVMe, Rust 1.97.1, GTK 4.22.5, Cairo and Adwaita with warm filesystem caches. Each launch started a fresh process. We checked battery status and CPU preference before and after every run. The laptop stayed on battery with `balance_power`. [Raw measurements](https://github.com/Kochi-Labs/odyssey/pull/174) · [Previous run](https://github.com/Kochi-Labs/odyssey/pull/172)
+We compared `194c631` and `3438662` on a Core Ultra 5 125H with Btrfs on NVMe, Fedora 44, Linux 7.3.9, Rust 1.97.1, GTK 4.22.5, Cairo and Adwaita. We checked for battery power and `balance_power` before and after each launch. We discarded two attempts that crossed a power change and repeated them on battery. Each run started a fresh process with warm filesystem caches. [Raw results](https://github.com/Kochi-Labs/odyssey/pull/175) · [Previous measurements](https://github.com/Kochi-Labs/odyssey/pull/174)
 
-GTK can bind hundreds of rows before the window is visible. Odyssey now keeps just the filename label and space for the other columns on buffered rows. It adds the horizontal container when a row needs an icon, details or a group heading. At default zoom, Odyssey prepares 19 icons before layout, down from 40. Scrolling still uses the actual viewport. Captions and file details use the desktop font size, and headings share one bold weight.
+Odyssey now runs up to three native metadata queries at once in each folder view. Scrolling past a file cancels its pending query. A new folder gets its own queue. The scanner checks short ASCII filenames directly in their inline storage. Folder titles, group headings and selected places use regular weight. Section and column headings use higher contrast.
 
-**Desktop ready.** We alternated which release ran first in ten pairs per folder size. All 20 candidate launches finished in under 450 ms. Median CPU through the full sorted count missed the [150 ms goal](https://github.com/Kochi-Labs/odyssey/issues/140) at both sizes.
+**Desktop ready.** We alternated launch order in ten pairs per size. Because the 100,000-file results varied, we ran ten additional pairs at that size. The table includes all 20 large-folder pairs. All 30 launches of the new build finished in under 450 ms.
 
-**1,000 files.** Median launch time went from 225.5 to 222.5 ms. The new build was faster in 4 of 10 pairs. The slowest run went from 244.3 to 259.1 ms. The median first populated frame went from 145.9 to 149.0 ms and **Back** from 360.6 to 342.8 ms. Median CPU went from 180 to 175 ms both at the count and four seconds later. Median RSS went from 58.58 to 57.06 MiB and the highest peak from 58.80 to 57.32 MiB.
+**1,000 files.** Median time to the full count went from 228.9 to 217.8 ms. The new build was faster in 6 of 10 pairs. The slowest launch went from 242.8 to 251.5 ms, the median first populated frame from 146.9 to 146.6 ms and median **Back** navigation from 346.9 to 348.9 ms. Median CPU through the count stayed at 175 ms. Four seconds later, cumulative CPU went from 180 to 185 ms. Median RSS went from 57.10 to 56.16 MiB and the highest peak from 57.27 to 56.47 MiB.
 
-**100,000 files.** Median launch time went from 231.0 to 217.8 ms. The new build was faster in 6 of 10 pairs. The slowest run went from 271.3 to 277.3 ms. The median first populated frame went from 155.4 to 142.5 ms and **Back** from 378.6 to 347.1 ms. Median CPU through the count went from 215 to 200 ms and cumulative CPU four seconds later from 220 to 205 ms. Median RSS went from 61.05 to 59.50 MiB and the highest peak from 61.39 to 59.73 MiB.
+**100,000 files.** Median time to the full count went from 220.1 to 218.6 ms. The new build was faster in 7 of 20 pairs. The slowest launch went from 295.2 to 277.1 ms, the median first populated frame from 145.8 to 148.5 ms and median **Back** navigation from 354.6 to 341.4 ms. Median CPU through the count went from 215 to 220 ms. Four seconds later, both builds had used 220 ms. Median RSS went from 59.35 to 58.53 MiB and the highest peak from 59.57 to 59.06 MiB.
 
-RAM was lower in every pair at both sizes. Launch times varied more. At 1,000 files, the median of the paired differences was 17.0 ms slower despite a lower overall median. This sample does not establish a speedup for small folders. At 100,000 files, the median paired change was 10.8 ms faster. The 100,000-file CPU median was 50 ms above the target.
+In the first 100,000-file set, median time went from 217.8 to 218.7 ms and CPU from 220 to 215 ms. In the repeat, median time went from 221.1 to 218.2 ms and CPU from 210 to 220 ms.
 
-**Including KWin.** Ten more candidate launches per size included the private compositor startup wait. At 1,000 files the median was 827.0 ms (868.3 ms slowest), with 175 ms median CPU through the count and 180 ms four seconds later. At 100,000 files it was 812.1 ms (859.7 ms slowest), with 205 ms median CPU through the count and 215 ms four seconds later. All 20 missed both 600 ms and 700 ms.
+Resident memory was lower in every pair. For 100,000 files, the median of the paired differences was 2.6 ms slower for elapsed time and zero for CPU. The results show no clear large-folder launch speedup or CPU reduction.
 
-All 60 three-second idle samples recorded zero CPU ticks. CPU counters advance in 10 ms steps. The release executable shrank from 6,092,048 to 6,083,976 bytes.
+**Including KWin.** Ten further launches per size included the wait for the compositor. At 1,000 files the median was 851.8 ms (945.2 ms slowest) and median CPU was 190 ms at the count and 190 ms four seconds later. At 100,000 files the median was 818.8 ms (959.0 ms slowest) and CPU was 230 ms at the count and 235 ms four seconds later. All 20 missed the 600 ms and 700 ms targets.
+
+The [150 ms CPU goal](https://github.com/Kochi-Labs/odyssey/issues/140) remains open. On a running desktop, median CPU exceeded the budget by 25 ms at 1,000 files and 70 ms at 100,000 files. All 80 three-second idle samples recorded zero CPU ticks. The CPU counter advances in 10 ms steps. The release executable went from 6,083,976 to 6,086,280 bytes.
 
 ### Browsing 100,000 files on battery
 
-In ten pairs on battery, the first round of changes (`c083154`) reduced median RSS after 50 pages from 75.61 to 74.59 MiB. Scrolling took 816.0 ms, up from 814.6 ms. Switching to Icons took 100.2 ms, up from 90.1 ms.
+We compared ten alternating pairs of instrumented release builds on the same local folder. Median worker CPU for reading the entries fell from 24.4 to 18.3 ms. Sorting took 0.63 and 0.69 ms respectively. Both builds submitted 12 metadata requests by the time the first file size appeared.
 
-We isolated that switch in a 713 px grid. GTK prepared 513 tiles for 15 visible files. Reducing the column limit from 16 to 8 kept all 15 visible and cut the prepared tiles to 257. Across ten rounds, switching took 91.0 ms on main, 91.3 ms with the row changes alone and 55.0 ms with the smaller buffer. The final build adjusts the limit to the window width.
+- **View changes.** Switching to Icons went from 57.1 to 56.0 ms elapsed and 57.6 to 56.3 ms CPU. Returning to Details went from 23.7 to 22.9 ms elapsed and 24.3 to 22.8 ms CPU.
+- **Scrolling.** Time to the first visible file size went from 167.8 to 172.0 ms. Scrolling 50 pages went from 818.9 to 812.2 ms elapsed and 496.2 to 480.6 ms CPU. Resident memory after scrolling went from 71.77 to 70.96 MiB.
+- **Filtering and sorting.** Filtering went from 29.1 to 28.8 ms, reversing name order from 204.1 to 204.2 ms and grouping from 27.2 to 29.9 ms. Showing a newly created file went from 95.8 to 92.5 ms. We also tested grouping immediately after launch in 20 separate pairs. The first size appeared in 147.7 ms, down from 150.0 ms. Grouping still took longer, rising from 25.5 to 27.3 ms.
+- **Selection.** Selecting all went from 8.0 to 7.9 ms elapsed and 7.9 to 7.8 ms CPU. Calculating the total went from 222.9 to 221.5 ms elapsed and 195.6 to 195.2 ms CPU.
+- **Recursive search.** We repeated the search tests for a total of 20 pairs. For zero, 100 and 100,000 matches, elapsed time went from 20.9 to 20.6 ms, 36.5 to 31.3 ms and 76.2 to 77.0 ms respectively. CPU went from 26.6 to 26.0 ms, 46.8 to 43.8 ms and 78.9 to 80.4 ms.
 
-### Separate browsing and transfer checks while charging
+**File operations.** In ten local pairs, copying 1,000 files of 4 KiB each went from 53.48 to 52.55 ms and copying one 64 MiB file from 1.76 to 1.84 ms. These Btrfs timings exclude disk flushes. Cancelling an interrupted copy went from 0.14 to 0.18 ms and resuming it from 1.01 to 0.98 ms. The tests checked file contents, timestamps and existing outputs.
 
-The laptop switched to external power after the launch tests. We discarded the mixed run. The following results use `balance_performance` while charging and compare `c878714` with `e9fa65e`. Both Odyssey launch modes in the comparison table use only battery measurements.
-
-We compared ten alternating pairs of instrumented release builds on the same local folder. Each comparison gives the baseline median followed by the new median.
-
-- **View changes.** Switching to Icons went from 52.2 to 27.5 ms elapsed and 52.6 to 27.7 ms CPU. Returning to Details went from 17.0 to 12.1 ms elapsed and 17.1 to 12.3 ms CPU. Odyssey now limits the number of offscreen tiles GTK prepares based on the window width. Wide windows still support 16 columns.
-- **Scrolling.** Time to the first visible file size went from 95.2 to 100.0 ms. Scrolling 50 pages went from 811.5 to 811.7 ms elapsed and 248.6 to 251.4 ms CPU. Resident memory after scrolling went from 76.51 to 72.57 MiB.
-- **Filtering and sorting.** Filtering went from 15.9 to 13.6 ms, reversing name order from 132.6 to 132.3 ms and grouping from 18.2 to 14.8 ms. Showing a newly created file went from 79.7 to 77.5 ms.
-- **Selection.** Selecting all went from 4.8 to 4.5 ms elapsed and 4.7 to 4.5 ms CPU. Calculating the total went from 168.8 to 169.4 ms elapsed and 99.6 to 102.5 ms CPU.
-- **Recursive search.** We repeated the search tests for a total of 20 pairs. For zero, 100 and 100,000 matches, elapsed time went from 11.3 to 10.6 ms, 13.1 to 12.6 ms and 42.5 to 41.3 ms respectively. CPU went from 12.9 to 12.1 ms, 16.9 to 17.4 ms and 39.5 to 37.9 ms.
-
-**File operations.** In ten local pairs, copying 1,000 files of 4 KiB each went from 26.29 to 25.36 ms and copying one 64 MiB file from 1.09 to 1.24 ms. These Btrfs timings exclude disk flushes. Cancelling took 0.11 ms on both builds. Resuming the interrupted copy went from 0.99 to 0.75 ms. The tests checked file contents, timestamps and existing outputs.
-
-**WebDAV.** In three pairs per size on a loopback server with a 10 ms delay per request, time to the full count went from 112.8 to 105.9 ms at 1,000 files and from 2,903.3 to 2,898.5 ms at 100,000 files. Both builds used one OPTIONS and four folder PROPFIND requests per sequence, with no per-file requests. At 100,000 files, the median of the longest GTK timer gaps was 15.8 ms on both builds.
+**WebDAV.** In three pairs per size on a loopback server with a 10 ms delay per request, time to the full count went from 153.5 to 169.1 ms at 1,000 files and from 4.01 to 4.25 s at 100,000 files. Both builds used one OPTIONS and four folder PROPFIND requests per sequence, with no per-file requests. The median longest GTK timer gap at 100,000 files went from 21.6 to 21.9 ms.
 
 ### Previous battery comparison
 
