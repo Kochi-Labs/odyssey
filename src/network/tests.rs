@@ -152,6 +152,14 @@ fn delayed_listing() {
         );
         t.tv_sec as f64 * 1000. + t.tv_nsec as f64 / 1e6
     };
+    let gap = Rc::new(Cell::new(Duration::ZERO));
+    let longest = gap.clone();
+    let mut previous = Instant::now();
+    let heartbeat = glib::timeout_add_local(Duration::from_millis(10), move || {
+        longest.set(longest.get().max(previous.elapsed()));
+        previous = Instant::now();
+        glib::ControlFlow::Continue
+    });
     let initial_cpu = cpu();
     let start = Instant::now();
     directory.open(&gio::File::for_uri(&format!("dav://127.0.0.1:{port}/")));
@@ -159,6 +167,7 @@ fn delayed_listing() {
     let full = start.elapsed();
     wait(&|| painted.get().is_some());
     clock.disconnect(id);
+    page.view.show_type_column();
     for key in [
         crate::scan::SortKey::Size,
         crate::scan::SortKey::Size,
@@ -167,12 +176,16 @@ fn delayed_listing() {
         directory.sort_by(key);
         wait(&|| !directory.is_reordering());
     }
+    directory.group_by(crate::directory::GroupBy::Month);
+    wait(&|| !directory.is_reordering());
+    assert_eq!(directory.n_items(), count);
     for pos in [count - 1, 0] {
         let _ = page
             .list
             .activate_action("list.scroll-to-item", Some(&pos.to_variant()));
         context.block_on(glib::timeout_future(Duration::from_millis(220)));
     }
+    heartbeat.remove();
     let elapsed = cpu() - initial_cpu;
     let status = fs::read_to_string("/proc/self/status").unwrap();
     let rss = status
@@ -180,9 +193,10 @@ fn delayed_listing() {
         .find(|line| line.starts_with("VmRSS:"))
         .unwrap();
     println!(
-        "entries={count} count_ms={:.1} paint_ms={:.1} cpu_ms={elapsed:.1} {rss}",
+        "entries={count} count_ms={:.1} paint_ms={:.1} cpu_ms={elapsed:.1} max_gap_ms={:.1} {rss}",
         full.as_secs_f64() * 1e3,
-        painted.get().unwrap().duration_since(start).as_secs_f64() * 1e3
+        painted.get().unwrap().duration_since(start).as_secs_f64() * 1e3,
+        gap.get().as_secs_f64() * 1e3
     );
     window.close();
 }

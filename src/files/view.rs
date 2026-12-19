@@ -170,6 +170,13 @@ impl View {
         rows.push(Rc::downgrade(columns));
     }
 
+    #[cfg(test)]
+    pub(crate) fn show_type_column(&self) {
+        let mut widths = self.preferences[0].get();
+        widths.0[fields::Field::Type as usize] = fields::Field::Type.default_width();
+        self.set_widths(false, widths);
+    }
+
     pub(super) fn set_widths(&self, trash: bool, next: Widths) {
         self.preferences[trash as usize].set(next);
         self.apply(self.layout.get());

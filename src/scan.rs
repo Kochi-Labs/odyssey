@@ -63,6 +63,12 @@ enum Filename {
         index: u8,
         media: u8,
     },
+    RemoteAlias {
+        chunk: Arc<remote::Chunk>,
+        alias: u8,
+        index: u8,
+        media: u8,
+    },
     // Keep both names only when GIO uses a different spelling for display.
     Alternate(Box<(PathBuf, String)>),
     // Incremental snapshots share each Trash record. Ordinary directory
@@ -82,6 +88,7 @@ impl Filename {
             Self::Remote {
                 chunk, start, end, ..
             } => chunk.text(*start, *end),
+            Self::RemoteAlias { chunk, alias, .. } => &chunk.aliases[usize::from(*alias)].1,
             Self::Alternate(pair) => &pair.1,
             Self::Trash(row) => row.alternate_display.as_deref().unwrap_or_else(|| {
                 row.key
@@ -93,6 +100,7 @@ impl Filename {
 
     fn name(&self) -> &Path {
         match self {
+            Self::RemoteAlias { chunk, alias, .. } => &chunk.aliases[usize::from(*alias)].0,
             Self::Alternate(pair) => &pair.0,
             Self::Trash(row) => &row.key,
             ordinary => Path::new(ordinary.display_name()),
