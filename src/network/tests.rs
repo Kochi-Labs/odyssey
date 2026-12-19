@@ -315,13 +315,17 @@ fn operations_skip_and_keep_both_preserve_completed_items() {
             fs::write(destination.join("first"), b"other edit").unwrap();
             button("Skip").unwrap().emit_clicked();
             wait_for(|| button("Keep Both").is_some());
+            assert!(button("Cancel").is_some());
+            fs::write(destination.join("third"), b"concurrent edit").unwrap();
             button("Keep Both").unwrap().emit_clicked();
             wait_for(|| button("Dismiss").is_some());
             assert!(!busy(&folder));
             assert_eq!(fs::read(destination.join("first")).unwrap(), b"other edit");
-            for name in &names[1..] {
-                assert_eq!(fs::read(destination.join(name)).unwrap(), b"existing");
-            }
+            assert_eq!(fs::read(destination.join("second")).unwrap(), b"existing");
+            assert_eq!(
+                fs::read(destination.join("third")).unwrap(),
+                b"concurrent edit"
+            );
             let copies = fs::read_dir(&destination)
                 .unwrap()
                 .flatten()
@@ -416,5 +420,34 @@ fn small_transfer_uses_one_page_and_keeps_raw_names() {
     ] {
         let message = copy::diagnostic(&glib::Error::new(code, "private server response"));
         assert!(message.contains(hint) && !message.contains("private"));
+    }
+}
+
+#[test]
+fn conflicts_preserve_folders_mixed_types_and_full_length_names() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = gio::File::for_path(temp.path());
+    let long = "a".repeat(255);
+    fs::write(temp.path().join(&long), b"payload").unwrap();
+    for name in ["a", "b"] {
+        fs::create_dir(temp.path().join(name)).unwrap();
+    }
+    fs::write(temp.path().join("b/original"), b"other").unwrap();
+    let cancel = gio::Cancellable::new();
+    for (source, message) in [("a", "without merging"), (long.as_str(), "types differ")] {
+        let mut job = item(root.child(source), root.child("b"));
+        let Ok(Outcome::Conflict(text)) = transfer(&mut job, None, &cancel, &mut |_, _| {}) else {
+            panic!("missing conflict")
+        };
+        assert!(
+            text.contains(message) && text.contains("Source ") && text.contains("Destination ")
+        );
+        job.target = alternate_target(&job);
+        assert!(job.target.basename().unwrap().as_os_str().len() <= 255);
+        assert!(matches!(
+            transfer(&mut job, None, &cancel, &mut |_, _| {}),
+            Ok(Outcome::Done)
+        ));
+        assert_eq!(fs::read(temp.path().join("b/original")).unwrap(), b"other");
     }
 }

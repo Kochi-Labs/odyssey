@@ -202,6 +202,20 @@ pub(crate) fn with_queued_transfer(source: gio::File, target: gio::File, check: 
     JOBS.with_borrow_mut(|jobs| jobs.retain(|other| !Rc::ptr_eq(other, &job)));
 }
 
+fn alternate_target(item: &Item) -> gio::File {
+    let mut name = item.source.basename().unwrap().into_os_string();
+    let id = glib::uuid_string_random();
+    let suffix = format!(" (copy {})", &id[..8]);
+    // Do not split an opaque Unix name or a multi-byte character. A
+    // shorter backend limit is still enforced by the server at publish.
+    if name.len() + suffix.len() > 255 {
+        name = format!("Copy-{id}").into();
+    } else {
+        name.push(suffix);
+    }
+    item.target.parent().unwrap().child(name)
+}
+
 impl Job {
     fn new(items: VecDeque<Item>, journal: Journal, state: State) -> Rc<Self> {
         Rc::new(Self {
@@ -298,9 +312,7 @@ impl Job {
                     add("Keep Both", |j| {
                         let mut items = j.items.borrow_mut();
                         let item = items.front_mut().unwrap();
-                        let mut name = item.source.basename().unwrap().into_os_string();
-                        name.push(format!(" (copy {})", &glib::uuid_string_random()[..8]));
-                        item.target = item.target.parent().unwrap().child(name);
+                        item.target = alternate_target(item);
                         j.state.set(State::Waiting);
                     });
                 } else {
@@ -319,7 +331,11 @@ impl Job {
                     j.forget();
                     j.state.set(State::Waiting);
                 });
-                add("Discard", Self::discard);
+                if self.state.get() == State::Conflict {
+                    add("Cancel", Self::discard);
+                } else {
+                    add("Discard", Self::discard);
+                }
             }
             State::Finished | State::Cancelled => add("Dismiss", Self::discard),
             _ => (),
