@@ -160,6 +160,7 @@ impl Transfers {
         destination: gio::File,
         child: Option<u32>,
         confirm: bool,
+        cut_owner: Option<&gdk::ContentProvider>,
     ) -> bool {
         const CHANGED: &str =
             "Destination changed or is no longer writable. Check the folder and try again.";
@@ -221,8 +222,15 @@ impl Transfers {
             return false;
         };
         if remote {
-            return crate::network::submit(&window, paths, destination, action == Action::Move)
-                && action == Action::Move;
+            crate::network::submit_with_owner(
+                &window,
+                paths,
+                destination,
+                action == Action::Move,
+                cut_owner,
+            );
+            // The asynchronous worker clears a cut only after every rename succeeds.
+            return false;
         }
         let paths = paths.into_iter().map(|f| f.path().unwrap());
         match self
@@ -341,8 +349,10 @@ pub(super) fn install(
                         destination,
                         None,
                         cut && (owner.is_none() || clipboard.content() != owner),
+                        owner.as_ref().filter(|_| cut),
                     )
                     .await
+                    && cut
                     && owner.is_some()
                     && clipboard.content() == owner
                 {
@@ -418,7 +428,9 @@ pub(super) fn install(
                 } else {
                     gdk::DragAction::empty()
                 });
-                transfers.submit(files, destination, child, true).await;
+                transfers
+                    .submit(files, destination, child, true, None)
+                    .await;
             });
             true
         }
