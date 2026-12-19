@@ -163,6 +163,15 @@ mod tests {
     }
 }
 
+// Inspect the root once, and only if there is a directory to descend into.
+// Some backends omit filesystem IDs entirely. Reject inconsistent IDs and
+// explicit mount points before making any requests to a nested filesystem.
+fn searchable_folder(info: &gio::FileInfo, filesystem: Option<&str>) -> bool {
+    !crate::read_denied(info)
+        && !info.boolean("unix::is-mountpoint")
+        && info.attribute_string("id::filesystem").as_deref() == filesystem
+}
+
 // Keep the packed result model: each remote hit stores its escaped basename
 // and a shared URI prefix. Do not go through a session-specific FUSE path.
 pub(super) fn remote(
@@ -172,25 +181,43 @@ pub(super) fn remote(
     cancel: &gio::Cancellable,
     mut emit: impl FnMut(Paths) -> bool,
 ) -> usize {
-    if text.is_empty() {
+    if text.is_empty() || cancel.is_cancelled() {
         return 0;
     }
+    // GVfs WebDAV serializes the filesystem ID on every row when requested.
+    // Ask for it only on folders we will actually traverse.
+    let dav = root.has_uri_scheme("dav") || root.has_uri_scheme("davs");
+    let attributes = if dav {
+        "standard::name,standard::type,standard::is-hidden,standard::is-symlink,unix::is-mountpoint"
+    } else {
+        "standard::name,standard::type,standard::is-hidden,standard::is-symlink,unix::is-mountpoint,id::filesystem,access::can-read"
+    };
+    let flags = gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS;
     let query = FilenameMatcher::new(text);
     let mut pending = vec![(root.clone(), 0)];
+    let mut filesystem = None;
     let mut skipped = 0;
-    let mut hits = 0;
+    let mut first = true;
     let mut packet = Paths::default();
     while let Some((dir, depth)) = pending.pop() {
         if cancel.is_cancelled() {
             break;
         }
-        let Ok(children)=dir.enumerate_children(
-            "standard::name,standard::type,standard::is-hidden,standard::is-symlink,unix::is-mountpoint",
-            gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS,Some(cancel)) else{skipped+=1;continue};
+        let Ok(children) = dir.enumerate_children(attributes, flags, Some(cancel)) else {
+            if cancel.is_cancelled() {
+                break;
+            }
+            skipped += 1;
+            continue;
+        };
         loop {
+            if cancel.is_cancelled() {
+                return skipped;
+            }
             let child = match children.next_file(Some(cancel)) {
                 Ok(Some(info)) => info,
                 Ok(None) => break,
+                Err(_) if cancel.is_cancelled() => return skipped,
                 Err(_) => {
                     skipped += 1;
                     break;
@@ -206,31 +233,58 @@ pub(super) fn remote(
             {
                 continue;
             }
+            // Avoid allocating a GFile or constructing a URI for every miss.
+            let matches = query.matches_filename(name.as_os_str());
+            let folder = child.file_type() == gio::FileType::Directory
+                && !child.boolean("standard::is-symlink");
+            if !matches && !folder {
+                continue;
+            }
             let file = dir.child(&name);
             if !file.has_prefix(&root) {
                 skipped += 1;
                 continue;
             }
-            if child.file_type() == gio::FileType::Directory
-                && !child.boolean("standard::is-symlink")
-                && !child.boolean("unix::is-mountpoint")
-            {
-                if pending.len() < 4096 && depth < 64 {
-                    pending.push((file.clone(), depth + 1));
-                } else {
-                    skipped += 1;
-                }
-            }
-            if query.matches_filename(name.as_os_str()) {
+            if matches {
                 let uri = file.uri();
                 if let Some((parent, base)) = uri.rsplit_once('/') {
                     packet.push(std::path::Path::new(parent), OsStr::new(base));
-                    hits += 1;
-                    if (hits == 1 || packet.len() == super::PACKET_SIZE)
-                        && !emit(std::mem::take(&mut packet))
-                    {
-                        return skipped;
+                    if first || packet.len() == super::PACKET_SIZE {
+                        first = false;
+                        if !emit(std::mem::take(&mut packet)) || cancel.is_cancelled() {
+                            return skipped;
+                        }
                     }
+                }
+            }
+            if folder {
+                if pending.len() >= 4096
+                    || depth >= 64
+                    || child.boolean("unix::is-mountpoint")
+                    || crate::read_denied(&child)
+                {
+                    skipped += 1;
+                    continue;
+                }
+                let root_id = filesystem.get_or_insert_with(|| {
+                    root.query_info("id::filesystem", flags, Some(cancel))
+                        .map(|info| info.attribute_string("id::filesystem"))
+                });
+                let allowed = root_id.as_ref().is_ok_and(|id| {
+                    if dav {
+                        file.query_info("id::filesystem,access::can-read,unix::is-mountpoint,standard::is-symlink", flags, Some(cancel))
+                            .is_ok_and(|meta| !meta.boolean("standard::is-symlink") && searchable_folder(&meta, id.as_deref()))
+                    } else {
+                        searchable_folder(&child, id.as_deref())
+                    }
+                });
+                if cancel.is_cancelled() {
+                    return skipped;
+                }
+                if allowed {
+                    pending.push((file, depth + 1));
+                } else {
+                    skipped += 1;
                 }
             }
         }
@@ -274,4 +328,105 @@ fn gio_walk_preserves_escaped_paths_and_skips_links() {
             dir.path().join("b/Report #1")
         ]
     );
+}
+
+#[test]
+fn gio_walk_rejects_mounts_and_denied_directories() {
+    let info = gio::FileInfo::new();
+    assert!(searchable_folder(&info, None));
+    info.set_attribute_string("id::filesystem", "share");
+    assert!(searchable_folder(&info, Some("share")));
+    assert!(!searchable_folder(&info, Some("other")));
+    assert!(!searchable_folder(&info, None));
+    info.set_attribute_boolean("unix::is-mountpoint", true);
+    assert!(!searchable_folder(&info, Some("share")));
+    info.set_attribute_boolean("unix::is-mountpoint", false);
+    info.set_attribute_boolean("access::can-read", false);
+    assert!(!searchable_folder(&info, Some("share")));
+}
+
+#[test]
+fn gio_walk_hidden_unicode_hits_stop_immediately_on_cancel() {
+    let dir = tempfile::tempdir().unwrap();
+    let hidden = dir.path().join(".private");
+    std::fs::create_dir(&hidden).unwrap();
+    for name in ["Résumé #1", "Résumé %2", "Résumé &3"] {
+        std::fs::write(hidden.join(name), []).unwrap();
+    }
+    let root = gio::File::for_path(dir.path());
+    let cancel = gio::Cancellable::new();
+    assert_eq!(
+        remote(root.clone(), "RÉSUMÉ", false, &cancel, |_| panic!()),
+        0
+    );
+    let mut hits = 0;
+    let skipped = remote(root.clone(), "RÉSUMÉ", true, &cancel, |paths| {
+        hits += paths.len();
+        cancel.cancel();
+        true
+    });
+    assert_eq!((hits, skipped), (1, 0));
+    assert_eq!(remote(root, "RÉSUMÉ", true, &cancel, |_| panic!()), 0);
+    assert_eq!(
+        remote(
+            gio::File::for_path(hidden.join("absent")),
+            "file",
+            true,
+            &gio::Cancellable::new(),
+            |_| panic!()
+        ),
+        1
+    );
+}
+
+#[test]
+#[ignore = "run with scripts/measure-webdav.py --search"]
+fn delayed_remote() {
+    use std::time::Instant;
+    let Ok(port) = std::env::var("ODYSSEY_MEASURE_DAV_PORT") else {
+        return;
+    };
+    let count: usize = std::env::var("ODYSSEY_MEASURE_COUNT")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let root = gio::File::for_uri(&format!("dav://127.0.0.1:{port}/"));
+    glib::MainContext::default()
+        .block_on(root.mount_enclosing_volume_future(
+            gio::MountMountFlags::NONE,
+            None::<&gio::MountOperation>,
+        ))
+        .unwrap();
+    let cpu = || {
+        let mut t = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: t is a valid writable timespec.
+        assert_eq!(
+            unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut t) },
+            0
+        );
+        t.tv_sec as f64 * 1000. + t.tv_nsec as f64 / 1e6
+    };
+    for (query, expected) in [("absent", 0), ("000.txt", count / 1000), ("entry", count)] {
+        let mut first = None;
+        let mut hits = 0;
+        let cancel = gio::Cancellable::new();
+        let before = cpu();
+        let start = Instant::now();
+        let skipped = remote(root.clone(), query, false, &cancel, |packet| {
+            first.get_or_insert_with(|| start.elapsed().as_secs_f64() * 1000.);
+            hits += packet.len();
+            true
+        });
+        let elapsed = start.elapsed().as_secs_f64() * 1000.;
+        let used = cpu() - before;
+        assert_eq!((hits, skipped), (expected, 0));
+        let status = std::fs::read_to_string("/proc/self/status").unwrap();
+        let rss = status.lines().find(|s| s.starts_with("VmRSS:")).unwrap();
+        println!(
+            "entries={count} hits={hits} first_ms={first:.2?} elapsed_ms={elapsed:.2} cpu_ms={used:.2} {rss}"
+        );
+    }
 }

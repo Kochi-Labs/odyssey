@@ -1,6 +1,7 @@
 """Run on a private GTK display with GVfs. Count requests including mount setup."""
 from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import argparse
 import os
 import subprocess
 import threading
@@ -44,6 +45,10 @@ class Share(BaseHTTPRequestHandler):
         self.wfile.write(b"</D:multistatus>")
 
 
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--search", action="store_true", help="measure zero, sparse and broad remote filename searches")
+test = "search::walk::delayed_remote" if parser.parse_args().search else "network::tests::delayed_listing"
+
 for count in (1_000, 100_000):
     with ThreadingHTTPServer(("127.0.0.1", 0), Share) as server:
         server.requests = Counter()
@@ -52,7 +57,7 @@ for count in (1_000, 100_000):
         try:
             subprocess.run(["dbus-run-session", "--", "cargo", "test", "--release",
                             "--locked", "--bin", "odyssey", "--", "--ignored", "--exact",
-                            "network::tests::delayed_listing", "--nocapture"], check=True,
+                            test, "--nocapture"], check=True,
                            env=dict(os.environ, ODYSSEY_MEASURE_DAV_PORT=str(server.server_port),
                                     ODYSSEY_MEASURE_COUNT=str(count)))
         finally:
