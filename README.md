@@ -700,6 +700,8 @@ bench=target/release/examples/smoke-linux
 
 The timer starts when the harness launches the file manager on a running desktop. It stops when the complete sorted count is accessible. The `--navigation` flag also records the first populated frame and the time to return with **Back**. Omit `--max-load-ms 450` to record timings regardless of duration.
 
+To check startup stability, run `"$bench" --stress 1000 --files 1000 target/release/odyssey`. Each fresh process must show the exact visible count, paint the requested folder and exit successfully after closing the only tab. The run stops at the first failure and reports its launch number. The desktop and folder are reused. On Fedora 44 with GTK 4.22.5, release build `daefaa1` completed 1,000 consecutive launches with 1,000 visible files and one hidden file.
+
 To compare two releases, save the first executable as `target/odyssey-before` before rebuilding. On battery, run
 
 ```sh

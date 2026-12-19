@@ -14,8 +14,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "smoke-linux/stress.rs"]
+mod stress;
+
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
-const HELP: &str = "Usage: smoke-linux [--files N] [--ready-desktop] [--existing-folder PATH] [--dolphin | --nautilus] [--max-load-ms N] [--navigation] [--sorting] BINARY\n\nObserve the completed file count on a private Linux desktop and print main-process measurements as JSON.\n\n  BINARY      Path to the file manager executable\n  --dolphin   Measure KDE Dolphin (skip Odyssey navigation checks)\n  --nautilus  Measure GNOME Files (Nautilus, at least one visible file)\n  --files N   Number of visible empty files (default 1000, plus one hidden file)\n  --ready-desktop  Wait for a Wayland round trip before launching (requires wayland-info)\n  --existing-folder PATH  Measure an existing folder without creating files (Odyssey, requires --files N with the known nonzero visible count)\n  --max-load-ms N  Require launch to observed count in under N milliseconds\n  --navigation  Also measure first populated frames, in-window navigation and post-scroll memory (Odyssey, at least one visible file)\n  --sorting  Measure Size, reversed Size and Modified through the first reordered row (Odyssey, at least three files)\n  -h, --help  Show this help";
+const HELP: &str = "Usage: smoke-linux [--files N] [--stress N] [--ready-desktop] [--existing-folder PATH] [--dolphin | --nautilus] [--max-load-ms N] [--navigation] [--sorting] BINARY\n\nObserve the completed file count on a private Linux desktop and print main-process measurements as JSON.\n\n  BINARY      Path to the file manager executable\n  --dolphin   Measure KDE Dolphin (skip Odyssey navigation checks)\n  --nautilus  Measure GNOME Files (Nautilus, at least one visible file)\n  --files N   Number of visible empty files (default 1000, plus one hidden file)\n  --stress N  Require N fresh Odyssey launches, populated frames and clean exits on a ready desktop\n  --ready-desktop  Wait for a Wayland round trip before launching (requires wayland-info)\n  --existing-folder PATH  Measure an existing folder without creating files (Odyssey, requires --files N with the known nonzero visible count)\n  --max-load-ms N  Require launch to observed count in under N milliseconds\n  --navigation  Also measure first populated frames, in-window navigation and post-scroll memory (Odyssey, at least one visible file)\n  --sorting  Measure Size, reversed Size and Modified through the first reordered row (Odyssey, at least three files)\n  -h, --help  Show this help";
 const REGISTRY: &str = "org.a11y.atspi.Registry";
 const ACCESSIBLE: &str = "org.a11y.atspi.Accessible";
 const DISPLAY: &str = "odyssey-headless";
@@ -31,6 +34,7 @@ struct Options {
     binary: PathBuf,
     files: usize,
     existing_folder: Option<PathBuf>,
+    stress: Option<NonZeroU64>,
     session: bool,
     ready_desktop: bool,
     application: Application,
@@ -44,6 +48,7 @@ fn options() -> Result<Option<Options>> {
     let mut binary = None;
     let mut files = None;
     let mut existing_folder = None;
+    let mut stress = None;
     let mut session = false;
     let mut ready_desktop = false;
     let mut application = Application::Odyssey;
@@ -67,6 +72,14 @@ fn options() -> Result<Option<Options>> {
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("-h" | "--help") => return Ok(None),
+            Some("--stress") => {
+                stress = Some(
+                    args.next()
+                        .and_then(|s| s.to_str()?.parse::<NonZeroU64>().ok())
+                        .ok_or("--stress requires a positive integer")?,
+                );
+                ready_desktop = true;
+            }
             Some("--session") => session = true,
             Some("--ready-desktop") => ready_desktop = true,
             Some("--dolphin" | "--nautilus") => {
@@ -124,7 +137,19 @@ fn options() -> Result<Option<Options>> {
     if sorting && (application != Application::Odyssey || files < 3) {
         return Err("--sorting requires Odyssey and at least three visible files".into());
     }
+    if stress.is_some()
+        && (files == 0
+            || application != Application::Odyssey
+            || navigation
+            || sorting
+            || max_load_ms.is_some())
+    {
+        return Err(
+            "--stress requires a nonempty Odyssey listing without other measurements".into(),
+        );
+    }
     Ok(Some(Options {
+        stress,
         binary: binary.ok_or("missing executable")?,
         files,
         existing_folder,
@@ -844,6 +869,9 @@ fn session(opts: &Options) -> Result<()> {
             return Err("private compositor did not respond to wayland-info".into());
         }
     }
+    if let Some(runs) = opts.stress {
+        return stress::run(opts, &bus, &address, &folder, &runtime, runs);
+    }
     measure(opts, &bus, &address, &folder)
 }
 
@@ -868,6 +896,9 @@ fn isolate(opts: &Options) -> Result<()> {
         .arg(opts.files.to_string());
     if opts.ready_desktop {
         command.arg("--ready-desktop");
+    }
+    if let Some(runs) = opts.stress {
+        command.arg("--stress").arg(runs.to_string());
     }
     if let Some(folder) = &opts.existing_folder {
         command
