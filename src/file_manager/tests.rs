@@ -150,8 +150,11 @@ fn show_items_on_private_bus() {
             wait_for(|| visible_prompt().is_some());
             let dialog = visible_prompt().unwrap();
             assert_eq!(dialog.secondary_text().as_deref(), Some(target.as_str()));
+            assert!(dialog.transient_for().is_some());
             dialog.response(gtk::ResponseType::Cancel);
             wait_for(|| visible_prompt().is_none());
+            // Keep this reference past parent teardown, as a caller can do.
+            assert!(dialog.transient_for().is_none());
             assert_eq!(
                 server.accept().unwrap_err().kind(),
                 std::io::ErrorKind::WouldBlock
