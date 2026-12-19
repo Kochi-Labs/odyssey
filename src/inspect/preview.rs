@@ -57,6 +57,15 @@ impl Read for RemoteReader<'_> {
     }
 }
 
+// A listing may omit size. Only rule out files already known to exceed the budget.
+// The worker always asks for fresh attributes before opening a stream.
+pub(crate) fn thumbnail_candidate(info: &gio::FileInfo) -> bool {
+    !info.boolean(gio::FILE_ATTRIBUTE_STANDARD_IS_SYMLINK)
+        && !crate::read_denied(info)
+        && (!info.has_attribute(gio::FILE_ATTRIBUTE_STANDARD_SIZE)
+            || (0..=THUMBNAIL_BYTES as i64).contains(&info.size()))
+}
+
 fn remote_length(info: &gio::FileInfo, thumbnail: bool) -> io::Result<u64> {
     if info.file_type() != gio::FileType::Regular
         || info.boolean(gio::FILE_ATTRIBUTE_STANDARD_IS_SYMLINK)
@@ -79,12 +88,29 @@ fn remote_length(info: &gio::FileInfo, thumbnail: bool) -> io::Result<u64> {
     Ok(bytes)
 }
 
+fn same_revision(before: &gio::FileInfo, after: &gio::FileInfo) -> bool {
+    before.attribute_string("etag::value") == after.attribute_string("etag::value")
+        && before.attribute_string("id::file") == after.attribute_string("id::file")
+        && before.attribute_uint64("time::modified") == after.attribute_uint64("time::modified")
+        && before.attribute_uint32("time::modified-usec")
+            == after.attribute_uint32("time::modified-usec")
+        && [
+            "time::modified",
+            "time::modified-usec",
+            "time::modified-nsec",
+        ]
+        .iter()
+        .all(|key| before.has_attribute(key) == after.has_attribute(key))
+        && before.attribute_uint32("time::modified-nsec")
+            == after.attribute_uint32("time::modified-nsec")
+}
+
 pub(super) fn remote(
     file: &gio::File,
     cancel: &gio::Cancellable,
     thumbnail: bool,
 ) -> io::Result<Content> {
-    const ATTRIBUTES: &str = "standard::type,standard::is-symlink,standard::size,access::can-read,id::file,etag::value,time::modified";
+    const ATTRIBUTES: &str = "standard::type,standard::is-symlink,standard::size,access::can-read,id::file,etag::value,time::modified,time::modified-usec,time::modified-nsec";
     let query = || {
         file.query_info(
             ATTRIBUTES,
@@ -104,11 +130,7 @@ pub(super) fn remote(
     let _ = stream.close(Some(cancel));
     let content = result?;
     let after = query()?;
-    if bytes != remote_length(&after, thumbnail)?
-        || before.etag() != after.etag()
-        || before.modification_date_time() != after.modification_date_time()
-        || before.attribute_string("id::file") != after.attribute_string("id::file")
-    {
+    if bytes != remote_length(&after, thumbnail)? || !same_revision(&before, &after) {
         return Err(io::Error::other("The file changed. Refresh and try again."));
     }
     Ok(content)
@@ -126,12 +148,25 @@ fn render(
         ));
     }
     // Backends may return only part of a PNG signature in the first read.
-    let mut input = BufReader::new(file.take(bytes));
+    // Fetch small previews in a single read and reuse that buffer for text.
+    // For larger files, avoid reading past the header until the type is known.
+    cancel.set_error_if_cancelled().map_err(io::Error::other)?;
+    let mut input = file.take(bytes);
     let mut prefix = [0; 24];
-    let header = &mut prefix[..bytes.min(24) as usize];
-    input.read_exact(header)?;
-    let header = &*header;
-    let mut input = header.chain(input);
+    let mut small = Vec::new();
+    let header: &[u8] = if bytes <= TEXT_BYTES {
+        small.resize(bytes as usize, 0);
+        input.read_exact(&mut small)?;
+        &small
+    } else {
+        input.read_exact(&mut prefix)?;
+        &prefix
+    };
+    let decode_image = |format| {
+        let remaining = input.limit().min(32 * 1024) as usize;
+        let mut stream = header.chain(BufReader::with_capacity(remaining, input));
+        decode(&mut stream, bytes, format, cancel, thumbnail)
+    };
     if header.starts_with(b"\x89PNG\r\n\x1a\n") {
         // PNG decoders can allocate the full raster before downscaling.
         // Reject oversized IHDR dimensions before passing data to the loader.
@@ -143,20 +178,17 @@ fn render(
         if u64::from(width) * u64::from(height) > PIXELS as u64 {
             return Err(io::Error::other("Image exceeds 8 million pixels."));
         }
-        decode(&mut input, "png", cancel, thumbnail)
+        decode_image("png")
     } else if header.starts_with(&[0xff, 0xd8, 0xff]) {
-        decode(&mut input, "jpeg", cancel, thumbnail)
+        decode_image("jpeg")
     } else {
         if thumbnail || bytes > TEXT_BYTES {
             return Err(io::Error::other(
                 "Choose a PNG, JPEG or UTF-8 text file up to 64 KiB.",
             ));
         }
-        let mut text = String::with_capacity(bytes as usize);
-        input.read_to_string(&mut text)?;
-        if text.len() as u64 != bytes {
-            return Err(io::Error::other("Incomplete file."));
-        }
+        let text =
+            String::from_utf8(small).map_err(|_| io::Error::other("Unsupported text encoding."))?;
         if text
             .chars()
             .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
@@ -169,6 +201,7 @@ fn render(
 
 fn decode(
     input: &mut impl BufRead,
+    mut remaining: u64,
     format: &str,
     cancel: &gio::Cancellable,
     thumbnail: bool,
@@ -192,9 +225,14 @@ fn decode(
             cancel.set_error_if_cancelled().map_err(io::Error::other)?;
             let chunk = input.fill_buf()?;
             if chunk.is_empty() {
+                // Some image loaders accept a truncated response.
+                if remaining != 0 {
+                    return Err(io::Error::other("Incomplete image."));
+                }
                 break;
             }
             let count = chunk.len();
+            remaining -= count as u64;
             let written = loader.write(chunk);
             if oversized.get() {
                 return Err(io::Error::other("Image exceeds 8 million pixels."));
@@ -222,6 +260,48 @@ fn decode(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_thumbnail_filter_keeps_unknown_sizes_but_skips_oversized_rows() {
+        let info = gio::FileInfo::new();
+        assert!(thumbnail_candidate(&info));
+        info.set_size(THUMBNAIL_BYTES as i64);
+        assert!(thumbnail_candidate(&info));
+        info.set_size(THUMBNAIL_BYTES as i64 + 1);
+        assert!(!thumbnail_candidate(&info));
+    }
+
+    #[test]
+    fn rejected_and_cancelled_requests_avoid_read_ahead() {
+        let cancel = gio::Cancellable::new();
+        let mut data = io::Cursor::new([b'x'; 8192]);
+        assert!(render(&mut data, TEXT_BYTES + 1, &cancel, false).is_err());
+        assert_eq!(data.position(), 24);
+        cancel.cancel();
+        assert!(render(&mut data, 24, &cancel, true).is_err());
+        assert_eq!(data.position(), 24);
+    }
+
+    #[test]
+    fn remote_revision_detects_same_second_rewrites() {
+        let before = gio::FileInfo::new();
+        before.set_attribute_uint64("time::modified", 123);
+        before.set_attribute_uint32("time::modified-nsec", 10);
+        let after = before.dup();
+        assert!(same_revision(&before, &after));
+        after.set_attribute_uint32("time::modified-nsec", 11);
+        assert!(!same_revision(&before, &after));
+    }
+
+    #[test]
+    fn image_loader_cannot_accept_a_short_server_response() {
+        use gtk::gdk_pixbuf::{Colorspace, Pixbuf};
+        let pixels = Pixbuf::new(Colorspace::Rgb, false, 8, 8, 8).unwrap();
+        pixels.fill(0x00ff00ff);
+        let data = pixels.save_to_bufferv("png", &[]).unwrap();
+        let result = render(&data[..], TEXT_BYTES + 1, &gio::Cancellable::new(), true);
+        assert!(matches!(result, Err(e) if e.to_string() == "Incomplete image."));
+    }
 
     #[test]
     fn remote_preview_checks_declared_size_access_and_links_before_reading() {

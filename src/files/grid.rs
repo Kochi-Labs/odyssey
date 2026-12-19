@@ -381,8 +381,7 @@ impl Tile {
                 self.request
                     .replace(thumbnails::request(info, file, &self.icon));
             } else if remote
-                && !info.boolean(gio::FILE_ATTRIBUTE_STANDARD_IS_SYMLINK)
-                && !crate::read_denied(&info)
+                && crate::inspect::thumbnail_candidate(&info)
                 && crate::inspect::remote(&file)
             {
                 self.remote.replace(Some((info, file)));
