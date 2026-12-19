@@ -63,8 +63,8 @@ pub(super) struct Batch {
 impl Batch {
     pub(super) fn push(&mut self, mut entry: Entry, info: &gio::FileInfo) {
         let name = entry.display_name();
-        let alias =
-            matches!(entry.filename, Filename::Alternate(_)) || name.len() > usize::from(u16::MAX);
+        let alias = matches!(entry.filename(), Filename::Alternate(..))
+            || name.len() > usize::from(u16::MAX);
         if self.pending.len() == 255
             || (!alias && self.chunk.text.len() + name.len() > usize::from(u16::MAX))
         {
@@ -73,7 +73,7 @@ impl Batch {
         let chunk = &mut self.chunk;
         let alias = if alias {
             let id = chunk.aliases.len() as u8;
-            let pair = if let Filename::Alternate(pair) = &mut entry.filename {
+            let pair = if let Filename::Alternate(_, pair) = entry.filename_mut() {
                 std::mem::take(pair.as_mut())
             } else {
                 (entry.name().to_owned(), entry.display_name().to_owned())
@@ -117,8 +117,10 @@ impl Batch {
         let mut start = 0;
         self.rows.extend(self.pending.drain(..).enumerate().map(
             |(index, (mut entry, media, alias))| {
+                let flags = entry.filename.flags();
                 if let Some(alias) = alias {
-                    entry.filename = Filename::RemoteAlias {
+                    *entry.filename_mut() = Filename::RemoteAlias {
+                        flags,
                         chunk: chunk.clone(),
                         index: index as u8,
                         media,
@@ -127,7 +129,8 @@ impl Batch {
                     return entry;
                 }
                 let end = start + entry.display_name().len() as u16;
-                entry.filename = Filename::Remote {
+                *entry.filename_mut() = Filename::Remote {
+                    flags,
                     chunk: chunk.clone(),
                     index: index as u8,
                     start,
@@ -148,7 +151,7 @@ impl Batch {
 
 impl Entry {
     fn remote_fields(&self) -> Option<(&Chunk, usize, usize)> {
-        match &self.filename {
+        match self.filename() {
             Filename::Remote {
                 chunk,
                 index,
@@ -250,7 +253,7 @@ fn cached_metadata_survives_chunk_boundaries_and_reordering_without_a_backend() 
             .as_deref(),
         Some("text/plain")
     );
-    assert_eq!(std::mem::size_of::<Entry>(), 24);
+    assert_eq!(std::mem::size_of::<Entry>(), 16);
 }
 
 #[test]

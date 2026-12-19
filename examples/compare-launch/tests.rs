@@ -100,6 +100,17 @@ fn cpu_budget_is_strict_per_size_even_when_relative_checks_pass() {
 }
 
 #[test]
+fn resident_budget_limits_the_candidate_median_for_each_size() {
+    for large in [49.99, 50.] {
+        let mut values = [47., 48., 51., 48., large, large].into_iter();
+        let (code, _) = run("--pairs 3 --max-rss-mib 50", |_, row| {
+            row[RSS] = json!(values.next())
+        });
+        assert_eq!(code, ExitCode::from(u8::from(large == 50.)));
+    }
+}
+
+#[test]
 fn median_ignores_isolated_outlier() {
     let mut times = [2000, 210, 210].into_iter().cycle();
     let (code, _) = run("--pairs 3 --time-pct 5", |_, row| {
