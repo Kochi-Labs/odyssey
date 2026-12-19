@@ -26,8 +26,7 @@ const STYLESHEET: &str = r#"
 .odyssey-bookmarks { background: transparent; }
 .odyssey-bookmarks > row { padding: 0; }
 .odyssey-section-label, .odyssey-file-headings {
-    color: alpha(@od_ink, 0.72);
-    font-weight: 700;
+    color: alpha(@od_ink, 0.86);
 }
 button.odyssey-place, button.odyssey-tool {
     background: transparent;
@@ -47,7 +46,6 @@ button.odyssey-place.current, button.odyssey-tool:checked {
     color: @od_ink;
     background: alpha(@od_accent, 0.17);
 }
-button.odyssey-place.current { font-weight: 700; }
 button.odyssey-place.current image, button.odyssey-tool:checked image { color: @od_accent; }
 button.odyssey-tool {
     min-width: 30px;
@@ -60,7 +58,7 @@ button.odyssey-tool:disabled { color: alpha(@od_ink, 0.34); }
     border-bottom: 1px solid @od_line;
     box-shadow: none;
 }
-.odyssey-folder-title { font-size: 1.85em; font-weight: 700; }
+.odyssey-folder-title { font-size: 1.85em; }
 .odyssey-path, .odyssey-status { color: alpha(@od_ink, 0.73); }
 .odyssey-file-headings {
     background-color: mix(@od_surface, @od_rail, 0.68);
@@ -85,7 +83,7 @@ listview.odyssey-list > row:selected {
     background-color: alpha(@od_accent, 0.17);
     color: @od_ink;
 }
-.odyssey-group-heading { color: @od_accent; font-weight: 700; border-bottom: 1px solid @od_line; padding: 8px 6px 7px; }
+.odyssey-group-heading { color: @od_accent; border-bottom: 1px solid @od_line; padding: 8px 6px 7px; }
 .odyssey-file-detail { color: alpha(@od_ink, 0.72); }
 .odyssey-file-icon { color: alpha(@od_ink, 0.72); }
 .odyssey-folder-icon { color: @od_accent; }

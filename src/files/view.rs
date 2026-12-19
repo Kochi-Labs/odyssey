@@ -90,6 +90,7 @@ pub(crate) struct View {
     revision: Cell<u64>,
     rows: RefCell<Vec<Weak<Columns>>>,
     pub(super) details_dirty: Rc<Cell<bool>>,
+    reads: RefCell<Rc<super::DetailReads>>,
     pub menu: gio::Menu,
     directory: glib::WeakRef<Directory>,
     preferences: [Cell<Widths>; 2],
@@ -144,6 +145,7 @@ impl View {
             revision: Cell::default(),
             rows: RefCell::default(),
             details_dirty: Rc::default(),
+            reads: RefCell::default(),
             menu,
             directory: directory.downgrade(),
             preferences: [
@@ -526,12 +528,12 @@ impl View {
         adjustment.connect_value_changed(move |_| dirty.set(true));
         let dirty = self.details_dirty.clone();
         adjustment.connect_changed(move |_| dirty.set(true));
-        let reads = Rc::new(super::RemoteReads::default());
+        // A blocked mount must not take a slot from the next folder.
         if let Some(directory) = self.directory.upgrade() {
             directory.connect_file_notify(glib::clone!(
-                #[weak]
-                reads,
-                move |_| reads.recent.borrow_mut().clear()
+                #[weak(rename_to = view)]
+                self,
+                move |_| *view.reads.borrow_mut() = Rc::default()
             ));
         }
         let handler = Rc::new(RefCell::new(None));
@@ -540,8 +542,6 @@ impl View {
             self,
             #[strong]
             handler,
-            #[strong]
-            reads,
             move |list| {
                 let Some(clock) = list.frame_clock() else {
                     return;
@@ -551,10 +551,9 @@ impl View {
                     list,
                     #[weak]
                     view,
-                    #[strong]
-                    reads,
                     move |_| {
                         if list.is_mapped() && view.details_dirty.replace(false) {
+                            let reads = view.reads.borrow().clone();
                             for row in view.rows.borrow().iter().filter_map(Weak::upgrade) {
                                 row.query.load(&list, &row, &reads);
                             }
