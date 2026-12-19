@@ -1201,3 +1201,32 @@ fn browser_navigates_filters_and_preserves_filename_bytes() {
     other.close();
     fs::remove_dir_all(folder).unwrap();
 }
+
+#[test]
+fn launch_targets_preserve_native_bytes_and_validate_addresses() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+    let raw = OsStr::from_bytes(b"/tmp/dir://a\xff");
+    assert_eq!(
+        launch_folder(raw).unwrap().path().as_deref(),
+        Some(Path::new(raw))
+    );
+    let parse = |s: &str| launch_folder(OsStr::new(s));
+    let path = parse("file://localhost/tmp/a%23%FF")
+        .unwrap()
+        .path()
+        .unwrap();
+    assert_eq!(path.as_os_str().as_bytes(), b"/tmp/a#\xff");
+    let file = parse("sftp://sam@[::1]:2222/Quarter Notes%23%3F").unwrap();
+    assert_eq!(file.basename().unwrap(), Path::new("Quarter Notes#?"));
+    assert!(file.uri().contains("[::1]:2222"));
+    for bad in [
+        "file://remote/tmp/a",
+        "https://unknown.invalid/a",
+        "smb://a:secret@host/share",
+        "dav://host/path?secret",
+        "file:///tmp/a#secret",
+    ] {
+        assert!(!parse(bad).unwrap_err().contains("secret"));
+    }
+    assert!(launch_folder(OsStr::from_bytes(b"sftp://a:secret@host/\xff")).is_err());
+}

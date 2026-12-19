@@ -1,4 +1,4 @@
-//! Explicit, session-only support for desktop "Show in Folder" requests.
+//! Explicit, session-only support for desktop folder and reveal requests.
 use std::{
     cell::Cell,
     collections::{BTreeMap, HashSet},
@@ -15,34 +15,16 @@ const PATH: &str = "/org/freedesktop/FileManager1";
 const INTERFACE: &str = r#"
 <node>
   <interface name="org.freedesktop.FileManager1">
+    <method name="ShowFolders">
+      <arg name="URIs" type="as" direction="in"/>
+      <arg name="StartupId" type="s" direction="in"/>
+    </method>
     <method name="ShowItems">
       <arg name="URIs" type="as" direction="in"/>
       <arg name="StartupId" type="s" direction="in"/>
     </method>
   </interface>
 </node>"#;
-
-type Requests = BTreeMap<PathBuf, HashSet<PathBuf>>;
-
-// Decode directly to Unix paths. Never treat values supplied by another
-// application as commands, text paths, or files to launch.
-fn group(uris: &[String]) -> Option<Requests> {
-    let mut folders = Requests::new();
-    for uri in uris {
-        let (path, host) = glib::filename_from_uri(uri).ok()?;
-        if host.is_some_and(|h| !h.eq_ignore_ascii_case("localhost"))
-            || !path.is_absolute()
-            || path.components().any(|part| part == Component::ParentDir)
-        {
-            return None;
-        }
-        folders
-            .entry(path.parent()?.into())
-            .or_default()
-            .insert(path.file_name()?.into());
-    }
-    (!folders.is_empty()).then_some(folders)
-}
 
 fn reveal(page: &Rc<Page>, names: &HashSet<PathBuf>) {
     let directory = &page.directory;
@@ -122,21 +104,51 @@ fn after_load(page: &Rc<Page>, names: HashSet<PathBuf>) {
     ))));
 }
 
-// Validate the complete request before opening any window. Keep remote
-// parents separate from raw Unix paths, even when GVfs supplies a bridge.
+// Validate the entire batch before opening a window. An empty name set
+// means browse the folder itself. Keep Unix paths byte-exact.
+type Requests = BTreeMap<PathBuf, HashSet<PathBuf>>;
 type RemoteRequests = BTreeMap<String, HashSet<PathBuf>>;
 
-fn requests(uris: &[String]) -> Option<(Requests, RemoteRequests)> {
+pub(super) fn local_uri(uri: &str) -> Option<PathBuf> {
+    let (path, host) = glib::filename_from_uri(uri).ok()?;
+    if uri.contains(['?', '#'])
+        || host.is_some_and(|h| !h.eq_ignore_ascii_case("localhost"))
+        || !path.is_absolute()
+        || path.components().any(|part| part == Component::ParentDir)
+    {
+        return None;
+    }
+    Some(path)
+}
+
+fn requests(method: &str, uris: &[String]) -> Option<(Requests, RemoteRequests)> {
+    let reveal = match method {
+        "ShowItems" => true,
+        "ShowFolders" => false,
+        _ => return None,
+    };
     if uris.is_empty() {
         return None;
     }
     let mut remote = RemoteRequests::new();
-    let mut local = vec![];
+    let mut local = Requests::new();
     for uri in uris {
         if uri.starts_with("file:") {
-            local.push(uri.clone());
+            let path = local_uri(uri)?;
+            if reveal {
+                local
+                    .entry(path.parent()?.into())
+                    .or_default()
+                    .insert(path.file_name()?.into());
+            } else {
+                local.entry(path).or_default();
+            }
         } else {
             let file = crate::places::remote_folder(uri).ok()?;
+            if !reveal {
+                remote.entry(file.uri().into()).or_default();
+                continue;
+            }
             let name = file.basename()?;
             if name.file_name() != Some(name.as_os_str()) {
                 return None;
@@ -145,15 +157,10 @@ fn requests(uris: &[String]) -> Option<(Requests, RemoteRequests)> {
             remote.entry(folder.uri().into()).or_default().insert(name);
         }
     }
-    let local = if local.is_empty() {
-        Requests::new()
-    } else {
-        group(&local)?
-    };
     Some((local, remote))
 }
 
-fn confirm_remote(page: &Rc<Page>, uri: &str, names: HashSet<PathBuf>) {
+pub(super) fn confirm_remote(page: &Rc<Page>, uri: &str, names: HashSet<PathBuf>) {
     let Some(window) = page.list.root().and_downcast::<gtk::Window>() else {
         return;
     };
@@ -161,13 +168,17 @@ fn confirm_remote(page: &Rc<Page>, uri: &str, names: HashSet<PathBuf>) {
         .transient_for(&window)
         .destroy_with_parent(true)
         .modal(true)
-        .text("Connect to reveal files requested by another application?")
+        .text(if names.is_empty() {
+            "Connect to a folder requested by another application?"
+        } else {
+            "Connect to reveal files requested by another application?"
+        })
         .secondary_text(uri)
         .build();
     dialog.add_button("Cancel", gtk::ResponseType::Cancel);
     dialog.add_button("Connect", gtk::ResponseType::Accept);
     dialog.set_default_response(gtk::ResponseType::Cancel);
-    let folder = gio::File::for_uri(uri);
+    let uri = uri.to_owned();
     let page = Rc::downgrade(page);
     glib::spawn_future_local(async move {
         let response = dialog.run_future().await;
@@ -175,6 +186,11 @@ fn confirm_remote(page: &Rc<Page>, uri: &str, names: HashSet<PathBuf>) {
         if response == gtk::ResponseType::Accept
             && let Some(active) = page.upgrade()
         {
+            let folder = gio::File::for_uri(&uri);
+            if names.is_empty() {
+                active.directory.open(&folder);
+                return;
+            }
             active.directory.open_then(&folder, move |_| {
                 if let Some(page) = page.upgrade() {
                     after_load(&page, names);
@@ -194,12 +210,12 @@ fn register(
     let jobs = Jobs::default();
     let app = app.clone();
     bus.register_object(PATH, &interface)
-        .method_call(move |_, _, _, _, _, parameters, reply| {
+        .method_call(move |_, _, _, _, method, parameters, reply| {
             let (uris, startup_id) = parameters.get::<(Vec<String>, String)>().unwrap();
-            let Some((folders, remote)) = requests(&uris) else {
+            let Some((folders, remote)) = requests(method, &uris) else {
                 reply.return_dbus_error(
                     "org.freedesktop.DBus.Error.InvalidArgs",
-                    "Expected local or supported remote file URIs with a parent folder",
+                    "Expected local or supported remote URIs for folders or items with a parent",
                 );
                 return;
             };
@@ -211,7 +227,9 @@ fn register(
                     &jobs,
                     &startup_id,
                 );
-                after_load(&tabs.initial_page(), names);
+                if !names.is_empty() {
+                    after_load(&tabs.initial_page(), names);
+                }
             }
             for (uri, names) in remote {
                 let tabs = crate::show_browser_with_id(
@@ -263,4 +281,4 @@ pub(super) fn run(app: &gtk::Application) -> Result<glib::ExitCode, glib::Error>
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
