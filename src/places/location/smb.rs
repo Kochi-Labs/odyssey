@@ -111,7 +111,7 @@ fn loopback_samba() {
     wait_for(|| !directory.is_reordering());
     assert_eq!(name(0), Path::new("report #1.txt"));
     // Opening the same subfolder in a new tab must reuse the mount.
-    {
+    let retained = {
         let app = gtk::Application::builder()
             .application_id("io.github.kochi_labs.Odyssey.SambaTest")
             .flags(gio::ApplicationFlags::NON_UNIQUE)
@@ -133,8 +133,11 @@ fn loopback_samba() {
         browser.activate_action("win.close-tab", None).unwrap();
         assert!(initial.directory.file().unwrap().equal(&nested));
         window.close();
-    }
+        // A controller may retain a closed pane's model beyond the window.
+        initial.directory.clone()
+    };
     wait_for(|| crate::network::panes_on(&private) == 0);
+    drop(retained);
     directory.open(&nested.parent().unwrap());
     wait_for(|| directory.file().unwrap().equal(&first) && directory.is_ready());
 

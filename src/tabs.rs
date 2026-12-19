@@ -48,6 +48,7 @@ impl Drop for Page {
     fn drop(&mut self) {
         // A controller or pending callback may briefly retain the view.
         // Stop work immediately even in that case.
+        crate::network::unwatch(&self.directory);
         self.directory.stop();
     }
 }
