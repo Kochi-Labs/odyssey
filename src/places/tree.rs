@@ -1,4 +1,4 @@
-use std::{path::PathBuf, rc::Rc};
+use std::{cell::OnceCell, path::PathBuf, rc::Rc};
 
 use gtk::{gdk, gio, glib, prelude::*};
 
@@ -222,52 +222,41 @@ pub(super) fn install(sidebar: &gtk::Box, places: &gtk::ScrolledWindow, location
         .margin_start(10)
         .margin_end(10)
         .build();
-    let current = gtk::Label::builder()
-        .visible(false)
-        .ellipsize(gtk::pango::EllipsizeMode::Start)
-        .margin_top(10)
-        .margin_bottom(8)
-        .margin_start(10)
-        .margin_end(10)
-        .css_classes(["odyssey-section-label"])
-        .build();
-    let scroll = gtk::ScrolledWindow::builder()
-        .vexpand(true)
-        .visible(false)
-        .build();
-    sidebar.append(&current);
-    sidebar.append(&scroll);
     sidebar.append(&toggle);
-    let update = glib::clone!(
-        #[weak]
-        current,
-        move |directory: &crate::Directory| {
-            if current.is_visible()
-                && let Some(file) = directory.file()
-            {
-                let path = file.parse_name();
-                current.set_label(&format!("Current folder · {path}"));
-                current.set_tooltip_text(Some(&path));
-            }
-        }
-    );
-    location.directory.connect_file_notify(update.clone());
+    let widgets = OnceCell::new();
     toggle.connect_toggled(glib::clone!(
         #[weak]
         places,
         #[weak]
-        scroll,
-        #[weak]
-        current,
+        sidebar,
         #[weak]
         location,
         move |toggle| {
             let active = toggle.is_active();
+            let (current, scroll) = widgets.get_or_init(|| {
+                let current = gtk::Label::builder()
+                    .ellipsize(gtk::pango::EllipsizeMode::Start)
+                    .margin_top(10)
+                    .margin_bottom(8)
+                    .margin_start(10)
+                    .margin_end(10)
+                    .css_classes(["odyssey-section-label"])
+                    .build();
+                let scroll = gtk::ScrolledWindow::builder().vexpand(true).build();
+                sidebar.insert_child_after(&current, Some(&places));
+                sidebar.insert_child_after(&scroll, Some(&current));
+                location.directory.connect_file_notify(glib::clone!(
+                    #[weak]
+                    current,
+                    move |directory| update_current(&current, directory)
+                ));
+                (current, scroll)
+            });
             places.set_visible(!active);
             scroll.set_visible(active);
             current.set_visible(active);
             if active {
-                update(&location.directory);
+                update_current(current, &location.directory);
                 let tree = view(&location);
                 scroll.set_child(Some(&tree));
                 tree.grab_focus();
@@ -281,4 +270,14 @@ pub(super) fn install(sidebar: &gtk::Box, places: &gtk::ScrolledWindow, location
             toggle.set_active(false);
         }
     });
+}
+
+fn update_current(current: &gtk::Label, directory: &crate::Directory) {
+    if current.is_visible()
+        && let Some(file) = directory.file()
+    {
+        let path = file.parse_name();
+        current.set_label(&format!("Current folder · {path}"));
+        current.set_tooltip_text(Some(&path));
+    }
 }

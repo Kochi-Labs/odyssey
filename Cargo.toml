@@ -25,5 +25,15 @@ tempfile = "3"
 name = "smoke-linux"
 test = true
 
+[[example]]
+name = "compare-launch"
+test = true
+
 [dev-dependencies]
 crc32fast = "1"
+serde_json = "1"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

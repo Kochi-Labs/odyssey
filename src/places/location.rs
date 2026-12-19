@@ -1,5 +1,5 @@
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     collections::HashMap,
     path::{Path, PathBuf},
     rc::Rc,
@@ -234,17 +234,36 @@ impl Visit {
     }
 }
 
+struct Feedback {
+    controls: gtk::Box,
+    cancel_button: gtk::Button,
+    retry_button: gtk::Button,
+    progress: gtk::Label,
+    error: gtk::Label,
+}
+
+impl Feedback {
+    fn append_to(&self, heading: &gtk::Box) {
+        heading.append(&self.controls);
+        heading.append(&self.error);
+    }
+
+    fn hide(&self) {
+        self.progress.hide();
+        self.retry_button.hide();
+        self.cancel_button.hide();
+        self.error.hide();
+    }
+}
+
 // Typed locations and bookmarks use the same check. Only a successful
 // open reaches Directory (and therefore the existing navigation history).
 pub(crate) struct Location {
     path: gtk::Box,
-    entry: gtk::Entry,
-    error: gtk::Label,
+    entry: OnceCell<gtk::Entry>,
+    feedback: OnceCell<Feedback>,
     focus_files: Box<dyn Fn()>,
     pub directory: Directory,
-    cancel_button: gtk::Button,
-    retry_button: gtk::Button,
-    progress: gtk::Label,
     retry: RefCell<Option<Visit>>,
     pending: RefCell<Option<(Visit, glib::JoinHandle<()>)>>,
 }
@@ -259,103 +278,140 @@ impl Location {
     pub fn new(directory: &Directory, focus_files: impl Fn() + 'static) -> Rc<Self> {
         let location = Rc::new(Self {
             path: gtk::Box::new(gtk::Orientation::Horizontal, 5),
-            entry: gtk::Entry::builder()
+            entry: OnceCell::new(),
+            feedback: OnceCell::new(),
+            directory: directory.clone(),
+            focus_files: Box::new(focus_files),
+            retry: RefCell::default(),
+            pending: RefCell::default(),
+        });
+        super::breadcrumbs::install(&location.path, &location);
+        directory.connect_file_notify(glib::clone!(
+            #[weak]
+            location,
+            move |_| location.dismiss()
+        ));
+        directory.attach_location(&location);
+        location
+    }
+
+    fn entry(self: &Rc<Self>) -> &gtk::Entry {
+        self.entry.get_or_init(|| {
+            let location = self;
+            let entry = gtk::Entry::builder()
                 .placeholder_text("Folder path or SFTP / SMB / WebDAV address")
                 .tooltip_text("Folder location (Ctrl+L)")
                 .visible(false)
-                .build(),
-            error: gtk::Label::builder()
+                .build();
+            entry.connect_changed(glib::clone!(
+                #[weak]
+                location,
+                move |_| location.cancel()
+            ));
+            entry.connect_activate(glib::clone!(
+                #[weak]
+                location,
+                move |entry| {
+                    if let Some(path) = local_path(&entry.text(), &glib::home_dir()) {
+                        location.open(&path);
+                    } else {
+                        match remote_folder(&entry.text()) {
+                            Ok(file) => location.open_file(file),
+                            Err(message) => {
+                                if entry.text().contains("://") {
+                                    entry.set_text("");
+                                }
+                                location.show_error(message);
+                            }
+                        }
+                    }
+                }
+            ));
+            let keys = gtk::EventControllerKey::new();
+            keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+            keys.connect_key_pressed(glib::clone!(
+                #[weak]
+                location,
+                #[upgrade_or]
+                glib::Propagation::Proceed,
+                move |_, key, _, _| {
+                    if key != gdk::Key::Escape {
+                        return glib::Propagation::Proceed;
+                    }
+                    location.abandon();
+                    glib::Propagation::Stop
+                }
+            ));
+            entry.add_controller(keys);
+            if let Some(heading) = self.path.parent().and_downcast::<gtk::Box>() {
+                heading.insert_child_after(&entry, Some(&self.path));
+            }
+            entry
+        })
+    }
+
+    fn feedback(self: &Rc<Self>) -> &Feedback {
+        self.feedback.get_or_init(|| {
+            let location = self;
+            let cancel_button = gtk::Button::builder()
+                .label("Cancel connection")
+                .halign(gtk::Align::Start)
+                .visible(false)
+                .build();
+            let retry_button = gtk::Button::builder()
+                .label("Retry")
+                .halign(gtk::Align::Start)
+                .visible(false)
+                .build();
+            let progress = gtk::Label::builder()
+                .label("Connecting and reading folder…")
+                .accessible_role(gtk::AccessibleRole::Status)
+                .visible(false)
+                .build();
+            let error = gtk::Label::builder()
                 .visible(false)
                 .xalign(0.0)
                 .wrap(true)
                 .wrap_mode(gtk::pango::WrapMode::WordChar)
                 .accessible_role(gtk::AccessibleRole::Alert)
                 .css_classes(["error"])
-                .build(),
-            directory: directory.clone(),
-            focus_files: Box::new(focus_files),
-            cancel_button: gtk::Button::builder()
-                .label("Cancel connection")
-                .halign(gtk::Align::Start)
-                .visible(false)
-                .build(),
-            retry_button: gtk::Button::builder()
-                .label("Retry")
-                .halign(gtk::Align::Start)
-                .visible(false)
-                .build(),
-            progress: gtk::Label::builder()
-                .label("Connecting and reading folder…")
-                .accessible_role(gtk::AccessibleRole::Status)
-                .visible(false)
-                .build(),
-            retry: RefCell::default(),
-            pending: RefCell::default(),
-        });
-        super::breadcrumbs::install(&location.path, &location);
-        location.retry_button.connect_clicked(glib::clone!(
-            #[weak]
-            location,
-            move |_| {
-                if let Some(visit) = location.retry.take() {
-                    location.start(visit);
-                }
-            }
-        ));
-        location.cancel_button.connect_clicked(glib::clone!(
-            #[weak]
-            location,
-            move |_| {
-                location.abandon();
-            }
-        ));
-        directory.connect_file_notify(glib::clone!(
-            #[weak]
-            location,
-            move |_| location.dismiss()
-        ));
-        location.entry.connect_changed(glib::clone!(
-            #[weak]
-            location,
-            move |_| location.cancel()
-        ));
-        location.entry.connect_activate(glib::clone!(
-            #[weak]
-            location,
-            move |entry| {
-                if let Some(path) = local_path(&entry.text(), &glib::home_dir()) {
-                    location.open(&path);
-                } else {
-                    match remote_folder(&entry.text()) {
-                        Ok(file) => location.open_file(file),
-                        Err(message) => {
-                            if entry.text().contains("://") {
-                                entry.set_text("");
-                            }
-                            location.show_error(message);
-                        }
+                .build();
+            retry_button.connect_clicked(glib::clone!(
+                #[weak]
+                location,
+                move |_| {
+                    if let Some(visit) = location.retry.take() {
+                        location.start(visit);
                     }
                 }
-            }
-        ));
-        let keys = gtk::EventControllerKey::new();
-        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
-        keys.connect_key_pressed(glib::clone!(
-            #[weak]
-            location,
-            #[upgrade_or]
-            glib::Propagation::Proceed,
-            move |_, key, _, _| {
-                if key != gdk::Key::Escape {
-                    return glib::Propagation::Proceed;
+            ));
+            cancel_button.connect_clicked(glib::clone!(
+                #[weak]
+                location,
+                move |_| {
+                    location.abandon();
                 }
-                location.abandon();
-                glib::Propagation::Stop
+            ));
+            let controls = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            controls.append(&progress);
+            controls.append(&retry_button);
+            controls.append(&cancel_button);
+            cancel_button
+                .bind_property("visible", &controls, "visible")
+                .sync_create()
+                .build();
+            let feedback = Feedback {
+                controls,
+                cancel_button,
+                retry_button,
+                progress,
+                error,
+            };
+            if let Some(heading) = self.path.parent().and_downcast::<gtk::Box>() {
+                feedback.append_to(&heading);
             }
-        ));
-        location.entry.add_controller(keys);
-        directory.attach_location(&location);
-        location
+            feedback
+        })
     }
 
     pub fn append_to(self: &Rc<Self>, heading: &gtk::Box) {
@@ -389,17 +445,13 @@ impl Location {
             }
         ));
         heading.append(&self.path);
-        heading.append(&self.entry);
-        let controls = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        controls.append(&self.progress);
-        controls.append(&self.retry_button);
-        controls.append(&self.cancel_button);
-        self.cancel_button
-            .bind_property("visible", &controls, "visible")
-            .sync_create()
-            .build();
-        heading.append(&controls);
-        heading.append(&self.error);
+        if let Some(entry) = self.entry.get() {
+            heading.append(entry);
+        }
+        // Attaching a remote directory can start a visit before the pane is built.
+        if let Some(feedback) = self.feedback.get() {
+            feedback.append_to(heading);
+        }
     }
 
     pub fn action(self: &Rc<Self>) -> gio::SimpleAction {
@@ -417,11 +469,12 @@ impl Location {
                     None
                 }
             });
-            location.entry.set_text(text.as_deref().unwrap_or(""));
+            let entry = location.entry();
+            entry.set_text(text.as_deref().unwrap_or(""));
             location.path.hide();
-            location.entry.set_visible(true);
-            location.entry.grab_focus();
-            location.entry.select_region(0, -1);
+            entry.set_visible(true);
+            entry.grab_focus();
+            entry.select_region(0, -1);
         });
         edit
     }
@@ -455,20 +508,21 @@ impl Location {
             // prevents a late reply from navigating away from a newer visit.
             task.abort();
         }
-        self.progress.hide();
         self.retry.take();
-        self.retry_button.hide();
-        self.cancel_button.hide();
-        self.error.hide();
+        if let Some(feedback) = self.feedback.get() {
+            feedback.hide();
+        }
     }
 
     fn dismiss(&self) {
         self.cancel();
-        self.entry.hide();
+        if let Some(entry) = self.entry.get() {
+            entry.hide();
+        }
         self.path.set_visible(true);
     }
 
-    pub(crate) fn offer_retry(&self, folder: gio::File, message: &str) {
+    pub(crate) fn offer_retry(self: &Rc<Self>, folder: gio::File, message: &str) {
         // A background refresh of the retained folder can fail while a
         // different destination is loading or already waiting for Retry.
         if self.pending.borrow().is_none() && self.retry.borrow().is_none() {
@@ -476,16 +530,19 @@ impl Location {
         }
     }
 
-    fn show_retry(&self, visit: Visit, message: &str) {
+    fn show_retry(self: &Rc<Self>, visit: Visit, message: &str) {
         self.retry.replace(Some(visit));
-        self.retry_button.set_visible(true);
-        self.cancel_button.set_visible(true);
+        let feedback = self.feedback();
+        feedback.progress.hide();
+        feedback.retry_button.set_visible(true);
+        feedback.cancel_button.set_visible(true);
         self.show_error(message);
     }
 
-    fn show_error(&self, message: &str) {
-        self.error.set_label(message);
-        self.error.set_visible(true);
+    fn show_error(self: &Rc<Self>, message: &str) {
+        let error = &self.feedback().error;
+        error.set_label(message);
+        error.set_visible(true);
     }
 
     pub fn open(self: &Rc<Self>, path: &Path) {
@@ -519,13 +576,13 @@ impl Location {
             return;
         }
         let key = self.directory.sort_order().key;
-        let owner = self.entry.downgrade();
+        let owner = self.path.downgrade();
         let check = check_folder(
             file.clone(),
             move || {
                 let window = owner
                     .upgrade()
-                    .and_then(|entry| entry.root())
+                    .and_then(|path| path.root())
                     .and_downcast::<gtk::Window>();
                 gtk::MountOperation::new(window.as_ref()).upcast()
             },
@@ -549,8 +606,11 @@ impl Location {
         check: impl Future<Output = Result<Option<RemoteListing>, glib::Error>> + 'static,
     ) {
         self.cancel();
-        self.cancel_button.set_visible(!visit.folder.is_native());
-        self.progress.set_visible(!visit.folder.is_native());
+        if !visit.folder.is_native() {
+            let feedback = self.feedback();
+            feedback.cancel_button.set_visible(true);
+            feedback.progress.set_visible(true);
+        }
         let location = Rc::downgrade(self);
         let task = glib::spawn_future_local(async move {
             let result = check.await;
@@ -561,8 +621,6 @@ impl Location {
                 return;
             };
             let file = &visit.folder;
-            location.progress.hide();
-            location.cancel_button.hide();
             match result {
                 Ok(listing) => {
                     location.dismiss();
@@ -605,7 +663,7 @@ impl Location {
         self.pending.replace(Some((visit, task)));
     }
 
-    pub(super) fn removed(&self, root: &gio::File) {
+    pub(super) fn removed(self: &Rc<Self>, root: &gio::File) {
         let on_mount = |file: &gio::File| file.equal(root) || file.has_prefix(root);
         let pending = self
             .pending
@@ -755,6 +813,7 @@ mod tests {
                 let local = gio::File::for_path(home);
                 let directory = Directory::for_folder(&local);
                 let location = Location::new(&directory, || {});
+                assert!(location.entry.get().is_none() && location.feedback.get().is_none());
                 let history = Rc::new(RefCell::new(crate::FolderHistory::default()));
                 directory.watch_folder(glib::clone!(
                     #[strong]
@@ -773,15 +832,32 @@ mod tests {
                     received.await.unwrap()
                 });
                 wait_for(|| started.get());
-                assert!(location.cancel_button.is_visible());
+                let heading = gtk::Box::new(gtk::Orientation::Vertical, 3);
+                location.append_to(&heading);
+                assert!(location.entry.get().is_none());
+                let feedback = location.feedback.get().unwrap();
+                assert_eq!(
+                    feedback.controls.parent().as_ref(),
+                    Some(heading.upcast_ref::<gtk::Widget>())
+                );
+                assert!(feedback.cancel_button.is_visible());
                 location.offer_retry(local.clone(), "Old folder refresh failed");
-                assert!(location.progress.is_visible() && !location.retry_button.is_visible());
-                location.cancel_button.emit_clicked();
+                assert!(feedback.progress.is_visible() && !feedback.retry_button.is_visible());
+                feedback.cancel_button.emit_clicked();
                 assert!(reply.send(Ok(None)).is_err());
                 assert!(directory.file().unwrap().equal(&local));
                 assert!(!history.borrow().can_go_back());
 
                 location.action().activate(None);
+                let entry = location.entry.get().unwrap();
+                assert_eq!(
+                    entry.prev_sibling().as_ref(),
+                    Some(location.path.upcast_ref())
+                );
+                assert_eq!(
+                    entry.next_sibling().as_ref(),
+                    Some(feedback.controls.upcast_ref())
+                );
                 location.request(remote.clone(), async {
                     Err(glib::Error::new(
                         gio::IOErrorEnum::Cancelled,
@@ -790,8 +866,8 @@ mod tests {
                 });
                 wait_for(|| location.pending.borrow().is_none());
                 assert!(
-                    !gtk::prelude::WidgetExt::is_visible(&location.entry)
-                        && !location.error.is_visible()
+                    !gtk::prelude::WidgetExt::is_visible(location.entry())
+                        && !feedback.error.is_visible()
                 );
                 assert!(directory.file().unwrap().equal(&local));
                 assert!(!history.borrow().can_go_back());
@@ -811,11 +887,11 @@ mod tests {
                         "Offline",
                     ))
                 });
-                wait_for(|| location.error.is_visible());
+                wait_for(|| feedback.error.is_visible());
                 location.offer_retry(local.clone(), "Old folder refresh failed");
-                assert!(location.error.text().contains("Ctrl+L"));
+                assert!(feedback.error.text().contains("Ctrl+L"));
                 assert!(!history.borrow().can_go_back());
-                location.retry_button.emit_clicked();
+                feedback.retry_button.emit_clicked();
                 location.removed(&remote);
                 assert_eq!(reveals.get(), 0);
                 let retry = location.retry.take().unwrap();
@@ -861,9 +937,9 @@ mod tests {
                 let selection = directory.selection_model();
                 selection.select_item(1, true);
                 directory.refresh();
-                wait_for(|| location.error.is_visible());
+                wait_for(|| feedback.error.is_visible());
                 assert!(directory.has_error() && directory.status().contains("stale"));
-                assert!(location.retry_button.is_visible());
+                assert!(feedback.retry_button.is_visible());
                 assert_eq!(directory.n_items(), 3);
                 assert!(selection.is_selected(1));
                 let listing = glib::MainContext::default()
@@ -893,7 +969,7 @@ mod tests {
                 wait_for(|| directory.has_error());
                 assert!(directory.status().contains("Ctrl+L"));
                 location.action().activate(None);
-                assert_eq!(location.entry.text(), uri);
+                assert_eq!(location.entry().text(), uri);
                 let back = history.borrow_mut().back().unwrap().clone();
                 directory.open(&back);
                 assert!(back.equal(&local));
@@ -905,7 +981,7 @@ mod tests {
                 assert!(directory.file().unwrap().equal(&local));
                 location.removed(&remote);
                 assert!(directory.file().unwrap().equal(&local));
-                assert!(location.error.text().contains("disconnected"));
+                assert!(feedback.error.text().contains("disconnected"));
                 assert_eq!(location.retry.borrow().as_ref().unwrap().folder.uri(), uri);
 
                 let mount = local.child("drive");
@@ -988,16 +1064,18 @@ mod tests {
                 let local = directory.file().unwrap();
                 let location = Location::new(&directory, || {});
                 location.action().activate(None);
-                location.entry.set_text(&root);
-                location.entry.emit_activate();
+                let entry = location.entry.get().unwrap();
+                entry.set_text(&root);
+                entry.emit_activate();
+                let error = &location.feedback.get().unwrap().error;
                 wait_for(|| {
                     directory
                         .file()
                         .is_some_and(|file| file.has_uri_scheme("dav"))
                         && directory.is_ready()
-                        || location.error.is_visible()
+                        || error.is_visible()
                 });
-                assert!(!location.error.is_visible(), "{}", location.error.text());
+                assert!(!error.is_visible(), "{}", error.text());
                 assert!((0..directory.n_items()).any(|i| {
                     directory
                         .file_at(i)
@@ -1008,21 +1086,21 @@ mod tests {
                 // A warm revisit only needs one collection listing.
                 directory.open(&local);
                 location.action().activate(None);
-                location.entry.set_text(&root);
-                location.entry.emit_activate();
+                entry.set_text(&root);
+                entry.emit_activate();
                 wait_for(|| {
                     directory
                         .file()
                         .is_some_and(|file| file.has_uri_scheme("dav"))
                         && directory.n_items() > 0
-                        || location.error.is_visible()
+                        || error.is_visible()
                 });
-                assert!(!location.error.is_visible(), "{}", location.error.text());
+                assert!(!error.is_visible(), "{}", error.text());
                 directory.open(&local);
                 location.action().activate(None);
-                location.entry.set_text(&format!("{root}missing-folder"));
-                location.entry.emit_activate();
-                wait_for(|| location.error.is_visible());
+                entry.set_text(&format!("{root}missing-folder"));
+                entry.emit_activate();
+                wait_for(|| error.is_visible());
                 assert!(directory.file().unwrap().equal(&local));
                 // An unreachable server must leave the previous folder usable.
                 let unused_port = std::net::TcpListener::bind(("127.0.0.1", 0))
@@ -1030,11 +1108,9 @@ mod tests {
                     .local_addr()
                     .unwrap()
                     .port();
-                location
-                    .entry
-                    .set_text(&format!("dav://127.0.0.1:{unused_port}/"));
-                location.entry.emit_activate();
-                wait_for(|| location.error.is_visible());
+                entry.set_text(&format!("dav://127.0.0.1:{unused_port}/"));
+                entry.emit_activate();
+                wait_for(|| error.is_visible());
                 assert!(directory.file().unwrap().equal(&local));
                 directory.stop();
             },

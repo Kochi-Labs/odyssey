@@ -24,7 +24,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: cargo +stable test --locked -p odyssey-core
-      - run: python3 scripts/test-compare-launch.py
 
   check:
     runs-on: ubuntu-24.04
