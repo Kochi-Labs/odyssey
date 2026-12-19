@@ -306,7 +306,7 @@ fn browser_navigates_filters_and_preserves_filename_bytes() {
     wait_for(|| early.n_items() == 250);
     fs::rename(child.join("0"), child.join("renamed")).unwrap();
     let jobs = jobs::Jobs::default();
-    show_browser(&app, early, &jobs);
+    show_browser(&app, early.clone(), &jobs);
     let early_window = app.active_window().unwrap();
     let early_list = find(early_window.upcast_ref(), &|_: &gtk::ListView| true).unwrap();
     let early_model = early_list.model().unwrap();
@@ -382,6 +382,29 @@ fn browser_navigates_filters_and_preserves_filename_bytes() {
     name.emit_clicked();
     wait_for(|| renamed_at(0));
     assert_eq!(button("Name ↓"), name);
+    // Rebinding an ordinary row must hide its previous section heading.
+    // Headings are never part of the file selection in either view.
+    early_model.select_item(0, true);
+    let heading_visible = || {
+        find(early_window.upcast_ref(), &|label: &gtk::Label| {
+            label.is_mapped() && label.has_css_class("odyssey-group-heading")
+        })
+        .is_some()
+    };
+    for mode in ["details", "icons"] {
+        gtk::prelude::WidgetExt::activate_action(
+            &early_window,
+            "win.view",
+            Some(&mode.to_variant()),
+        )
+        .unwrap();
+        wait_for(|| early_list.is_mapped() == (mode == "details"));
+        early.group_by(crate::directory::GroupBy::Kind);
+        wait_for(|| !early.is_reordering() && heading_visible());
+        early.group_by(crate::directory::GroupBy::None);
+        wait_for(|| !early.is_reordering() && !heading_visible());
+        assert!(renamed_at(0) && early_model.is_selected(0));
+    }
     early_window.close();
 
     tabs::verify_tabs(&app, &jobs, &root, &child);
