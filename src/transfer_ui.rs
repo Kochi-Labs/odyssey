@@ -110,11 +110,30 @@ async fn read_files(
 
 struct Transfers {
     list: glib::WeakRef<gtk::Widget>,
+    directory: glib::WeakRef<Directory>,
     jobs: Jobs,
     holding: Rc<Cell<bool>>,
 }
 
 impl Transfers {
+    // A clipboard read or a modal choice can outlive the target pane's
+    // listing. Never reinterpret a recycled drop row as a new destination.
+    fn accepts(&self, destination: &gio::File, child: Option<u32>) -> bool {
+        let Some(directory) = self.directory.upgrade() else {
+            return false;
+        };
+        let local = directory.is_local();
+        if !local && !crate::network::writable(&directory) {
+            return false;
+        }
+        match child {
+            None => directory.file(),
+            Some(position) if local => directory.file_at(position),
+            Some(position) => directory.child_folder(position),
+        }
+        .is_some_and(|current| current.equal(destination))
+    }
+
     fn error(&self, message: &str) {
         if let Some(window) = self
             .list
@@ -139,8 +158,11 @@ impl Transfers {
         &self,
         files: Result<(Action, Vec<gio::File>), &'static str>,
         destination: gio::File,
+        child: Option<u32>,
         confirm: bool,
     ) -> bool {
+        const CHANGED: &str =
+            "Destination changed or is no longer writable. Check the folder and try again.";
         let (mut action, paths) = match files {
             Ok(files) => files,
             Err(error) => {
@@ -154,6 +176,10 @@ impl Transfers {
         let Some(window) = list.root().and_downcast::<gtk::Window>() else {
             return false;
         };
+        if !self.accepts(&destination, child) {
+            self.error(CHANGED);
+            return false;
+        }
         let remote = !destination.is_native() || paths.iter().any(|f| !f.is_native());
         if confirm || remote {
             let dialog = gtk::MessageDialog::builder()
@@ -186,6 +212,10 @@ impl Transfers {
                 gtk::ResponseType::Apply => Action::Move,
                 _ => return false,
             };
+            if !self.accepts(&destination, child) {
+                self.error(CHANGED);
+                return false;
+            }
         }
         let Some(app) = window.application() else {
             return false;
@@ -257,6 +287,7 @@ pub(super) fn install(
 ) {
     let transfers = Rc::new(Transfers {
         list: list.downgrade(),
+        directory: directory.downgrade(),
         jobs: jobs.clone(),
         holding: Rc::new(Cell::new(false)),
     });
@@ -308,6 +339,7 @@ pub(super) fn install(
                     .submit(
                         files,
                         destination,
+                        None,
                         cut && (owner.is_none() || clipboard.content() != owner),
                     )
                     .await
@@ -366,13 +398,16 @@ pub(super) fn install(
             else {
                 return false;
             };
-            if let Some(widget) = list.pick(x, y, gtk::PickFlags::DEFAULT)
+            let child = if let Some(widget) = list.pick(x, y, gtk::PickFlags::DEFAULT)
                 && let Some(position) = row_at(&widget)
                 && let Some(info) = directory.item(position).and_downcast::<gio::FileInfo>()
                 && info.file_type() == gio::FileType::Directory
             {
                 destination = destination.child(info.name());
-            }
+                Some(position)
+            } else {
+                None
+            };
             let drop = drop.clone();
             let transfers = transfers.clone();
             glib::spawn_future_local(async move {
@@ -383,7 +418,7 @@ pub(super) fn install(
                 } else {
                     gdk::DragAction::empty()
                 });
-                transfers.submit(files, destination, true).await;
+                transfers.submit(files, destination, child, true).await;
             });
             true
         }
@@ -403,6 +438,55 @@ pub(super) fn install(
     directory.connect_read_only_notify(update.clone());
     directory.connect_status_notify(update);
     list.add_controller(target);
+}
+
+#[test]
+#[ignore = "requires GTK and a private D-Bus session"]
+fn delayed_transfer_rechecks_share_and_child_drop_targets() {
+    use crate::{
+        scan::{RemoteListing, SortKey},
+        tests::wait_for,
+    };
+    crate::tests::in_private_trash_session(
+        "transfer_ui::delayed_transfer_rechecks_share_and_child_drop_targets",
+        |home| {
+            gtk::init().unwrap();
+            let source = tempfile::tempdir().unwrap();
+            std::fs::create_dir(source.path().join("child")).unwrap();
+            let listing = glib::MainContext::default()
+                .block_on(RemoteListing::read(
+                    &gio::File::for_path(source.path()),
+                    SortKey::Name,
+                ))
+                .unwrap();
+            let local = gio::File::for_path(home);
+            let remote = gio::Vfs::local().file_for_uri("sftp://sam@example.invalid/reports");
+            let directory = Directory::for_folder(&local);
+            directory.open_with_listing(&remote, Some(listing));
+            wait_for(|| directory.is_ready());
+            let transfers = Transfers {
+                list: glib::WeakRef::new(),
+                directory: directory.downgrade(),
+                jobs: Jobs::default(),
+                holding: Rc::default(),
+            };
+            let child = directory.child_folder(0).unwrap();
+            assert!(transfers.accepts(&remote, None));
+            assert!(transfers.accepts(&child, Some(0)));
+            assert!(!transfers.accepts(&remote.child("other"), Some(0)));
+            directory.set_read_only(true);
+            assert!(!transfers.accepts(&remote, None));
+            assert!(!transfers.accepts(&child, Some(0)));
+            directory.set_read_only(false);
+            directory.mark_stale();
+            assert!(!transfers.accepts(&remote, None));
+            assert!(!transfers.accepts(&child, Some(0)));
+            directory.open(&local);
+            assert!(!transfers.accepts(&remote, None));
+            assert!(!transfers.accepts(&child, Some(0)));
+            directory.stop();
+        },
+    );
 }
 
 #[test]

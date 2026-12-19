@@ -328,12 +328,19 @@ fn browser_page(
     let search = search::SearchBar::new();
     let focus_files = glib::clone!(
         #[weak]
+        toolbar,
+        #[weak]
         search,
         #[weak]
         view,
         #[weak]
         list,
         move || {
+            // A late visit may finish after F6 or a tab switch. Only
+            // the active pane has its toolbar mapped in the window.
+            if !toolbar.is_mapped() {
+                return;
+            }
             if let Some(results) = search.result_list() {
                 results.grab_focus();
             } else {
@@ -525,7 +532,7 @@ fn browser_page(
     file_controls.append(&hidden);
     let factory = files::entry_rows(&view);
     let rows = context_menu::install(&list, &factory, &directory, &hidden, jobs);
-    history::install(&history, &directory, &list, &rows, &view);
+    history::install(&history, &directory, &list, &rows, &view, &toolbar);
     list.set_factory(Some(&factory));
     directory.connect_local(
         "sort-applied",
@@ -638,6 +645,8 @@ fn browser_page(
     edit::install(window, &actions, &list, &directory, &hidden, &rows, jobs);
     let reveal_file = glib::clone!(
         #[weak]
+        toolbar,
+        #[weak]
         directory,
         #[weak]
         list,
@@ -651,7 +660,16 @@ fn browser_page(
             let Some(folder) = file.parent() else { return };
             let Some(name) = file.basename() else { return };
             let rows = rows.clone();
+            // A disconnected visit can wait indefinitely for Retry. It must
+            // not keep a closed pane or its toolbar alive.
+            let list = list.downgrade();
+            let hidden = hidden.downgrade();
+            let toolbar = toolbar.downgrade();
+            let view = Rc::downgrade(&view);
             directory.open_then(&folder, move |directory| {
+                let (Some(list), Some(hidden)) = (list.upgrade(), hidden.upgrade()) else {
+                    return;
+                };
                 // Opening the current folder skips loading, leaving any previous
                 // status message in place until the next scan.
                 if directory.is_ready() {
@@ -659,8 +677,11 @@ fn browser_page(
                 }
 
                 edit::reveal_with_focus(directory, &list, &hidden, name, move |list, pos| {
+                    let Some(view) = view.upgrade() else {
+                        return;
+                    };
                     let widget = view.file_widget(list);
-                    if widget.is_mapped() {
+                    if widget.is_mapped() && toolbar.upgrade().is_some_and(|bar| bar.is_mapped()) {
                         view.file_rows(&rows).focus_position(widget, pos);
                     }
                 });

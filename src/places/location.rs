@@ -174,6 +174,22 @@ async fn check_folder(
     }
 }
 
+// A reveal request owns its action until this exact visit succeeds. Retrying
+// remounts from scratch without losing the selection requested by the caller.
+struct Visit {
+    folder: gio::File,
+    ready: Box<dyn FnOnce(&Directory)>,
+}
+
+impl Visit {
+    fn folder(folder: gio::File) -> Self {
+        Self {
+            folder,
+            ready: Box::new(|_| {}),
+        }
+    }
+}
+
 // Typed locations and bookmarks use the same check. Only a successful
 // open reaches Directory (and therefore the existing navigation history).
 pub(crate) struct Location {
@@ -185,8 +201,8 @@ pub(crate) struct Location {
     cancel_button: gtk::Button,
     retry_button: gtk::Button,
     progress: gtk::Label,
-    retry: RefCell<Option<gio::File>>,
-    pending: RefCell<Option<(gio::File, glib::JoinHandle<()>)>>,
+    retry: RefCell<Option<Visit>>,
+    pending: RefCell<Option<(Visit, glib::JoinHandle<()>)>>,
 }
 
 impl Drop for Location {
@@ -237,8 +253,8 @@ impl Location {
             #[weak]
             location,
             move |_| {
-                if let Some(file) = location.retry.take() {
-                    location.open_file(file);
+                if let Some(visit) = location.retry.take() {
+                    location.start(visit);
                 }
             }
         ));
@@ -409,7 +425,15 @@ impl Location {
     }
 
     pub(crate) fn offer_retry(&self, folder: gio::File, message: &str) {
-        self.retry.replace(Some(folder));
+        // A background refresh of the retained folder can fail while a
+        // different destination is loading or already waiting for Retry.
+        if self.pending.borrow().is_none() && self.retry.borrow().is_none() {
+            self.show_retry(Visit::folder(folder), message);
+        }
+    }
+
+    fn show_retry(&self, visit: Visit, message: &str) {
+        self.retry.replace(Some(visit));
         self.retry_button.set_visible(true);
         self.cancel_button.set_visible(true);
         self.show_error(message);
@@ -433,9 +457,17 @@ impl Location {
         file: gio::File,
         ready: impl FnOnce(&Directory) + 'static,
     ) {
+        self.start(Visit {
+            folder: file,
+            ready: Box::new(ready),
+        });
+    }
+
+    fn start(self: &Rc<Self>, visit: Visit) {
+        let file = &visit.folder;
         if !file.is_native()
             && !file.has_uri_scheme("trash")
-            && super::library::title(&file).is_none()
+            && super::library::title(file).is_none()
             && let Err(message) = remote_folder(&file.uri())
         {
             self.cancel();
@@ -455,7 +487,7 @@ impl Location {
             },
             key,
         );
-        self.request_then(file, check, ready);
+        self.request_then(visit, check);
     }
 
     #[cfg(test)]
@@ -464,35 +496,35 @@ impl Location {
         file: gio::File,
         check: impl Future<Output = Result<Option<RemoteListing>, glib::Error>> + 'static,
     ) {
-        self.request_then(file, check, |_| {});
+        self.request_then(Visit::folder(file), check);
     }
 
     fn request_then(
         self: &Rc<Self>,
-        file: gio::File,
+        visit: Visit,
         check: impl Future<Output = Result<Option<RemoteListing>, glib::Error>> + 'static,
-        ready: impl FnOnce(&Directory) + 'static,
     ) {
         self.cancel();
-        self.cancel_button.set_visible(!file.is_native());
-        self.progress.set_visible(!file.is_native());
+        self.cancel_button.set_visible(!visit.folder.is_native());
+        self.progress.set_visible(!visit.folder.is_native());
         let location = Rc::downgrade(self);
         let task = glib::spawn_future_local(async move {
             let result = check.await;
             let Some(location) = location.upgrade() else {
                 return;
             };
-            let Some((file, _)) = location.pending.take() else {
+            let Some((visit, _)) = location.pending.take() else {
                 return;
             };
+            let file = &visit.folder;
             location.progress.hide();
             location.cancel_button.hide();
             match result {
                 Ok(listing) => {
                     location.dismiss();
-                    location.directory.open_with_listing(&file, listing);
+                    location.directory.open_with_listing(file, listing);
                     (location.focus_files)();
-                    ready(&location.directory);
+                    (visit.ready)(&location.directory);
                 }
                 Err(error)
                     if error.matches(gio::IOErrorEnum::Cancelled)
@@ -507,29 +539,42 @@ impl Location {
                     if location
                         .directory
                         .file()
-                        .is_some_and(|current| current.equal(&file))
+                        .is_some_and(|current| current.equal(file))
                     {
                         location.directory.mark_stale();
                     }
-                    location.offer_retry(file, connection_error(&error));
+                    location.show_retry(visit, connection_error(&error));
                 }
             }
         });
-        self.pending.replace(Some((file, task)));
+        self.pending.replace(Some((visit, task)));
     }
 
     pub(super) fn removed(&self, root: &gio::File) {
         let on_mount = |file: &gio::File| file.equal(root) || file.has_prefix(root);
-        let pending = self.pending.borrow().as_ref().map(|(file, _)| file.clone());
+        let pending = self
+            .pending
+            .borrow_mut()
+            .take_if(|(visit, _)| on_mount(&visit.folder))
+            .map(|(visit, task)| {
+                task.abort();
+                visit
+            });
+        let retry = self
+            .retry
+            .borrow_mut()
+            .take_if(|visit| on_mount(&visit.folder));
         let current = self.directory.file().filter(on_mount);
-        let reconnect = pending.filter(on_mount).or_else(|| current.clone());
+        let reconnect = pending
+            .or(retry)
+            .or_else(|| current.clone().map(Visit::folder));
         if current.is_some() {
             self.directory.open(&gio::File::for_path(glib::home_dir()));
         }
-        if let Some(file) = reconnect {
+        if let Some(visit) = reconnect {
             self.cancel();
-            if !file.is_native() && remote_folder(&file.uri()).is_ok() {
-                self.offer_retry(file, "Volume disconnected. Retry to reconnect.");
+            if !visit.folder.is_native() && remote_folder(&visit.folder.uri()).is_ok() {
+                self.show_retry(visit, "Volume disconnected. Retry to reconnect.");
             } else {
                 self.show_error("Volume disconnected. Reconnect it in Places.");
             }
@@ -613,6 +658,8 @@ mod tests {
                 });
                 wait_for(|| started.get());
                 assert!(location.cancel_button.is_visible());
+                location.offer_retry(local.clone(), "Old folder refresh failed");
+                assert!(location.progress.is_visible() && !location.retry_button.is_visible());
                 location.cancel_button.emit_clicked();
                 assert!(reply.send(Ok(None)).is_err());
                 assert!(directory.file().unwrap().equal(&local));
@@ -633,15 +680,29 @@ mod tests {
                 assert!(directory.file().unwrap().equal(&local));
                 assert!(!history.borrow().can_go_back());
 
-                location.request(remote.clone(), async {
+                let reveals = Rc::new(Cell::new(0));
+                let visits = reveals.clone();
+                let visit = Visit {
+                    folder: remote.clone(),
+                    ready: Box::new(move |dir| {
+                        assert_eq!(dir.file().unwrap().uri(), uri);
+                        visits.set(visits.get() + 1);
+                    }),
+                };
+                location.request_then(visit, async {
                     Err(glib::Error::new(
                         gio::IOErrorEnum::HostUnreachable,
                         "Offline",
                     ))
                 });
                 wait_for(|| location.error.is_visible());
+                location.offer_retry(local.clone(), "Old folder refresh failed");
                 assert!(location.error.text().contains("Ctrl+L"));
                 assert!(!history.borrow().can_go_back());
+                location.retry_button.emit_clicked();
+                location.removed(&remote);
+                assert_eq!(reveals.get(), 0);
+                let retry = location.retry.take().unwrap();
 
                 // The backend need not be reachable a second time to display a
                 // completed enumeration. Change the sort direction in flight.
@@ -656,8 +717,9 @@ mod tests {
                     .unwrap();
                 directory.sort_by(SortKey::Size);
                 directory.sort_by(SortKey::Size);
-                location.request(remote.clone(), async { Ok(Some(listing)) });
+                location.request_then(retry, async { Ok(Some(listing)) });
                 wait_for(|| directory.n_items() == 2 && directory.is_ready());
+                assert_eq!(reveals.get(), 1);
                 assert_eq!(
                     directory.file_at(0).unwrap().basename().unwrap(),
                     Path::new("alpha")
@@ -675,6 +737,7 @@ mod tests {
                     .unwrap();
                 location.request(remote.clone(), async { Ok(Some(listing)) });
                 wait_for(|| directory.n_items() == 3);
+                assert_eq!(reveals.get(), 1);
                 assert_eq!(
                     directory.file_at(1).unwrap().basename().unwrap(),
                     Path::new("new")
@@ -696,7 +759,18 @@ mod tests {
                 location.request(remote.clone(), async { Ok(Some(listing)) });
                 wait_for(|| directory.is_ready());
                 assert!(selection.is_selected(1) && !directory.has_error());
+                let (send, receive) = futures_channel::oneshot::channel();
+                started.set(false);
+                let waiting = started.clone();
+                location.request(remote.child("slow"), async move {
+                    waiting.set(true);
+                    receive.await.unwrap()
+                });
+                wait_for(|| started.get());
                 directory.open(&local);
+                wait_for(|| directory.is_ready());
+                assert!(send.send(Ok(None)).is_err());
+                assert!(directory.file().unwrap().equal(&local));
 
                 // Connection succeeds, then the listing loses the backend.
                 location.request(remote.clone(), async { Ok(None) });
@@ -716,7 +790,7 @@ mod tests {
                 location.removed(&remote);
                 assert!(directory.file().unwrap().equal(&local));
                 assert!(location.error.text().contains("disconnected"));
-                assert_eq!(location.retry.borrow().as_ref().unwrap().uri(), uri);
+                assert_eq!(location.retry.borrow().as_ref().unwrap().folder.uri(), uri);
 
                 let mount = local.child("drive");
                 let folder = mount.child("reports");
@@ -729,6 +803,53 @@ mod tests {
                 location.removed(&mount);
                 assert!(location.pending.borrow().is_none());
                 directory.stop();
+            },
+        );
+    }
+
+    #[test]
+    #[ignore = "requires GTK and a private D-Bus session"]
+    fn completed_navigation_keeps_focus_in_the_other_pane() {
+        use crate::tests::{find, wait_for};
+        crate::tests::in_private_trash_session(
+            "places::location::tests::completed_navigation_keeps_focus_in_the_other_pane",
+            |home| {
+                gtk::init().unwrap();
+                let child = home.join("child");
+                std::fs::create_dir(&child).unwrap();
+                let app = gtk::Application::builder()
+                    .application_id("io.github.kochi_labs.Odyssey.SplitNavigationTest")
+                    .flags(gio::ApplicationFlags::NON_UNIQUE)
+                    .build();
+                app.register(gio::Cancellable::NONE).unwrap();
+                let directory = Directory::for_folder(&gio::File::for_path(home));
+                let tabs =
+                    crate::show_browser(&app, directory.clone(), &crate::jobs::Jobs::default());
+                let window = app.active_window().unwrap();
+                let root = window.upcast_ref::<gtk::Widget>();
+                let activate = |action| root.activate_action(action, None).unwrap();
+                let first = tabs.initial_page();
+                wait_for(|| directory.is_ready() && first.list.is_mapped());
+                activate("win.split-view");
+                activate("win.location");
+                let address = || {
+                    find(first.content.upcast_ref(), &|entry: &gtk::Entry| {
+                        entry.is_mapped()
+                    })
+                };
+                wait_for(|| address().is_some());
+                let entry = address().unwrap();
+                entry.set_text(child.to_str().unwrap());
+                entry.emit_activate();
+                activate("win.switch-pane");
+                let second = tabs.initial_page();
+                assert!(!Rc::ptr_eq(&first, &second));
+                wait_for(|| {
+                    directory.local_path().as_ref() == Some(&child) && directory.is_ready()
+                });
+                assert!(Rc::ptr_eq(&tabs.initial_page(), &second));
+                assert_eq!(second.directory.local_path().as_deref(), Some(home));
+                window.close();
             },
         );
     }
