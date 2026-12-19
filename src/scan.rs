@@ -81,7 +81,8 @@ impl Filename {
         match self {
             Self::Whole(name) => name,
             Self::Inline { len, bytes } => {
-                // SAFETY: capped byte length and contents come from a valid str.
+                // SAFETY: the initialized prefix is copied from a str or
+                // checked as ASCII before constructing the inline variant.
                 unsafe { std::str::from_utf8_unchecked(&bytes[..usize::from(*len)]) }
             }
             Self::Packed { names, start, end } => &names[usize::from(*start)..usize::from(*end)],
@@ -114,6 +115,20 @@ impl Filename {
             .copy_from_slice(text.as_bytes());
         Some(Self::Inline {
             len: text.len() as u8,
+            bytes,
+        })
+    }
+
+    fn inline_ascii(raw: &[u8]) -> Option<Self> {
+        // Check the fixed-size copy, including its zero padding. ASCII is
+        // valid UTF-8 and cannot contain the replacement character.
+        let mut bytes = [0; INLINE_NAME_BYTES];
+        bytes.get_mut(..raw.len())?.copy_from_slice(raw);
+        if !bytes.is_ascii() {
+            return None;
+        }
+        Some(Self::Inline {
+            len: raw.len() as u8,
             bytes,
         })
     }
@@ -466,6 +481,16 @@ fn native_entries(folder: &Path, cancel: &gio::Cancellable) -> Result<Vec<Entry>
     let mut entries = EntryBatch::default();
     visit_native(&fd, cancel, |name, kind, is_symlink| {
         let hidden = name.as_bytes().starts_with(b".") || hidden_names.contains(name);
+        if utf8 && let Some(filename) = Filename::inline_ascii(name.as_bytes()) {
+            entries.ready(Entry {
+                filename,
+                kind,
+                hidden,
+                is_symlink,
+                read_denied: false,
+            });
+            return;
+        }
         if utf8
             && let Some(text) = name.to_str()
             && !text.contains('\u{fffd}')
@@ -927,6 +952,27 @@ mod tests {
         drop(entries);
         assert!(first.upgrade().is_none());
         assert_eq!(survivor.name(), Path::new("long-name-for-📂-259"));
+    }
+
+    #[test]
+    fn inline_ascii_checks_every_byte_and_preserves_padding() {
+        for len in 1..=INLINE_NAME_BYTES {
+            let mut bytes = vec![b'a'; len];
+            let name = Filename::inline_ascii(&bytes).unwrap();
+            assert_eq!(name.name().as_os_str().as_bytes(), bytes);
+            let Filename::Inline { bytes: padded, .. } = name else {
+                panic!("short ASCII name was not stored inline");
+            };
+            assert!(padded[len..].iter().all(|&b| b == 0));
+            for i in 0..len {
+                bytes[i] = 0xff;
+                assert!(Filename::inline_ascii(&bytes).is_none());
+                bytes[i] = b'a';
+            }
+        }
+        assert!(Filename::inline_ascii(&[b'a'; INLINE_NAME_BYTES + 1]).is_none());
+        assert!(Filename::inline_ascii("é".as_bytes()).is_none());
+        assert!(Filename::inline_ascii("�".as_bytes()).is_none());
     }
 
     #[test]

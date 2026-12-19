@@ -408,12 +408,56 @@ fn column_headings(directory: &Directory) -> (gtk::Box, gtk::Label) {
 const MAX_REMOTE_READS: u8 = 16;
 const REMOTE_HISTORY: usize = 128;
 
+const MAX_LOCAL_READS: u8 = 3;
+type LocalRead = (gio::Cancellable, LocalBoxFuture<'static, ()>);
+
+// Run a few native metadata reads together instead of asking GIO for a
+// worker per row. A cancelled read yields its slot even if a mount stalls.
+#[derive(Default)]
+struct LocalReads {
+    active: Cell<u8>,
+    waiting: RefCell<std::collections::VecDeque<LocalRead>>,
+}
+
+impl LocalReads {
+    fn submit(
+        self: &Rc<Self>,
+        cancel: gio::Cancellable,
+        query: impl Future<Output = ()> + 'static,
+    ) {
+        let mut next = (cancel, query.boxed_local());
+        if self.active.get() == MAX_LOCAL_READS {
+            let mut waiting = self.waiting.borrow_mut();
+            waiting.retain(|(token, _)| !token.is_cancelled());
+            waiting.push_back(next);
+            return;
+        }
+        self.active.set(self.active.get() + 1);
+        let owner = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            loop {
+                let (cancel, query) = next;
+                if !cancel.is_cancelled() {
+                    let _ = gio::CancellableFuture::new(query, cancel).await;
+                }
+                let Some(reads) = owner.upgrade() else { return };
+                let Some(queued) = reads.waiting.borrow_mut().pop_front() else {
+                    reads.active.set(reads.active.get() - 1);
+                    return;
+                };
+                next = queued;
+            }
+        });
+    }
+}
+
 type DetailRead = LocalBoxFuture<'static, Result<gio::FileInfo, glib::Error>>;
 
-// The view already tracks mapped rows. Revisit that bounded set when a
-// slot opens instead of queuing file objects for rows that may be recycled.
+// Remote reads revisit the view's bounded set of mapped rows when a slot
+// opens. Native reads use the separate, shorter queue above.
 #[derive(Default)]
-struct RemoteReads {
+struct DetailReads {
+    local: Rc<LocalReads>,
     // Use the model object as the key. Refresh replaces it, so a late
     // response cannot satisfy a request for a new file at the same URI.
     pending: RefCell<std::collections::HashMap<(gio::FileInfo, String), WeakShared<DetailRead>>>,
@@ -424,7 +468,7 @@ struct RemoteReads {
     recent: RefCell<std::collections::VecDeque<gio::FileInfo>>,
 }
 
-impl RemoteReads {
+impl DetailReads {
     fn query(
         &self,
         info: &gio::FileInfo,
@@ -543,14 +587,11 @@ impl RowQuery {
         }
     }
 
-    fn load(self: &Rc<Self>, list: &gtk::ListView, columns: &Rc<Columns>, reads: &Rc<RemoteReads>) {
+    fn load(self: &Rc<Self>, list: &gtk::ListView, columns: &Rc<Columns>, reads: &Rc<DetailReads>) {
         if !columns.content().is_mapped() || self.finished.get() {
             return;
         }
         let busy = self.request.borrow().is_some();
-        if busy && reads.active.get() == 0 {
-            return;
-        }
         let Some(bounds) = columns.content().compute_bounds(list) else {
             return;
         };
@@ -558,8 +599,8 @@ impl RowQuery {
         let bottom = bounds.y() + bounds.height();
         let visible = bounds.y() < height && bottom > 0.;
         if !visible {
-            // GTK keeps some offscreen rows mapped. Release their remote
-            // slots on completion so a new page can make progress.
+            // GTK keeps some offscreen rows mapped. Drop their queued work
+            // so a new page can make progress.
             if busy {
                 self.cancel();
             }
@@ -694,6 +735,13 @@ impl RowQuery {
                 let result = gio::CancellableFuture::new(shared, request).await;
                 finish(result.unwrap_or_else(|e| Err(e.into())));
             });
+        } else if file.is_native() {
+            reads.local.submit(request, async move {
+                finish(
+                    file.query_info_future(&attributes, flags, glib::Priority::DEFAULT)
+                        .await,
+                );
+            });
         } else {
             file.query_info_async(
                 &attributes,
@@ -761,8 +809,52 @@ mod tests {
     use super::*;
 
     #[test]
+    fn native_reads_skip_recycled_rows_and_fill_each_free_slot() {
+        let context = glib::MainContext::new();
+        context
+            .with_thread_default(|| {
+                let reads = Rc::new(LocalReads::default());
+                let started = Rc::new(RefCell::new(Vec::new()));
+                let enqueue = |id| {
+                    let cancel = gio::Cancellable::new();
+                    let log = started.clone();
+                    reads.submit(cancel.clone(), async move {
+                        log.borrow_mut().push(id);
+                        // No underlying I/O completion, even after cancellation.
+                        std::future::pending::<()>().await;
+                    });
+                    cancel
+                };
+                let drain = || while context.iteration(false) {};
+                let pending = [enqueue(0), enqueue(1), enqueue(2)];
+                let recycled = enqueue(3);
+                let next = enqueue(4);
+                drain();
+                assert_eq!(*started.borrow(), [0, 1, 2]);
+                recycled.cancel();
+                pending[0].cancel();
+                drain();
+                assert_eq!(*started.borrow(), [0, 1, 2, 4]);
+                for id in 5..100 {
+                    enqueue(id).cancel();
+                }
+                let last = enqueue(100);
+                assert_eq!(reads.waiting.borrow().len(), 1);
+                pending[1].cancel();
+                drain();
+                assert_eq!(*started.borrow(), [0, 1, 2, 4, 100]);
+                for token in [last, next, pending[2].clone()] {
+                    token.cancel();
+                }
+                drain();
+                assert_eq!(reads.active.get(), 0);
+            })
+            .unwrap();
+    }
+
+    #[test]
     fn partial_remote_fields_preserve_known_values_and_limit_requests() {
-        let reads = RemoteReads::default();
+        let reads = DetailReads::default();
         for _ in 0..MAX_REMOTE_READS {
             assert!(reads.acquire());
         }
@@ -790,7 +882,7 @@ mod tests {
 
     #[test]
     fn concurrent_detail_reads_follow_the_row_and_requested_attributes() {
-        let reads = RemoteReads::default();
+        let reads = DetailReads::default();
         let row = gio::FileInfo::new();
         let file = gio::File::for_path(".");
         let first = reads.query(&row, &file, "standard::size");
@@ -804,7 +896,7 @@ mod tests {
 
     #[test]
     fn remote_history_keeps_only_recent_row_objects_alive() {
-        let reads = RemoteReads::default();
+        let reads = DetailReads::default();
         let first = gio::FileInfo::new();
         let weak = first.downgrade();
         reads.remember(&first);

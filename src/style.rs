@@ -26,8 +26,7 @@ const STYLESHEET: &str = r#"
 .odyssey-bookmarks { background: transparent; }
 .odyssey-bookmarks > row { padding: 0; }
 .odyssey-section-label, .odyssey-file-headings {
-    color: alpha(@od_ink, 0.72);
-    font-weight: 700;
+    color: alpha(@od_ink, 0.86);
 }
 button.odyssey-place, button.odyssey-tool {
     background: transparent;
@@ -60,7 +59,7 @@ button.odyssey-tool:disabled { color: alpha(@od_ink, 0.34); }
     border-bottom: 1px solid @od_line;
     box-shadow: none;
 }
-.odyssey-folder-title { font-size: 1.85em; font-weight: 700; }
+.odyssey-folder-title { font-size: 1.85em; }
 .odyssey-path, .odyssey-status { color: alpha(@od_ink, 0.73); }
 .odyssey-file-headings {
     background-color: mix(@od_surface, @od_rail, 0.68);
