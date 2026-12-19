@@ -26,6 +26,11 @@ fn local_path(text: &str, home: &Path) -> Option<PathBuf> {
 }
 
 pub(crate) fn remote_folder(text: &str) -> Result<gio::File, &'static str> {
+    remote_uri(text).map(|uri| gio::File::for_uri(&uri.to_str()))
+}
+
+// Parsing a saved address must not involve the desktop VFS or a mount.
+pub(super) fn remote_uri(text: &str) -> Result<glib::Uri, &'static str> {
     const INVALID: &str =
         "Enter a folder path or an sftp://, smb://, dav:// or davs:// address with a host.";
     if text.chars().any(char::is_control) {
@@ -56,7 +61,7 @@ pub(crate) fn remote_folder(text: &str) -> Result<gio::File, &'static str> {
     {
         return Err("Omit passwords, queries and fragments. Sign in when prompted.");
     }
-    Ok(gio::File::for_uri(&uri.to_str()))
+    Ok(uri)
 }
 
 // Only in-flight authentication is shared. The last cancelled waiter drops

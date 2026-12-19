@@ -27,11 +27,15 @@ enum Edit {
 
 // Preserve the URI even when GVfs also exposes a session-specific FUSE path.
 // Opening a bookmark is the only step that can initiate a connection.
-fn target(uri: &str) -> io::Result<gio::File> {
+fn validate(uri: &str) -> io::Result<()> {
     if uri.starts_with("file:///") {
-        return Ok(gio::File::for_uri(uri));
+        return crate::file_manager::local_uri(uri)
+            .map(|_| ())
+            .ok_or_else(|| io::ErrorKind::InvalidData.into());
     }
-    super::remote_folder(uri).map_err(|_| io::ErrorKind::InvalidData.into())
+    super::location::remote_uri(uri)
+        .map(|_| ())
+        .map_err(|_| io::ErrorKind::InvalidData.into())
 }
 
 fn pinned(file: &gio::File) -> Option<Bookmark> {
@@ -39,7 +43,7 @@ fn pinned(file: &gio::File) -> Option<Bookmark> {
     let name = if file.is_native() {
         glib::filename_display_basename(file.path()?).to_string()
     } else {
-        super::remote_folder(&uri).ok()?;
+        super::location::remote_uri(&uri).ok()?;
         file.basename()
             .filter(|base| base.file_name().is_some())
             .map_or_else(
@@ -60,14 +64,17 @@ fn read(path: &Path) -> io::Result<Vec<Bookmark>> {
         Err(error) => return Err(error),
     };
     let file = glib::KeyFile::new();
+    // KeyFile diagnostics can quote lines from a malformed settings file.
+    let invalid =
+        |_: glib::Error| io::Error::new(io::ErrorKind::InvalidData, "Invalid bookmarks file");
     file.load_from_data(&data, glib::KeyFileFlags::NONE)
-        .map_err(io::Error::other)?;
+        .map_err(invalid)?;
     file.groups()
         .iter()
         .map(|group| {
-            let uri = file.string(group, "uri").map_err(io::Error::other)?;
-            let name = file.string(group, "name").map_err(io::Error::other)?;
-            target(&uri)?;
+            let uri = file.string(group, "uri").map_err(invalid)?;
+            let name = file.string(group, "name").map_err(invalid)?;
+            validate(&uri)?;
             Ok(Bookmark {
                 uri: uri.into(),
                 name: name.into(),
@@ -93,16 +100,20 @@ fn save(path: &Path, edit: Edit) -> io::Result<Vec<Bookmark>> {
     let mut books = read(path)?;
     match edit {
         Edit::Add(book) => {
-            target(&book.uri)?;
-            if !books.iter().any(|b| b.uri == book.uri) {
-                books.push(book);
+            validate(&book.uri)?;
+            if books.iter().any(|b| b.uri == book.uri) {
+                return Ok(books);
             }
+            books.push(book);
         }
         Edit::Rename(target, name) => {
             let book = books
                 .iter_mut()
                 .find(|b| b.uri == target)
                 .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Bookmark was removed"))?;
+            if book.name == name {
+                return Ok(books);
+            }
             book.name = name;
         }
         Edit::Move(target, offset) => {
@@ -112,9 +123,17 @@ fn save(path: &Path, edit: Edit) -> io::Result<Vec<Bookmark>> {
                     .filter(|&to| to < books.len())
             {
                 books.swap(from, to);
+            } else {
+                return Ok(books);
             }
         }
-        Edit::Remove(target) => books.retain(|b| b.uri != target),
+        Edit::Remove(target) => {
+            let old = books.len();
+            books.retain(|b| b.uri != target);
+            if books.len() == old {
+                return Ok(books);
+            }
+        }
     }
     let file = glib::KeyFile::new();
     for (index, book) in books.iter().enumerate() {
@@ -132,6 +151,35 @@ fn save(path: &Path, edit: Edit) -> io::Result<Vec<Bookmark>> {
         )
         .map_err(io::Error::other)?;
     Ok(books)
+}
+
+// A write rereads all pins under the interprocess lock. Keep unchanged
+// rows in every sidebar, even if another process edited the file too.
+type Item = Result<Rc<Bookmark>, String>;
+
+fn publish(view: &gio::ListStore, books: Vec<Bookmark>) {
+    let old = view.n_items() as usize;
+    let new = books.len();
+    let same = |i: usize, j: usize| {
+        view.item(i as u32)
+            .and_downcast::<glib::BoxedAnyObject>()
+            .is_some_and(|item| item.borrow::<Item>().as_deref().ok() == Some(&books[j]))
+    };
+    let common = old.min(new);
+    let start = (0..common).take_while(|&i| same(i, i)).count();
+    if start == old && start == new {
+        return;
+    }
+    let end = (0..common - start)
+        .take_while(|&i| same(old - i - 1, new - i - 1))
+        .count();
+    let added: Vec<_> = books
+        .into_iter()
+        .skip(start)
+        .take(new - start - end)
+        .map(|book| glib::BoxedAnyObject::new(Item::Ok(Rc::new(book))))
+        .collect();
+    view.splice(start as u32, (old - start - end) as u32, &added);
 }
 
 // All sidebars share a single model. Serialize edits off the GUI thread
@@ -158,25 +206,16 @@ impl Bookmarks {
                 .await
                 .expect("bookmark worker panicked");
                 match result {
-                    Ok(books) => {
-                        let items: Vec<_> = books
-                            .into_iter()
-                            .map(|b| glib::BoxedAnyObject::new(Ok::<_, String>(b)))
-                            .collect();
-                        view.splice(0, view.n_items(), &items);
-                    }
+                    Ok(books) => publish(&view, books),
                     Err(error) => {
                         if view
                             .item(0)
                             .and_downcast::<glib::BoxedAnyObject>()
-                            .is_some_and(|item| item.borrow::<Result<Bookmark, String>>().is_err())
+                            .is_some_and(|item| item.borrow::<Item>().is_err())
                         {
                             view.remove(0);
                         }
-                        view.insert(
-                            0,
-                            &glib::BoxedAnyObject::new(Err::<Bookmark, _>(error.to_string())),
-                        );
+                        view.insert(0, &glib::BoxedAnyObject::new(Item::Err(error.to_string())));
                     }
                 }
                 drop(hold);
@@ -208,7 +247,7 @@ pub(super) fn install(menu: &gtk::Box, location: &Rc<Location>) {
         move |directory| add.set_sensitive(
             directory
                 .file()
-                .is_some_and(|f| f.is_native() || super::remote_folder(&f.uri()).is_ok())
+                .is_some_and(|f| f.is_native() || super::location::remote_uri(&f.uri()).is_ok())
         )
     ));
     add.connect_clicked(glib::clone!(
@@ -232,7 +271,7 @@ pub(super) fn install(menu: &gtk::Box, location: &Rc<Location>) {
     BOOKMARKS.with(|books| {
         list.bind_model(Some(&books.model), move |item| {
             let item = item.downcast_ref::<glib::BoxedAnyObject>().unwrap();
-            match &*item.borrow::<Result<Bookmark, String>>() {
+            match &*item.borrow::<Item>() {
                 Ok(book) => bookmark_row(&location, book).upcast(),
                 Err(message) => gtk::Label::builder()
                     .label(format!("Bookmarks unavailable. {message}"))
@@ -249,9 +288,9 @@ pub(super) fn install(menu: &gtk::Box, location: &Rc<Location>) {
     menu.append(&list);
 }
 
-fn bookmark_row(location: &Rc<Location>, book: &Bookmark) -> gtk::Box {
+fn bookmark_row(location: &Rc<Location>, book: &Rc<Bookmark>) -> gtk::Box {
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    let file = gio::File::for_uri(&book.uri);
+    let uri = book.uri.as_str();
     let open = gtk::Button::builder()
         .child(
             &gtk::Label::builder()
@@ -262,10 +301,10 @@ fn bookmark_row(location: &Rc<Location>, book: &Bookmark) -> gtk::Box {
                 .max_width_chars(12)
                 .build(),
         )
-        .tooltip_text(if file.is_native() {
-            file.parse_name()
+        .tooltip_text(if uri.starts_with("file:///") {
+            gio::File::for_uri(uri).parse_name()
         } else {
-            file.uri()
+            glib::GString::from(uri)
         })
         .hexpand(true)
         .css_classes(["odyssey-place"])
@@ -273,7 +312,9 @@ fn bookmark_row(location: &Rc<Location>, book: &Bookmark) -> gtk::Box {
     open.connect_clicked(glib::clone!(
         #[weak]
         location,
-        move |_| location.open_file(file.clone())
+        #[strong]
+        book,
+        move |_| location.open_file(gio::File::for_uri(&book.uri))
     ));
     row.append(&open);
     let edit = crate::tool_button::<gtk::Button>(
@@ -286,7 +327,7 @@ fn bookmark_row(location: &Rc<Location>, book: &Bookmark) -> gtk::Box {
         let Some(parent) = button.root().and_downcast::<gtk::Window>() else {
             return;
         };
-        glib::spawn_future_local(edit_bookmark(parent, book.clone()));
+        glib::spawn_future_local(edit_bookmark(parent, (*book).clone()));
     });
     row.append(&edit);
     row
@@ -347,11 +388,22 @@ mod tests {
             uri: "sftp://b@example.invalid:2222/A%20B%23".into(),
             name: "Other".into(),
         };
-        for book in [&a, &b, &a] {
+        let other_port = Bookmark {
+            uri: "sftp://a@example.invalid:2223/A%20B%23".into(),
+            name: "Second port".into(),
+        };
+        let raw = pinned(&gio::File::for_path(
+            temp.path().join(OsStr::from_bytes(b"raw-\xff")),
+        ))
+        .unwrap();
+        for book in [&a, &b, &other_port, &raw, &a] {
             save(&path, Edit::Add(book.clone())).unwrap();
         }
         save(&path, Edit::Move(b.uri.clone(), -1)).unwrap();
-        assert_eq!(read(&path).unwrap(), [b.clone(), a.clone()]);
+        assert_eq!(
+            read(&path).unwrap(),
+            [b.clone(), a.clone(), other_port.clone(), raw.clone()]
+        );
         for uri in [
             "sftp://a:secret@example.invalid/",
             "davs://host/?secret",
@@ -370,7 +422,7 @@ mod tests {
         }
         assert!(!fs::read_to_string(&path).unwrap().contains("secret"));
         save(&path, Edit::Remove(a.uri)).unwrap();
-        assert_eq!(read(&path).unwrap(), [b]);
+        assert_eq!(read(&path).unwrap(), [b, other_port, raw]);
     }
 
     #[test]
@@ -381,10 +433,17 @@ mod tests {
         let mut book = pinned(&gio::File::for_path(&raw)).unwrap();
         book.name = "Project #1".into();
         let uri = book.uri.clone();
-        assert_eq!(target(&uri).unwrap().path().unwrap(), raw);
+        validate(&uri).unwrap();
+        assert_eq!(gio::File::for_uri(&uri).path().unwrap(), raw);
         assert!(read(&path).unwrap().is_empty());
         save(&path, Edit::Add(book.clone())).unwrap();
+        let original = File::open(&path).unwrap();
         save(&path, Edit::Add(book.clone())).unwrap();
+        use std::os::unix::fs::MetadataExt;
+        assert_eq!(
+            original.metadata().unwrap().ino(),
+            fs::metadata(&path).unwrap().ino()
+        );
         assert_eq!(read(&path).unwrap(), [book.clone()]);
         book.name = "Archive / 旧".into();
         save(&path, Edit::Rename(uri.clone(), book.name.clone())).unwrap();
@@ -392,8 +451,81 @@ mod tests {
         save(&path, Edit::Remove(uri.clone())).unwrap();
         assert!(read(&path).unwrap().is_empty());
         fs::write(&path, "broken settings").unwrap();
-        assert!(save(&path, Edit::Remove(uri)).is_err());
+        let error = save(&path, Edit::Remove(uri)).unwrap_err();
+        assert!(!error.to_string().contains("broken settings"));
         assert_eq!(fs::read_to_string(&path).unwrap(), "broken settings");
         fs::remove_dir_all(temp).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires GTK and a private D-Bus session"]
+    fn offline_edits_preserve_unaffected_sidebar_rows() {
+        crate::tests::in_private_trash_session(
+            "places::bookmarks::tests::offline_edits_preserve_unaffected_sidebar_rows",
+            |home| {
+                use crate::places::tests::wait_for;
+                gtk::init().unwrap();
+                let app = gtk::Application::builder()
+                    .application_id("io.github.kochi_labs.Odyssey.PinsTest")
+                    .flags(gio::ApplicationFlags::NON_UNIQUE)
+                    .build();
+                app.register(gio::Cancellable::NONE).unwrap();
+                let window = gtk::ApplicationWindow::new(&app);
+                let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+                server.set_nonblocking(true).unwrap();
+                let host = server.local_addr().unwrap();
+                let path = glib::user_config_dir().join("odyssey/bookmarks.ini");
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                let uri = |n| format!("dav://reader@{host}/Report%20{n}%23");
+                let data: String = (0..200)
+                    .map(|i| format!("[{i}]\nuri={}\nname=Item {i}\n", uri(i)))
+                    .collect();
+                fs::write(&path, data).unwrap();
+                let directory = crate::Directory::for_folder(&gio::File::for_path(home));
+                let location = Location::new(&directory, || {});
+                let menu = gtk::Box::new(gtk::Orientation::Vertical, 0);
+                install(&menu, &location);
+                window.set_child(Some(&menu));
+                let list = menu.last_child().and_downcast::<gtk::ListBox>().unwrap();
+                wait_for(|| list.row_at_index(199).is_some());
+                let first = list.row_at_index(0).unwrap();
+                let last = list.row_at_index(199).unwrap();
+                let submit = |edit| BOOKMARKS.with(|books| books.submit(edit, window.upcast_ref()));
+                let start = std::time::Instant::now();
+                for i in 0..10 {
+                    let label = format!("Renamed {i}");
+                    submit(Edit::Rename(uri(100), label.clone()));
+                    wait_for(|| {
+                        list.row_at_index(100).is_some_and(|row| {
+                            crate::tests::find::<gtk::Label>(row.upcast_ref(), &|l| {
+                                l.text() == label
+                            })
+                            .is_some()
+                        })
+                    });
+                }
+                eprintln!("10 offline renames on 200 pins took {:?}", start.elapsed());
+                assert_eq!(list.row_at_index(0).unwrap(), first);
+                assert_eq!(list.row_at_index(199).unwrap(), last);
+                submit(Edit::Move(uri(100), -1));
+                wait_for(|| {
+                    list.row_at_index(99).is_some_and(|row| {
+                        crate::tests::find::<gtk::Label>(row.upcast_ref(), &|l| {
+                            l.text() == "Renamed 9"
+                        })
+                        .is_some()
+                    })
+                });
+                submit(Edit::Remove(uri(100)));
+                wait_for(|| list.row_at_index(199).is_none());
+                assert_eq!(list.row_at_index(198).unwrap(), last);
+                assert_eq!(read(&path).unwrap().len(), 199);
+                assert_eq!(
+                    server.accept().unwrap_err().kind(),
+                    io::ErrorKind::WouldBlock
+                );
+                window.close();
+            },
+        );
     }
 }
