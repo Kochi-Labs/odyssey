@@ -261,6 +261,24 @@ fn describe(file: &gio::File, meta: &gio::FileInfo) -> String {
     format!("{}\n{:?} · {size} · {date}", file.uri(), meta.file_type())
 }
 
+fn conflict(item: &Item, source: &gio::FileInfo, target: &gio::FileInfo) -> String {
+    use gio::FileType::{Directory, Regular};
+    let message = match (source.file_type(), target.file_type()) {
+        (Directory, Directory) => {
+            "Both are folders. Keep Both copies a separate folder without merging."
+        }
+        (Regular, Regular) => {
+            "This destination cannot guarantee a conditional replacement. Keep Both writes a separate file."
+        }
+        _ => "The item types differ or the target is a link. Keep Both uses a separate name.",
+    };
+    format!(
+        "Source {}\nDestination {}\n{message}",
+        describe(&item.source, source),
+        describe(&item.target, target)
+    )
+}
+
 #[derive(Debug)]
 pub(super) enum Outcome {
     Done,
@@ -295,11 +313,14 @@ pub(super) fn transfer(
     item.started = true;
     match info(target, cancel) {
         Ok(existing) => {
-            return Ok(Outcome::Conflict(format!(
-                "Source {}\nDestination {}\nExisting items cannot be replaced or merged safely.",
-                describe(source, &meta),
-                describe(target, &existing)
-            )));
+            // A conflict before the first byte is not an interrupted
+            // transfer. Without a token, allow a new copy under another
+            // name but never turn it into a source-removing move.
+            if item.version.is_none() {
+                item.started = false;
+                item.moving = false;
+            }
+            return Ok(Outcome::Conflict(conflict(item, &meta, &existing)));
         }
         Err(e) if e.matches(gio::IOErrorEnum::NotFound) => (),
         Err(e) => return Err(e),
