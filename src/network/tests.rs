@@ -38,7 +38,10 @@ pub(crate) fn round_trip(local: &Path, share: &gio::File) {
     let cancel = gio::Cancellable::new();
     let copy = |request: &mut Item| transfer(request, None, &cancel, &mut |_, _| {});
     assert!(matches!(copy(&mut upload).unwrap(), Outcome::Done));
-    assert!(matches!(copy(&mut upload).unwrap(), Outcome::Conflict(_)));
+    assert!(matches!(
+        copy(&mut item(gio::File::for_path(&source), remote.clone())).unwrap(),
+        Outcome::Conflict(_)
+    ));
     // A second server-side path must also use the staged copy, never
     // consume the input, and retain empty folders and hidden children.
     let second = share.child("server copy");
@@ -226,6 +229,48 @@ pub(crate) fn lost_connection(
     stop: impl FnOnce(),
     reconnect: impl FnOnce(),
 ) {
+    // Stop an upload, release the checkpoint lock as if Odyssey exited,
+    // then lose the acknowledgement after the next successful publish.
+    let source = local.join("folder # α/large");
+    let dest = share.child("upload-recovery");
+    for offset in [4096, 512 * 1024] {
+        let mut upload = item(gio::File::for_path(&source), dest.clone());
+        let cancel = gio::Cancellable::new();
+        let record = Journal::new();
+        let result = transfer(&mut upload, Some(&record), &cancel, &mut |n, _| {
+            if n >= offset {
+                cancel.cancel();
+            }
+        });
+        assert!(result.is_err() && cancel.is_cancelled());
+        assert!(!dest.query_exists(gio::Cancellable::NONE));
+        drop(record);
+        let (record, mut recovered) = journal::load().pop().unwrap();
+        if offset == 4096 {
+            record.discard();
+            continue;
+        }
+        let active = gio::Cancellable::new();
+        assert!(matches!(
+            transfer(&mut recovered, Some(&record), &active, &mut |_, _| {}).unwrap(),
+            Outcome::Done
+        ));
+        drop(record);
+        let (record, mut recovered) = journal::load().pop().unwrap();
+        let err = transfer(&mut recovered, Some(&record), &active, &mut |_, _| {
+            panic!("replayed")
+        })
+        .unwrap_err();
+        assert!(copy::diagnostic(&err).contains("may have finished"));
+        assert_eq!(
+            dest.load_contents(gio::Cancellable::NONE)
+                .unwrap()
+                .0
+                .as_ref(),
+            fs::read(&source).unwrap()
+        );
+        record.discard();
+    }
     let target = local.join("recovered");
     let mut request = item(share.child("interrupted"), gio::File::for_path(&target));
     let cancel = gio::Cancellable::new();
