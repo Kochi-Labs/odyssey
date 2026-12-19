@@ -48,8 +48,43 @@ impl SortOrder {
     fn compare_name_entries(self, a: &Entry, b: &Entry) -> Ordering {
         (b.kind == gio::FileType::Directory)
             .cmp(&(a.kind == gio::FileType::Directory))
-            .then_with(|| self.direction(a.display_name().cmp(b.display_name())))
-            .then_with(|| a.name().cmp(b.name()))
+            .then_with(|| {
+                // Short names are zero-padded and match their raw bytes.
+                // Comparing a fixed width lets LLVM inline the comparison.
+                use super::Filename::Inline;
+                if let (Inline { bytes: x, len: n }, Inline { bytes: y, len: m }) =
+                    (&a.filename, &b.filename)
+                {
+                    return self.direction(x.cmp(y).then_with(|| n.cmp(m)));
+                }
+                self.direction(a.display_name().cmp(b.display_name()))
+                    .then_with(|| a.name().cmp(b.name()))
+            })
+    }
+
+    fn sort_names(self, entries: &mut [Entry]) {
+        let compare = |a: &Entry, b: &Entry| self.compare_name_entries(a, b);
+        // Enumeration often returns names in order except for a later
+        // addition. Find the first break and check for two sorted runs.
+        let Some(last) = entries
+            .windows(2)
+            .position(|w| compare(&w[0], &w[1]).is_gt())
+        else {
+            return;
+        };
+        let (left, right) = entries.split_at(last + 1);
+        if right.is_sorted_by(|a, b| compare(a, b).is_le()) {
+            // Trim the already ordered ends. If the remaining blocks do
+            // not interleave, a single rotation merges them without a copy
+            // of the listing or a comparison sort.
+            let start = left.partition_point(|a| compare(a, &right[0]).is_le());
+            let count = right.partition_point(|b| compare(b, &left[last]).is_lt());
+            if compare(&right[count - 1], &left[start]).is_le() {
+                entries[start..last + 1 + count].rotate_right(count);
+                return;
+            }
+        }
+        entries.sort_unstable_by(compare);
     }
 
     fn compare(self, a: (&Entry, Value), b: (&Entry, Value)) -> Ordering {
@@ -210,7 +245,7 @@ impl SortValues {
     ) -> Result<(), glib::Error> {
         cancel.set_error_if_cancelled()?;
         if order.key == SortKey::Name {
-            entries.sort_unstable_by(|a, b| order.compare_name_entries(a, b));
+            order.sort_names(entries);
         } else {
             // Sort indices, then permute the entries and keys together in place.
             // Each comparison touches cached numbers; it never calls the filesystem.

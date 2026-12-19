@@ -172,6 +172,64 @@ fn equal_display_names_use_raw_bytes_and_missing_keys_stay_last() {
 }
 
 #[test]
+fn two_name_runs_match_full_sort_for_every_partition() {
+    let rows: Vec<_> = [
+        "z",
+        "a",
+        "tie",
+        "tie",
+        "ß",
+        "Z",
+        "last",
+        "last1",
+        "abcdefghijklmn",
+        "abcdefghijklmno",
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, display)| Entry {
+        filename: if display == "tie" {
+            Filename::with_display_name(format!("raw-{i}").into(), display.into())
+        } else {
+            Filename::ordinary(display.into())
+        },
+        kind: if i < 2 {
+            gio::FileType::Directory
+        } else {
+            gio::FileType::Regular
+        }
+        .into(),
+        hidden: false,
+        is_symlink: false,
+        read_denied: false,
+    })
+    .collect();
+    for descending in [false, true] {
+        let order = SortOrder {
+            key: SortKey::Name,
+            descending,
+        };
+        let mut expected = rows.clone();
+        expected.sort_by(|a, b| order.compare_names(a.sort_key(), b.sort_key()));
+        // Includes an append, a misplaced range within the list, and
+        // interleaved runs that must fall back to the general sorter.
+        for mask in 0..1 << rows.len() {
+            let (mut first, second): (Vec<_>, Vec<_>) = expected
+                .iter()
+                .enumerate()
+                .partition(|(i, _)| mask & (1 << i) != 0);
+            first.extend(second);
+            let mut actual: Vec<_> = first.into_iter().map(|(_, row)| row.clone()).collect();
+            order.sort_names(&mut actual);
+            assert_eq!(
+                actual, expected,
+                "partition {mask:b}, descending={descending}"
+            );
+        }
+    }
+}
+
+#[test]
 #[ignore = "creates a real 100,000-file directory to verify the default lazy scan"]
 fn name_sort_100000_files_uses_no_sort_metadata() {
     let root = Fixture::new();
