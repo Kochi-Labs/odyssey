@@ -702,6 +702,10 @@ The timer starts when the harness launches the file manager on a running desktop
 
 To check startup stability, run `"$bench" --stress 1000 --files 1000 target/release/odyssey`. Each fresh process must show the exact visible count, paint the requested folder and exit successfully after closing the only tab. The run stops at the first failure and reports its launch number. The desktop and folder are reused. On Fedora 44 with GTK 4.22.5, release build `daefaa1` completed 1,000 consecutive launches with 1,000 visible files and one hidden file.
 
+To test a million visible files, run `target/release/examples/compare-launch --million target/release/odyssey`. This creates 1,000,000 empty files and one hidden file under `TMPDIR`, runs five fresh processes against that folder and removes the temporary directory. Allow space for the directory entries and inodes. Creation and cleanup are outside the timer. Each line of standard output is a JSON measurement.
+
+The budget requires a median full count below 1,000 ms, every count below 1,500 ms, settled RSS below 90 MiB, peak RSS below 110 MiB and zero idle ticks in each three-second window. On Fedora 44, Core Ultra 5 125H, Btrfs/NVMe and GTK 4.22.5, build `daefaa1` passed while charging. The median count took **308.7 ms** (281.1–1,169.4 ms), the median first populated frame took 302.9 ms, and median launch CPU was 410 ms. Median settled RSS was **78.69 MiB** and maximum peak RSS was 78.84 MiB. These figures cover short names in a freshly created local folder. Other work ran during part of the series.
+
 To compare two releases, save the first executable as `target/odyssey-before` before rebuilding. On battery, run
 
 ```sh

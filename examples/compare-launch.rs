@@ -14,7 +14,11 @@ use std::{
 };
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-const HELP: &str = "compare-launch BASELINE CANDIDATE --output NEW.jsonl
+#[path = "compare-launch/million.rs"]
+mod million;
+
+const HELP: &str = "compare-launch --million BINARY  (five launches, JSON lines to stdout)
+compare-launch BASELINE CANDIDATE --output NEW.jsonl
     [--ready-desktop] [--battery] [--pairs 10] [--max-load-ms N] [--max-cpu-ms N]
     [--time-pct 10] [--cpu-pct 10] [--rss-pct 2]
 
@@ -126,9 +130,16 @@ fn power() -> io::Result<BTreeMap<String, String>> {
     Ok(settings)
 }
 
-fn validate(row: &Value, files: u32, hash: &str, ready: bool, hz: u32) -> Result<()> {
+fn validate(
+    row: &Value,
+    files: u32,
+    hash: &str,
+    ready: bool,
+    hz: u32,
+    fixture: &str,
+) -> Result<()> {
     let expected = json!({
-        "application": "Odyssey", "fixture_source": "generated",
+        "application": "Odyssey", "fixture_source": fixture,
         "visible_files": files, "observed_count_label": format!("{files} items"),
         "binary_sha256": hash, "ready_desktop": ready, "ticks_per_second": hz, "idle_cpu_ticks": 0
     });
@@ -137,8 +148,14 @@ fn validate(row: &Value, files: u32, hash: &str, ready: bool, hz: u32) -> Result
             return Err(format!("expected {key}={value}, got {}", row[key]).into());
         }
     }
-    for key in TIMES
-        .into_iter()
+    let times = if fixture == "existing" {
+        &TIMES[..2]
+    } else {
+        &TIMES[..]
+    };
+    for key in times
+        .iter()
+        .copied()
         .chain([CPU, SETTLED, RSS, PEAK, "idle_window_s"])
     {
         if !row[key].as_f64().is_some_and(|v| v.is_finite() && v > 0.) {
@@ -193,16 +210,20 @@ fn compare(opts: &Options, files: u32, [base, new]: &[Vec<Value>; 2], hz: u32) -
     failed
 }
 
-fn benchmark(opts: Options) -> Result<ExitCode> {
-    let smoke = env::current_exe()?.with_file_name("smoke-linux");
+fn ticks_per_second() -> Result<u32> {
     let clock = Command::new("getconf").arg("CLK_TCK").output()?;
     if !clock.status.success() {
         return Err("getconf CLK_TCK failed".into());
     }
-    let hz = std::str::from_utf8(&clock.stdout)?
+    Ok(std::str::from_utf8(&clock.stdout)?
         .trim()
         .parse::<NonZeroU32>()?
-        .get();
+        .get())
+}
+
+fn benchmark(opts: Options) -> Result<ExitCode> {
+    let smoke = env::current_exe()?.with_file_name("smoke-linux");
+    let hz = ticks_per_second()?;
     let [before, after] = opts.binaries.each_ref().map(|path| -> Result<_> {
         Ok(
             glib::compute_checksum_for_data(glib::ChecksumType::Sha256, &fs::read(path)?)
@@ -264,7 +285,7 @@ fn collect(
                 if end != profile {
                     return Err("power profile changed during launch".into());
                 }
-                validate(&row, files, &hashes[arm], opts.ready, hz)?;
+                validate(&row, files, &hashes[arm], opts.ready, hz, "generated")?;
                 samples[arm].push(row);
             }
         }
@@ -274,19 +295,29 @@ fn collect(
 }
 
 fn main() -> ExitCode {
-    match options(env::args_os().skip(1)).and_then(|opts| match opts {
-        Some(opts) => benchmark(opts),
-        None => {
-            println!("{HELP}");
-            Ok(ExitCode::SUCCESS)
-        }
-    }) {
+    match run() {
         Ok(code) => code,
         Err(error) => {
             eprintln!("comparison incomplete: {error}");
             ExitCode::from(2)
         }
     }
+}
+
+fn run() -> Result<ExitCode> {
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    if let [mode, binary] = args.as_slice()
+        && mode == "--million"
+    {
+        return million::run(binary);
+    }
+    options(args.into_iter()).and_then(|opts| match opts {
+        Some(opts) => benchmark(opts),
+        None => {
+            println!("{HELP}");
+            Ok(ExitCode::SUCCESS)
+        }
+    })
 }
 
 #[cfg(test)]

@@ -124,7 +124,10 @@ fn rejects_incomplete_or_mismatched_observations() {
     ] {
         let mut row = sample(1000, 0);
         row[key] = bad;
-        assert!(validate(&row, 1000, "before", true, 100).is_err(), "{key}");
+        assert!(
+            validate(&row, 1000, "before", true, 100, "generated").is_err(),
+            "{key}"
+        );
     }
 }
 
