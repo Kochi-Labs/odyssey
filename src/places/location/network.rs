@@ -48,16 +48,18 @@ fn authenticated_shares() {
     check_local();
     if scheme == "missing" {
         location.action().activate(None);
-        location.entry.set_text("sftp://reader@127.0.0.1/");
-        location.entry.emit_activate();
+        let entry = location.entry.get().unwrap();
+        entry.set_text("sftp://reader@127.0.0.1/");
+        entry.emit_activate();
+        let error = &location.feedback.get().unwrap().error;
         wait_for(|| location.pending.borrow().is_none());
         check_local();
-        assert!(location.error.text().contains("GVfs backend"));
-        location.entry.set_text("smb://127.0.0.1/share");
-        location.entry.emit_activate();
+        assert!(error.text().contains("GVfs backend"));
+        entry.set_text("smb://127.0.0.1/share");
+        entry.emit_activate();
         wait_for(|| location.pending.borrow().is_none());
         check_local();
-        assert!(location.error.text().contains("GVfs SMB backend"));
+        assert!(error.text().contains("GVfs SMB backend"));
     } else if scheme == "writable" {
         let addr = TcpListener::bind(("127.0.0.1", 0))
             .unwrap()
@@ -142,12 +144,12 @@ fn exercise(
         assert!(!dir.file().unwrap().uri().contains("odyssey-secret-"));
     });
     location.action().activate(None);
-    location
-        .entry
-        .set_text(&format!("{scheme}://reader:{password}@{addr}/"));
-    location.entry.emit_activate();
-    assert!(location.entry.text().is_empty());
-    assert!(location.pending.borrow().is_none() && !location.error.text().contains(&password));
+    let entry = location.entry.get().unwrap();
+    entry.set_text(&format!("{scheme}://reader:{password}@{addr}/"));
+    entry.emit_activate();
+    let error = &location.feedback.get().unwrap().error;
+    assert!(entry.text().is_empty());
+    assert!(location.pending.borrow().is_none() && !error.text().contains(&password));
     check_local();
     let attempt =
         |path: &str, user: &'static str, pin: Option<String>, credential: Option<&str>| {
@@ -160,7 +162,7 @@ fn exercise(
                 check_folder(file, move || prompt, SortKey::Name),
             );
             wait_for(|| location.pending.borrow().is_none());
-            assert!(!location.error.text().contains(&password));
+            assert!(!error.text().contains(&password));
             assert!(!directory.file().unwrap().uri().contains(&password));
             assert!(!directory.status().contains(&password));
             (attempts.get(), result.choice())
@@ -186,17 +188,17 @@ fn exercise(
     }
     check_local();
     assert_eq!(request("", None), 1);
-    assert!(!location.error.is_visible());
+    assert!(!error.is_visible());
     check_local();
     let attempts = request("", Some("incorrect"));
-    assert!(attempts > 0 && (attempts > 1 || location.error.is_visible()));
+    assert!(attempts > 0 && (attempts > 1 || error.is_visible()));
     check_local();
     // A different identity on this server cannot reuse reader's login.
     let (attempts, _) = attempt("", "other", fingerprint.clone(), Some(&password));
     assert!(attempts > 0);
     check_local();
     let check_listing = || {
-        assert!(!location.error.is_visible());
+        assert!(!error.is_visible());
         assert!(directory.file().unwrap().has_uri_scheme(scheme));
         wait_for(|| directory.is_ready() && directory.n_items() == 3);
         assert!(
@@ -211,17 +213,17 @@ fn exercise(
     }
     directory.open(local);
     request("missing-folder", Some(&password));
-    assert!(location.error.is_visible());
+    assert!(error.is_visible());
     check_local();
 
     if scheme == "davs" {
         request("denied", Some(&password));
-        assert!(location.error.text().contains("Forbidden"));
+        assert!(error.text().contains("Forbidden"));
     } else {
         // rclone hides the inaccessible parent's contents from SFTP.
         request("denied/nested", Some(&password));
     }
-    assert!(location.error.is_visible(), "denied folder was accepted");
+    assert!(error.is_visible(), "denied folder was accepted");
     check_local();
 
     // Watch the server read a fresh directory, then interrupt its response.
@@ -248,21 +250,16 @@ fn exercise(
         request("large", Some(&password));
         assert!(server.0.wait().unwrap().success(), "WebDAV fixture crashed");
     }
-    assert!(location.error.is_visible(), "interrupted listing committed");
+    assert!(error.is_visible(), "interrupted listing committed");
     check_local();
     request("", Some(&password));
-    assert!(location.error.is_visible());
+    assert!(error.is_visible());
     check_local();
     let _restarted = start(&mut command);
     // The SFTP backend tears down the lost mount asynchronously.
     for _ in 0..10 {
         request("", Some(&password));
-        if !location.error.is_visible()
-            || !location
-                .error
-                .text()
-                .contains("Backend currently unmounting")
-        {
+        if !error.is_visible() || !error.text().contains("Backend currently unmounting") {
             break;
         }
         glib::MainContext::default().block_on(glib::timeout_future(Duration::from_millis(200)));

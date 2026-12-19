@@ -104,16 +104,19 @@ fn typed_path_history_and_missing_bookmarks() {
                 })
                 .is_some()
             };
-            let entry = find(root, &|e: &gtk::Entry| {
-                e.tooltip_text().as_deref() == Some("Folder location (Ctrl+L)")
-            })
-            .unwrap();
+            let address = || {
+                find(root, &|e: &gtk::Entry| {
+                    e.tooltip_text().as_deref() == Some("Folder location (Ctrl+L)")
+                })
+            };
+            assert!(address().is_none());
             assert!(
                 app.actions_for_accel("<Control>l")
                     .iter()
                     .any(|s| s == "win.location")
             );
             navigate("win.location");
+            let entry = address().unwrap();
             assert!(WidgetExt::is_visible(&entry));
             wait_for(|| directory.n_items() >= 3);
             entry.set_text("~/my reports");
@@ -204,6 +207,8 @@ fn folder_tree_expands_one_level_and_discards_collapsed_requests() {
                     list.has_css_class("odyssey-tree")
                 })
             };
+            let previous = toggle.prev_sibling().unwrap();
+            assert!(previous.is_visible());
             assert!(view().is_none());
             toggle.set_active(true);
             let list = view().unwrap();
@@ -277,6 +282,13 @@ fn folder_tree_expands_one_level_and_discards_collapsed_requests() {
             });
             toggle.set_active(false);
             assert!(view().is_none());
+            assert!(previous.is_visible());
+            let scroll = toggle.prev_sibling().unwrap();
+            assert!(!scroll.is_visible());
+            toggle.set_active(true);
+            assert_eq!(toggle.prev_sibling().unwrap(), scroll);
+            assert_ne!(view().unwrap(), list);
+            assert!(!previous.is_visible());
             window.close();
         },
     );

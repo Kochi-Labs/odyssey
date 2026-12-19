@@ -54,7 +54,7 @@ fn loopback_samba() {
             check_folder(file.clone(), move || prompt, SortKey::Name),
         );
         wait_for(|| location.pending.borrow().is_none());
-        assert!(!location.error.text().contains(&password));
+        assert!(!location.feedback().error.text().contains(&password));
         assert!(!directory.file().unwrap().uri().contains(&password));
         file
     };
@@ -67,13 +67,13 @@ fn loopback_samba() {
     assert!(
         directory.file().unwrap().equal(&public),
         "Guest mount failed. {}",
-        location.error.text()
+        location.feedback().error.text()
     );
     let private = connect("private", Some(&password));
     assert!(
         directory.file().unwrap().equal(&private),
         "Account mount failed. {}",
-        location.error.text()
+        location.feedback().error.text()
     );
     wait_for(|| directory.is_ready() && directory.n_items() == 1);
     let first = directory.file_at(0).unwrap();
