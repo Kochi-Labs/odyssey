@@ -242,6 +242,8 @@ fn show_browser(app: &gtk::Application, directory: Directory, jobs: &jobs::Jobs)
     show_browser_with_id(app, directory, jobs, "")
 }
 
+const INITIAL_WINDOW_HEIGHT: i32 = 620;
+
 fn show_browser_with_id(
     app: &gtk::Application,
     directory: Directory,
@@ -252,7 +254,7 @@ fn show_browser_with_id(
     let window = gtk::ApplicationWindow::builder()
         .application(app)
         .default_width(960)
-        .default_height(620)
+        .default_height(INITIAL_WINDOW_HEIGHT)
         .css_classes(["odyssey-window"])
         .build();
     if !startup_id.is_empty() {

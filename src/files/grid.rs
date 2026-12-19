@@ -12,6 +12,22 @@ use gtk::{gio, glib, prelude::*};
 use super::view::Mode;
 use crate::{Directory, context_menu, jobs::Jobs};
 
+const MIN_TILE_WIDTH: i32 = 96;
+const MAX_COLUMNS: u32 = 16;
+
+// GTK sizes its offscreen tile pool from max_columns. Round up in steps
+// so small resizes don't repeatedly rebuild the pool. Before allocation
+// allow the full layout.
+fn icon_columns(width: i32) -> u32 {
+    if width <= 0 {
+        return MAX_COLUMNS;
+    }
+    (width as u32)
+        .div_ceil(MIN_TILE_WIDTH as u32)
+        .next_power_of_two()
+        .min(MAX_COLUMNS)
+}
+
 pub(super) struct Grid {
     directory: Directory,
     hidden: gtk::ToggleButton,
@@ -99,7 +115,7 @@ impl Grid {
         let active = self.active.get_or_init(|| {
             let grid = gtk::GridView::builder()
                 .min_columns(1)
-                .max_columns(16)
+                .max_columns(MAX_COLUMNS)
                 .build();
             let tiles = Rc::new(Tiles::default());
             let factory = tiles.factory();
@@ -140,7 +156,6 @@ impl Grid {
                     .set_policy(gtk::PolicyType::Automatic, gtk::PolicyType::Never);
             } else {
                 active.grid.set_orientation(gtk::Orientation::Vertical);
-                active.grid.set_max_columns(16);
                 active
                     .scroll
                     .set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
@@ -148,6 +163,9 @@ impl Grid {
         }
         active.tiles.apply(size, strip || thumbnails);
         if active.grid.model().is_none() {
+            if !strip {
+                active.grid.set_max_columns(icon_columns(body.width()));
+            }
             details.set_visible(false);
             active.grid.set_model(list.model().as_ref());
             active.scroll.set_visible(true);
@@ -218,10 +236,17 @@ impl Tiles {
                     #[weak]
                     tiles,
                     move |_| {
-                        if (tiles.thumbnails.get() || tiles.remote.get())
-                            && grid.is_mapped()
-                            && tiles.dirty.replace(false)
-                        {
+                        if !tiles.dirty.get() || !grid.is_mapped() {
+                            return;
+                        }
+                        tiles.dirty.set(false);
+                        if grid.orientation() == gtk::Orientation::Vertical {
+                            let columns = icon_columns(grid.width());
+                            if columns != grid.max_columns() {
+                                grid.set_max_columns(columns);
+                            }
+                        }
+                        if tiles.thumbnails.get() || tiles.remote.get() {
                             let mut deferred = false;
                             for tile in tiles.recycled.borrow().iter().filter_map(Weak::upgrade) {
                                 deferred |= tile.update_thumbnail(&grid);
@@ -325,7 +350,7 @@ impl Tile {
 
     fn resize(&self, size: i32) {
         self.icon.set_pixel_size(size);
-        self.name.set_width_request(size.max(96));
+        self.name.set_width_request(size.max(MIN_TILE_WIDTH));
     }
 
     fn clear(&self) {
@@ -523,8 +548,16 @@ pub(super) fn verify_thumbnails() {
     wait_for(|| old.is_cancelled() && width("499.png") == Some(11));
     grid.apply(&list, Mode::Icons, false, 64, None, true);
     wait_for(|| tile("499.png").is_some_and(|t| t.icon.gicon().is_some()));
+    model.select_item(499, true);
+    window.set_default_size(810, 360);
+    wait_for(|| active.grid.width() > 768 && active.grid.max_columns() == 16);
+    window.set_default_size(500, 360);
+    wait_for(|| active.grid.width() <= 768 && active.grid.max_columns() == 8);
+    assert!(model.is_selected(499));
+    model.unselect_all();
     grid.apply(&list, Mode::Gallery, false, 64, None, true);
     wait_for(|| width("000.png") == Some(17));
+    assert_eq!(active.grid.max_columns(), 1);
     grid.apply(&list, Mode::Gallery, false, 96, None, true);
     let horizontal = active.scroll.hadjustment();
     wait_for(|| !active.tiles.dirty.get() && horizontal.upper() > horizontal.page_size());
@@ -532,4 +565,20 @@ pub(super) fn verify_thumbnails() {
     wait_for(|| width("499.png") == Some(11));
     window.close();
     fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn icon_pool_allows_every_column_that_can_fit() {
+    for (width, expected) in [
+        (0, 16),
+        (1, 1),
+        (96, 1),
+        (97, 2),
+        (713, 8),
+        (768, 8),
+        (769, 16),
+        (3840, 16),
+    ] {
+        assert_eq!(icon_columns(width), expected, "width {width}");
+    }
 }

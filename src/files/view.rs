@@ -676,10 +676,28 @@ pub(crate) fn verify_display(app: &gtk::Application, directory: &Directory) {
         .filter_map(Weak::upgrade)
         .filter(|row| row.icon.get().is_some())
         .count();
+    // Default Details has a 20 px icon and two 7 px margins. Larger fonts
+    // can only reduce the number of rows that fit in two pages.
+    const DETAIL_HEIGHT: u32 = 20 + 2 * 7;
+    let initial = (crate::INITIAL_WINDOW_HEIGHT as u32).div_ceil(DETAIL_HEIGHT) as usize;
+    let two_pages = (2. * adjustment.page_size() / f64::from(DETAIL_HEIGHT)).ceil() as usize;
     assert!(
-        icon_rows <= (super::INITIAL_ICON_ROWS as usize).max(2 * visible_limit),
+        icon_rows <= initial.max(two_pages + 2),
         "{icon_rows} icons allocated before scrolling"
     );
+    // The test folder is ungrouped. Only rows prepared for an icon need
+    // a horizontal container. Buffered names still expose the actual file.
+    for row in view.rows.borrow().iter().filter_map(Weak::upgrade) {
+        assert_eq!(row.row.get().is_some(), row.icon.get().is_some());
+        if row.row.get().is_none()
+            && let Some(item) = row.item.upgrade()
+        {
+            assert_eq!(item.child().as_ref(), Some(row.name.upcast_ref()));
+            if let Some(info) = item.item().and_downcast::<gio::FileInfo>() {
+                assert_eq!(row.name.text(), info.display_name());
+            }
+        }
+    }
     let detail_rows = view
         .rows
         .borrow()
@@ -709,18 +727,23 @@ pub(crate) fn verify_display(app: &gtk::Application, directory: &Directory) {
         .borrow()
         .iter()
         .filter_map(Weak::upgrade)
-        .filter(|row| row.row.is_mapped() && !row.has_fields() && row.name.width() > 0)
+        .filter(|row| row.content().is_mapped() && !row.has_fields() && row.name.width() > 0)
         .min_by_key(|row| row.icon.get().is_some())
     {
         let [size, modified, ..] = first.widths.get().0;
+        let inset = if buffered.row.get().is_none() {
+            super::ROW_INSET
+        } else {
+            0
+        };
         assert_eq!(
             buffered.name.margin_end(),
-            size + modified + 2 * super::GUTTER
+            inset + size + modified + 2 * super::GUTTER
         );
         assert_eq!(buffered.name.width(), first.name.width());
-        assert_eq!(buffered.row.height(), first.row.height());
+        assert_eq!(buffered.content().height(), first.content().height());
         if buffered.icon.get().is_none() {
-            assert_eq!(buffered.name.margin_start(), 20 + super::GUTTER);
+            assert_eq!(buffered.name.margin_start(), inset + 20 + super::GUTTER);
         }
     }
     adjustment.set_value(1.);
@@ -732,11 +755,11 @@ pub(crate) fn verify_display(app: &gtk::Application, directory: &Directory) {
             .borrow()
             .iter()
             .filter_map(Weak::upgrade)
-            .find(|row| row.row.is_mapped() && row.name.text().starts_with("file-99999"))
+            .find(|row| row.content().is_mapped() && row.name.text().starts_with("file-99999"))
     };
     let visible = || {
         last().is_some_and(|row| {
-            row.row.compute_bounds(&list).is_some_and(|bounds| {
+            row.content().compute_bounds(&list).is_some_and(|bounds| {
                 bounds.y() >= 0. && bounds.y() + bounds.height() <= list.height() as f32
             })
         })
@@ -750,7 +773,7 @@ pub(crate) fn verify_display(app: &gtk::Application, directory: &Directory) {
         assert_eq!(columns.name.margin_start(), 0);
         assert_eq!(
             columns.item.upgrade().unwrap().child().as_ref(),
-            Some(columns.row.upcast_ref())
+            Some(columns.row.get().unwrap().upcast_ref())
         );
     }
     rows.focus_position(&list, 99_999);
