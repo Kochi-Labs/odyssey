@@ -6,9 +6,9 @@ Odyssey is a native Linux file explorer written in Rust with GTK4. It lists fold
 
 | List a 1,000-file folder | List a 100,000-file folder | Resident RAM at 100,000 files | CPU time to list 100,000 files |
 | :---: | :---: | :---: | :---: |
-| **0.46 s** AC<br>**0.83 s** battery<br>Dolphin 0.79 s<br>Nautilus 1.52 s | **0.51 s** AC<br>**0.83 s** battery<br>Dolphin 2.48 s<br>Nautilus 4.17 s | **60.83 MiB** AC<br>**60.91 MiB** battery<br>Dolphin 213.16 MiB<br>Nautilus 252.88 MiB | **0.140 s** AC<br>**0.220 s** battery<br>Dolphin 7.74 s<br>Nautilus 4.95 s |
+| **0.24 s** desktop ready<br>**0.82 s** including KWin<br>Dolphin 0.79 s<br>Nautilus 1.52 s | **0.24 s** desktop ready<br>**0.86 s** including KWin<br>Dolphin 2.48 s<br>Nautilus 4.17 s | **60.93 MiB** desktop ready<br>**60.90 MiB** including KWin<br>Dolphin 213.16 MiB<br>Nautilus 252.88 MiB | **0.230 s** desktop ready<br>**0.260 s** including KWin<br>Dolphin 7.74 s<br>Nautilus 4.95 s |
 
-The **Odyssey** figures are medians from ten launches per folder and power mode, except for 100,000 files on AC power, where only two launches completed. All used warm filesystem caches. Dolphin 26.08.2 and GNOME Files (Nautilus) 50.4 are historical medians from three launches each on the same Btrfs/NVMe volume. Power conditions may differ. [Benchmark details](#benchmark-details)
+We measured **Odyssey** on battery. Each figure is the median of ten fresh launches per folder and timing mode. **Desktop ready** starts Odyssey after KWin responds. **Including KWin** keeps the original timer, which includes the wait for a newly started compositor. Dolphin 26.08.2 and GNOME Files (Nautilus) 50.4 are historical results from three launches each using the original timer. Their power conditions were not matched. [Benchmark details](#benchmark-details)
 
 ## Run locally
 
@@ -353,21 +353,23 @@ Size and Modified collect the active sort field on a background worker. On Linux
 
 ## Benchmark details
 
-We compared `ad3a198` with `ed14187` on Fedora 44, Linux 7.3.9, Core Ultra 5 125H, Btrfs/NVMe, Rust 1.97.1 and GTK 4.22.5. Each fresh release process ran in a private KWin Wayland session with Cairo, Adwaita and warm filesystem caches. We used `smoke-linux --files N --navigation BINARY` and timed the full sorted count through accessibility.
+### Battery performance
 
-**AC power.** With `balance_performance`, all ten small-folder and both large-folder candidate launches finished within 600 ms. At 1,000 files, median launch time went from 454.6 to 462.2 ms, the slowest launch from 505.9 to 488.2 ms, CPU from 100 to 90 ms and median RSS from 58.54 to 58.63 MiB. The two new 100,000-file launches took 476.1 and 538.4 ms. Power changed during the second baseline run, leaving only one complete large-folder pair on AC. These two observations are preliminary.
+We compared `52d63fa` and `bb2eac1` on battery with the CPU preference set to `balance_power`. Each run checked the power source and CPU preference before and after launch. We used Fedora 44, Linux 7.3.9, Core Ultra 5 125H, Btrfs/NVMe, Rust 1.97.1, GTK 4.22.5, Cairo, Adwaita and warm filesystem caches. The tests open a new Odyssey process on each run and check the full sorted count through accessibility.
 
-**Battery power.** After the power change, we completed ten alternating pairs per size with `balance_power`. We repeated both sides of any pair that crossed power profiles. Comparing AC and battery timings directly would overstate the benefit of the code changes.
+**Desktop ready.** We ran ten alternating release pairs per folder size with `smoke-linux --ready-desktop --files N --navigation BINARY`. This models opening Odyssey while the desktop is running. All 20 candidate launches finished under 265 ms, meeting both the 450 ms and 600 ms goals.
 
-**1,000 files.** Median launch time went from 835.1 to 828.8 ms and the slowest launch from 901.3 to 957.0 ms. The new build finished sooner in four of ten pairs. Median time to the first populated frame went from 767.0 to 763.0 ms. Process CPU at the full count went from 180.0 to 190.0 ms and cumulative CPU four seconds later from 185.0 to 190.0 ms. Median RSS went from 58.63 to 58.58 MiB. The largest recorded peak went from 59.09 to 59.45 MiB.
+**1,000 files.** On a running desktop, median time to the full count went from 226.1 to 236.9 ms. The slowest launch went from 264.7 to 264.2 ms. The candidate was quicker in four of ten pairs. Median time to the first populated frame went from 152.7 to 156.0 ms. Process CPU at the count went from 180 to 190 ms and cumulative CPU four seconds later from 185 to 190 ms. Median resident memory went from 58.55 to 58.53 MiB and the highest peak from 58.82 to 58.74 MiB. Returning with **Back** took 354.9 ms at the median.
 
-**100,000 files.** Median launch time went from 826.2 to 833.2 ms and the slowest launch from 890.2 to 882.2 ms. The new build finished sooner in three of ten pairs. Median time to the first populated frame went from 770.1 to 766.1 ms. Process CPU at the full count went from 235.0 to 220.0 ms and cumulative CPU four seconds later from 245.0 to 225.0 ms. Median RSS went from 60.85 to 60.91 MiB. The largest recorded peak went from 61.68 to 61.15 MiB. Median Back navigation time went from 358.8 to 363.5 ms.
+**100,000 files.** On a running desktop, median time to the full count went from 251.7 to 240.3 ms. The slowest launch went from 277.8 to 254.2 ms. The candidate was quicker in seven of ten pairs. Median time to the first populated frame went from 170.8 to 170.9 ms. Process CPU at the count went from 235 to 230 ms and cumulative CPU four seconds later from 240 to 230 ms. Median resident memory went from 60.86 to 60.93 MiB and the highest peak from 61.05 to 61.11 MiB. Returning with **Back** took 370.3 ms at the median.
 
-All 20 candidate launches on battery exceeded 450, 600 and 700 ms. Median CPU time at 100,000 files was 70 ms above the 150 ms goal. All 40 idle samples recorded zero CPU ticks over three seconds. CPU counters advance in 10 ms steps. The executable shrank by 4,640 bytes to 6,069,344 bytes.
+**Including KWin.** We ran the new build ten more times per size without `--ready-desktop`. The timer starts at application launch while the private compositor is still starting. Opening 1,000 files took 818.9 ms (909.4 ms slowest), with the first populated frame at 741.4 ms. Opening 100,000 files took 857.5 ms (978.5 ms slowest), with the first populated frame at 786.7 ms. All 20 full launches exceeded 700 ms and missed the 600 ms goal. Median process CPU at 100,000 files was 260 ms, above the 150 ms goal. In two separate diagnostic runs on the baseline, the first Wayland reply took 629 and 548 ms. It took 0.3 ms in a diagnostic run with the desktop ready.
 
-The full launch timer includes waiting for KWin to respond. In a separate battery test, `--ready-desktop` waited for a Wayland response before starting a fresh Odyssey process. In five runs per size, median times were 220.5 ms (254.9 ms slowest) for 1,000 files and 224.5 ms (246.7 ms slowest) for 100,000. These timings are excluded from the comparison above.
+All 60 three-second idle samples recorded zero CPU ticks. CPU counters advance in 10 ms steps. The release executable shrank by 5,368 bytes to 6,063,976 bytes.
 
-Odyssey detects sequences of filenames that are already in order. When one block can move into place, it rotates the rows in memory. Interleaved sequences use the general sorter. Short names compare directly in their existing fixed-size storage. The Places sidebar creates optional buttons only for confirmed directories.
+**Switching views.** On a 100,000-file folder, median time from Icons to Details fell from 61.4 to 37.0 ms. The opposite direction went from 88.5 to 90.7 ms. Filtering fell from 43.4 to 33.5 ms. These are five separate alternating pairs in instrumented release builds. Odyssey now removes each recycled row directly, skips unchanged layouts and reads the row’s file information once for both its heading and its name.
+
+[Earlier measurements including the power transition](https://github.com/Kochi-Labs/odyssey/pull/170)
 
 ### Earlier battery measurements
 
@@ -379,7 +381,7 @@ At 100,000 files the baseline took 845.3 ms median and 921.0 ms at worst. The ne
 
 All ten launches per size exceeded both 450 ms and 700 ms. Median CPU time at 100,000 files exceeded the 150 ms goal by 105 ms. The 100,000-file count appeared sooner in four of ten pairs. The median paired change was 3.9 ms slower, so the lower overall median does not establish a speedup. The CPU counter advances in 10 ms steps, so the 5 ms difference between medians is inconclusive. All 40 three-second idle samples recorded zero CPU ticks. The release executable grew by 4,200 bytes to 6,073,984 bytes.
 
-To separate the Wayland startup wait, we ran `adfa78e` five more times per folder on battery with `--ready-desktop`. This mode starts a fresh Odyssey process after KWin responds. Opening 1,000 files took 263.1 ms median (275.1 ms slowest) and 100,000 files took 232.4 ms median (273.8 ms slowest). All ten of these launches finished under 450 ms. The comparison at the top uses the full launch timer.
+To separate the Wayland startup wait, we ran `adfa78e` five more times per folder on battery with `--ready-desktop`. This mode starts a fresh Odyssey process after KWin responds. Opening 1,000 files took 263.1 ms median (275.1 ms slowest) and 100,000 files took 232.4 ms median (273.8 ms slowest). All ten of these launches finished under 450 ms. The current comparison reports both timing modes.
 
 Separate release profiles of a 100,000-file folder showed 205 row bindings at startup, down from 410, with 12 metadata requests in both builds. Median row setup CPU fell from 5.18 to 2.95 ms. Across 20 paired searches of 100,000 files, 100 matches took 27.91 ms on the baseline and 28.60 ms on the new build. CPU went from 40.09 to 39.33 ms. With 100,000 matches, elapsed time went from 73.93 to 73.32 ms and process RSS from 62.37 to 61.08 MiB. Search keeps short filename offsets in 16 bits and stores larger offsets separately.
 
@@ -693,11 +695,11 @@ bench=target/release/examples/smoke-linux
 For the ready desktop measurements install `wayland-info` from wayland-utils. This flag waits for a Wayland round trip before launching a fresh file manager. Omit it to include the compositor wait.
 
 ```sh
-"$bench" --ready-desktop --files 1000 --max-load-ms 450 target/release/odyssey
-"$bench" --ready-desktop --files 100000 --max-load-ms 450 target/release/odyssey
+"$bench" --ready-desktop --files 1000 --navigation --max-load-ms 450 target/release/odyssey
+"$bench" --ready-desktop --files 100000 --navigation --max-load-ms 450 target/release/odyssey
 ```
 
-The fixture lives on the filesystem containing `TMPDIR`. Repeat the Dolphin and Nautilus commands with `--files 1000` for the smaller workload. Odyssey’s `--navigation` flag records the first populated frame and returning to the folder with **Back**. The 600 ms check applies to launch through the observed count. To verify live updates against a fresh scan after a burst of edits, run `cargo test --locked monitor_burst_matches_a_fresh_scan`.
+The fixture lives on the filesystem containing `TMPDIR`. Repeat the Dolphin and Nautilus commands with `--files 1000` for the smaller workload. Odyssey’s `--navigation` flag records the first populated frame and returning to the folder with **Back**. The 600 ms check applies to launch through the observed count. Omit `--max-load-ms` and its value to record all timings regardless of threshold. To verify live updates against a fresh scan after a burst of edits, run `cargo test --locked monitor_burst_matches_a_fresh_scan`.
 
 For a first visit to a prepared directory, pass its known visible count. The benchmark opens the directory as supplied and records the first populated frame, observed count, CPU and RSS. It leaves the folder contents alone. The cache state depends on how you prepared the filesystem.
 
