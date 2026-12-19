@@ -300,7 +300,7 @@ mod imp {
         pub(super) error: Cell<bool>,
         pub(super) ready: Cell<bool>,
         pub(super) linked_manifest: Cell<bool>,
-        pub(super) monitor: RefCell<Option<gio::Cancellable>>,
+        pub(super) monitor: RefCell<Option<monitor::Watch>>,
         pub(super) scan: RefCell<Option<gio::Cancellable>>,
         pub(super) warmup: RefCell<Option<gio::Cancellable>>,
         pub(super) refresh: RefCell<Option<glib::JoinHandle<()>>>,
@@ -805,7 +805,13 @@ impl Directory {
         let state = self.imp();
         (
             state.scan.borrow().clone().expect("pending scan"),
-            state.monitor.borrow().clone().expect("active monitor"),
+            state
+                .monitor
+                .borrow()
+                .as_ref()
+                .expect("active monitor")
+                .token
+                .clone(),
         )
     }
 

@@ -12,6 +12,21 @@ use std::{
 pub(super) const SETUP_BUDGET: Duration = Duration::from_millis(100);
 pub(super) type Setup = sync::Receiver<()>;
 
+pub(super) struct Watch {
+    pub(super) token: gio::Cancellable,
+    receiver: glib::JoinHandle<()>,
+}
+
+impl Watch {
+    pub(super) fn cancel(self) {
+        // Detach the UI future on its owning thread before the monitor
+        // drops its senders. The UI context may never be iterated again.
+        self.receiver.abort();
+        drop(self.receiver);
+        self.token.cancel();
+    }
+}
+
 enum Event {
     Changed(gio::File, Option<gio::File>, gio::FileMonitorEvent),
     Reconcile,
@@ -41,12 +56,11 @@ fn context(native: bool) -> &'static glib::MainContext {
 
 pub(super) fn watch(directory: &Directory, folder: &gio::File) -> Setup {
     let cancel = gio::Cancellable::new();
-    directory.imp().monitor.replace(Some(cancel.clone()));
     let (ready, setup) = sync::channel();
     let (mut send, mut receive) = mpsc::channel(128);
     let weak = directory.downgrade();
     let token = cancel.clone();
-    glib::spawn_future_local(async move {
+    let receiver = glib::spawn_future_local(async move {
         while let Some(event) = receive.next().await {
             let Some(dir) = weak.upgrade() else { break };
             if token.is_cancelled() {
@@ -65,6 +79,10 @@ pub(super) fn watch(directory: &Directory, folder: &gio::File) -> Setup {
             }
         }
     });
+    directory.imp().monitor.replace(Some(Watch {
+        token: cancel.clone(),
+        receiver,
+    }));
     let folder = folder.clone();
     let deadline = Instant::now() + SETUP_BUDGET;
     let queued = cancel.clone();
@@ -227,6 +245,36 @@ fn blocked_enumeration_leaves_workers_for_other_paths() {
             .await
             .unwrap();
         });
+    })
+    .unwrap();
+}
+
+#[test]
+fn stop_releases_receiver_before_ui_context_teardown() {
+    let folder = tempfile::tempdir().unwrap();
+    let ui = glib::MainContext::new();
+    ui.with_thread_default(|| {
+        let directory: Directory = glib::Object::new();
+        let setup = watch(&directory, &gio::File::for_path(folder.path()));
+        setup.recv_timeout(Duration::from_secs(2)).unwrap();
+        // Poll the receiver once, then stop dispatching UI events as when
+        // the last window closes. Its worker must not own the last UI task.
+        assert!(ui.iteration(false));
+        let token = directory
+            .imp()
+            .monitor
+            .borrow()
+            .as_ref()
+            .unwrap()
+            .token
+            .downgrade();
+        directory.stop();
+        // Give the monitor thread time to cancel without pumping the UI.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while token.upgrade().is_some() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(token.upgrade().is_none(), "watch receiver still alive");
     })
     .unwrap();
 }
