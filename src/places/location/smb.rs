@@ -133,8 +133,8 @@ fn loopback_samba() {
         browser.activate_action("win.close-tab", None).unwrap();
         assert!(initial.directory.file().unwrap().equal(&nested));
         window.close();
-        // A controller may retain a closed pane's model beyond the window.
-        initial.directory.clone()
+        // GTK may retain window actions, controllers and models after close.
+        (initial, tabs, window)
     };
     wait_for(|| crate::network::panes_on(&private) == 0);
     drop(retained);
