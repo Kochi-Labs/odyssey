@@ -62,7 +62,7 @@ impl Grid {
                 for tile in tiles.recycled.borrow().iter().filter_map(Weak::upgrade) {
                     tile.bind(tiles.thumbnails.get(), enabled);
                 }
-                tiles.dirty.set(enabled);
+                tiles.dirty.set(true);
                 active.grid.queue_draw();
             }
         }
@@ -193,8 +193,8 @@ impl Tiles {
         }
     }
 
-    // GTK maps many offscreen tiles. Check final bounds before starting a
-    // network read, and cancel requests as soon as their tiles scroll away.
+    // GTK maps many offscreen tiles. Wait for layout before starting any
+    // reads and cancel work as soon as its icon leaves the viewport.
     fn watch_viewport(self: &Rc<Self>, grid: &gtk::GridView, scroll: &gtk::ScrolledWindow) {
         for adjustment in [scroll.hadjustment(), scroll.vadjustment()] {
             let tiles = self.clone();
@@ -218,9 +218,16 @@ impl Tiles {
                     #[weak]
                     tiles,
                     move |_| {
-                        if tiles.remote.get() && grid.is_mapped() && tiles.dirty.replace(false) {
+                        if (tiles.thumbnails.get() || tiles.remote.get())
+                            && grid.is_mapped()
+                            && tiles.dirty.replace(false)
+                        {
+                            let mut deferred = false;
                             for tile in tiles.recycled.borrow().iter().filter_map(Weak::upgrade) {
-                                tile.remote_in_view(&grid);
+                                deferred |= tile.update_thumbnail(&grid);
+                            }
+                            if deferred {
+                                thumbnails::when_available(&tiles, &grid);
                             }
                         }
                     }
@@ -275,8 +282,8 @@ struct Tile {
     item: glib::WeakRef<gtk::ListItem>,
     icon: gtk::Image,
     name: gtk::Label,
-    request: RefCell<Option<gio::Cancellable>>,
-    remote: RefCell<Option<(gio::FileInfo, gio::File)>>,
+    candidate: RefCell<Option<(gio::FileInfo, gio::File)>>,
+    request: RefCell<Option<thumbnails::Handle>>,
 }
 
 impl Tile {
@@ -312,7 +319,7 @@ impl Tile {
             icon,
             name,
             request: RefCell::default(),
-            remote: RefCell::default(),
+            candidate: RefCell::default(),
         }
     }
 
@@ -322,33 +329,37 @@ impl Tile {
     }
 
     fn clear(&self) {
-        self.remote.take();
-        if let Some(request) = self.request.take() {
-            request.cancel();
-        }
+        self.candidate.take();
+        self.request.take();
         self.icon.clear();
     }
 
-    fn remote_in_view(&self, grid: &gtk::GridView) {
-        let remote = self.remote.borrow();
-        let Some((info, file)) = remote.as_ref() else {
-            return;
+    // Only queue saturation needs a retry. A cache hit or failed decode
+    // stays resolved until the tile leaves the viewport or is rebound.
+    fn update_thumbnail(&self, grid: &gtk::GridView) -> bool {
+        let candidate = self.candidate.borrow();
+        let Some((info, file)) = candidate.as_ref() else {
+            return false;
         };
         let visible = self.icon.compute_bounds(grid).is_some_and(|bounds| {
-            bounds.x() < grid.width() as f32
+            bounds.width() > 0.
+                && bounds.height() > 0.
+                && bounds.x() < grid.width() as f32
                 && bounds.x() + bounds.width() > 0.
                 && bounds.y() < grid.height() as f32
                 && bounds.y() + bounds.height() > 0.
         });
         if !visible {
-            if let Some(request) = self.request.take() {
-                request.cancel();
+            if self.request.take().is_some() {
                 self.icon.set_icon_name(Some("image-x-generic"));
             }
         } else if self.request.borrow().is_none() {
-            self.request
-                .replace(thumbnails::request(info.clone(), file.clone(), &self.icon));
+            let Some(request) = thumbnails::request(info, file, &self.icon) else {
+                return true;
+            };
+            self.request.replace(Some(request));
         }
+        false
     }
 
     fn bind(&self, thumbnails: bool, remote: bool) {
@@ -380,24 +391,12 @@ impl Tile {
             && let Some(file) = info
                 .attribute_object("standard::file")
                 .and_downcast::<gio::File>()
+            && ((thumbnails && file.is_native())
+                || (remote
+                    && crate::inspect::thumbnail_candidate(&info)
+                    && crate::inspect::remote(&file)))
         {
-            if thumbnails && file.is_native() {
-                self.request
-                    .replace(thumbnails::request(info, file, &self.icon));
-            } else if remote
-                && crate::inspect::thumbnail_candidate(&info)
-                && crate::inspect::remote(&file)
-            {
-                self.remote.replace(Some((info, file)));
-            }
-        }
-    }
-}
-
-impl Drop for Tile {
-    fn drop(&mut self) {
-        if let Some(request) = self.request.take() {
-            request.cancel();
+            self.candidate.replace(Some((info, file)));
         }
     }
 }
@@ -464,19 +463,59 @@ pub(super) fn verify_thumbnails() {
             .and_downcast::<gtk::gdk::Texture>()
             .map(|t| t.width())
     };
-    wait_for(|| tile("000.png").is_some_and(|t| t.icon.gicon().is_some()));
+    wait_for(|| {
+        active.grid.height() > 0
+            && tile("000.png").is_some_and(|t| t.icon.height() > 0 && t.icon.gicon().is_some())
+    });
     let mut events = [0; 128];
     assert_eq!(
         rustix::io::read(&reads, &mut events),
         Err(rustix::io::Errno::WOULDBLOCK)
     );
+    // Clip the first icon but leave its label visible. GTK can map just
+    // the intersecting rows, with no fully offscreen row to sample.
+    let adjustment = active.scroll.vadjustment();
+    let bounds = |t: &Tile| t.icon.compute_bounds(&active.grid).unwrap();
+    let first_icon = bounds(&tile("000.png").unwrap());
+    adjustment.set_value(f64::from(first_icon.y() + first_icon.height() + 1.));
+    wait_for(|| {
+        tile("000.png").is_some_and(|t| {
+            let rect = bounds(&t);
+            rect.y() + rect.height() <= 0.
+        })
+    });
     grid.apply(&list, Mode::Icons, true, 64, None, true);
+    // Wait for a visible thumbnail to finish before testing the clipped one.
+    wait_for(|| {
+        active
+            .tiles
+            .recycled
+            .borrow()
+            .iter()
+            .filter_map(Weak::upgrade)
+            .any(|t| {
+                t.icon
+                    .paintable()
+                    .is_some_and(|image| image.is::<gtk::gdk::Texture>())
+            })
+    });
+    assert!(
+        tile("000.png")
+            .is_some_and(|t| t.candidate.borrow().is_some() && t.request.borrow().is_none())
+    );
+    assert_eq!(
+        rustix::io::read(&reads, &mut events),
+        Err(rustix::io::Errno::WOULDBLOCK)
+    );
+    adjustment.set_value(0.);
     wait_for(|| width("000.png") == Some(11));
     assert!(rustix::io::read(&reads, &mut events).unwrap() > 0);
+    let old = match tile("001.png").unwrap().request.borrow().as_ref() {
+        Some(thumbnails::Handle::Requested(cancel)) => cancel.clone(),
+        _ => panic!("expected a native thumbnail request"),
+    };
     fs::write(&first, png(17)).unwrap();
     wait_for(|| width("000.png") == Some(17));
-    let adjustment = active.scroll.vadjustment();
-    let old = tile("001.png").unwrap().request.borrow().clone().unwrap();
     for step in [6, 2, 9, 4, 1, 10] {
         adjustment.set_value((adjustment.upper() - adjustment.page_size()) * f64::from(step) / 10.);
         glib::MainContext::default().block_on(glib::timeout_future(Duration::from_millis(25)));
@@ -484,6 +523,13 @@ pub(super) fn verify_thumbnails() {
     wait_for(|| old.is_cancelled() && width("499.png") == Some(11));
     grid.apply(&list, Mode::Icons, false, 64, None, true);
     wait_for(|| tile("499.png").is_some_and(|t| t.icon.gicon().is_some()));
+    grid.apply(&list, Mode::Gallery, false, 64, None, true);
+    wait_for(|| width("000.png") == Some(17));
+    grid.apply(&list, Mode::Gallery, false, 96, None, true);
+    let horizontal = active.scroll.hadjustment();
+    wait_for(|| !active.tiles.dirty.get() && horizontal.upper() > horizontal.page_size());
+    horizontal.set_value(horizontal.upper() - horizontal.page_size());
+    wait_for(|| width("499.png") == Some(11));
     window.close();
     fs::remove_dir_all(folder).unwrap();
 }

@@ -19,6 +19,13 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  core:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo +stable test --locked -p odyssey-core
+      - run: python3 scripts/test-compare-launch.py
+
   check:
     runs-on: ubuntu-24.04
     env:
@@ -26,7 +33,7 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: '0'
     steps:
       - uses: actions/checkout@v4
-      - run: cargo +stable fmt --check
+      - run: cargo +stable fmt --all -- --check
       - name: Install GTK and headless test dependencies
         run: |
           sudo apt-get update -qq
@@ -35,9 +42,9 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: dbus-run-session -- xvfb-run -a cargo +stable test --locked -- --include-ignored --test-threads=1
+      - run: dbus-run-session -- xvfb-run -a cargo +stable test --locked -p odyssey -- --include-ignored --test-threads=1
       - run: cargo +stable build --locked
-      - run: cargo +stable clippy --locked --all-targets -- -D warnings
+      - run: cargo +stable clippy --locked --workspace --all-targets -- -D warnings
 
   network:
     runs-on: ubuntu-24.04

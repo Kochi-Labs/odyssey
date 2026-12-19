@@ -410,11 +410,11 @@ fn grouping_filename_choices_skip_timestamp_reads() {
     .unwrap()
     .unwrap();
     assert_eq!(SORT_QUERIES.get(), 1);
-    let VisibleRows::Grouped { headings, .. } = groups.visible(3, |_| true) else {
-        unreachable!()
-    };
-    assert_eq!(headings.len(), 2);
-    assert!(headings[&2].ends_with("1970") || headings[&2].ends_with("1969"));
+    let visible = groups.visible(3, |_| true);
+    assert!(visible.heading(0).is_some());
+    assert!(visible.heading(1).is_none());
+    let heading = visible.heading(2).unwrap();
+    assert!(heading.ends_with("1970") || heading.ends_with("1969"));
 
     let modified = order.activate(SortKey::Modified);
     let (entries, values) = scan_sorted(&folder, modified, &cancel).unwrap();
@@ -470,20 +470,19 @@ fn grouping_casefold_and_trash_display_names() {
             )
             .unwrap()
             .unwrap();
-            let VisibleRows::Grouped { headings, .. } = groups.visible(entries.len(), |_| true)
-            else {
-                unreachable!()
-            };
-            headings
+            let visible = groups.visible(entries.len(), |_| true);
+            (0..visible.len())
+                .filter_map(|i| visible.heading(i).map(|h| (i, h.to_owned())))
+                .collect::<Vec<_>>()
         };
         let ext = headings(GroupBy::Extension);
         assert_eq!(ext.len(), 3);
-        assert_eq!(ext[&2].as_ref(), "É");
-        let related = headings(GroupBy::Related);
-        assert_eq!(related.len(), 2);
-        assert_eq!(related[&0].as_ref(), "c");
-        assert_eq!(related[&2].as_ref(), "Other files");
-        assert_eq!(headings(GroupBy::Kind)[&0].as_ref(), "Images");
+        assert_eq!(ext[2], (2, "É".to_owned()));
+        assert_eq!(
+            headings(GroupBy::Related),
+            [(0, "c".to_owned()), (2, "Other files".to_owned())]
+        );
+        assert_eq!(headings(GroupBy::Kind)[0], (0, "Images".to_owned()));
         if trash {
             assert_eq!(entries[0].name(), Path::new("opaque-0"));
         }

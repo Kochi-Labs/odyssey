@@ -8,7 +8,7 @@ pub(crate) use sort::{SortKey, SortOrder, SortValues, merge_sorted, resort};
 
 use std::{
     collections::HashSet,
-    ffi::{CStr, OsStr, OsString},
+    ffi::{OsStr, OsString},
     fs, io,
     io::{BufRead, Read},
     os::unix::{
@@ -26,10 +26,10 @@ use gtk::{
 };
 
 use crate::trash::Generation;
+use odyssey_core::native;
 use rustix::{
     fd::OwnedFd,
-    fs::{AtFlags, FileType, Mode, OFlags, RawDir, open, statat},
-    io::Errno,
+    fs::{FileType, Mode, OFlags, open},
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -430,64 +430,28 @@ impl EntryBatch {
     }
 }
 
-fn native_kind(
-    fd: &OwnedFd,
-    name: &CStr,
-    mut kind: FileType,
-) -> Result<Option<(FileKind, bool)>, glib::Error> {
-    if kind == FileType::Unknown {
-        // Some filesystems leave d_type unset. Anchor both lookups to the
-        // open directory, even if its pathname changes during enumeration.
-        kind = match statat(fd, name, AtFlags::SYMLINK_NOFOLLOW) {
-            Ok(stat) => FileType::from_raw_mode(stat.st_mode),
-            Err(Errno::NOENT) => return Ok(None),
-            Err(error) => return Err(io_error(error.into())),
-        };
-    }
-    let is_symlink = kind == FileType::Symlink;
-    if is_symlink && let Ok(stat) = statat(fd, name, AtFlags::empty()) {
-        kind = FileType::from_raw_mode(stat.st_mode);
-    }
-    let kind = match kind {
-        FileType::RegularFile => gio::FileType::Regular,
-        FileType::Directory => gio::FileType::Directory,
-        FileType::Symlink => gio::FileType::SymbolicLink,
-        _ => gio::FileType::Special,
-    };
-    Ok(Some((kind.into(), is_symlink)))
-}
-
 fn visit_native(
     fd: &OwnedFd,
     cancel: &gio::Cancellable,
     mut visit: impl FnMut(&OsStr, FileKind, bool),
 ) -> Result<(), glib::Error> {
-    // Linux dirent64 record lengths are u16. Allow enough space for even
-    // the longest record after RawDir aligns the start of its buffer.
-    let mut buffer = Vec::with_capacity(65_536 + std::mem::align_of::<u64>());
-    let mut children = RawDir::new(fd, buffer.spare_capacity_mut());
-    let mut index = 0usize;
-    while let Some(result) = children.next() {
-        if index.is_multiple_of(256) {
-            cancel.set_error_if_cancelled()?;
-        }
-        index += 1;
-        let child = match result {
-            Ok(child) => child,
-            Err(Errno::INTR) => continue,
-            Err(Errno::NOENT) => break, // an unlinked, open directory reached EOF
-            Err(error) => return Err(io_error(error.into())),
-        };
-        let raw = child.file_name();
-        let name = OsStr::from_bytes(raw.to_bytes());
-        if name != "."
-            && name != ".."
-            && let Some((kind, is_symlink)) = native_kind(fd, raw, child.file_type())?
-        {
-            visit(name, kind, is_symlink);
-        }
-    }
-    cancel.set_error_if_cancelled()
+    native::visit(
+        fd,
+        || cancel.set_error_if_cancelled(),
+        |name, kind, is_symlink| {
+            let kind = match kind {
+                FileType::RegularFile => gio::FileType::Regular,
+                FileType::Directory => gio::FileType::Directory,
+                FileType::Symlink => gio::FileType::SymbolicLink,
+                _ => gio::FileType::Special,
+            };
+            visit(name, kind.into(), is_symlink);
+        },
+    )
+    .map_err(|error| match error {
+        native::VisitError::Cancelled(error) => error,
+        native::VisitError::Read(error) => io_error(error),
+    })
 }
 
 fn native_entries(folder: &Path, cancel: &gio::Cancellable) -> Result<Vec<Entry>, glib::Error> {
@@ -987,35 +951,6 @@ mod tests {
             assert_eq!(entry.display_name(), name);
             assert_eq!(entry.name(), Path::new(name));
         }
-    }
-
-    #[test]
-    fn unknown_types_and_links_are_resolved_in_the_open_directory() {
-        let root = glib::mkdtemp(std::env::temp_dir().join("odyssey-dirent-XXXXXX")).unwrap();
-        let original = root.join("original");
-        fs::create_dir(&original).unwrap();
-        fs::write(original.join("file"), []).unwrap();
-        symlink("file", original.join("link")).unwrap();
-        symlink("absent", original.join("dangling")).unwrap();
-        let fd = open(&original, OFlags::RDONLY | OFlags::DIRECTORY, Mode::empty()).unwrap();
-        fs::rename(&original, root.join("moved")).unwrap();
-        fs::create_dir(&original).unwrap();
-        fs::create_dir(original.join("file")).unwrap();
-        for (name, kind, link) in [
-            (c"file", gio::FileType::Regular, false),
-            (c"link", gio::FileType::Regular, true),
-            (c"dangling", gio::FileType::SymbolicLink, true),
-        ] {
-            let actual = native_kind(&fd, name, FileType::Unknown).unwrap().unwrap();
-            assert!(actual.0 == kind);
-            assert_eq!(actual.1, link);
-        }
-        assert!(
-            native_kind(&fd, c"absent", FileType::Unknown)
-                .unwrap()
-                .is_none()
-        );
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

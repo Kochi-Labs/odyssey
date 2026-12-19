@@ -145,7 +145,11 @@ pub(super) fn install(
             let overridden = overridden.clone();
             let change = change.clone();
             enqueue(async move {
+                // A reset also deletes the saved override. Only discard stale reads.
                 let resetting = reset.is_some();
+                if !resetting && view.upgrade().is_none_or(|v| v.revision.get() != revision) {
+                    return;
+                }
                 let result = gio::spawn_blocking(move || -> io::Result<_> {
                     let root = config();
                     if let Some(key) = key {
@@ -389,6 +393,17 @@ mod tests {
                         .events()
                         .contains(inotify::ReadFlags::CLOSE_NOWRITE)
                 );
+                assert_eq!(events.next().unwrap_err(), rustix::io::Errno::AGAIN);
+                // Both restores queue before the main context runs. The stale visit
+                // must not read either the default layout or its grouping file.
+                let groups = config().join("groups");
+                fs::create_dir_all(&groups).unwrap();
+                let setting = groups.join(folder_key(&b).unwrap());
+                fs::write(&setting, "v1 none").unwrap();
+                inotify::add_watch(&reads, setting, inotify::WatchFlags::OPEN).unwrap();
+                first.directory.open(&b);
+                first.directory.open(&a);
+                check(&first, "icons", 1);
                 assert_eq!(events.next().unwrap_err(), rustix::io::Errno::AGAIN);
                 activate(&first, "reset-folder-view");
                 check(&first, "compact", MIN);
