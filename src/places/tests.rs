@@ -32,6 +32,45 @@ pub(super) fn wait_for(ready: impl Fn() -> bool) {
 
 #[test]
 #[ignore = "requires GTK and a private D-Bus session"]
+fn special_places_only_build_buttons_for_directories_in_sidebar_order() {
+    crate::tests::in_private_trash_session(
+        "places::tests::special_places_only_build_buttons_for_directories_in_sidebar_order",
+        |home| {
+            gtk::init().unwrap();
+            fs::create_dir(home.join("Documents")).unwrap();
+            fs::write(home.join("Downloads"), b"regular file").unwrap();
+            fs::create_dir(home.join("Videos")).unwrap();
+            let directory = crate::Directory::for_folder(&gio::File::for_path(home.join("Videos")));
+            let location = Location::new(&directory, || {});
+            let places = sidebar(&location, &crate::jobs::Jobs::default());
+            let button = |name: &str| {
+                find(places.upcast_ref(), &|button: &gtk::Button| {
+                    button.has_css_class("odyssey-place")
+                        && find(button.upcast_ref(), &|l: &gtk::Label| l.text() == name).is_some()
+                })
+            };
+            wait_for(|| button("Documents").is_some() && button("Videos").is_some());
+            assert!(button("Downloads").is_none());
+            assert!(button("Music").is_none());
+            let names = ["Home", "Documents", "Videos", "File System"];
+            for pair in names.windows(2) {
+                assert_eq!(
+                    button(pair[0]).unwrap().next_sibling(),
+                    button(pair[1]).map(|b| b.upcast::<gtk::Widget>())
+                );
+            }
+            let videos = button("Videos").unwrap();
+            assert!(videos.has_css_class("current"));
+            let documents = button("Documents").unwrap();
+            documents.emit_clicked();
+            wait_for(|| documents.has_css_class("current"));
+            assert!(!videos.has_css_class("current"));
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires GTK and a private D-Bus session"]
 fn typed_path_history_and_missing_bookmarks() {
     // Isolate both the GTK thread and the user's configuration.
     crate::tests::in_private_trash_session(

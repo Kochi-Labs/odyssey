@@ -59,47 +59,43 @@ pub(super) fn sidebar(location: &Rc<Location>, jobs: &crate::jobs::Jobs) -> gtk:
         false,
     ));
 
-    for (label, icon, path, check_directory) in places {
-        let button = place_button(label, icon);
+    // Independent queries can complete in any order. Keep a weak slot for
+    // each place so a slow mount cannot delay another folder or retain its UI.
+    let slots: Rc<[_]> = (0..places.len())
+        .map(|_| glib::WeakRef::<gtk::Button>::new())
+        .collect();
+    for (index, (label, icon, path, check_directory)) in places.into_iter().enumerate() {
         let file = gio::File::for_path(path);
-        button.set_tooltip_text(Some(&file.parse_name()));
-        if check_directory {
-            button.set_visible(false);
-            file.query_info_async(
-                gio::FILE_ATTRIBUTE_STANDARD_TYPE,
-                gio::FileQueryInfoFlags::NONE,
-                glib::Priority::DEFAULT_IDLE,
-                None::<&gio::Cancellable>,
-                glib::clone!(
-                    #[weak]
-                    button,
-                    move |result| {
-                        button.set_visible(
-                            result.is_ok_and(|info| info.file_type() == gio::FileType::Directory),
-                        );
-                    }
-                ),
-            );
+        if !check_directory {
+            let button = folder_button(directory, label, icon, file);
+            menu.append(&button);
+            slots[index].set(Some(&button));
+            continue;
         }
-        button.connect_clicked(glib::clone!(
-            #[weak]
-            directory,
-            #[strong]
-            file,
-            move |_| directory.open(&file)
-        ));
-        directory.watch_folder(glib::clone!(
-            #[weak]
-            button,
-            move |directory| {
-                if directory.file().is_some_and(|current| current.equal(&file)) {
-                    button.add_css_class("current");
-                } else {
-                    button.remove_css_class("current");
+        file.query_info_async(
+            gio::FILE_ATTRIBUTE_STANDARD_TYPE,
+            gio::FileQueryInfoFlags::NONE,
+            glib::Priority::DEFAULT_IDLE,
+            None::<&gio::Cancellable>,
+            glib::clone!(
+                #[weak]
+                menu,
+                #[weak]
+                directory,
+                #[strong]
+                slots,
+                #[strong]
+                file,
+                move |result| {
+                    if result.is_ok_and(|info| info.file_type() == gio::FileType::Directory) {
+                        let button = folder_button(&directory, label, icon, file);
+                        let previous = slots[..index].iter().rev().find_map(glib::WeakRef::upgrade);
+                        menu.insert_child_after(&button, previous.as_ref());
+                        slots[index].set(Some(&button));
+                    }
                 }
-            }
-        ));
-        menu.append(&button);
+            ),
+        );
     }
 
     let trash = place_button("Trash", "user-trash-symbolic");
@@ -133,6 +129,35 @@ pub(super) fn sidebar(location: &Rc<Location>, jobs: &crate::jobs::Jobs) -> gtk:
     sidebar.append(&scroll);
     tree::install(&sidebar, &scroll, location);
     sidebar
+}
+
+fn folder_button(
+    directory: &crate::Directory,
+    label: &str,
+    icon: &str,
+    file: gio::File,
+) -> gtk::Button {
+    let button = place_button(label, icon);
+    button.set_tooltip_text(Some(&file.parse_name()));
+    button.connect_clicked(glib::clone!(
+        #[weak]
+        directory,
+        #[strong]
+        file,
+        move |_| directory.open(&file)
+    ));
+    directory.watch_folder(glib::clone!(
+        #[weak]
+        button,
+        move |directory| {
+            if directory.file().is_some_and(|current| current.equal(&file)) {
+                button.add_css_class("current");
+            } else {
+                button.remove_css_class("current");
+            }
+        }
+    ));
+    button
 }
 
 fn place_button(label: &str, icon: &str) -> gtk::Button {
