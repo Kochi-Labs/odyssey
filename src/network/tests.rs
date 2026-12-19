@@ -7,7 +7,13 @@ fn transfer(
     cancel: &gio::Cancellable,
     progress: &mut dyn FnMut(i64, i64),
 ) -> Result<Outcome, glib::Error> {
-    copy::transfer(item, journal, &mut Vec::new(), cancel, progress)
+    copy::transfer(
+        item,
+        journal,
+        &mut Vec::new(),
+        cancel,
+        &mut |n, total, _| progress(n, total),
+    )
 }
 use std::{fs, path::Path};
 
@@ -33,8 +39,20 @@ pub(crate) fn round_trip(local: &Path, share: &gio::File) {
     let copy = |request: &mut Item| transfer(request, None, &cancel, &mut |_, _| {});
     assert!(matches!(copy(&mut upload).unwrap(), Outcome::Done));
     assert!(matches!(copy(&mut upload).unwrap(), Outcome::Conflict(_)));
+    // A second server-side path must also use the staged copy, never
+    // consume the input, and retain empty folders and hidden children.
+    let second = share.child("server copy");
+    assert!(matches!(
+        copy(&mut item(remote.clone(), second.clone())).unwrap(),
+        Outcome::Done
+    ));
+    assert!(
+        remote
+            .child("large")
+            .query_exists(None::<&gio::Cancellable>)
+    );
     let dest = local.join("download");
-    let mut download = item(remote.clone(), gio::File::for_path(&dest));
+    let mut download = item(second, gio::File::for_path(&dest));
     let interrupted = gio::Cancellable::new();
     let result = transfer(&mut download, None, &interrupted, &mut |n, _| {
         if n > 0 {
@@ -316,4 +334,87 @@ fn operations_skip_and_keep_both_preserve_completed_items() {
             window.close();
         },
     );
+}
+
+#[test]
+#[ignore = "isolated release transfer measurement, set ODYSSEY_TRANSFER_PROBE=1"]
+fn transfer_probe() {
+    if std::env::var_os("ODYSSEY_TRANSFER_PROBE").is_none() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let base = gio::File::for_path(temp.path());
+    let cancel = gio::Cancellable::new();
+    for (files, size) in [(256, 4096), (1, 8 * 1024 * 1024)] {
+        let src = temp.path().join(format!("source-{size}"));
+        fs::create_dir(&src).unwrap();
+        let block = [42; 4096];
+        for n in 0..files {
+            use std::io::Write;
+            let mut file = fs::File::create_new(src.join(n.to_string())).unwrap();
+            for _ in 0..size / 4096 {
+                file.write_all(&block).unwrap();
+            }
+        }
+        let mut request = item(
+            gio::File::for_path(src),
+            base.child(format!("copied-{size}")),
+        );
+        let mut buffer = Vec::new();
+        let start = Instant::now();
+        let result =
+            copy::transfer(&mut request, None, &mut buffer, &cancel, &mut |_, _, _| {}).unwrap();
+        let elapsed = start.elapsed().as_micros();
+        assert!(matches!(result, Outcome::Done));
+        assert_eq!(
+            fs::read_dir(request.target.path().unwrap())
+                .unwrap()
+                .count(),
+            files
+        );
+        let status = fs::read_to_string("/proc/self/status").unwrap();
+        let high = status
+            .lines()
+            .find(|line| line.starts_with("VmHWM:"))
+            .unwrap();
+        eprintln!(
+            "transfer files={files} us={elapsed} buffer={} {high}",
+            buffer.capacity()
+        );
+    }
+}
+
+#[test]
+fn small_transfer_uses_one_page_and_keeps_raw_names() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+    let temp = tempfile::tempdir().unwrap();
+    let folder = gio::File::for_path(temp.path());
+    let raw = OsStr::from_bytes(b"raw-\xff");
+    fs::create_dir(temp.path().join("src")).unwrap();
+    fs::write(temp.path().join("src").join(raw), b"hello").unwrap();
+    let mut request = item(folder.child("src"), folder.child("out"));
+    let mut buffer = Vec::new();
+    let mut total = 0;
+    copy::transfer(
+        &mut request,
+        None,
+        &mut buffer,
+        &gio::Cancellable::new(),
+        &mut |_, _, n| total += n,
+    )
+    .unwrap();
+    assert_eq!(buffer.capacity(), 4096);
+    assert_eq!(total, 5);
+    assert_eq!(
+        fs::read(temp.path().join("out").join(raw)).unwrap(),
+        b"hello"
+    );
+    for (code, hint) in [
+        (gio::IOErrorEnum::NoSpace, "space"),
+        (gio::IOErrorEnum::ReadOnly, "permissions"),
+        (gio::IOErrorEnum::NotSupported, "safely"),
+    ] {
+        let message = copy::diagnostic(&glib::Error::new(code, "private server response"));
+        assert!(message.contains(hint) && !message.contains("private"));
+    }
 }

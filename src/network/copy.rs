@@ -43,6 +43,23 @@ pub(super) fn revision(value: &gio::FileInfo) -> Option<String> {
     digest.string()
 }
 
+// Compare the same fields used by the durable checkpoint. A child
+// needs no serialized fingerprint while both snapshots are still in memory.
+fn same_revision(a: &gio::FileInfo, b: &gio::FileInfo) -> bool {
+    a.file_type() == b.file_type()
+        && ["standard::size", "time::modified", "time::modified-usec"]
+            .iter()
+            .all(|key| a.has_attribute(key) == b.has_attribute(key))
+        && (!a.has_attribute("standard::size") || a.size() == b.size())
+        && (!a.has_attribute("time::modified")
+            || a.attribute_uint64("time::modified") == b.attribute_uint64("time::modified"))
+        && (!a.has_attribute("time::modified-usec")
+            || a.attribute_uint32("time::modified-usec")
+                == b.attribute_uint32("time::modified-usec"))
+        && a.attribute_string("id::file") == b.attribute_string("id::file")
+        && a.attribute_string("etag::value") == b.attribute_string("etag::value")
+}
+
 pub(super) fn valid_component(name: &Path) -> bool {
     name.file_name()
         .is_some_and(|base| base == name.as_os_str())
@@ -86,7 +103,7 @@ fn regular_or_folder(meta: &gio::FileInfo) -> Result<()> {
         )
     {
         return Err(error(
-            "Only readable files and folders can be copied. Links are skipped.",
+            "Only readable files and folders can be copied. Links and special files stop this item.",
         ));
     }
     Ok(())
@@ -97,9 +114,9 @@ fn copy_tree(
     to: &gio::File,
     meta: &gio::FileInfo,
     depth: usize,
-    buffer: &mut [u8],
+    buffer: &mut Vec<u8>,
     cancel: &gio::Cancellable,
-    progress: &mut dyn FnMut(i64, i64),
+    progress: &mut dyn FnMut(i64, i64, usize),
 ) -> Result<()> {
     cancel.set_error_if_cancelled()?;
     regular_or_folder(meta)?;
@@ -132,12 +149,26 @@ fn copy_tree(
         } else {
             -1
         };
+        // Allocate only for regular files. Retain one high-water buffer for
+        // the batch. Exact growth keeps intermediate sizes below the cap.
+        const MAX: usize = 128 * 1024;
+        let needed = usize::try_from(total)
+            .unwrap_or(MAX)
+            .clamp(4096, MAX)
+            .next_power_of_two();
+        if buffer.len() < needed {
+            buffer.reserve_exact(needed - buffer.len());
+            buffer.resize(needed, 0);
+        }
         loop {
             cancel.set_error_if_cancelled()?;
             let n = if let Some(file) = &mut local {
                 std::io::Read::read(file, buffer).map_err(|_| error("Cannot read local source."))?
             } else {
-                remote.as_ref().unwrap().read(&mut *buffer, Some(cancel))?
+                remote
+                    .as_ref()
+                    .unwrap()
+                    .read(buffer.as_mut_slice(), Some(cancel))?
             };
             if n == 0 {
                 break;
@@ -150,7 +181,7 @@ fn copy_tree(
                 return Err(error("Short write."));
             }
             bytes += n as i64;
-            progress(bytes, total);
+            progress(bytes, total, n);
         }
         output.close(Some(cancel))?;
         if total >= 0 && bytes != total {
@@ -183,8 +214,8 @@ fn copy_tree(
             )?;
         }
     }
-    if let Some(before) = revision(meta)
-        && revision(&info(from, cancel)?).as_ref() != Some(&before)
+    if (meta.has_attribute("time::modified") || meta.has_attribute("etag::value"))
+        && !same_revision(meta, &info(from, cancel)?)
     {
         return Err(error("Source changed during copy. Select it again."));
     }
@@ -242,7 +273,7 @@ pub(super) fn transfer(
     journal: Option<&Journal>,
     buffer: &mut Vec<u8>,
     cancel: &gio::Cancellable,
-    progress: &mut dyn FnMut(i64, i64),
+    progress: &mut dyn FnMut(i64, i64, usize),
 ) -> Result<Outcome> {
     let source = &item.source;
     let target = &item.target;
@@ -301,7 +332,6 @@ pub(super) fn transfer(
             Err(e) => return Err(e),
         }
     }
-    buffer.resize(128 * 1024, 0);
     if parent.is_native() {
         let (_parent, _stage, base, path) =
             crate::transfer::Stage::download(&parent.path().unwrap())
