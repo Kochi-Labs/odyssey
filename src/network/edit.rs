@@ -3,7 +3,7 @@
 use super::{copy, refresh, selection, writable};
 use crate::{Directory, context_menu::FileMenu};
 use gtk::{gio, glib, prelude::*};
-use std::rc::Rc;
+use std::{path::PathBuf, rc::Rc};
 
 #[derive(Clone, Copy)]
 pub(crate) enum Edit {
@@ -22,6 +22,71 @@ fn unchanged(
         return Err(copy::error("The selected item changed."));
     }
     Ok(info)
+}
+
+fn editable(meta: &gio::FileInfo) -> bool {
+    matches!(
+        meta.file_type(),
+        gio::FileType::Directory | gio::FileType::Regular
+    ) && !meta.boolean("standard::is-symlink")
+}
+
+fn may_rename(meta: &gio::FileInfo) -> bool {
+    editable(meta)
+        && (!meta.has_attribute("access::can-rename") || meta.boolean("access::can-rename"))
+}
+
+fn submit(
+    kind: Edit,
+    source: Option<(gio::File, String)>,
+    target: &gio::File,
+) -> Result<PathBuf, &'static str> {
+    let cancel = gio::Cancellable::new();
+    let result = match kind {
+        Edit::Rename => {
+            let (file, version) = source.ok_or("No verified rename source.")?;
+            if !unchanged(&file, &version, &cancel).is_ok_and(|meta| may_rename(&meta)) {
+                return Err(
+                    "The item changed or rename access could not be verified. Nothing was renamed.",
+                );
+            }
+            copy::publish(&file, target)
+        }
+        Edit::Folder => target.make_directory(Some(&cancel)),
+        Edit::Document => target
+            .create(gio::FileCreateFlags::NONE, Some(&cancel))
+            .and_then(|stream| stream.close(Some(&cancel))),
+    };
+    reconcile(result, target, &cancel)
+}
+
+// A lost close or rename reply is ambiguous. Look up the final name once,
+// without replaying the request or claiming that an existing item is ours.
+fn reconcile(
+    result: Result<(), glib::Error>,
+    target: &gio::File,
+    cancel: &gio::Cancellable,
+) -> Result<PathBuf, &'static str> {
+    if let Err(e) = &result {
+        if e.matches(gio::IOErrorEnum::Exists) {
+            return Err("That name is in use. Nothing was replaced.");
+        }
+        if e.matches(gio::IOErrorEnum::PermissionDenied) || e.matches(gio::IOErrorEnum::ReadOnly) {
+            return Err("The server denied the edit. Check the folder and write permissions.");
+        }
+        if e.matches(gio::IOErrorEnum::InvalidFilename) {
+            return Err("The server does not allow that name.");
+        }
+    }
+    match copy::info(target, cancel) {
+        Ok(meta) if result.is_ok() && editable(&meta) => Ok(meta.name()),
+        Ok(_) => {
+            Err("An item now exists at that name. Check the refreshed folder before retrying.")
+        }
+        Err(_) => {
+            Err("Could not confirm the edit. Reconnect and check the folder before retrying.")
+        }
+    }
 }
 
 pub(crate) fn prompt(
@@ -70,8 +135,9 @@ pub(crate) fn prompt(
         .activates_default(true)
         .placeholder_text("Name")
         .build();
-    if let Some(name) = source.as_ref().and_then(|f| f.basename()) {
-        entry.set_text(&name.to_string_lossy());
+    let original = source.as_ref().and_then(|f| f.basename());
+    if let Some(name) = original.as_ref().and_then(|name| name.to_str()) {
+        entry.set_text(name);
     }
     dialog.content_area().append(&entry);
     dialog.add_button("Cancel", gtk::ResponseType::Cancel);
@@ -80,8 +146,14 @@ pub(crate) fn prompt(
         gtk::ResponseType::Accept,
     );
     dialog.set_default_response(gtk::ResponseType::Accept);
-    ok.set_sensitive(crate::edit::valid_name(&entry.text()));
-    entry.connect_changed(move |e| ok.set_sensitive(crate::edit::valid_name(&e.text())));
+    let valid = move |name: &str| {
+        crate::edit::valid_name(name) && original.as_deref() != Some(std::path::Path::new(name))
+    };
+    ok.set_sensitive(valid(&entry.text()));
+    entry.connect_changed({
+        let valid = valid.clone();
+        move |e| ok.set_sensitive(valid(&e.text()))
+    });
     glib::spawn_future_local(async move {
         let version = if let Some(file) = &source {
             let result = file
@@ -93,9 +165,7 @@ pub(crate) fn prompt(
                 .await;
             let Some(ver) = result
                 .ok()
-                .filter(|i| {
-                    !i.has_attribute("access::can-rename") || i.boolean("access::can-rename")
-                })
+                .filter(may_rename)
                 .and_then(|m| copy::revision(&m))
             else {
                 if let Some(dir) = directory.upgrade() {
@@ -107,54 +177,56 @@ pub(crate) fn prompt(
         } else {
             None
         };
-        if dialog.transient_for().is_none() {
+        let current = |dir: &Directory| {
+            writable(dir)
+                && dir.file().is_some_and(|f| f.equal(&folder))
+                && source.as_ref().is_none_or(|file| {
+                    selection(dir).is_some_and(|files| files.len() == 1 && files[0].equal(file))
+                })
+        };
+        if dialog.transient_for().is_none() || !directory.upgrade().as_ref().is_some_and(current) {
             return;
         }
         entry.grab_focus();
         let answer = dialog.run_future().await;
         dialog.close();
         let name = entry.text();
-        if answer != gtk::ResponseType::Accept || !crate::edit::valid_name(&name) {
+        if answer != gtk::ResponseType::Accept || !valid(&name) {
             return;
         }
         let Some(dir) = directory.upgrade() else {
             return;
         };
-        if !writable(&dir) || !dir.file().is_some_and(|f| f.equal(&folder)) {
+        if !current(&dir) {
             return;
         }
         let target = folder.child(name.as_str());
         let _busy = super::Editing::start(&folder);
         let _hold = gio::Application::default().map(|app| app.hold());
-        let result = gio::spawn_blocking(move || {
-            let cancel = gio::Cancellable::new();
-            match (source, version) {
-                (Some(file), Some(version)) => {
-                    unchanged(&file, &version, &cancel)?;
-                    copy::publish(&file, &target)?;
-                }
-                _ if matches!(kind, Edit::Folder) => target.make_directory(Some(&cancel))?,
-                _ => target
-                    .create(gio::FileCreateFlags::NONE, Some(&cancel))?
-                    .close(Some(&cancel))?,
-            }
-            copy::info(&target, &cancel).map(|m| m.name())
-        })
-        .await;
+        let result = gio::spawn_blocking(move || submit(kind, source.zip(version), &target)).await;
         refresh(&folder);
         if dir.file().is_some_and(|f| f.equal(&folder)) {
             match result {
                 Ok(Ok(name)) => {
                     if let (Some(list), Some(hidden)) = (list.upgrade(), hidden.upgrade()) {
-                        crate::edit::reveal(&dir, &list, &hidden, &rows, name);
+                        let active = hidden.downgrade();
+                        crate::edit::reveal_with_focus(
+                            &dir,
+                            &list,
+                            &hidden,
+                            name,
+                            move |list, pos| {
+                                if list.is_mapped()
+                                    && active.upgrade().is_some_and(|button| button.is_mapped())
+                                {
+                                    rows.focus_position(list, pos);
+                                }
+                            },
+                        );
                     }
                 }
-                Ok(Err(e)) if e.matches(gio::IOErrorEnum::Exists) => {
-                    dir.set_status_text("That name is in use. Nothing was replaced.")
-                }
-                _ => dir.set_status_text(
-                    "Could not confirm the edit. Check the refreshed folder before trying again.",
-                ),
+                Ok(Err(message)) => dir.set_status_text(message),
+                Err(_) => dir.set_status_text("Edit interrupted. Check the refreshed folder."),
             }
         }
     });
@@ -285,4 +357,127 @@ pub(crate) fn remove(parent: &gtk::Widget, directory: &Directory) {
             ));
         }
     });
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use std::{fs, path::Path};
+
+    #[test]
+    fn rename_rechecks_version_permissions_and_conflicts() {
+        let folder = tempfile::tempdir().unwrap();
+        let source = gio::File::for_path(folder.path().join("Å #%.txt"));
+        let target = gio::File::for_path(folder.path().join("å #%.txt"));
+        let cancel = gio::Cancellable::new();
+        submit(Edit::Document, None, &source).unwrap();
+        let info = copy::info(&source, &cancel).unwrap();
+        let version = copy::revision(&info).unwrap();
+        info.set_attribute_boolean("access::can-rename", false);
+        assert!(!may_rename(&info));
+        let rename = || {
+            submit(
+                Edit::Rename,
+                Some((source.clone(), version.clone())),
+                &target,
+            )
+        };
+        fs::write(target.path().unwrap(), b"other client").unwrap();
+        assert!(rename().is_err());
+        assert!(submit(Edit::Document, None, &target).is_err());
+        assert_eq!(fs::read(target.path().unwrap()).unwrap(), b"other client");
+        fs::remove_file(target.path().unwrap()).unwrap();
+        fs::write(source.path().unwrap(), b"changed").unwrap();
+        assert!(rename().is_err());
+        assert!(submit(Edit::Rename, None, &target).is_err());
+        assert!(!target.path().unwrap().exists());
+    }
+
+    #[test]
+    fn lost_edit_reply_never_replays_or_claims_the_target() {
+        let folder = tempfile::tempdir().unwrap();
+        let target = gio::File::for_path(folder.path().join("created"));
+        fs::write(target.path().unwrap(), b"server data").unwrap();
+        let lost = Err(glib::Error::new(gio::IOErrorEnum::TimedOut, "lost reply"));
+        let message = reconcile(lost, &target, &gio::Cancellable::new()).unwrap_err();
+        assert!(message.contains("exists"));
+        assert_eq!(fs::read(target.path().unwrap()).unwrap(), b"server data");
+    }
+
+    // Called only in the disposable writable SFTP session.
+    pub(crate) fn remote_edits(share: &gio::File) {
+        use crate::tests::{find, wait_for};
+        let app = gtk::Application::builder()
+            .application_id("io.github.kochi_labs.Odyssey.RemoteEditTest")
+            .flags(gio::ApplicationFlags::NON_UNIQUE)
+            .build();
+        app.register(gio::Cancellable::NONE).unwrap();
+        let tabs = crate::show_browser(
+            &app,
+            Directory::for_folder(share),
+            &crate::jobs::Jobs::default(),
+        );
+        let page = tabs.initial_page();
+        wait_for(|| writable(&page.directory));
+        let window = app.windows().pop().unwrap();
+        let browser = window.upcast_ref::<gtk::Widget>();
+        browser.activate_action("win.new-tab", None).unwrap();
+        let book = find::<gtk::Notebook>(browser, &|_| true).unwrap();
+        let second = book.nth_page(Some(1)).unwrap();
+        let other = find::<gtk::ListView>(&second, &|w| w.has_css_class("odyssey-list")).unwrap();
+        let model = other.model().unwrap();
+        wait_for(|| model.n_items() == page.directory.n_items());
+        book.set_current_page(Some(0));
+        wait_for(|| page.list.is_mapped());
+        let edit = |action: &str, name: &str| {
+            page.list.activate_action(action, None).unwrap();
+            let current = || {
+                gtk::Window::list_toplevels()
+                    .into_iter()
+                    .filter_map(|w| w.downcast::<gtk::MessageDialog>().ok())
+                    .find(|d| d.is_mapped())
+            };
+            wait_for(|| current().is_some());
+            let dialog = current().unwrap();
+            let entry = find::<gtk::Entry>(dialog.upcast_ref(), &|_| true).unwrap();
+            let ok = dialog
+                .widget_for_response(gtk::ResponseType::Accept)
+                .unwrap();
+            assert!(!ok.is_sensitive());
+            entry.set_text(name);
+            assert!(ok.is_sensitive());
+            dialog.response(gtk::ResponseType::Accept);
+            wait_for(|| {
+                page.list.focus_child().is_some_and(|child| {
+                    find(&child, &|label: &gtk::Label| label.text() == name).is_some()
+                }) && page
+                    .directory
+                    .find_child(Path::new(name))
+                    .is_some_and(|(_, pos)| {
+                        pos.is_some_and(|pos| page.directory.selection_model().is_selected(pos))
+                    })
+                    && (0..model.n_items()).any(|i| {
+                        model
+                            .item(i)
+                            .and_downcast::<gio::FileInfo>()
+                            .is_some_and(|info| info.name() == Path::new(name))
+                    })
+            });
+        };
+        edit("win.new-folder", "Folder # α");
+        edit("document.new", "New %20 # α");
+        edit("win.rename", "new %20 # α");
+        assert_eq!(
+            copy::info(&share.child("new %20 # α"), &gio::Cancellable::new())
+                .unwrap()
+                .size(),
+            0
+        );
+        assert!(
+            !share
+                .child("New %20 # α")
+                .query_exists(gio::Cancellable::NONE)
+        );
+        window.close();
+    }
 }

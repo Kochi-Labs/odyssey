@@ -143,7 +143,7 @@ The listing supplies names and available sizes, types and modification times for
 
 #### Work on a share
 
-On a writable share, use **Ctrl+Shift+N** for a folder, **Ctrl+Alt+N** for an empty file and **F2** for a single rename. **Properties** shows reported permissions. Remote permission editing is unavailable. **Include folder contents** requests a recursive size calculation up to 512 folders, 100,000 entries and 32 levels. Access, capacity and change notifications depend on the server.
+On a writable share, use **Ctrl+Shift+N** for a folder, **Ctrl+Alt+N** for an empty file and **F2** for a single rename. Odyssey checks the selection again before renaming, then reveals the server-confirmed name. If the server stops responding, check the refreshed folder before repeating the edit. **Properties** shows reported permissions. Remote permission editing is unavailable. **Include folder contents** requests a recursive size calculation up to 512 folders, 100,000 entries and 32 levels. Access, capacity and change notifications depend on the server.
 
 Use **Remove from Share…** to review removal. Server Trash and permanent deletion require explicit confirmation and sufficient identity and access information from the backend. Restore through the server's Trash interface. Permanent deletion cannot be undone.
 
