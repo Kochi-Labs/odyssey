@@ -23,9 +23,7 @@ use crate::{
 };
 
 const GUTTER: i32 = 12;
-// GTK binds rows before the first allocation. Cover the initial 620px
-// window even at minimum Compact zoom (12px icon + 4px vertical margins).
-const INITIAL_ICON_ROWS: u32 = 40;
+const ROW_INSET: i32 = 16;
 
 pub(super) fn is_filmstrip(widget: &gtk::Widget) -> bool {
     widget
@@ -34,12 +32,13 @@ pub(super) fn is_filmstrip(widget: &gtk::Widget) -> bool {
 }
 
 struct Columns {
-    row: gtk::Box,
+    row: OnceCell<gtk::Box>,
     heading: OnceCell<gtk::Label>,
     icon: OnceCell<gtk::Image>,
     name: gtk::Label,
     fields: [OnceCell<gtk::Label>; FIELDS.len()],
     widths: Cell<Widths>,
+    initial_icon_rows: Cell<u32>,
     item: glib::WeakRef<gtk::ListItem>,
     query: Rc<RowQuery>,
     details_dirty: Rc<Cell<bool>>,
@@ -47,39 +46,78 @@ struct Columns {
 
 impl Columns {
     fn new(item: &gtk::ListItem, details_dirty: Rc<Cell<bool>>) -> Self {
-        let row = gtk::Box::new(gtk::Orientation::Horizontal, GUTTER);
-        row.set_margin_start(16);
-        row.set_margin_end(16);
         let name = gtk::Label::new(None);
+        name.set_margin_end(ROW_INSET);
         name.set_xalign(0.);
         name.set_hexpand(true);
         name.set_single_line_mode(true);
         name.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
-        row.append(&name);
         Self {
-            row,
+            row: OnceCell::new(),
             heading: OnceCell::new(),
             icon: OnceCell::new(),
             name,
             fields: Default::default(),
             widths: Cell::new(Widths::NONE),
+            initial_icon_rows: Cell::new(0),
             item: item.downgrade(),
             query: Rc::default(),
             details_dirty,
         }
     }
 
+    fn content(&self) -> &gtk::Widget {
+        match self.row.get() {
+            Some(row) => row.upcast_ref(),
+            None => self.name.upcast_ref(),
+        }
+    }
+
+    // Keep only the accessible filename in GTK's overscan buffer. Transfer
+    // the outer margins to the box when a sibling is first needed, then
+    // recycle that box for the lifetime of the list item.
+    fn ensure_row(&self, item: &gtk::ListItem) -> &gtk::Box {
+        self.row.get_or_init(|| {
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, GUTTER);
+            row.add_css_class("odyssey-file-row");
+            row.set_margin_top(self.name.margin_top());
+            row.set_margin_bottom(self.name.margin_bottom());
+            row.set_margin_start(ROW_INSET);
+            row.set_margin_end(ROW_INSET);
+            item.set_child(gtk::Widget::NONE);
+            self.name.set_margin_top(0);
+            self.name.set_margin_bottom(0);
+            self.name
+                .set_margin_start(self.name.margin_start() - ROW_INSET);
+            self.name.set_margin_end(self.name.margin_end() - ROW_INSET);
+            row.append(&self.name);
+            item.set_child(Some(&row));
+            row
+        })
+    }
+
     fn apply_layout(self: &Rc<Self>, layout: view::Layout, widths: Widths) {
         let margin = if layout.compact() { 2 } else { 7 };
-        self.row.set_margin_top(margin);
-        self.row.set_margin_bottom(margin);
+        // GTK binds rows before the first allocation. The icon and both
+        // margins set a minimum height, even with very small system fonts.
+        let min_height = layout.icon_size() + 2 * margin;
+        self.initial_icon_rows
+            .set((crate::INITIAL_WINDOW_HEIGHT as u32).div_ceil(min_height as u32));
+        let inset = if self.row.get().is_none() {
+            ROW_INSET
+        } else {
+            0
+        };
+        self.content().set_margin_top(margin);
+        self.content().set_margin_bottom(margin);
         if let Some(icon) = self.icon.get() {
             icon.set_pixel_size(layout.icon_size());
         } else {
             // Reserve both axes so inserting the icon cannot shift the name
             // or change the estimated scroll range.
             self.name.set_height_request(layout.icon_size());
-            self.name.set_margin_start(layout.icon_size() + GUTTER);
+            self.name
+                .set_margin_start(inset + layout.icon_size() + GUTTER);
         }
         let previous = self.widths.replace(widths);
         if previous == widths {
@@ -91,12 +129,13 @@ impl Columns {
             // GTK maps a large buffer of offscreen rows. Reserve the exact
             // column space so the filename does not move on the next paint.
             self.name.set_margin_end(
-                widths
-                    .0
-                    .into_iter()
-                    .filter(|&width| width > 0)
-                    .map(|width| width + GUTTER)
-                    .sum(),
+                inset
+                    + widths
+                        .0
+                        .into_iter()
+                        .filter(|&width| width > 0)
+                        .map(|width| width + GUTTER)
+                        .sum::<i32>(),
             );
         }
         if FIELDS
@@ -121,6 +160,7 @@ impl Columns {
     }
 
     fn layout_fields(&self, widths: Widths) {
+        let row = self.row.get().expect("details follow the icon");
         let mut after = &self.name;
         for field in FIELDS {
             let cell = &self.fields[field as usize];
@@ -138,11 +178,11 @@ impl Columns {
                     .ellipsize(gtk::pango::EllipsizeMode::End)
                     .css_classes(["odyssey-file-detail"])
                     .build();
-                self.row.insert_child_after(&label, Some(after));
+                row.insert_child_after(&label, Some(after));
                 label
             });
             if !label.get_visible() {
-                self.row.reorder_child_after(label, Some(after));
+                row.reorder_child_after(label, Some(after));
                 label.set_visible(true);
             }
             label.set_width_request(widths.0[field as usize]);
@@ -160,41 +200,38 @@ impl Columns {
     fn bind_item(self: &Rc<Self>, item: &gtk::ListItem) {
         self.reset_query();
         let info = item.item().and_downcast::<gio::FileInfo>();
-        // Ordinary rows need only the horizontal columns. Once an item hosts
-        // a heading, keep its vertical wrapper and recycle the heading label.
+        self.content().set_visible(info.is_some());
+        // A heading keeps its vertical wrapper even when the row is recycled.
         group_heading(&self.heading, info.as_ref(), || {
-            let row = item.child().expect("details row");
+            let row = self.ensure_row(item);
             item.set_child(gtk::Widget::NONE);
             let container = gtk::Box::new(gtk::Orientation::Vertical, 0);
-            container.append(&row);
+            container.append(row);
             item.set_child(Some(&container));
             container
         });
-        let Some(info) = info else {
-            self.row.set_visible(false);
-            return;
-        };
-        self.row.set_visible(true);
+        let Some(info) = info else { return };
         let name = info.display_name();
         self.name.set_label(&name);
         self.name.set_tooltip_text(Some(&name));
-        if item.position() < INITIAL_ICON_ROWS {
-            self.ensure_icon();
+        if item.position() < self.initial_icon_rows.get() {
+            self.ensure_icon(item);
         }
         self.bind_details(&info);
         self.details_dirty.set(true);
     }
 
-    fn ensure_icon(&self) -> &gtk::Image {
+    fn ensure_icon(&self, item: &gtk::ListItem) -> &gtk::Image {
         self.icon.get_or_init(|| {
             let icon = gtk::Image::builder()
                 .accessible_role(gtk::AccessibleRole::Presentation)
                 .css_classes(["odyssey-file-icon"])
                 .pixel_size(self.name.height_request())
                 .build();
+            let row = self.ensure_row(item);
             self.name.set_margin_start(0);
             self.name.set_height_request(-1);
-            self.row.prepend(&icon);
+            row.prepend(&icon);
             icon
         })
     }
@@ -507,14 +544,14 @@ impl RowQuery {
     }
 
     fn load(self: &Rc<Self>, list: &gtk::ListView, columns: &Rc<Columns>, reads: &Rc<RemoteReads>) {
-        if !columns.row.is_mapped() || self.finished.get() {
+        if !columns.content().is_mapped() || self.finished.get() {
             return;
         }
         let busy = self.request.borrow().is_some();
         if busy && reads.active.get() == 0 {
             return;
         }
-        let Some(bounds) = columns.row.compute_bounds(list) else {
+        let Some(bounds) = columns.content().compute_bounds(list) else {
             return;
         };
         let height = list.height() as f32;
@@ -546,7 +583,7 @@ impl RowQuery {
             return;
         };
         if columns.icon.get().is_none() {
-            Columns::bind_icon(columns.ensure_icon(), &info);
+            Columns::bind_icon(columns.ensure_icon(&item), &info);
         }
         if !visible {
             return;
@@ -704,13 +741,12 @@ pub(super) fn entry_rows(view: &Rc<View>) -> gtk::SignalListItemFactory {
     factory.connect_setup(move |_, item| {
         let columns = Rc::new(Columns::new(item, view.details_dirty.clone()));
         view.track(&columns);
-        columns.row.add_css_class("odyssey-file-row");
         columns.name.add_css_class("odyssey-file-name");
-        item.set_child(Some(&columns.row));
+        item.set_child(Some(&columns.name));
         let query = columns.query.clone();
         let dirty = view.details_dirty.clone();
-        columns.row.connect_map(move |_| dirty.set(true));
-        columns.row.connect_unmap(glib::clone!(
+        columns.name.connect_map(move |_| dirty.set(true));
+        columns.name.connect_unmap(glib::clone!(
             #[strong]
             query,
             move |_| query.cancel()
