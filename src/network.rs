@@ -256,9 +256,12 @@ impl Job {
             text.push_str(&format!("\n{}\n→ {}", item.source.uri(), item.target.uri()));
         }
         text.push('\n');
+        if self.state.get() == State::Running {
+            text.push_str(progress);
+        }
         text.push_str(match self.state.get() {
             State::Waiting => "Queued",
-            State::Running => progress,
+            State::Running => "\nPausing requires restarting the current item from the beginning.",
             State::Pausing => "Pausing…",
             State::Cancelling => "Cancelling…",
             State::Paused => "Paused. Resume restarts this item from the beginning.",

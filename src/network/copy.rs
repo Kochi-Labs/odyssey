@@ -230,7 +230,7 @@ pub(super) fn diagnostic(e: &glib::Error) -> String {
     }
     use gio::IOErrorEnum as Code;
     match e.kind::<Code>() {
-        Some(Code::Exists) => "Destination changed. Retry to review the conflict.",
+        Some(Code::Exists) => "Destination changed. Check both locations before retrying.",
         Some(Code::PermissionDenied | Code::ReadOnly) => "Server denied access. Check permissions.",
         Some(Code::NoSpace) => "Destination is out of space.",
         Some(Code::NotSupported) => "The backend cannot safely complete this transfer.",
@@ -304,20 +304,23 @@ pub(super) fn transfer(
         return Err(error("Cannot copy a folder into itself."));
     }
     let version = revision(&meta);
-    if item.started && (version.is_none() || item.version != version) {
+    if (item.started || item.version.is_some()) && (version.is_none() || item.version != version) {
         return Err(error(
             "Source changed or could not be identified. Select it again.",
         ));
     }
     item.version = version;
-    item.started = true;
     match info(target, cancel) {
         Ok(existing) => {
+            if item.started {
+                return Err(error(
+                    "The destination already exists after an interruption. The transfer may have finished. Compare both locations, then Skip if complete or Discard and select again.",
+                ));
+            }
             // A conflict before the first byte is not an interrupted
             // transfer. Without a token, allow a new copy under another
             // name but never turn it into a source-removing move.
             if item.version.is_none() {
-                item.started = false;
                 item.moving = false;
             }
             return Ok(Outcome::Conflict(conflict(item, &meta, &existing)));
@@ -325,6 +328,7 @@ pub(super) fn transfer(
         Err(e) if e.matches(gio::IOErrorEnum::NotFound) => (),
         Err(e) => return Err(e),
     }
+    item.started = true;
     if let Some(journal) = journal {
         journal
             .save(item)
