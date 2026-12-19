@@ -6,9 +6,9 @@ Odyssey is a native Linux file explorer written in Rust with GTK4. It lists fold
 
 | List a 1,000-file folder | List a 100,000-file folder | Resident RAM at 100,000 files | CPU time to list 100,000 files |
 | :---: | :---: | :---: | :---: |
-| **0.50 s**<br>Dolphin 0.79 s<br>Nautilus 1.52 s | **0.54 s**<br>Dolphin 2.48 s<br>Nautilus 4.17 s | **61.34 MiB**<br>Dolphin 213.16 MiB<br>Nautilus 252.88 MiB | **0.150 s**<br>Dolphin 7.74 s<br>Nautilus 4.95 s |
+| **0.83 s**<br>Dolphin 0.79 s<br>Nautilus 1.52 s | **0.83 s**<br>Dolphin 2.48 s<br>Nautilus 4.17 s | **61.06 MiB**<br>Dolphin 213.16 MiB<br>Nautilus 252.88 MiB | **0.255 s**<br>Dolphin 7.74 s<br>Nautilus 4.95 s |
 
-**Odyssey** is shown in bold, followed by Dolphin 26.08.2 and GNOME Files (Nautilus) 50.4. All values are medians from fresh launches on the same Btrfs/NVMe volume. Odyssey (`d88a83e`) had five launches per folder size using the original benchmark with warm filesystem caches. The Dolphin and Nautilus figures come from three earlier launches per folder size. [Benchmark details](#benchmark-details)
+The **Odyssey** figures are medians from ten fresh launches per folder on battery power with warm filesystem caches. Dolphin 26.08.2 and GNOME Files (Nautilus) 50.4 are historical medians from three launches each on the same Btrfs/NVMe volume. Their power conditions were not matched to this run. [Benchmark details](#benchmark-details)
 
 ## Run locally
 
@@ -353,9 +353,17 @@ Size and Modified collect the active sort field on a background worker. On Linux
 
 ## Benchmark details
 
-Odyssey `d88a83e` ran on Fedora 44, Core Ultra 5 125H, Btrfs/NVMe, Rust 1.97.1, GTK 4.22.5 and KWin Wayland with Cairo. The comparison above measures launch through the full sorted count and includes waiting for KWin to respond. The slowest runs took 513.4 ms for 1,000 files and 584.0 ms for 100,000 files.
+We compared `384861e` with `adfa78e` on Fedora 44, Core Ultra 5 125H, Btrfs/NVMe, Rust 1.97.1, GTK 4.22.5 and private KWin Wayland sessions with Cairo and Adwaita. Each folder size had ten alternating release pairs using `smoke-linux --files N --navigation BINARY`. Both builds ran on battery with the CPU preference set to `balance_power`. The timer starts at launch, includes the wait for the compositor and stops when the full sorted count appears. The sample uses warm filesystem caches.
 
-In five alternating runs per size with `--ready-desktop`, KWin answered a Wayland request before launch. Median times were 145.7 ms and 138.9 ms respectively. All twenty runs recorded zero CPU ticks during the three-second idle sample.
+At 1,000 files the baseline took 846.8 ms median and 879.0 ms at worst. The new build took 825.6 ms median and 891.5 ms at worst. First populated frame went from 769.0 to 743.5 ms median. CPU at count went from 200.0 to 195.0 ms and cumulative CPU after four seconds was 200.0 ms for both builds. Median resident memory went from 59.23 to 58.61 MiB.
+
+At 100,000 files the baseline took 845.3 ms median and 921.0 ms at worst. The new build took 829.8 ms median and 959.4 ms at worst. First populated frame went from 776.4 to 759.8 ms. CPU at count went from 260.0 to 255.0 ms and cumulative CPU after four seconds went from 265.0 to 255.0 ms. Median resident memory went from 61.57 to 61.06 MiB and maximum peak RSS from 62.30 to 61.68 MiB. Back navigation went from 397.9 to 357.2 ms and used 0.215 s CPU.
+
+All ten launches per size exceeded both 450 ms and 700 ms. Median CPU time at 100,000 files exceeded the 150 ms goal by 105 ms. The 100,000-file count appeared sooner in four of ten pairs. The median paired change was 3.9 ms slower, so the lower overall median does not establish a speedup. The CPU counter advances in 10 ms steps, so the 5 ms difference between medians is inconclusive. All 40 three-second idle samples recorded zero CPU ticks. The release executable grew by 4,200 bytes to 6,073,984 bytes.
+
+To separate the Wayland startup wait, we ran `adfa78e` five more times per folder on battery with `--ready-desktop`. This mode starts a fresh Odyssey process after KWin responds. Opening 1,000 files took 263.1 ms median (275.1 ms slowest) and 100,000 files took 232.4 ms median (273.8 ms slowest). All ten of these launches finished under 450 ms. The comparison at the top uses the full launch timer.
+
+Separate release profiles of a 100,000-file folder showed 205 row bindings at startup, down from 410, with 12 metadata requests in both builds. Median row setup CPU fell from 5.18 to 2.95 ms. Across 20 paired searches of 100,000 files, 100 matches took 27.91 ms on the baseline and 28.60 ms on the new build. CPU went from 40.09 to 39.33 ms. With 100,000 matches, elapsed time went from 73.93 to 73.32 ms and process RSS from 62.37 to 61.08 MiB. Search keeps short filename offsets in 16 bits and stores larger offsets separately.
 
 ### Delayed WebDAV listing
 
@@ -369,6 +377,8 @@ The original `scripts/measure-webdav.py` probe opened each folder from an existi
 The model publishes sorted rows together. A 2 ms poll observes the count, so the paint callback can run first. CPU and RSS include sorting by Size in both directions, sorting by Modified and scrolling to the end and back. They exclude the server, GVfs and compositor.
 
 The current probe also enables Type, groups by month and tracks the largest gap between 10 ms GTK timer callbacks. Run `python3 scripts/measure-webdav.py` in a GTK session. The fixture uses a common file size and modification time. Odyssey stores each repeated value once per batch of up to 255 rows. Distinct values use packed columns. Files with a display label different from their original filename retain both names and their listing metadata.
+
+We repeated the current probe on battery in ten alternating pairs per size (`384861e` and `adfa78e`). Every listing used one OPTIONS and three PROPFIND requests, with no GET or HEAD requests. Resident memory fell in every pair. At 100,000 entries, median RSS fell from 72.11 to 71.28 MiB. Median count time rose from 4.111 to 4.169 s, although the new build finished sooner in six pairs. Median CPU time through scrolling rose from 2.903 to 2.957 s. The median largest gap between GTK callbacks rose from 21.3 to 23.9 ms.
 
 ### Remote browsing and regular file transfers
 
