@@ -1095,7 +1095,7 @@ impl Directory {
         });
         let directory = self.downgrade();
         let worker_cancel = cancel.clone();
-        let work = crate::scan::worker(move || {
+        let work = crate::scan::folder_worker(folder.clone(), cancel.clone(), move || {
             if let Some(setup) = setup
                 && !worker_cancel.is_cancelled()
             {
