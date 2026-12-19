@@ -155,7 +155,7 @@ Use **Cut** and **Paste**, or choose **Move Here**. Odyssey clears its cut clipb
 
 Cancelled downloads release their local staging directory. An interrupted upload may leave a hidden `.odyssey-…` sibling. Inspect the path reported in **Operations** before removing it. Odyssey cannot safely delete a remote partial that another client may have replaced.
 
-Applications with URI support can open a remote file directly. For a local-only application, choose a download folder and open the saved copy there. Edits stay local until you explicitly copy the file back under a new name.
+Applications with URI support can open a remote file directly. For a local-only application, choose a download folder or use **Working Copy** when the address includes an account and the server reports a size and revision. The private copy stays under `$XDG_DATA_HOME/odyssey/working-copies` (normally `~/.local/share/odyssey/working-copies`). Reopen the same address through **Open With** to recover edits, upload them under a separate name or remove the local copy. A changed original blocks upload.
 
 #### Check WebDAV and offline recovery
 

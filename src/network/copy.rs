@@ -22,7 +22,7 @@ pub(super) fn info(file: &gio::File, cancel: &gio::Cancellable) -> Result<gio::F
     file.query_info(ATTRS, NO_FOLLOW, Some(cancel))
 }
 
-pub(super) fn revision(value: &gio::FileInfo) -> Option<String> {
+pub(crate) fn revision(value: &gio::FileInfo) -> Option<String> {
     if !value.has_attribute("time::modified") && !value.has_attribute("etag::value") {
         return None;
     }
