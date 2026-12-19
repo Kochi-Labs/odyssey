@@ -95,19 +95,32 @@ async fn sign_in(
             let pending = async move {
                 let prompt = make_prompt();
                 // Some WebDAV servers return HTTP 401 even after cancellation.
-                let cancelled = Rc::new(Cell::new(false));
-                let reply = cancelled.clone();
+                let rejected = Rc::new(Cell::new(None));
+                let reply = rejected.clone();
                 prompt.connect_reply(move |_, result| {
-                    reply.set(result == gio::MountOperationResult::Aborted);
+                    if result != gio::MountOperationResult::Handled {
+                        reply.set(Some(result));
+                    }
                 });
                 let mounted = file
                     .mount_enclosing_volume_future(gio::MountMountFlags::NONE, Some(&prompt))
                     .await;
-                if cancelled.get() {
-                    return Err(glib::Error::new(
-                        gio::IOErrorEnum::Cancelled,
-                        "Sign-in cancelled",
-                    ));
+                match rejected.get() {
+                    Some(gio::MountOperationResult::Aborted) => {
+                        return Err(glib::Error::new(
+                            gio::IOErrorEnum::Cancelled,
+                            "Sign-in cancelled",
+                        ));
+                    }
+                    // A missing desktop prompt cannot grant consent, even
+                    // when another client has mounted the same server.
+                    Some(_) => {
+                        return Err(glib::Error::new(
+                            PromptError::Unavailable,
+                            "No desktop prompt",
+                        ));
+                    }
+                    None => (),
                 }
                 match mounted {
                     Err(error) if error.matches(gio::IOErrorEnum::AlreadyMounted) => Ok(()),
@@ -122,25 +135,51 @@ async fn sign_in(
         .await
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, glib::ErrorDomain)]
+#[error_domain(name = "odyssey-mount-prompt")]
+enum PromptError {
+    Unavailable,
+}
+
 // Never interpolate a server's response. A backend may echo an account,
 // credentials, or arbitrary server-controlled text in its diagnostic.
 fn connection_error(error: &glib::Error) -> &'static str {
     use gio::IOErrorEnum as Error;
-    let message = error.message();
-    if error.matches(Error::NotSupported) {
-        "Check that the matching GVfs backend is installed."
-    } else if message.contains("Backend currently unmounting") {
-        "Backend currently unmounting. Wait for the disconnect to finish."
-    } else if message.contains("certificate") || error.matches(gio::TlsError::BadCertificate) {
+    if error.matches(PromptError::Unavailable) {
+        return "The desktop could not display a sign-in or trust prompt. Check your desktop session.";
+    }
+    // GVfs can forward diagnostics from different OpenSSH and HTTP versions.
+    // These comparisons only select a message, never a trust decision.
+    let message = error.message().to_ascii_lowercase();
+    if error.matches(gio::TlsError::CertificateRequired) {
+        "The server requires a client certificate. Check your account settings."
+    } else if error.matches(gio::TlsError::BadCertificate) || message.contains("certificate") {
         "Server certificate could not be verified. Check the server identity before retrying."
-    } else if message.contains("host key") || message.contains("host identification") {
+    } else if message.contains("host key")
+        || message.contains("host identification")
+        || message.contains("hostkey")
+    {
         "Server host key could not be verified. Check its fingerprint before retrying."
-    } else if message.contains("401")
-        || message.contains("Authentication")
-        || message.contains("Login failed")
+    } else if message.contains("password expired")
+        || message.contains("password has expired")
+        || message.contains("password_expired")
+        || message.contains("credentials expired")
+    {
+        "Your credentials have expired. Update them before reconnecting."
+    } else if error.matches(Error::ProxyAuthFailed)
+        || message.contains("401")
+        || message.contains("authentication")
+        || message.contains("login failed")
+        || message.contains("logon_failure")
+        || message.contains("invalid credentials")
+        || message.contains("incorrect password")
     {
         "Sign-in failed. Check the account and saved credentials in your desktop password manager."
-    } else if error.matches(Error::PermissionDenied) || message.contains("Forbidden") {
+    } else if error.matches(Error::NotSupported) {
+        "Check that the matching GVfs backend is installed."
+    } else if message.contains("backend currently unmounting") {
+        "Backend currently unmounting. Wait for the disconnect to finish."
+    } else if error.matches(Error::PermissionDenied) || message.contains("forbidden") {
         "Forbidden. Check your account and access to this folder."
     } else if error.matches(Error::NotFound) || error.matches(Error::NotDirectory) {
         "Folder or share not found. Check the address."
@@ -624,8 +663,69 @@ mod tests {
         assert_ne!(alice, key("sftp://bob@host:2222/a"));
         assert_ne!(alice, key("sftp://alice@host:2223/a"));
         assert_ne!(key("smb://nas/private/a"), key("smb://nas/public/a"));
-        let error = glib::Error::new(gio::IOErrorEnum::PermissionDenied, "secret password");
-        assert!(!connection_error(&error).contains("secret"));
+    }
+
+    #[test]
+    fn concurrent_sign_ins_share_one_prompt_per_account_until_completion() {
+        let context = glib::MainContext::new();
+        context
+            .with_thread_default(|| {
+                context.block_on(async {
+                    // Local VFS produces asynchronous unsupported-mount failures
+                    // without starting GVfs, resolving an address or using a keyring.
+                    let prompts = Rc::new(Cell::new(0));
+                    let connect = |uri| {
+                        let count = prompts.clone();
+                        sign_in(gio::Vfs::local().file_for_uri(uri), move || {
+                            count.set(count.get() + 1);
+                            gio::MountOperation::new()
+                        })
+                    };
+                    let alice = "sftp://alice@example.invalid/a";
+                    let (a, b, c) = futures_util::future::join3(
+                        connect(alice),
+                        connect("sftp://alice@example.invalid/b"),
+                        connect("sftp://bob@example.invalid/a"),
+                    )
+                    .await;
+                    assert!(a.is_err() && b.is_err() && c.is_err());
+                    assert_eq!(prompts.get(), 2);
+                    assert!(connect(alice).await.is_err());
+                    assert_eq!(prompts.get(), 3);
+                });
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn auth_diagnostics_classify_without_repeating_backend_text() {
+        for (diagnostic, expected) in [
+            (
+                "WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!",
+                "host key",
+            ),
+            ("Host key verification failed", "host key"),
+            ("HOSTKEY MISMATCH", "host key"),
+            ("SSL CERTIFICATE VERIFY FAILED", "certificate"),
+            ("NT_STATUS_PASSWORD_EXPIRED", "expired"),
+            ("Password has expired", "expired"),
+            ("HTTP 401 Unauthorized", "Sign-in failed"),
+            ("AUTHENTICATION FAILED", "Sign-in failed"),
+            ("NT_STATUS_LOGON_FAILURE", "Sign-in failed"),
+            ("Access denied", "Forbidden"),
+        ] {
+            let error = glib::Error::new(
+                gio::IOErrorEnum::PermissionDenied,
+                &format!("{diagnostic}: sftp://alice:odyssey-secret@example.invalid/"),
+            );
+            let safe = connection_error(&error);
+            assert!(safe.contains(expected));
+            assert!(!safe.contains("alice") && !safe.contains("odyssey-secret"));
+        }
+        let error = glib::Error::new(gio::TlsError::BadCertificate, "secret");
+        assert!(connection_error(&error).contains("certificate"));
+        let error = glib::Error::new(PromptError::Unavailable, "secret");
+        assert!(connection_error(&error).contains("trust prompt"));
     }
 
     #[test]

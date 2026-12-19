@@ -35,11 +35,14 @@ for scheme in davs sftp writable missing; do
     export HOME="$root/$scheme" ODYSSEY_NETWORK_TEST=$scheme
     export XDG_RUNTIME_DIR="$HOME/runtime" XDG_DATA_HOME="$HOME/data" XDG_CONFIG_HOME="$HOME/config"
     export XDG_CACHE_HOME="$HOME/cache" XDG_STATE_HOME="$HOME/state"
-    mkdir -pm700 "$XDG_RUNTIME_DIR" "$HOME/share"
+    mkdir -pm700 "$XDG_RUNTIME_DIR" "$HOME/share" "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$XDG_STATE_HOME"
     touch "$HOME/odyssey-network-fixture"
     case "$scheme" in
         sftp|writable)
             ssh-keygen -q -t ed25519 -N '' -f "$HOME/key"
+            if [[ $scheme == sftp ]]; then
+                ssh-keygen -q -t ed25519 -N '' -f "$HOME/previous"
+            fi
             mkdir -p "$HOME/share/denied/nested" "$HOME/share/large"
             touch "$HOME/share/large"/{1..2000}
             echo 'sample' > "$HOME/share/Quarter Notes.txt"
@@ -50,6 +53,18 @@ for scheme in davs sftp writable missing; do
         missing) export GIO_USE_VFS=local ;;
     esac
     echo "Testing $scheme"
-    timeout -k 5s 60s dbus-run-session -- "$binary" --ignored --exact places::location::network::authenticated_shares --nocapture
+    log="$root/$scheme.log"
+    result=0
+    timeout -k 5s 60s dbus-run-session -- "$binary" --ignored --exact places::location::network::authenticated_shares --nocapture >"$log" 2>&1 || result=$?
+    # Do not echo a leaking test log into CI. Never place the password in argv.
+    if grep -Frq 'odyssey-secret-' "$log" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME"; then
+        echo "$scheme credential found in logs or desktop settings" >&2
+        exit 1
+    elif [[ $? -ne 1 ]]; then
+        echo "Could not check $scheme logs and settings for credentials" >&2
+        exit 1
+    fi
+    cat "$log"
+    if (( result != 0 )); then exit "$result"; fi
     test -f "$HOME/passed" || { echo "No $scheme test completed" >&2; exit 1; }
 done

@@ -58,7 +58,7 @@ fn authenticated_shares() {
             .unwrap()
             .local_addr()
             .unwrap();
-        let password = glib::uuid_string_random().to_string();
+        let password = format!("odyssey-secret-{}", glib::uuid_string_random());
         let (mut command, _) = fixture("sftp", &home, addr, &password);
         let mut data = fs::File::create_new(home.join("share/interrupted")).unwrap();
         for n in 0..256 {
@@ -125,30 +125,68 @@ fn exercise(
         .unwrap()
         .local_addr()
         .unwrap();
-    let password = glib::uuid_string_random().to_string();
+    let password = format!("odyssey-secret-{}", glib::uuid_string_random());
     let (mut command, fingerprint) = fixture(scheme, home, addr, &password);
     let start = |cmd: &mut Command| Server::start(cmd, addr, scheme);
     let mut server = start(&mut command);
     let directory = &location.directory;
-    let root = format!("{scheme}://reader@{addr}/");
+    // Inspect every committed history target, including intermediate visits.
+    directory.watch_folder(|dir| {
+        assert!(!dir.file().unwrap().uri().contains("odyssey-secret-"));
+    });
+    location.action().activate(None);
+    location
+        .entry
+        .set_text(&format!("{scheme}://reader:{password}@{addr}/"));
+    location.entry.emit_activate();
+    assert!(location.entry.text().is_empty());
+    assert!(location.pending.borrow().is_none() && !location.error.text().contains(&password));
+    check_local();
+    let attempt =
+        |path: &str, user: &'static str, pin: Option<String>, credential: Option<&str>| {
+            let file = remote_folder(&format!("{scheme}://{user}@{addr}/{path}")).unwrap();
+            let (prompt, attempts) = sign_in_as(user, pin, credential);
+            let result = prompt.clone();
+            location.action().activate(None);
+            location.request(
+                file.clone(),
+                check_folder(file, move || prompt, SortKey::Name),
+            );
+            wait_for(|| location.pending.borrow().is_none());
+            assert!(!location.error.text().contains(&password));
+            assert!(!directory.file().unwrap().uri().contains(&password));
+            assert!(!directory.status().contains(&password));
+            (attempts.get(), result.choice())
+        };
     let request = |path: &str, credential: Option<&str>| {
-        let file = remote_folder(&format!("{root}{path}")).unwrap();
-        let (prompt, attempts) = sign_in(fingerprint.clone(), credential);
-        location.action().activate(None);
-        location.request(
-            file.clone(),
-            check_folder(file, move || prompt, SortKey::Name),
-        );
-        wait_for(|| location.pending.borrow().is_none());
-        assert!(!location.error.text().contains(&password));
-        assert!(!directory.file().unwrap().uri().contains(&password));
-        attempts.get()
+        attempt(path, "reader", fingerprint.clone(), credential).0
     };
+
+    if scheme == "davs" {
+        // Deliberately reject the fingerprint. No credential prompt is safe
+        // until the certificate is independently accepted on a fresh attempt.
+        let (attempts, choice) = attempt("", "reader", Some("MISMATCH".into()), None);
+        assert_eq!(choice, 1);
+        assert_eq!(attempts, 0);
+    } else {
+        // The SSH client must refuse a host whose saved key differs.
+        let hosts = home.join("known_hosts");
+        let original = fs::read(&hosts).unwrap();
+        let key = fs::read_to_string(home.join("previous.pub")).unwrap();
+        fs::write(&hosts, format!("[127.0.0.1]:{} {key}", addr.port())).unwrap();
+        assert_eq!(request("", None), 0);
+        fs::write(hosts, original).unwrap();
+    }
+    check_local();
     assert_eq!(request("", None), 1);
     assert!(!location.error.is_visible());
     check_local();
     let attempts = request("", Some("incorrect"));
     assert!(attempts > 0 && (attempts > 1 || location.error.is_visible()));
+    check_local();
+    // A different identity on this server cannot reuse reader's login.
+    let (attempts, _) = attempt("", "other", fingerprint.clone(), Some(&password));
+    assert!(attempts > 0);
     check_local();
     let check_listing = || {
         assert!(!location.error.is_visible());
@@ -306,6 +344,14 @@ fn sign_in(
     fingerprint: Option<String>,
     credential: Option<&str>,
 ) -> (gio::MountOperation, Rc<Cell<u32>>) {
+    sign_in_as("reader", fingerprint, credential)
+}
+
+fn sign_in_as(
+    user: &'static str,
+    fingerprint: Option<String>,
+    credential: Option<&str>,
+) -> (gio::MountOperation, Rc<Cell<u32>>) {
     let prompt = gio::MountOperation::new();
     // GVfs asks whether to trust the self-signed certificate. Match
     // its displayed fingerprint before allowing any password reply.
@@ -314,6 +360,9 @@ fn sign_in(
         let trusted = trusted.clone();
         prompt.connect_local("ask-question", false, move |args| {
             let op = args[0].get::<gio::MountOperation>().unwrap();
+            // The base GMountOperation schedules a second Unhandled reply
+            // unless this fixture takes ownership of the question.
+            op.stop_signal_emission_by_name("ask-question");
             let question = args[1].get::<String>().unwrap();
             let valid = question
                 .replace([' ', ':'], "")
@@ -329,12 +378,13 @@ fn sign_in(
     let count = attempts.clone();
     let credential = credential.map(str::to_owned);
     prompt.connect_ask_password(move |op, _, _, _, _| {
+        op.stop_signal_emission_by_name("ask-password");
         count.set(count.get() + 1);
         if let Some(secret) = &credential
             && trusted.get()
             && count.get() == 1
         {
-            op.set_username(Some("reader"));
+            op.set_username(Some(user));
             op.set_password(Some(secret));
             op.set_password_save(gio::PasswordSave::Never);
             op.reply(gio::MountOperationResult::Handled);
