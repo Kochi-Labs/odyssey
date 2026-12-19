@@ -86,7 +86,7 @@ Right-click empty space in a local folder or a single folder row and choose **Op
 
 ### Show in Folder from another app
 
-Run `odyssey --file-manager1` to handle **Show in Folder** requests on your desktop session bus. Keep it running while you need the service. Stop it with **Ctrl+C** after any background jobs finish. If another app already owns `org.freedesktop.FileManager1`, Odyssey exits and leaves that app in control. Ordinary launches do not claim the name. Odyssey leaves default applications and D-Bus activation settings unchanged.
+Run `odyssey --file-manager1` to handle **Open Folder** and **Show in Folder** requests on your desktop session bus. Keep it running while you need the service. Stop it with **Ctrl+C** after any background jobs finish. If another app already owns `org.freedesktop.FileManager1`, Odyssey exits and leaves that app in control. Ordinary launches do not claim the name. Odyssey leaves default applications and D-Bus activation settings unchanged.
 
 For example, create a test file and request it from a second terminal in the same session.
 
@@ -99,7 +99,7 @@ gdbus call --session --dest org.freedesktop.FileManager1 \
   "['file://$folder/Example%20file.txt']" ""
 ```
 
-Each request opens a fresh window per parent folder. Once the listing loads, Odyssey selects the requested items, reveals hidden entries if needed, and scrolls to the first match. The footer reports missing items. Odyssey accepts local file URIs and supported network URIs. It asks before connecting to a remote folder and never opens or executes the requested files.
+`ShowFolders` opens each distinct folder in its own window. `ShowItems` opens a fresh window per parent folder. Once the listing loads, Odyssey selects the requested items, reveals hidden entries if needed, and scrolls to the first match. The footer reports missing items. Odyssey accepts local file URIs and supported network URIs. It asks before connecting to a remote folder and never opens or executes the requested files.
 
 ### Create folders and rename items
 
@@ -127,7 +127,7 @@ Open a folder and choose **Places → Pin Folder**. Use the pencil beside a book
 
 Run Odyssey in a desktop D-Bus session with GVfs installed. Ubuntu packages the network backends in `gvfs-backends`. On Fedora install the matching backend, such as `gvfs-smb` for Windows shares. If a protocol is unavailable, check that its backend is installed and restart the desktop session.
 
-Open **Places → Connect to Server** to enter a host, account, port and folder or paste an address. Choose **Discover Servers** to query the desktop network browser on demand. If a server does not advertise itself, enter its address directly. **Ctrl+L**, the desktop launcher and the command line also accept these addresses.
+Open **Places → Connect to Server** to enter a host, account, port and folder or paste an address. Choose **Discover Servers** to query the desktop network browser on demand. If a server does not advertise itself, enter its address directly. **Ctrl+L**, the desktop launcher and the command line also accept these addresses. When another application uses the desktop launcher or FileManager1, review the address and choose **Connect** before Odyssey contacts the server. An address you type at the command line connects directly.
 
 | Backend | Example | Tested on isolated servers |
 | --- | --- | --- |

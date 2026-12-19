@@ -199,6 +199,9 @@ fn exercise(
     };
     assert!(request("", Some(&password)) > 0);
     check_listing();
+    if scheme == "sftp" {
+        crate::file_manager::tests::check_remote_launches(&directory.file().unwrap());
+    }
     directory.open(local);
     request("missing-folder", Some(&password));
     assert!(location.error.is_visible());

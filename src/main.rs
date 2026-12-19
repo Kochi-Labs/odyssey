@@ -45,16 +45,42 @@ use history::FolderHistory;
 
 use gtk::{gio, glib, prelude::*};
 
+// Inspect only the scheme prefix. In particular, absolute Unix paths skip
+// UTF-8 conversion and URI decoding, including paths containing "://".
+fn launch_folder(arg: &std::ffi::OsStr) -> Result<gio::File, &'static str> {
+    let bytes = arg.as_encoded_bytes();
+    let Some(pos) = bytes.iter().position(|&c| c == b'/' || c == b':') else {
+        return Ok(gio::File::for_path(arg));
+    };
+    if !bytes[pos..].starts_with(b"://") {
+        return Ok(gio::File::for_path(arg));
+    }
+    let uri = arg.to_str().ok_or("Invalid folder URI.")?;
+    if uri.starts_with("file:") {
+        return file_manager::local_uri(uri)
+            .map(gio::File::for_path)
+            .ok_or("Invalid local folder URI.");
+    }
+    places::remote_folder(uri)
+}
+
 fn main() -> glib::ExitCode {
+    const USAGE: &str = "Usage: odyssey [DIRECTORY | URI | --file-manager1]";
     let mut args = env::args_os().skip(1);
-    let initial = args.next();
+    let mut initial = args.next();
+    // Desktop handlers may receive a URI from another application. Never
+    // interpret its argument as a command or contact a server without consent.
+    let desktop = initial.as_deref() == Some(std::ffi::OsStr::new("--desktop"));
+    if desktop {
+        initial = args.next();
+    }
     if args.next().is_some() {
-        eprintln!("Usage: odyssey [DIRECTORY | --file-manager1]");
+        eprintln!("{USAGE}");
         return glib::ExitCode::FAILURE;
     }
-    if initial.as_deref() == Some(std::ffi::OsStr::new("--help")) {
+    if !desktop && initial.as_deref() == Some(std::ffi::OsStr::new("--help")) {
         println!(
-            "Usage: odyssey [DIRECTORY | --file-manager1]\nOpen a folder, or your home directory by default.\n--file-manager1 serves ShowItems on the session bus until stopped."
+            "{USAGE}\nOpen a folder, or your home directory by default.\n--file-manager1 serves ShowFolders and ShowItems on the session bus until stopped."
         );
         return glib::ExitCode::SUCCESS;
     }
@@ -62,39 +88,19 @@ fn main() -> glib::ExitCode {
         .application_id("io.github.kochi_labs.Odyssey")
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
-    if initial.as_deref() == Some(std::ffi::OsStr::new("--file-manager1")) {
+    if !desktop && initial.as_deref() == Some(std::ffi::OsStr::new("--file-manager1")) {
         return file_manager::run(&app).unwrap_or_else(|error| {
             eprintln!("Could not start FileManager1: {error}");
             glib::ExitCode::FAILURE
         });
     }
-    let (folder, remote) = match initial
-        .as_deref()
-        .and_then(|v| v.to_str())
-        .filter(|v| v.split_once("://").is_some_and(|(s, _)| !s.contains('/')))
-    {
-        Some(uri) if uri.starts_with("file://") => {
-            let Ok((path, host)) = glib::filename_from_uri(uri) else {
-                eprintln!("Invalid local folder URI.");
-                return glib::ExitCode::FAILURE;
-            };
-            if host.is_some_and(|h| !h.eq_ignore_ascii_case("localhost")) {
-                eprintln!("Invalid local host.");
-                return glib::ExitCode::FAILURE;
-            }
-            (gio::File::for_path(path), None)
+    let (folder, remote) = match initial.as_deref().map(launch_folder).transpose() {
+        Ok(Some(file)) if file.is_native() => (file, None),
+        Ok(remote) => (gio::File::for_path(glib::home_dir()), remote),
+        Err(message) => {
+            eprintln!("{message}");
+            return glib::ExitCode::FAILURE;
         }
-        Some(uri) => match places::remote_folder(uri) {
-            Ok(file) => (gio::File::for_path(glib::home_dir()), Some(file)),
-            Err(message) => {
-                eprintln!("{message}");
-                return glib::ExitCode::FAILURE;
-            }
-        },
-        None => (
-            gio::File::for_path(initial.map(Into::into).unwrap_or_else(glib::home_dir)),
-            None,
-        ),
     };
     // Establish the monitor before dispatching the scan, then let both run
     // during GTK startup. A subsequent activation gets its own directory.
@@ -106,10 +112,18 @@ fn main() -> glib::ExitCode {
             .unwrap_or_else(|| Directory::for_folder(&folder));
         let tabs = show_browser(app, directory, &jobs);
         if let Some(target) = &remote {
-            tabs.initial_page().directory.open(target);
+            open_launch(&tabs.initial_page(), target, desktop);
         }
     });
     app.run_with_args(&["odyssey"])
+}
+
+fn open_launch(page: &Rc<tabs::Page>, target: &gio::File, desktop: bool) {
+    if desktop {
+        file_manager::confirm_remote(page, &target.uri(), Default::default());
+    } else {
+        page.directory.open(target);
+    }
 }
 
 // Missing attributes are common on WebDAV. Only an explicit denial blocks
