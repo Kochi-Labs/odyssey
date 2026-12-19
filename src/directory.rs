@@ -265,8 +265,8 @@ mod imp {
             let heading = rows.visible.heading(position as usize);
             let mut objects = self.objects.borrow_mut();
             if let Some(info) = objects.get(entry.name()).and_then(glib::WeakRef::upgrade)
-                && entry.kind == info.file_type()
-                && info.is_hidden() == entry.hidden
+                && entry.file_type() == info.file_type()
+                && info.is_hidden() == entry.hidden()
                 && info.display_name().as_str() == entry.display_name()
                 && info.attribute_string(GROUP_HEADING).as_deref() == heading
             {
@@ -276,7 +276,7 @@ mod imp {
             info.set_name(entry.name());
             info.set_display_name(entry.display_name());
             info.set_file_type(entry.file_type());
-            info.set_is_hidden(entry.hidden);
+            info.set_is_hidden(entry.hidden());
             if self.remote.get() {
                 // Presence marks a remote row. The value records whether
                 // the detail view has requested this row's fields yet.
@@ -391,7 +391,7 @@ impl Directory {
             .iter()
             .position(|e| e.name() == name)?;
         Some((
-            rows.snapshot.entries[i].hidden,
+            rows.snapshot.entries[i].hidden(),
             rows.visible.position(i).map(|p| p as u32),
         ))
     }
@@ -404,7 +404,7 @@ impl Directory {
         let mut hidden = false;
         for (i, entry) in rows.snapshot.entries.iter().enumerate() {
             if names.contains(entry.name()) {
-                hidden |= entry.hidden;
+                hidden |= entry.hidden();
                 if let Some(pos) = rows.visible.position(i) {
                     positions.add(pos as u32);
                 }
@@ -484,14 +484,17 @@ impl Directory {
             .rows
             .borrow()
             .at(position as usize)
-            .is_some_and(|e| !e.read_denied)
+            .is_some_and(|e| !e.read_denied())
     }
 
     pub(super) fn child_folder(&self, position: u32) -> Option<gio::File> {
         let rows = self.imp().rows.borrow();
         let entry = rows.at(position as usize)?;
         // Selection may trigger previews, so never traverse a link automatically.
-        if entry.kind != gio::FileType::Directory || entry.is_symlink || entry.read_denied {
+        if entry.file_type() != gio::FileType::Directory
+            || entry.is_symlink()
+            || entry.read_denied()
+        {
             return None;
         }
         Some(self.file()?.child(entry.name()))
@@ -502,7 +505,7 @@ impl Directory {
             .rows
             .borrow()
             .at(position as usize)
-            .is_some_and(|e| e.is_symlink)
+            .is_some_and(Entry::is_symlink)
     }
 
     pub(super) fn can_duplicate(&self, selected: &gtk::Bitset) -> bool {
@@ -512,7 +515,7 @@ impl Directory {
         let rows = self.imp().rows.borrow();
         std::iter::once(first).chain(iter).all(|i| {
             rows.at(i as usize).is_some_and(|e| {
-                e.is_symlink
+                e.is_symlink()
                     || matches!(
                         e.file_type(),
                         gio::FileType::Regular | gio::FileType::Directory
@@ -526,7 +529,7 @@ impl Directory {
             .rows
             .borrow()
             .at(position as usize)
-            .is_some_and(|entry| entry.kind == gio::FileType::Regular && !entry.is_symlink)
+            .is_some_and(|entry| entry.file_type() == gio::FileType::Regular && !entry.is_symlink())
     }
 
     pub(super) fn selected_paths(&self, selected: &gtk::Bitset) -> Option<SelectedPaths> {
@@ -599,7 +602,7 @@ impl Directory {
                 continue;
             };
             let entry = &rows.snapshot.entries[index];
-            let kind = if entry.is_symlink {
+            let kind = if entry.is_symlink() {
                 gio::FileType::SymbolicLink
             } else {
                 entry.file_type()
@@ -1036,7 +1039,7 @@ impl Directory {
             let mut invalidate = Vec::new();
             const MAX_CHANGED_NAMES: usize = 512;
             if incremental && let (Some(previous), Some(path)) = (&previous, &path) {
-                for link in previous.entries.iter().filter(|entry| entry.is_symlink) {
+                for link in previous.entries.iter().filter(|entry| entry.is_symlink()) {
                     if queried.len() <= MAX_CHANGED_NAMES {
                         queried.insert(link.name().to_owned());
                     }
@@ -1293,7 +1296,7 @@ impl Directory {
         let entries = &snapshot.entries;
         let include = |i: usize| {
             let entry = &entries[i];
-            (show_hidden || !entry.hidden)
+            (show_hidden || !entry.hidden())
                 && query
                     .as_ref()
                     .is_none_or(|q| q.matches(entry.display_name()))
@@ -1922,7 +1925,7 @@ mod tests {
                     }
                     assert_eq!(
                         model.n_items() as usize,
-                        expected.iter().filter(|entry| !entry.hidden).count()
+                        expected.iter().filter(|entry| !entry.hidden()).count()
                     );
                 };
                 verify();

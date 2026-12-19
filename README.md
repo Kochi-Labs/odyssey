@@ -6,9 +6,9 @@ Odyssey is a native Linux file explorer written in Rust with GTK4. It lists fold
 
 | List a 1,000-file folder | List a 100,000-file folder | Resident RAM at 100,000 files | CPU time to list 100,000 files |
 | :---: | :---: | :---: | :---: |
-| **221.7 ms**<br>Dolphin 790 ms<br>Nautilus 1,520 ms | **212.0 ms**<br>Dolphin 2,480 ms<br>Nautilus 4,170 ms | **58.07 MiB**<br>Dolphin 213.16 MiB<br>Nautilus 252.88 MiB | **200 ms**<br>Dolphin 7,740 ms<br>Nautilus 4,950 ms |
+| **124.8 ms**<br>Dolphin 790 ms<br>Nautilus 1,520 ms | **143.2 ms**<br>Dolphin 2,480 ms<br>Nautilus 4,170 ms | **56.89 MiB**<br>Dolphin 213.16 MiB<br>Nautilus 252.88 MiB | **125 ms**<br>Dolphin 7,740 ms<br>Nautilus 4,950 ms |
 
-Odyssey’s times cover launch through the full sorted file count on a running desktop, measured on battery. The historical Dolphin and Nautilus tests included desktop startup. Power conditions weren’t matched across applications, so the figures aren’t directly comparable.
+Odyssey’s figures are [medians on AC power](#compact-directory-entries-on-ac-power). Load time covers launch through the full sorted count on a running desktop. The earlier battery results used a different build. The historical Dolphin and Nautilus tests included desktop startup. Power conditions weren’t matched across applications, so the figures aren’t directly comparable.
 
 [Battery results](#battery-performance) · [Browsing 100,000 files](#browsing-100000-files-on-battery) · [Reproduce the measurements](#reproduce-the-measurements)
 
@@ -372,6 +372,18 @@ Size and Modified collect the active sort field on a background worker. On Linux
 
 ## Benchmark details
 
+### Compact directory entries on AC power
+
+Each directory entry now occupies 16 bytes on x86-64, down from 24. Short names still fit inline. Longer names share storage within a batch. Unusual file types retain the full provider value.
+
+We compared `daefaa1` with `b129185` plus the compact entry change (release binary SHA-256 prefix `706961b23499`). The run predates the download recovery merge. Ten alternating pairs per size used a Core Ultra 5 125H on AC at its charge limit, Fedora 44, Btrfs on NVMe, GTK 4.22.5, Cairo, Adwaita and AT-SPI. CPU counters advance in 10 ms increments.
+
+- **1,000 files** took 124.8 ms by median, previously 128.5 ms. The first populated frame took 85.5 ms. Median CPU was 90 ms at both the count and the four-second sample. Median RSS was 55.43 MiB. Eight launches were under 200 ms. The other two took 203.0 and 299.9 ms.
+- **100,000 files** took 143.2 ms by median, previously 144.9 ms. The slowest launch took 185.3 ms. The first populated frame took 97.4 ms. Median launch CPU fell from 130 to 125 ms and settled CPU fell from 135 to 130 ms. Median settled and peak RSS fell from 57.73 to 56.89 MiB. Median **Back** time rose from 324.0 to 334.8 ms.
+- **1,000,000 files** took 222.5 ms by median across five launches (153.4–606.6 ms). Median first frame was 183.1 ms, CPU was 270 ms, settled RSS was 71.39 MiB and peak RSS reached 71.82 MiB. The earlier series had a different background load.
+
+All 40 paired launches and five million-file launches recorded zero idle ticks. The two smaller workloads met the median CPU target on AC. Both missed the 50 MiB memory target. The 1,000-file case missed the per-launch time limit. Battery performance for this build remains unmeasured.
+
 ### Battery performance
 
 We compared `e61c3a3` with `82f3e97` on a Core Ultra 5 125H with Btrfs on NVMe, Fedora 44, Linux 7.3.9, Rust 1.97.1, GTK 4.22.5, Cairo and Adwaita. We alternated launch order in ten pairs per size and repeated the 100,000-file test for another ten pairs. The table includes both sets. Each launch used a fresh process and warm filesystem caches. The laptop was discharging with `balance_power` before and after each launch. [Raw measurements and profiles](https://github.com/Kochi-Labs/odyssey/pull/176) · [Previous battery comparisons](https://github.com/Kochi-Labs/odyssey/blob/e61c3a3/README.md#battery-performance)
@@ -583,7 +595,7 @@ We compared the baseline (`695e98b`) with the optimized release (`10c2017`). Acr
 
 ### Native scanner and executable size
 
-On x86-64 a directory entry occupies 24 bytes, down from 40 on `695e98b`. A release-mode driver timed reading and name-sorting 100,000 local files, with nine alternating warm-cache runs per build. These measurements exclude GTK startup and painting.
+At the time of this measurement, an x86-64 directory entry occupied 24 bytes, down from 40 on `695e98b`. A release-mode driver timed reading and name-sorting 100,000 local files, with nine alternating warm-cache runs per build. These measurements exclude GTK startup and painting.
 
 | Filename workload | Baseline scan and sort | Optimized scan and sort |
 | --- | ---: | ---: |
@@ -716,11 +728,11 @@ To compare two releases, save the first executable as `target/odyssey-before` be
 
 ```sh
 target/release/examples/compare-launch target/odyssey-before target/release/odyssey \
-  --ready-desktop --battery --max-load-ms 450 --max-cpu-ms 150 \
+  --ready-desktop --battery --max-load-ms 200 --max-cpu-ms 150 --max-rss-mib 50 \
   --output target/launch-pairs.jsonl
 ```
 
-The Rust tool alternates launch order in ten pairs per folder size. Use a new output path for each run. It verifies the binaries, counts, idle CPU ticks and power settings. The time limit applies to every candidate launch. The CPU limit applies to the median for each size. It also checks the first frame, full count, **Back**, launch and settled CPU, and resident and peak memory against the baseline. The default tolerances are 10% for time and CPU, with at least one clock tick or 10 ms for CPU, and 2% for memory.
+The Rust tool alternates launch order in ten pairs per folder size. Use a new output path for each run. It verifies the binaries, counts, idle CPU ticks and power settings. The time limit applies to every candidate launch. The CPU and settled RSS limits apply to the median for each size. Omit `--battery` on AC. The tool still rejects changes to the observed power settings. It also checks the first frame, full count, **Back**, launch and settled CPU, and resident and peak memory against the baseline. The default tolerances are 10% for time and CPU, with at least one clock tick or 10 ms for CPU, and 2% for memory.
 
 To measure whole-laptop energy, unplug the laptop, keep display brightness and background work steady and run `"$bench" --energy --stress 500 --files 100000 target/release/odyssey`. The Rust tool samples a single system battery’s Linux `energy_now` counter during each launch cycle and during 60 seconds of idle time on either side. The desktop and fixture are ready before measurement. A cycle includes the fresh process, count and frame checks, normal shutdown, compositor and test harness.
 

@@ -39,24 +39,46 @@ struct TrashName {
     generation: Option<Generation>,
 }
 
-// Keep the inline variant within the same space as a chunk pointer and offsets.
+// A discriminant, one flags byte and up to 14 bytes of name data fit
+// in two words. Larger names share their allocation with a whole batch.
 const INLINE_NAME_BYTES: usize = 14;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Flags(u8);
+
+impl Flags {
+    const HIDDEN: u8 = 1 << 7;
+    const SYMLINK: u8 = 1 << 6;
+    const READ_DENIED: u8 = 1 << 5;
+    const KIND: u8 = Self::READ_DENIED - 1;
+
+    fn new(kind: gio::FileType, hidden: bool, symlink: bool, denied: bool) -> Self {
+        let raw = kind.into_glib();
+        debug_assert!((0..=i32::from(Self::KIND)).contains(&raw));
+        Self(
+            raw as u8
+                | (u8::from(hidden) * Self::HIDDEN)
+                | (u8::from(symlink) * Self::SYMLINK)
+                | (u8::from(denied) * Self::READ_DENIED),
+        )
+    }
+}
 
 #[derive(Clone, Debug)]
 enum Filename {
-    // Unpacked GIO names become shared slices when their batch finishes.
-    // An unusually long provider name can keep its own complete string.
-    Whole(Arc<String>),
+    Whole(Flags, Arc<String>),
     Inline {
-        len: u8,
+        flags: Flags,
         bytes: [u8; INLINE_NAME_BYTES],
     },
     Packed {
+        flags: Flags,
         names: Arc<String>,
         start: u16,
         end: u16,
     },
     Remote {
+        flags: Flags,
         chunk: Arc<remote::Chunk>,
         start: u16,
         end: u16,
@@ -64,127 +86,148 @@ enum Filename {
         media: u8,
     },
     RemoteAlias {
+        flags: Flags,
         chunk: Arc<remote::Chunk>,
         alias: u8,
         index: u8,
         media: u8,
     },
-    // Keep both names only when GIO uses a different spelling for display.
-    Alternate(Box<(PathBuf, String)>),
-    // Incremental snapshots share each Trash record. Ordinary directory
-    // entries keep their compact representation and have no generation field.
-    Trash(Arc<TrashName>),
+    Alternate(Flags, Box<(PathBuf, String)>),
+    Trash(Flags, Arc<TrashName>),
+    // GIO can return arbitrary i32 values from a future provider. Keep
+    // these intact without growing every native directory entry.
+    Extended(Flags, gio::ffi::GFileType, Box<Filename>),
 }
 
 impl Filename {
+    fn flags(&self) -> Flags {
+        match self {
+            Self::Whole(flags, _)
+            | Self::Alternate(flags, _)
+            | Self::Trash(flags, _)
+            | Self::Packed { flags, .. }
+            | Self::Inline { flags, .. }
+            | Self::Remote { flags, .. }
+            | Self::RemoteAlias { flags, .. }
+            | Self::Extended(flags, _, _) => *flags,
+        }
+    }
+
+    #[inline]
+    fn inline_display(bytes: &[u8; INLINE_NAME_BYTES]) -> &str {
+        let len = bytes.iter().rposition(|&b| b != 0).map_or(0, |i| i + 1);
+        // SAFETY: only UTF-8 or ASCII enters this variant. Trimming NUL
+        // padding always leaves the slice on a character boundary.
+        unsafe { std::str::from_utf8_unchecked(&bytes[..len]) }
+    }
+
+    #[inline]
     fn display_name(&self) -> &str {
         match self {
-            Self::Whole(name) => name,
-            Self::Inline { len, bytes } => {
-                // SAFETY: the initialized prefix is copied from a str or
-                // checked as ASCII before constructing the inline variant.
-                unsafe { std::str::from_utf8_unchecked(&bytes[..usize::from(*len)]) }
-            }
-            Self::Packed { names, start, end } => &names[usize::from(*start)..usize::from(*end)],
+            Self::Whole(_, name) => name,
+            Self::Inline { bytes, .. } => Self::inline_display(bytes),
+            Self::Packed {
+                names, start, end, ..
+            } => &names[usize::from(*start)..usize::from(*end)],
             Self::Remote {
                 chunk, start, end, ..
             } => chunk.text(*start, *end),
             Self::RemoteAlias { chunk, alias, .. } => &chunk.aliases[usize::from(*alias)].1,
-            Self::Alternate(pair) => &pair.1,
-            Self::Trash(row) => row.alternate_display.as_deref().unwrap_or_else(|| {
+            Self::Alternate(_, pair) => &pair.1,
+            Self::Trash(_, row) => row.alternate_display.as_deref().unwrap_or_else(|| {
                 row.key
                     .to_str()
                     .expect("raw key equals its UTF-8 display name")
             }),
+            Self::Extended(_, _, inner) => inner.display_name(),
         }
     }
 
+    #[inline]
     fn name(&self) -> &Path {
         match self {
             Self::RemoteAlias { chunk, alias, .. } => &chunk.aliases[usize::from(*alias)].0,
-            Self::Alternate(pair) => &pair.0,
-            Self::Trash(row) => &row.key,
+            Self::Alternate(_, pair) => &pair.0,
+            Self::Trash(_, row) => &row.key,
+            Self::Extended(_, _, inner) => inner.name(),
             ordinary => Path::new(ordinary.display_name()),
         }
     }
 
-    fn inline(text: &str) -> Option<Self> {
+    fn inline(text: &str, flags: Flags) -> Option<Self> {
         let mut bytes = [0; INLINE_NAME_BYTES];
         bytes
             .get_mut(..text.len())?
             .copy_from_slice(text.as_bytes());
-        Some(Self::Inline {
-            len: text.len() as u8,
-            bytes,
-        })
+        (!text.as_bytes().contains(&0)).then_some(Self::Inline { flags, bytes })
     }
 
-    fn inline_ascii(raw: &[u8]) -> Option<Self> {
-        // Check the fixed-size copy, including its zero padding. ASCII is
-        // valid UTF-8 and cannot contain the replacement character.
+    // Native filenames cannot contain NUL. Check the fixed-size copy,
+    // including padding, before using it as a zero-padded UTF-8 name.
+    fn inline_ascii(raw: &[u8], flags: Flags) -> Option<Self> {
         let mut bytes = [0; INLINE_NAME_BYTES];
         bytes.get_mut(..raw.len())?.copy_from_slice(raw);
-        if !bytes.is_ascii() {
-            return None;
-        }
-        Some(Self::Inline {
-            len: raw.len() as u8,
-            bytes,
-        })
+        bytes.is_ascii().then_some(Self::Inline { flags, bytes })
     }
 
-    fn ordinary(text: String) -> Self {
-        Self::inline(&text).unwrap_or_else(|| Self::Whole(Arc::new(text)))
+    fn ordinary(text: String, flags: Flags) -> Self {
+        Self::inline(&text, flags).unwrap_or_else(|| Self::Whole(flags, Arc::new(text)))
     }
 
-    fn with_display_name(raw: PathBuf, display: String) -> Self {
+    fn with_display_name(raw: PathBuf, display: String, flags: Flags) -> Self {
         if raw.as_os_str() == OsStr::new(&display) {
-            Self::ordinary(display)
+            Self::ordinary(display, flags)
         } else {
-            Self::Alternate(Box::new((raw, display)))
+            Self::Alternate(flags, Box::new((raw, display)))
         }
     }
 }
 
-impl PartialEq for Filename {
-    fn eq(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Trash(a), Self::Trash(b)) => a == b,
-            (Self::Trash(_), _) | (_, Self::Trash(_)) => false,
-            _ => self.display_name() == other.display_name() && self.name() == other.name(),
-        }
-    }
-}
-
-impl Eq for Filename {}
-
-// GIO's Rust enum carries an extra discriminant for unknown future values.
-// Keep its complete C representation in each row, including those values.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct FileKind(gio::ffi::GFileType);
-
-impl From<gio::FileType> for FileKind {
-    fn from(kind: gio::FileType) -> Self {
-        Self(kind.into_glib())
-    }
-}
-
-impl PartialEq<gio::FileType> for FileKind {
-    fn eq(&self, other: &gio::FileType) -> bool {
-        self.0 == other.into_glib()
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub(super) struct Entry {
     filename: Filename,
-    pub kind: FileKind,
-    pub hidden: bool,
-    pub is_symlink: bool,
-    pub read_denied: bool,
 }
 
+impl PartialEq for Entry {
+    fn eq(&self, other: &Self) -> bool {
+        self.file_type() == other.file_type()
+            && self.filename.flags() == other.filename.flags()
+            && match (self.filename(), other.filename()) {
+                (Filename::Trash(_, a), Filename::Trash(_, b)) => a == b,
+                (Filename::Trash(..), _) | (_, Filename::Trash(..)) => false,
+                _ => self.display_name() == other.display_name() && self.name() == other.name(),
+            }
+    }
+}
+
+impl Eq for Entry {}
+
 impl Entry {
+    fn with_type(kind: gio::FileType, make: impl FnOnce(gio::FileType) -> Filename) -> Self {
+        let raw = kind.into_glib();
+        let filename = if (0..=i32::from(Flags::KIND)).contains(&raw) {
+            make(kind)
+        } else {
+            let name = make(gio::FileType::Unknown);
+            Filename::Extended(name.flags(), raw, Box::new(name))
+        };
+        Self { filename }
+    }
+
+    fn filename(&self) -> &Filename {
+        match &self.filename {
+            Filename::Extended(_, _, name) => name,
+            name => name,
+        }
+    }
+
+    fn filename_mut(&mut self) -> &mut Filename {
+        match &mut self.filename {
+            Filename::Extended(_, _, name) => name,
+            name => name,
+        }
+    }
+
     pub(super) fn from_info(info: &gio::FileInfo) -> Self {
         // WebDAV and other virtual backends can omit requested attributes.
         // GFileInfo's typed getters require them to be present.
@@ -202,15 +245,12 @@ impl Entry {
         } else {
             name.as_os_str().as_bytes().starts_with(b".")
         };
-        Self {
-            filename: Filename::with_display_name(name, display.into()),
-            kind: kind.into(),
-            hidden,
-            read_denied: crate::read_denied(info),
-            is_symlink: kind == gio::FileType::SymbolicLink
-                || (info.has_attribute(gio::FILE_ATTRIBUTE_STANDARD_IS_SYMLINK)
-                    && info.is_symlink()),
-        }
+        let symlink = kind == gio::FileType::SymbolicLink
+            || (info.has_attribute(gio::FILE_ATTRIBUTE_STANDARD_IS_SYMLINK) && info.is_symlink());
+        Self::with_type(kind, |kind| {
+            let flags = Flags::new(kind, hidden, symlink, crate::read_denied(info));
+            Filename::with_display_name(name, display.into(), flags)
+        })
     }
 
     pub(super) fn from_trash_info(info: &gio::FileInfo) -> Self {
@@ -218,50 +258,76 @@ impl Entry {
         let display = info.display_name();
         let alternate_display =
             (key.as_os_str() != OsStr::new(display.as_str())).then(|| display.as_str().into());
-        Self {
-            filename: Filename::Trash(Arc::new(TrashName {
-                key,
-                alternate_display,
-                generation: Generation::from_info(info),
-            })),
-            kind: info.file_type().into(),
-            hidden: info.is_hidden(),
-            is_symlink: info.is_symlink(),
-            read_denied: false,
-        }
+        Self::with_type(info.file_type(), |kind| {
+            Filename::Trash(
+                Flags::new(kind, info.is_hidden(), info.is_symlink(), false),
+                Arc::new(TrashName {
+                    key,
+                    alternate_display,
+                    generation: Generation::from_info(info),
+                }),
+            )
+        })
     }
 
     pub(super) fn file_type(&self) -> gio::FileType {
+        let raw = match self.filename {
+            Filename::Extended(_, raw, _) => raw,
+            _ => i32::from(self.filename.flags().0 & Flags::KIND),
+        };
         // SAFETY: the value came from IntoGlib; unrecognized C values round-trip.
-        unsafe { gio::FileType::from_glib(self.kind.0) }
+        unsafe { gio::FileType::from_glib(raw) }
+    }
+
+    fn is_directory(&self) -> bool {
+        self.filename.flags().0 & Flags::KIND == gio::ffi::G_FILE_TYPE_DIRECTORY as u8
+    }
+
+    pub(super) fn hidden(&self) -> bool {
+        self.filename.flags().0 & Flags::HIDDEN != 0
+    }
+
+    pub(super) fn is_symlink(&self) -> bool {
+        self.filename.flags().0 & Flags::SYMLINK != 0
+    }
+
+    pub(super) fn read_denied(&self) -> bool {
+        self.filename.flags().0 & Flags::READ_DENIED != 0
     }
 
     pub(super) fn generation(&self) -> Option<Generation> {
-        match &self.filename {
-            Filename::Trash(row) => row.generation,
+        match self.filename() {
+            Filename::Trash(_, row) => row.generation,
             _ => None,
         }
     }
 
     pub(super) fn name(&self) -> &Path {
-        self.filename.name()
+        // Keep short names out of the recursive provider fallback during bulk reads.
+        match &self.filename {
+            Filename::Inline { bytes, .. } => Path::new(Filename::inline_display(bytes)),
+            other => other.name(),
+        }
     }
 
     pub(super) fn display_name(&self) -> &str {
-        self.filename.display_name()
+        match &self.filename {
+            Filename::Inline { bytes, .. } => Filename::inline_display(bytes),
+            other => other.display_name(),
+        }
     }
 
     pub(super) fn grouping_name(&self) -> &Path {
         // A Trash key may be completely unrelated to the original filename.
-        match self.filename {
-            Filename::Trash(_) => Path::new(self.display_name()),
+        match self.filename() {
+            Filename::Trash(..) => Path::new(self.display_name()),
             _ => self.name(),
         }
     }
 
     pub(super) fn sort_key(&self) -> (bool, &str, &Path) {
         (
-            self.kind != gio::FileType::Directory,
+            self.file_type() != gio::FileType::Directory,
             self.display_name(),
             self.name(),
         )
@@ -316,14 +382,7 @@ pub(super) fn hidden_names(
 // enumeration order with pending rows so GIO's parallel sort keys still align.
 enum PendingEntry {
     Ready(Entry),
-    InChunk {
-        start: u16,
-        end: u16,
-        kind: FileKind,
-        hidden: bool,
-        is_symlink: bool,
-        read_denied: bool,
-    },
+    InChunk { start: u16, end: u16, flags: Flags },
 }
 
 #[derive(Default)]
@@ -335,16 +394,10 @@ pub(super) struct EntryBatch {
 
 impl EntryBatch {
     pub(super) fn push(&mut self, entry: Entry) {
-        if let Filename::Whole(text) = &entry.filename
+        if let Filename::Whole(flags, text) = &entry.filename
             && text.len() <= usize::from(u16::MAX)
         {
-            self.push_text(
-                text,
-                entry.kind,
-                entry.hidden,
-                entry.is_symlink,
-                entry.read_denied,
-            );
+            self.push_text(text, *flags);
         } else {
             self.ready(entry);
         }
@@ -361,31 +414,14 @@ impl EntryBatch {
         }
     }
 
-    fn push_text(
-        &mut self,
-        text: &str,
-        kind: FileKind,
-        hidden: bool,
-        is_symlink: bool,
-        read_denied: bool,
-    ) {
-        if let Some(filename) = Filename::inline(text) {
-            self.ready(Entry {
-                filename,
-                kind,
-                hidden,
-                is_symlink,
-                read_denied,
-            });
+    fn push_text(&mut self, text: &str, flags: Flags) {
+        if let Some(filename) = Filename::inline(text, flags) {
+            self.ready(Entry { filename });
             return;
         }
         if text.len() > usize::from(u16::MAX) {
             self.ready(Entry {
-                filename: Filename::Whole(Arc::new(text.to_owned())),
-                kind,
-                hidden,
-                is_symlink,
-                read_denied,
+                filename: Filename::Whole(flags, Arc::new(text.to_owned())),
             });
             return;
         }
@@ -395,14 +431,8 @@ impl EntryBatch {
         let start = self.text.len() as u16;
         self.text.push_str(text);
         let end = self.text.len() as u16;
-        self.pending.push(PendingEntry::InChunk {
-            start,
-            end,
-            kind,
-            hidden,
-            is_symlink,
-            read_denied,
-        });
+        self.pending
+            .push(PendingEntry::InChunk { start, end, flags });
         if self.pending.len() == 256 {
             self.flush();
         }
@@ -418,23 +448,13 @@ impl EntryBatch {
         self.entries
             .extend(self.pending.drain(..).map(|entry| match entry {
                 PendingEntry::Ready(entry) => entry,
-                PendingEntry::InChunk {
-                    start,
-                    end,
-                    kind,
-                    hidden,
-                    is_symlink,
-                    read_denied,
-                } => Entry {
+                PendingEntry::InChunk { start, end, flags } => Entry {
                     filename: Filename::Packed {
                         names: names.clone(),
                         start,
                         end,
+                        flags,
                     },
-                    kind,
-                    hidden,
-                    is_symlink,
-                    read_denied,
                 },
             }));
     }
@@ -448,7 +468,7 @@ impl EntryBatch {
 fn visit_native(
     fd: &OwnedFd,
     cancel: &gio::Cancellable,
-    mut visit: impl FnMut(&OsStr, FileKind, bool),
+    mut visit: impl FnMut(&OsStr, gio::FileType, bool),
 ) -> Result<(), glib::Error> {
     native::visit(
         fd,
@@ -460,7 +480,7 @@ fn visit_native(
                 FileType::Symlink => gio::FileType::SymbolicLink,
                 _ => gio::FileType::Special,
             };
-            visit(name, kind.into(), is_symlink);
+            visit(name, kind, is_symlink);
         },
     )
     .map_err(|error| match error {
@@ -481,21 +501,16 @@ fn native_entries(folder: &Path, cancel: &gio::Cancellable) -> Result<Vec<Entry>
     let mut entries = EntryBatch::default();
     visit_native(&fd, cancel, |name, kind, is_symlink| {
         let hidden = name.as_bytes().starts_with(b".") || hidden_names.contains(name);
-        if utf8 && let Some(filename) = Filename::inline_ascii(name.as_bytes()) {
-            entries.ready(Entry {
-                filename,
-                kind,
-                hidden,
-                is_symlink,
-                read_denied: false,
-            });
+        let flags = Flags::new(kind, hidden, is_symlink, false);
+        if utf8 && let Some(filename) = Filename::inline_ascii(name.as_bytes(), flags) {
+            entries.ready(Entry { filename });
             return;
         }
         if utf8
             && let Some(text) = name.to_str()
             && !text.contains('\u{fffd}')
         {
-            entries.push_text(text, kind, hidden, is_symlink, false);
+            entries.push_text(text, flags);
         } else {
             // GIO handles locale conversion and the localized invalid-encoding suffix.
             let display = gio::File::for_path(folder.join(name))
@@ -507,11 +522,7 @@ fn native_entries(folder: &Path, cancel: &gio::Cancellable) -> Result<Vec<Entry>
                 .map(|info| info.display_name().to_string())
                 .unwrap_or_else(|_| glib::filename_display_name(name).to_string());
             entries.push(Entry {
-                filename: Filename::with_display_name(name.into(), display),
-                kind,
-                hidden,
-                is_symlink,
-                read_denied: false,
+                filename: Filename::with_display_name(name.into(), display, flags),
             });
         }
     })?;
@@ -844,18 +855,18 @@ mod tests {
         let row = Entry::from_info(&info);
         assert_eq!(row.display_name(), "reports");
         assert_eq!(row.file_type(), gio::FileType::Unknown);
-        assert!(!row.hidden && !row.is_symlink);
+        assert!(!row.hidden() && !row.is_symlink());
 
         info.set_name(".config");
         info.set_file_type(gio::FileType::Directory);
         let row = Entry::from_info(&info);
-        assert!(row.hidden && !row.is_symlink);
+        assert!(row.hidden() && !row.is_symlink());
         assert_eq!(row.file_type(), gio::FileType::Directory);
 
         info.set_is_hidden(false);
         info.set_is_symlink(true);
         let row = Entry::from_info(&info);
-        assert!(!row.hidden && row.is_symlink);
+        assert!(!row.hidden() && row.is_symlink());
     }
 
     #[test]
@@ -865,14 +876,52 @@ mod tests {
         info.set_display_name("a");
         info.set_is_hidden(false);
         info.set_is_symlink(false);
-        for raw in [-123, 0, 1, 2, 3, 4, 5, 6, 4096] {
+        for raw in [i32::MIN, -123, 0, 1, 2, 3, 4, 5, 6, 31, 32, 4096, i32::MAX] {
             // SAFETY: GFileType preserves unrecognized i32 values as __Unknown.
             let kind = unsafe { gio::FileType::from_glib(raw) };
             info.set_file_type(kind);
             let entry = Entry::from_info(&info);
-            assert!(entry.kind == kind);
             assert_eq!(entry.file_type(), kind);
         }
+    }
+
+    #[test]
+    fn provider_types_and_flags_survive_remote_packing() {
+        // 31 fits in the packed kind bits. 32 and -1 need the extension.
+        for raw in [1, 31, 32, -1] {
+            // SAFETY: GFileType preserves unrecognized i32 values as __Unknown.
+            let kind = unsafe { gio::FileType::from_glib(raw) };
+            let mut batch = remote::Batch::default();
+            for mask in 0..8 {
+                let info = gio::FileInfo::new();
+                info.set_name("raw");
+                info.set_display_name(if mask % 2 == 0 { "raw" } else { "alias" });
+                info.set_file_type(kind);
+                info.set_is_hidden(mask & 1 != 0);
+                info.set_is_symlink(mask & 2 != 0);
+                info.set_attribute_boolean("access::can-read", mask & 4 == 0);
+                info.set_attribute_uint64("time::modified", mask);
+                batch.push(Entry::from_info(&info), &info);
+            }
+            for (mask, row) in batch.finish().into_iter().enumerate() {
+                assert_eq!(row.name(), Path::new("raw"));
+                assert_eq!(
+                    row.display_name(),
+                    if mask % 2 == 0 { "raw" } else { "alias" }
+                );
+                assert_eq!(row.file_type(), kind);
+                assert_eq!(row.hidden(), mask & 1 != 0);
+                assert_eq!(row.is_symlink(), mask & 2 != 0);
+                assert_eq!(row.read_denied(), mask & 4 != 0);
+                let info = gio::FileInfo::new();
+                row.fill_remote_info(&info);
+                assert_eq!(info.attribute_uint64("time::modified"), mask as u64);
+            }
+        }
+    }
+
+    fn regular() -> Flags {
+        Flags::new(gio::FileType::Regular, false, false, false)
     }
 
     #[test]
@@ -891,11 +940,7 @@ mod tests {
             .iter()
             .rev()
             .map(|&name| Entry {
-                filename: Filename::ordinary(name.to_string()),
-                kind: gio::FileType::Regular.into(),
-                hidden: false,
-                is_symlink: false,
-                read_denied: false,
+                filename: Filename::ordinary(name.to_string(), regular()),
             })
             .collect::<Vec<_>>();
         entries.sort_unstable_by(|a, b| a.sort_key().cmp(&b.sort_key()));
@@ -911,11 +956,7 @@ mod tests {
     fn matching_names_share_bytes_and_display_aliases_keep_the_path() {
         for display in ["original", "localized"] {
             let entry = Entry {
-                filename: Filename::with_display_name("original".into(), display.into()),
-                kind: gio::FileType::Regular.into(),
-                hidden: false,
-                is_symlink: false,
-                read_denied: false,
+                filename: Filename::with_display_name("original".into(), display.into(), regular()),
             };
             assert_eq!(entry.name(), Path::new("original"));
             assert_eq!(entry.display_name(), display);
@@ -933,11 +974,7 @@ mod tests {
         let mut batch = EntryBatch::default();
         for i in 0..260 {
             batch.push(Entry {
-                filename: Filename::ordinary(format!("long-name-for-📂-{i}")),
-                kind: gio::FileType::Regular.into(),
-                hidden: false,
-                is_symlink: false,
-                read_denied: false,
+                filename: Filename::ordinary(format!("long-name-for-📂-{i}"), regular()),
             });
         }
         let entries = batch.finish();
@@ -958,7 +995,7 @@ mod tests {
     fn inline_ascii_checks_every_byte_and_preserves_padding() {
         for len in 1..=INLINE_NAME_BYTES {
             let mut bytes = vec![b'a'; len];
-            let name = Filename::inline_ascii(&bytes).unwrap();
+            let name = Filename::inline_ascii(&bytes, regular()).unwrap();
             assert_eq!(name.name().as_os_str().as_bytes(), bytes);
             let Filename::Inline { bytes: padded, .. } = name else {
                 panic!("short ASCII name was not stored inline");
@@ -966,13 +1003,13 @@ mod tests {
             assert!(padded[len..].iter().all(|&b| b == 0));
             for i in 0..len {
                 bytes[i] = 0xff;
-                assert!(Filename::inline_ascii(&bytes).is_none());
+                assert!(Filename::inline_ascii(&bytes, regular()).is_none());
                 bytes[i] = b'a';
             }
         }
-        assert!(Filename::inline_ascii(&[b'a'; INLINE_NAME_BYTES + 1]).is_none());
-        assert!(Filename::inline_ascii("é".as_bytes()).is_none());
-        assert!(Filename::inline_ascii("�".as_bytes()).is_none());
+        assert!(Filename::inline_ascii(&[b'a'; INLINE_NAME_BYTES + 1], regular()).is_none());
+        assert!(Filename::inline_ascii("é".as_bytes(), regular()).is_none());
+        assert!(Filename::inline_ascii("�".as_bytes(), regular()).is_none());
     }
 
     #[test]
@@ -988,7 +1025,7 @@ mod tests {
         ];
         let mut batch = EntryBatch::default();
         for name in &names {
-            batch.push_text(name, gio::FileType::Regular.into(), false, false, false);
+            batch.push_text(name, regular());
         }
         let entries = batch.finish();
         assert!(matches!(entries[1].filename, Filename::Inline { .. }));
@@ -1053,7 +1090,7 @@ mod tests {
             .collect();
         assert_eq!(tied.len(), 2);
         assert!(tied[0].name() < tied[1].name());
-        assert!(!tied[0].hidden && tied[1].hidden);
+        assert!(!tied[0].hidden() && tied[1].hidden());
         cancel.cancel();
         assert!(
             scan(&folder, &cancel)

@@ -1,5 +1,5 @@
 use super::*;
-use crate::scan::{Filename, gio_entries, scan_sorted};
+use crate::scan::{Filename, Flags, gio_entries, scan_sorted};
 use std::{
     ffi::OsStr,
     os::unix::{ffi::OsStrExt, fs::symlink},
@@ -122,11 +122,8 @@ fn equal_display_names_use_raw_bytes_and_missing_keys_stay_last() {
             filename: Filename::with_display_name(
                 OsStr::from_bytes(&[0xff, byte]).into(),
                 "same".into(),
+                Flags::new(gio::FileType::Regular, false, false, false),
             ),
-            kind: gio::FileType::Regular.into(),
-            hidden: false,
-            is_symlink: false,
-            read_denied: false,
         })
         .collect();
     for descending in [true, false] {
@@ -187,21 +184,20 @@ fn two_name_runs_match_full_sort_for_every_partition() {
     ]
     .into_iter()
     .enumerate()
-    .map(|(i, display)| Entry {
-        filename: if display == "tie" {
-            Filename::with_display_name(format!("raw-{i}").into(), display.into())
-        } else {
-            Filename::ordinary(display.into())
-        },
-        kind: if i < 2 {
+    .map(|(i, display)| {
+        let kind = if i < 2 {
             gio::FileType::Directory
         } else {
             gio::FileType::Regular
+        };
+        let flags = Flags::new(kind, false, false, false);
+        Entry {
+            filename: if display == "tie" {
+                Filename::with_display_name(format!("raw-{i}").into(), display.into(), flags)
+            } else {
+                Filename::ordinary(display.into(), flags)
+            },
         }
-        .into(),
-        hidden: false,
-        is_symlink: false,
-        read_denied: false,
     })
     .collect();
     for descending in [false, true] {
@@ -264,11 +260,11 @@ fn cached_reversal_keeps_groups_ties_raw_names_and_missing_rows() {
     for kind in [gio::FileType::Regular, gio::FileType::Directory] {
         for (i, label) in ["z", "tie", "a", "tie", "missing"].into_iter().enumerate() {
             data.push(Entry {
-                kind: kind.into(),
-                hidden: false,
-                is_symlink: false,
-                read_denied: false,
-                filename: Filename::with_display_name(format!("raw-{i}").into(), label.to_owned()),
+                filename: Filename::with_display_name(
+                    format!("raw-{i}").into(),
+                    label.to_owned(),
+                    Flags::new(kind, false, false, false),
+                ),
             });
         }
     }

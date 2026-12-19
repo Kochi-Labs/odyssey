@@ -20,10 +20,10 @@ mod million;
 const HELP: &str = "compare-launch --million BINARY  (five launches, JSON lines to stdout)
 compare-launch BASELINE CANDIDATE --output NEW.jsonl
     [--ready-desktop] [--battery] [--pairs 10] [--max-load-ms N] [--max-cpu-ms N]
-    [--time-pct 10] [--cpu-pct 10] [--rss-pct 2]
+    [--max-rss-mib N] [--time-pct 10] [--cpu-pct 10] [--rss-pct 2]
 
 Alternate launches of 1,000 and 100,000 files. --battery requires discharge.
-Time limits are exclusive for every launch and for median CPU per folder size.
+Limits are exclusive for every launch and for median CPU and RSS per folder size.
 Exit codes: 0 passed, 1 missed budget or regression, 2 incomplete comparison.";
 const LOAD: &str = "launch_to_observed_count_ms";
 const CPU: &str = "launch_cpu_ms";
@@ -44,6 +44,7 @@ struct Options {
     pairs: NonZeroU32,
     max_load: Option<NonZeroU32>,
     max_cpu: Option<NonZeroU32>,
+    max_rss: Option<NonZeroU32>,
     time_pct: f64,
     cpu_pct: f64,
     rss_pct: f64,
@@ -55,7 +56,7 @@ fn options(mut args: impl Iterator<Item = OsString>) -> Result<Option<Options>> 
     let mut ready = false;
     let mut battery = false;
     let mut pairs = NonZeroU32::new(10).unwrap();
-    let (mut max_load, mut max_cpu) = (None, None);
+    let (mut max_load, mut max_cpu, mut max_rss) = (None, None, None);
     let (mut time_pct, mut cpu_pct, mut rss_pct) = (10.0_f64, 10., 2.);
     while let Some(arg) = args.next() {
         let mut number = || -> Result<String> {
@@ -72,6 +73,7 @@ fn options(mut args: impl Iterator<Item = OsString>) -> Result<Option<Options>> 
             Some("--pairs") => pairs = number()?.parse()?,
             Some("--max-load-ms") => max_load = Some(number()?.parse()?),
             Some("--max-cpu-ms") => max_cpu = Some(number()?.parse()?),
+            Some("--max-rss-mib") => max_rss = Some(number()?.parse()?),
             Some("--time-pct") => time_pct = number()?.parse()?,
             Some("--cpu-pct") => cpu_pct = number()?.parse()?,
             Some("--rss-pct") => rss_pct = number()?.parse()?,
@@ -95,6 +97,7 @@ fn options(mut args: impl Iterator<Item = OsString>) -> Result<Option<Options>> 
         pairs,
         max_load,
         max_cpu,
+        max_rss,
         time_pct,
         cpu_pct,
         rss_pct,
@@ -196,14 +199,20 @@ fn compare(opts: &Options, files: u32, [base, new]: &[Vec<Value>; 2], hz: u32) -
         .iter()
         .map(|r| r[LOAD].as_f64().unwrap())
         .fold(0., f64::max);
-    for (label, value, budget) in [
-        ("slowest candidate", slowest, opts.max_load),
-        ("candidate median CPU", median(new, CPU), opts.max_cpu),
+    for (label, value, budget, unit) in [
+        ("slowest candidate", slowest, opts.max_load, "ms"),
+        ("candidate median CPU", median(new, CPU), opts.max_cpu, "ms"),
+        (
+            "candidate median RSS",
+            median(new, RSS),
+            opts.max_rss,
+            "MiB",
+        ),
     ] {
-        if let Some(ms) = budget {
-            let missed = value >= f64::from(ms.get());
+        if let Some(limit) = budget {
+            let missed = value >= f64::from(limit.get());
             let verdict = if missed { " MISSED" } else { "" };
-            println!("{files} {label} {value:.2} ms (target < {ms} ms){verdict}");
+            println!("{files} {label} {value:.2} {unit} (target < {limit} {unit}){verdict}");
             failed |= missed;
         }
     }

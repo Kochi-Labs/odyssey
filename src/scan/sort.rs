@@ -46,20 +46,16 @@ impl SortOrder {
     }
 
     fn compare_name_entries(self, a: &Entry, b: &Entry) -> Ordering {
-        (b.kind == gio::FileType::Directory)
-            .cmp(&(a.kind == gio::FileType::Directory))
-            .then_with(|| {
-                // Short names are zero-padded and match their raw bytes.
-                // Comparing a fixed width lets LLVM inline the comparison.
-                use super::Filename::Inline;
-                if let (Inline { bytes: x, len: n }, Inline { bytes: y, len: m }) =
-                    (&a.filename, &b.filename)
-                {
-                    return self.direction(x.cmp(y).then_with(|| n.cmp(m)));
-                }
-                self.direction(a.display_name().cmp(b.display_name()))
-                    .then_with(|| a.name().cmp(b.name()))
-            })
+        b.is_directory().cmp(&a.is_directory()).then_with(|| {
+            // Short names are zero-padded and match their raw bytes.
+            // Comparing a fixed width lets LLVM inline the comparison.
+            use super::Filename::Inline;
+            if let (Inline { bytes: x, .. }, Inline { bytes: y, .. }) = (&a.filename, &b.filename) {
+                return self.direction(x.cmp(y));
+            }
+            self.direction(a.display_name().cmp(b.display_name()))
+                .then_with(|| a.name().cmp(b.name()))
+        })
     }
 
     fn sort_names(self, entries: &mut [Entry]) {
@@ -93,8 +89,8 @@ impl SortOrder {
         if self.key == SortKey::Name {
             return self.compare_name_entries(a, b);
         }
-        (b.kind == gio::FileType::Directory)
-            .cmp(&(a.kind == gio::FileType::Directory))
+        b.is_directory()
+            .cmp(&a.is_directory())
             .then_with(|| match (av, bv) {
                 (Some(x), Some(y)) => self.direction(x.cmp(&y)),
                 (None, Some(_)) => Ordering::Greater,
@@ -210,7 +206,7 @@ impl SortValues {
             }
             Ok(())
         };
-        let folders = entries.partition_point(|entry| entry.kind == gio::FileType::Directory);
+        let folders = entries.partition_point(Entry::is_directory);
         for (start, end) in [(0, folders), (folders, entries.len())] {
             let mut known = end;
             while key != SortKey::Name && known > start && self.get(known - 1).is_none() {
@@ -315,14 +311,14 @@ impl SortKey {
 
     fn native_value(self, dir: &fs::File, name: &mut Vec<u8>, entry: &Entry) -> Value {
         let mask = match self {
-            Self::Size if entry.kind == gio::FileType::Regular => libc::STATX_SIZE,
+            Self::Size if entry.file_type() == gio::FileType::Regular => libc::STATX_SIZE,
             Self::Modified => libc::STATX_MTIME,
             _ => return None,
         };
         name.clear();
         name.extend_from_slice(entry.name().as_os_str().as_encoded_bytes());
         name.push(0);
-        let flags = if entry.kind == gio::FileType::SymbolicLink {
+        let flags = if entry.file_type() == gio::FileType::SymbolicLink {
             libc::AT_SYMLINK_NOFOLLOW // GIO displays the link itself for a dangling link.
         } else {
             0

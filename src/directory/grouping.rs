@@ -67,7 +67,7 @@ impl<'a> Key<'a> {
             return Self::Folders;
         }
         if choice == GroupBy::Kind {
-            if entry.is_symlink {
+            if entry.is_symlink() {
                 return Self::Kind("Symbolic links");
             }
             if entry.file_type() != gio::FileType::Regular {
