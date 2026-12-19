@@ -540,6 +540,9 @@ impl Directory {
         let state = self.imp();
         let mut changes = state.changes.borrow_mut();
         changes.rescan = true;
+        if state.remote.get() {
+            changes.remote_change = Some(std::time::Instant::now());
+        }
         // Rebind live rows even if only their size or timestamp changed.
         changes.names.extend(
             state
@@ -981,7 +984,11 @@ impl Directory {
             return;
         }
         if let Some(folder) = self.file() {
-            self.imp().changes.borrow_mut().record(
+            let mut changes = self.imp().changes.borrow_mut();
+            if self.imp().remote.get() {
+                changes.remote_change = Some(std::time::Instant::now());
+            }
+            changes.record(
                 &folder,
                 file,
                 other,
@@ -1101,7 +1108,10 @@ impl Directory {
         });
         let directory = self.downgrade();
         let worker_cancel = cancel.clone();
-        let work = crate::scan::folder_worker(folder.clone(), cancel.clone(), move || {
+        let fresh = listing.is_some() || changes.pending() || previous.is_none();
+        let changed = changes.remote_change;
+        let target = folder.clone();
+        let scan = move |listing: Option<Result<RemoteListing, glib::Error>>| {
             if let Some(setup) = setup
                 && !worker_cancel.is_cancelled()
             {
@@ -1182,7 +1192,9 @@ impl Directory {
                     }
                 }
                 _ => match listing {
-                    Some(listing) => listing.sort(&folder, order, &worker_cancel),
+                    Some(listing) => {
+                        listing.and_then(|rows| rows.sort(&folder, order, &worker_cancel))
+                    }
                     None => scan_sorted(&folder, order, &worker_cancel),
                 },
             };
@@ -1219,7 +1231,23 @@ impl Directory {
                 })
             });
             (result, changes, aliased, invalidate, remote_rows)
-        });
+        };
+        // A shared read must be awaited outside the bounded worker pool.
+        // Other panes can cancel independently and sort their own snapshots.
+        use futures_util::future::Either;
+        let token = cancel.clone();
+        let work = if changed.is_some() && listing.is_none() {
+            Either::Left(async move {
+                let read = RemoteListing::read_after(&target, order.key, changed);
+                let rows = gio::CancellableFuture::new(read, token.clone()).await.ok();
+                crate::scan::folder_worker(target, token, move || scan(rows)).await
+            })
+        } else {
+            // Keep native startup synchronous through worker dispatch.
+            Either::Right(crate::scan::folder_worker(target, token, move || {
+                scan(listing.map(Ok))
+            }))
+        };
         glib::spawn_future_local(async move {
             let (result, mut changed, aliased, invalidate, remote_rows) =
                 work.await.expect("directory scan worker panicked");
@@ -1263,7 +1291,7 @@ impl Directory {
                             }
                         }
                     }
-                    if state.remote.get() {
+                    if state.remote.get() && fresh {
                         state.checked.set(Some(std::time::Instant::now()));
                     }
                     directory.publish_edits(
@@ -1410,17 +1438,34 @@ impl Directory {
         self.imp().error.get()
     }
 
-    pub(super) fn update_count(&self) {
+    fn count_text(&self) -> String {
         let count = self.n_items();
         match count {
-            0 if self.imp().rows.borrow().snapshot.entries.is_empty() => {
-                self.set_status_text("Empty folder")
-            }
-            0 if !self.imp().filter_text.borrow().is_empty() => self.set_status_text("No matches"),
-            0 => self.set_status_text("Only hidden items"),
-            1 => self.set_status_text("1 item"),
-            _ => self.set_status_text(&format!("{count} items")),
+            0 if self.imp().rows.borrow().snapshot.entries.is_empty() => "Empty folder".into(),
+            0 if !self.imp().filter_text.borrow().is_empty() => "No matches".into(),
+            0 => "Only hidden items".into(),
+            1 => "1 item".into(),
+            _ => format!("{count} items"),
         }
+    }
+
+    fn monitor_unsupported(&self) {
+        let state = self.imp();
+        state.monitor.take();
+        // Setup may finish after the rows were published. Preserve a more
+        // recent transfer, connection or reveal message in the same footer.
+        if state.remote.get() && state.ready.get() && *state.status.borrow() == self.count_text() {
+            self.update_count();
+        }
+    }
+
+    pub(super) fn update_count(&self) {
+        let mut text = self.count_text();
+        if self.imp().remote.get() && self.imp().monitor.borrow().is_none() {
+            text.push_str(" · No change notifications. Press F5 to refresh.");
+        }
+        self.imp().status.replace(text);
+        self.notify_status();
     }
 
     pub(super) fn set_status_text(&self, message: &str) {
@@ -1634,6 +1679,23 @@ mod tests {
                 assert!(!scan.is_cancelled() && !monitor.is_cancelled());
             })
             .unwrap();
+    }
+
+    #[test]
+    fn remote_monitor_fallback_preserves_errors_and_stays_idle() {
+        let model: Directory = glib::Object::new();
+        model.imp().ready.set(true);
+        model.update_count();
+        assert_eq!(model.status(), "Empty folder");
+        model.imp().remote.set(true);
+        model.monitor_unsupported();
+        assert!(model.status().contains("F5"));
+        assert!(model.imp().refresh.borrow().is_none());
+        model.set_status_text("Connection interrupted");
+        model.monitor_unsupported();
+        assert_eq!(model.status(), "Connection interrupted");
+        model.update_count();
+        assert!(model.status().contains("F5"));
     }
 
     #[test]

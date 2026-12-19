@@ -25,6 +25,7 @@ pub(super) struct Changes {
     pub edits: Vec<NameEdit>,
     pub names: HashSet<PathBuf>,
     pub rescan: bool,
+    pub remote_change: Option<std::time::Instant>,
     // Only metadata-based sorting or grouping needs this native journal.
     written: HashSet<PathBuf>,
     detached: HashSet<PathBuf>,
@@ -95,6 +96,7 @@ impl Changes {
         self.edits.append(&mut newer.edits);
         self.names.extend(newer.names);
         self.rescan |= newer.rescan;
+        self.remote_change = newer.remote_change.or(self.remote_change);
         self.written.extend(newer.written);
         self.detached.extend(newer.detached);
     }

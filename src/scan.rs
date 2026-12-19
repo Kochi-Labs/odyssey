@@ -653,24 +653,39 @@ pub(crate) struct RemoteListing {
 
 impl RemoteListing {
     pub(crate) async fn read(folder: &gio::File, key: SortKey) -> Result<Self, glib::Error> {
+        Self::read_after(folder, key, None).await
+    }
+
+    pub(crate) async fn read_after(
+        folder: &gio::File,
+        key: SortKey,
+        changed: Option<std::time::Instant>,
+    ) -> Result<Self, glib::Error> {
         use futures_util::{
             FutureExt,
             future::{LocalBoxFuture, WeakShared},
         };
         use std::{cell::RefCell, collections::HashMap};
         type Read = LocalBoxFuture<'static, Result<RemoteListing, glib::Error>>;
+        type Pending = (std::time::Instant, WeakShared<Read>);
         thread_local! {
-            static LISTINGS: RefCell<HashMap<String, WeakShared<Read>>> = RefCell::default();
+            static LISTINGS: RefCell<HashMap<String, Pending>> = RefCell::default();
         }
         // A split view can open the same folder in two panes in one turn.
         // Share the enumeration only while another caller still needs it.
         let uri = folder.uri().to_string();
         LISTINGS
             .with_borrow_mut(|pending| {
-                if let Some(read) = pending.get(&uri).and_then(WeakShared::upgrade) {
+                // Never satisfy a monitor event or completed write with a
+                // listing that started before that change was observed.
+                if let Some((started, read)) = pending.get(&uri)
+                    && changed.is_none_or(|time| time <= *started)
+                    && let Some(read) = read.upgrade()
+                {
                     return read;
                 }
-                pending.retain(|_, read| read.upgrade().is_some());
+                pending.retain(|_, (_, read)| read.upgrade().is_some());
+                let started = std::time::Instant::now();
                 let read = gio::GioFuture::new(folder, move |folder, cancel, reply| {
                     let folder = folder.clone();
                     let cancel = cancel.clone();
@@ -686,7 +701,7 @@ impl RemoteListing {
                 })
                 .boxed_local()
                 .shared();
-                pending.insert(uri, read.downgrade().unwrap());
+                pending.insert(uri, (started, read.downgrade().unwrap()));
                 read
             })
             .await
@@ -801,6 +816,36 @@ mod tests {
                 })
             })
             .unwrap();
+    }
+
+    #[test]
+    fn newer_change_bypasses_inflight_listing_and_shares_only_its_replacement() {
+        let context = glib::MainContext::new();
+        context
+            .with_thread_default(|| {
+                context.block_on(async {
+                    let dir = tempfile::tempdir().unwrap();
+                    let folder = gio::File::for_path(dir.path());
+                    // Join polls the first reader before the change. Both
+                    // replacements start before the context dispatches callbacks.
+                    let (stale, (first, second)) = futures_util::future::join(
+                        RemoteListing::read(&folder, SortKey::Name),
+                        async {
+                            let changed = Some(std::time::Instant::now());
+                            futures_util::future::join(
+                                RemoteListing::read_after(&folder, SortKey::Name, changed),
+                                RemoteListing::read_after(&folder, SortKey::Name, changed),
+                            )
+                            .await
+                        },
+                    )
+                    .await;
+                    let first = first.unwrap();
+                    assert!(!Arc::ptr_eq(&stale.unwrap().rows, &first.rows));
+                    assert!(Arc::ptr_eq(&first.rows, &second.unwrap().rows));
+                })
+            })
+            .unwrap()
     }
 
     #[test]
