@@ -3,6 +3,7 @@
 mod checksum;
 mod permissions;
 mod preview;
+mod remote_permissions;
 pub(crate) use preview::{thumbnail, thumbnail_candidate};
 
 pub(crate) fn remote(file: &gio::File) -> bool {
@@ -94,7 +95,7 @@ fn details(file: &gio::File, info: &gio::FileInfo) -> Vec<(&'static str, String)
     rows
 }
 
-fn properties(list: &gtk::ListView, file: gio::File) {
+fn properties(list: &gtk::ListView, directory: &Directory, file: gio::File) {
     let Some(parent) = list.root().and_downcast::<gtk::Window>() else {
         return;
     };
@@ -123,8 +124,6 @@ fn properties(list: &gtk::ListView, file: gio::File) {
         .vexpand(true)
         .build();
     dialog.content_area().append(&scroll);
-    let status = gtk::Label::new(Some("Reading properties…"));
-    grid.attach(&status, 0, 0, 2, 1);
     let request = gio::Cancellable::new();
     let row = gtk::prelude::RootExt::focus(&parent).map(|row| row.downgrade());
     dialog.connect_response(glib::clone!(
@@ -149,19 +148,35 @@ fn properties(list: &gtk::ListView, file: gio::File) {
         }
     ));
     dialog.present();
+    load_properties(&grid, directory, &file, &request);
+}
+
+fn load_properties(
+    grid: &gtk::Grid,
+    directory: &Directory,
+    file: &gio::File,
+    request: &gio::Cancellable,
+) {
+    while let Some(child) = grid.first_child() {
+        grid.remove(&child);
+    }
+    let status = gtk::Label::new(Some("Reading properties…"));
+    grid.attach(&status, 0, 0, 2, 1);
     let attributes = if file.is_native() {
         format!("{DETAILS},{}", permissions::ATTRIBUTES)
     } else {
-        format!(
-            "{DETAILS},id::file,access::can-read,access::can-write,owner::user,owner::group,unix::uid,unix::gid,unix::mode"
-        )
+        format!("{DETAILS},{}", remote_permissions::ATTRIBUTES)
     };
     file.query_info_async(
         &attributes,
         gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS,
         glib::Priority::DEFAULT,
-        Some(&request),
+        Some(request),
         glib::clone!(
+            #[strong]
+            request,
+            #[weak]
+            directory,
             #[strong]
             file,
             #[weak]
@@ -169,6 +184,12 @@ fn properties(list: &gtk::ListView, file: gio::File) {
             move |result| {
                 let info = match result {
                     Ok(info) => info,
+                    Err(_) if !file.is_native() => {
+                        status.set_label(
+                            "Could not read properties. Check your connection and access.",
+                        );
+                        return;
+                    }
                     Err(error) => {
                         status.set_label(&format!("Could not read properties: {error}"));
                         return;
@@ -179,6 +200,10 @@ fn properties(list: &gtk::ListView, file: gio::File) {
                 let next_row = checksum::install(&grid, rows.len() as i32, &file, &info);
                 if permissions::supported(&file, &info) {
                     permissions::install(&grid, next_row, &file, &info);
+                } else if remote(&file) && !directory.read_only() {
+                    remote_permissions::install(
+                        &grid, next_row, &file, &info, &directory, &request,
+                    );
                 }
                 for (i, (key, value)) in rows.into_iter().enumerate() {
                     let label = gtk::Label::builder()
@@ -399,7 +424,7 @@ pub(super) fn install(
             if let Some(position) = list.model().as_ref().and_then(selected)
                 && let Some(file) = directory.file_at(position)
             {
-                properties(&list, file);
+                properties(&list, &directory, file);
             }
         }
     ));
