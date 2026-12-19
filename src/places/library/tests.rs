@@ -257,6 +257,16 @@ fn starred_places_are_lazy_and_reveal_or_remove_stale_references() {
             wait_for(|| model.n_items() == 2);
             assert_eq!(remote.get(), 0);
             model.select_item(0, true);
+            let copy = button(&view, "Copy Location (URI)");
+            assert!(copy.is_sensitive());
+            copy.emit_clicked();
+            assert_eq!(
+                glib::MainContext::default()
+                    .block_on(copy.clipboard().read_text_future())
+                    .unwrap()
+                    .as_deref(),
+                Some(file.uri().as_str())
+            );
             button(&view, "Show in Folder").emit_clicked();
             wait_for(|| !view.is_mapped());
             wait_for(|| dir.file().and_then(|f| f.path()).as_ref() == Some(&folder));
@@ -338,6 +348,24 @@ fn default_open_records_success_and_recent_can_reopen_it() {
             assert!(received().lines().all(|p| Path::new(p) == path));
         },
     );
+}
+
+#[test]
+fn copy_location_preserves_escaped_remote_names_and_excludes_private_entries() {
+    for host in ["one.invalid", "two.invalid"] {
+        let uri = format!("sftp://{host}/team/%E6%97%A5%20%23%25%3F");
+        assert_eq!(copyable_location(&uri).as_deref(), Some(uri.as_str()));
+    }
+    for uri in [
+        "sftp://user@one.invalid/report",
+        "sftp://user:password@one.invalid/report",
+        "davs://one.invalid/report?token=value",
+        "smb://one.invalid/share/report#secret",
+        "file://one.invalid/other",
+        "custom://one.invalid/other",
+    ] {
+        assert!(copyable_location(uri).is_none());
+    }
 }
 
 #[test]
@@ -427,6 +455,18 @@ fn sensitive_external_recent_is_displayed_safely_and_only_used_on_open() {
             };
             wait_for(|| row_label().is_some());
             assert_eq!(row_label().unwrap().tooltip_text().as_deref(), Some(public));
+            assert!(requests.borrow().is_empty());
+            let copy = button(&panel, "Copy Location (URI)");
+            assert!(!copy.is_sensitive());
+            copy.clipboard().set_text("unchanged");
+            copy.emit_clicked();
+            assert_eq!(
+                glib::MainContext::default()
+                    .block_on(copy.clipboard().read_text_future())
+                    .unwrap()
+                    .as_deref(),
+                Some("unchanged")
+            );
             assert!(requests.borrow().is_empty());
             button(&panel, "Open").emit_clicked();
             wait_for(|| {

@@ -23,6 +23,7 @@ pub(super) struct Page {
     pub title: gtk::Label,
     pub places: gtk::ToggleButton,
     pub list: gtk::ListView,
+    pub rows: Rc<crate::context_menu::FileMenu>,
     pub directory: Directory,
     pub actions: gio::SimpleActionGroup,
 }

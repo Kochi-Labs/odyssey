@@ -5,6 +5,29 @@ use std::{
 };
 
 #[test]
+fn remote_results_copy_and_reveal_the_same_escaped_file() {
+    let mut paths = Paths::default();
+    for host in ["one.invalid", "two.invalid"] {
+        let parent = format!("sftp://{host}/team");
+        paths.push(
+            Path::new(&parent),
+            std::ffi::OsStr::new("a%20b%23%E6%97%A5"),
+        );
+    }
+    let first = result_file(&paths.get(0).unwrap()).unwrap();
+    let second = result_file(&paths.get(1).unwrap()).unwrap();
+    assert!(!first.equal(&second));
+    assert_eq!(result_uri(&paths.get(0).unwrap()), Some(first.uri()));
+    let private = Path::new("sftp://user@one.invalid/file");
+    assert!(result_file(private).is_some());
+    assert!(result_uri(private).is_none());
+    assert_eq!(first.basename().unwrap(), Path::new("a b#日"));
+    assert_eq!(first.basename(), second.basename());
+    assert!(result_file(Path::new("sftp://user:secret@one.invalid/file")).is_none());
+    assert!(result_file(Path::new("davs://one.invalid/file?token=secret")).is_none());
+}
+
+#[test]
 fn recursive_search_preserves_duplicate_names_and_skips_hidden_subtrees_and_links() {
     let root = glib::mkdtemp(std::env::temp_dir().join("odyssey-search-XXXXXX")).unwrap();
     let deep = root.join("a/".repeat(96));

@@ -200,11 +200,13 @@ impl Panel {
             .xalign(0.)
             .label("Enter part of a filename")
             .build();
+        let copy = gtk::Button::with_label("Copy Location (URI)");
         let show = gtk::Button::with_label("Show in Folder");
         let cancel = gtk::Button::with_label("Cancel");
         cancel.set_sensitive(false);
         footer.append(&status);
         footer.append(&cancel);
+        footer.append(&copy);
         footer.append(&show);
         widget.append(&footer);
         let panel = Rc::new(Self {
@@ -225,11 +227,33 @@ impl Panel {
                 panel.status.set_label("Search cancelled");
             }
         ));
-        selection
-            .bind_property("selected-item", &show, "sensitive")
-            .transform_to(|_, item: Option<glib::Object>| Some(item.is_some()))
-            .sync_create()
-            .build();
+        for (button, sharing) in [(&copy, true), (&show, false)] {
+            selection
+                .bind_property("selected-item", button, "sensitive")
+                .transform_to(move |_, item: Option<glib::Object>| {
+                    Some(item.is_some_and(|row| {
+                        !sharing
+                            || row
+                                .downcast_ref::<glib::BoxedAnyObject>()
+                                .is_some_and(|row| result_uri(&row.borrow::<PathBuf>()).is_some())
+                    }))
+                })
+                .sync_create()
+                .build();
+        }
+        copy.connect_clicked(glib::clone!(
+            #[weak]
+            selection,
+            move |button| {
+                if let Some(row) = selection
+                    .selected_item()
+                    .and_downcast::<glib::BoxedAnyObject>()
+                    && let Some(uri) = result_uri(&row.borrow::<PathBuf>())
+                {
+                    button.clipboard().set_text(&uri);
+                }
+            }
+        ));
         show.connect_clicked(glib::clone!(
             #[weak]
             selection,
@@ -247,6 +271,19 @@ impl Panel {
             show.emit_clicked();
         });
         panel
+    }
+}
+
+fn result_uri(path: &Path) -> Option<glib::GString> {
+    let uri = result_file(path)?.uri();
+    crate::places::library::can_save(&uri).then_some(uri)
+}
+
+fn result_file(path: &Path) -> Option<gio::File> {
+    if path.is_absolute() {
+        Some(gio::File::for_path(path))
+    } else {
+        crate::places::remote_folder(path.to_str()?).ok()
     }
 }
 
@@ -368,12 +405,8 @@ impl SearchBar {
                         #[strong]
                         reveal,
                         move |path| {
-                            bar.reset();
-                            if path.is_absolute() {
-                                reveal(&gio::File::for_path(path));
-                            } else if let Some(uri) = path.to_str()
-                                && let Ok(file) = crate::places::remote_folder(uri)
-                            {
+                            if let Some(file) = result_file(path) {
+                                bar.reset();
                                 reveal(&file);
                             }
                         }

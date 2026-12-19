@@ -54,9 +54,16 @@ pub(super) fn reveal(
     name: PathBuf,
 ) {
     let rows = rows.clone();
-    reveal_with_focus(directory, list.as_ref(), hidden, name, move |list, pos| {
-        rows.focus_position(list, pos);
-    });
+    reveal_with_focus(
+        directory,
+        list.as_ref(),
+        hidden,
+        name,
+        None,
+        move |list, pos| {
+            rows.focus_position(list, pos);
+        },
+    );
 }
 
 pub(super) fn reveal_with_focus<W: IsA<gtk::Widget>>(
@@ -64,6 +71,7 @@ pub(super) fn reveal_with_focus<W: IsA<gtk::Widget>>(
     list: &W,
     hidden: &gtk::ToggleButton,
     name: PathBuf,
+    missing: Option<&'static str>,
     focus: impl FnOnce(&W, u32) + 'static,
 ) {
     let folder = directory.file();
@@ -85,23 +93,28 @@ pub(super) fn reveal_with_focus<W: IsA<gtk::Widget>>(
                     if dir.file() != folder || dir.has_error() {
                         break;
                     }
-                    if !dir.is_reordering()
-                        && let Some((is_hidden, position)) = dir.find_child(&name)
-                    {
-                        if is_hidden {
-                            hidden.set_active(true);
+                    if dir.ready_for_reveal() {
+                        if let Some((is_hidden, mut position)) = dir.find_child(&name) {
+                            if is_hidden && !hidden.is_active() {
+                                hidden.set_active(true);
+                                position = dir.find_child(&name).and_then(|(_, pos)| pos);
+                            }
+                            if position.is_none() && !dir.filter_text().is_empty() {
+                                dir.set_filter_text("");
+                                position = dir.find_child(&name).and_then(|(_, pos)| pos);
+                            }
+                            if let Some(pos) = position {
+                                dir.selection_model().select_item(pos, true);
+                                focus(&list, pos);
+                            }
+                            break;
                         }
-                        if position.is_none()
-                            && !dir.filter_text().is_empty()
-                            && dir.find_child(&name).is_some_and(|(_, pos)| pos.is_none())
-                        {
-                            dir.set_filter_text("");
+                        // New edits wait for a monitor event. A freshly opened
+                        // parent already answers an explicit reveal request.
+                        if let Some(message) = missing {
+                            dir.set_status_text(message);
+                            break;
                         }
-                        if let Some((_, Some(pos))) = dir.find_child(&name) {
-                            dir.selection_model().select_item(pos, true);
-                            focus(&list, pos);
-                        }
-                        break;
                     }
                 } else {
                     break;
