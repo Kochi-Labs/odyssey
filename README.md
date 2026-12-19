@@ -6,7 +6,7 @@ Odyssey is a native Linux file explorer written in Rust with GTK4. It lists fold
 
 | List a 1,000-file folder | List a 100,000-file folder | Resident RAM at 100,000 files | CPU time to list 100,000 files |
 | :---: | :---: | :---: | :---: |
-| **0.24 s** desktop ready<br>**0.82 s** including KWin<br>Dolphin 0.79 s<br>Nautilus 1.52 s | **0.24 s** desktop ready<br>**0.86 s** including KWin<br>Dolphin 2.48 s<br>Nautilus 4.17 s | **60.93 MiB** desktop ready<br>**60.90 MiB** including KWin<br>Dolphin 213.16 MiB<br>Nautilus 252.88 MiB | **0.230 s** desktop ready<br>**0.260 s** including KWin<br>Dolphin 7.74 s<br>Nautilus 4.95 s |
+| **0.23 s** desktop ready<br>**0.84 s** including KWin<br>Dolphin 0.79 s<br>Nautilus 1.52 s | **0.22 s** desktop ready<br>**0.85 s** including KWin<br>Dolphin 2.48 s<br>Nautilus 4.17 s | **60.89 MiB** desktop ready<br>**60.97 MiB** including KWin<br>Dolphin 213.16 MiB<br>Nautilus 252.88 MiB | **0.210 s** desktop ready<br>**0.240 s** including KWin<br>Dolphin 7.74 s<br>Nautilus 4.95 s |
 
 We measured **Odyssey** on battery. Each figure is the median of ten fresh launches per folder and timing mode. **Desktop ready** starts Odyssey after KWin responds. **Including KWin** keeps the original timer, which includes the wait for a newly started compositor. Dolphin 26.08.2 and GNOME Files (Nautilus) 50.4 are historical results from three launches each using the original timer. Their power conditions were not matched. [Benchmark details](#benchmark-details)
 
@@ -214,7 +214,7 @@ Choose **View → Details Columns…** to show or hide Size, Modified and Type. 
 
 Trash has its own column choices. **Date Deleted** shows when the item entered Trash and sorts by that timestamp. **Original Location** shows its former parent folder, so entries with the same name can be distinguished. A dash means the information is unavailable. Leaving a Trash view sorted by deletion date resets the order to Name.
 
-Choose **View → Icons** for a grid of files. Turn on **View → Image Thumbnails** to see PNG and JPEG images up to 8 MiB locally or 1 MiB remotely, with an 8 million pixel limit. Themed icons appear immediately and stay in place for unsupported or unreadable images. Known oversized remote thumbnails are skipped before opening a stream. Preview discards incomplete reads and files whose reported revision changed during the read. Scrolling away, changing folders or switching off thumbnails cancels pending requests. Two workers decode images in the background. The local in-memory cache holds up to 96 thumbnails of at most 128 × 128 pixels each (6 MiB of pixel data).
+Choose **View → Icons** for a grid of files. Turn on **View → Image Thumbnails** to see PNG and JPEG images up to 8 MiB locally or 1 MiB remotely, with an 8 million pixel limit. Local and remote thumbnail reads start only when the image area enters the viewport. Themed icons appear immediately and stay in place for unsupported or unreadable images. Known oversized remote thumbnails are skipped before opening a stream. Preview discards incomplete reads and files whose reported revision changed during the read. Scrolling away, changing folders or switching off thumbnails cancels pending requests. Two workers decode images in the background. The local in-memory cache holds up to 96 thumbnails of at most 128 × 128 pixels each (6 MiB of pixel data).
 
 On GTK 4.18.6 under Xvfb, a launch with 100,000 PNG filenames (50,000 hard links to each of two files) produced zero inotify access events on either file through 500 ms after the first populated frame. Opening **Icons** kept the count at zero for another 800 ms. Enabling **Image Thumbnails** generated an access event within 800 ms.
 
@@ -341,7 +341,9 @@ ZIP creation accepts UTF-8 names, regular files and folders. Extraction supports
 
 Odyssey starts monitoring and scanning the initial folder during application startup. A background worker reads and sorts the entries. GTK receives the sorted list. Each row requests its size, modification time, and icon when GTK maps it for display. If GTK unmaps or reuses a row, Odyssey cancels its pending request. Navigating away cancels the previous scan.
 
-On Linux the scanner reads directory entries into a reusable buffer. Ordinary UTF-8 names up to 14 bytes fit inside the entry itself. Longer names share chunks of up to 256 entries and 65,535 bytes. Both representations use the same bytes for display and opening the file. Entries with a different display name retain their original filename bytes. The model represents one or two runs of visible entries with ranges and builds a row index only for more fragmented views. [Directory scanner](src/scan.rs) · [GTK list model](src/directory.rs) · [Arke’s directory service](https://github.com/Koimsurai/Arke/blob/5b5261e9eb49b39b8fbd8acf46c46f1031a909b2/crates/core/src/service.rs)
+On Linux the scanner reads directory entries into a reusable buffer. Ordinary UTF-8 names up to 14 bytes fit inside the entry itself. Longer names share chunks of up to 256 entries and 65,535 bytes. Both representations use the same bytes for display and opening the file. Entries with a different display name retain their original filename bytes. [Native traversal](crates/odyssey-core/src/native.rs) and [row indexing](crates/odyssey-core/src/rows.rs) live in `odyssey-core`, which builds without GTK or GIO. The application maps native types and errors to GIO and manages file monitoring, cancellation and selection.
+
+For an ungrouped list or one ordered group, one or two contiguous runs need no index arrays. Fragmented filters store sorted indices and use binary search for reverse lookup. Reordered groups use a second array for direct reverse lookup. At 100,000 rows, the two arrays use 800,000 bytes combined, down from 1,600,000 on a 64-bit machine. These figures exclude the snapshot, group definitions, headings and allocator overhead. Wide indices remain available for larger snapshots. [Directory scanner](src/scan.rs) · [GTK list model](src/directory.rs) · [Arke’s directory service](https://github.com/Koimsurai/Arke/blob/5b5261e9eb49b39b8fbd8acf46c46f1031a909b2/crates/core/src/service.rs)
 
 Selection uses a compressed set of row positions. When a filter changes, Odyssey uses each entry’s position in the same directory snapshot to retain the matching selection. For a local selection, the size worker opens the containing folder once and reads metadata using packed filenames, avoiding a full path allocation per file. During live updates, Odyssey remaps selected rows by their original filename bytes and follows renames reported by the directory monitor.
 
@@ -354,6 +356,20 @@ Size and Modified collect the active sort field on a background worker. On Linux
 ## Benchmark details
 
 ### Battery performance
+
+We compared `6a9ad11` and `4c96afe` on battery with the CPU preference at `balance_power` on Fedora 44, Linux 7.3.9, Core Ultra 5 125H, Btrfs/NVMe, Rust 1.97.1, GTK 4.22.5, Cairo and Adwaita. The filesystem cache was warm. We started a fresh process for every measurement and waited for the full sorted count through accessibility. The power source and CPU preference were checked before and after each run.
+
+**Desktop ready.** We alternated the launch order in ten pairs per size after the private KWin desktop responded. All 20 candidate launches took less than 244 ms, meeting the 450 ms and 600 ms goals. These timings exclude desktop startup.
+
+**1,000 files.** Median launch time fell from 234.2 to 226.5 ms, with the candidate faster in six pairs. The slowest launch fell from 256.6 to 243.7 ms. Median first populated frame went from 150.7 to 150.4 ms and **Back** from 357.1 to 356.8 ms. Median CPU at the count and four seconds later rose from 175 to 180 ms. Median RSS rose from 58.29 to 58.50 MiB and the highest peak from 58.60 to 58.72 MiB.
+
+**100,000 files.** Median launch time fell from 229.9 to 218.7 ms, with the candidate faster in seven pairs. The slowest launch fell from 265.7 to 236.1 ms. Median first populated frame went from 158.0 to 146.6 ms and **Back** from 363.7 to 344.5 ms. Median CPU at the count fell from 230 to 210 ms and cumulative CPU four seconds later from 230 to 220 ms. Median RSS rose from 60.62 to 60.89 MiB and the highest peak from 60.79 to 61.25 MiB. The launch fixture opens an ungrouped list, so it does not measure the grouped index savings.
+
+**Including KWin.** We ran the candidate ten more times per size with the original timer, which includes waiting for the private compositor. At 1,000 files the median was 836.3 ms (929.5 ms slowest) with a first populated frame at 783.0 ms. At 100,000 files the median was 847.0 ms (903.3 ms slowest) with a first populated frame at 774.6 ms. All 20 missed both the 600 ms and 700 ms targets. Median CPU at 100,000 files was 240 ms through the count and 240 ms four seconds later. Both launch modes missed the 150 ms CPU goal at 100,000 files.
+
+All 60 three-second idle samples recorded zero CPU ticks. CPU counters advance in 10 ms steps. The timed release grew from 6,063,976 to 6,092,240 bytes. Two test additions brought the final build to 6,092,048 bytes. The timed and final builds were byte-identical after removing symbols and the build ID. [Raw measurements and checks](https://github.com/Kochi-Labs/odyssey/pull/172)
+
+### Previous battery comparison
 
 We compared `52d63fa` and `bb2eac1` on battery with the CPU preference set to `balance_power`. Each run checked the power source and CPU preference before and after launch. We used Fedora 44, Linux 7.3.9, Core Ultra 5 125H, Btrfs/NVMe, Rust 1.97.1, GTK 4.22.5, Cairo, Adwaita and warm filesystem caches. The tests open a new Odyssey process on each run and check the full sorted count through accessibility.
 
@@ -699,6 +715,15 @@ For the ready desktop measurements install `wayland-info` from wayland-utils. Th
 "$bench" --ready-desktop --files 100000 --navigation --max-load-ms 450 target/release/odyssey
 ```
 
+To compare two release builds on the same machine, save the baseline binary as `target/odyssey-before` before rebuilding. With Python 3.11 or newer, run
+
+```sh
+TMPDIR="$PWD/target" python3 scripts/compare-launch.py target/odyssey-before target/release/odyssey \
+  --ready-desktop --max-load-ms 450 --output target/launch-pairs.jsonl
+```
+
+The script alternates which binary launches first in ten pairs per folder size. Use a new output path for each run. It records the raw observations, checks the binary hashes and visible counts, rejects nonzero idle ticks and checks available power settings before and after each run. The default median tolerances are 10% for the first populated frame, full count and **Back**, 10% for launch and settled CPU (at least one clock tick or 10 ms, whichever is greater), and 2% for resident and peak memory. The optional time limit applies to every candidate launch. Omit `--ready-desktop` to include the KWin startup wait.
+
 The fixture lives on the filesystem containing `TMPDIR`. Repeat the Dolphin and Nautilus commands with `--files 1000` for the smaller workload. Odyssey’s `--navigation` flag records the first populated frame and returning to the folder with **Back**. The 600 ms check applies to launch through the observed count. Omit `--max-load-ms` and its value to record all timings regardless of threshold. To verify live updates against a fresh scan after a burst of edits, run `cargo test --locked monitor_burst_matches_a_fresh_scan`.
 
 For a first visit to a prepared directory, pass its known visible count. The benchmark opens the directory as supplied and records the first populated frame, observed count, CPU and RSS. It leaves the folder contents alone. The cache state depends on how you prepared the filesystem.
@@ -718,9 +743,18 @@ TMPDIR="$PWD/target" cargo test --release --locked trash::tests::measure_256_tra
 
 ## Development checks
 
+Run the directory tests and benchmark checker fixtures without a graphical desktop or GTK development packages.
+
 ```sh
-cargo fmt --check
-cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked -p odyssey-core
+python3 scripts/test-compare-launch.py
+```
+
+Run the workspace checks with GTK installed.
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked
 ```
 
