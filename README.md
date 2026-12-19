@@ -139,7 +139,7 @@ Use **davs** for HTTPS. Omit passwords, queries and fragments. Enter credentials
 
 Odyssey reads the new folder before switching. **Cancel connection** or **Escape** from the address field keeps the previous listing. After a failure, reconnect and retry the address. To disconnect, use the eject button beside the mount in **Places**. Finish active jobs or cancel them in **Operations** first. Affected panes return to Home when the mount disappears.
 
-The listing supplies names and available sizes, types and modification times for sorting and display. Each view keeps up to 128 recent detail results and requests at most 16 missing details at once. Unknown values stay unknown. Odyssey uses change notifications when available and refreshes remote folders on refocus after five seconds. Use **F5** for an immediate refresh. **Subfolders** searches names without reading file contents. It skips links and limits traversal to 64 levels and 4,096 pending folders.
+The listing supplies names and available sizes, types and modification times for sorting and display. Each view keeps up to 128 recent detail results and requests at most 16 missing details at once. Identical requests for the same row share one read. A refresh creates fresh row identities. Unknown values stay unknown. Odyssey uses change notifications when available and refreshes remote folders on refocus after five seconds. Use **F5** for an immediate refresh. **Subfolders** searches names without reading file contents. It skips links and limits traversal to 64 levels and 4,096 pending folders.
 
 #### Work on a share
 
@@ -357,7 +357,7 @@ In five alternating runs per size with `--ready-desktop`, KWin answered a Waylan
 
 ### Delayed WebDAV listing
 
-On the same machine, `python3 scripts/measure-webdav.py` opened each folder from an existing window in a private GVfs session. The loopback server added 10 ms per OPTIONS and PROPFIND. These are single observations on `d88a83e`. Both runs used one OPTIONS, three PROPFINDs and zero GETs.
+The original `scripts/measure-webdav.py` probe opened each folder from an existing window in a private GVfs session on the same machine. The loopback server added 10 ms per OPTIONS and PROPFIND. These are single observations on `d88a83e`. Both runs used one OPTIONS, three PROPFINDs and zero GETs.
 
 | Entries | First populated paint | Full count | Process CPU | Final RSS |
 | ---: | ---: | ---: | ---: | ---: |
@@ -365,6 +365,8 @@ On the same machine, `python3 scripts/measure-webdav.py` opened each folder from
 | 100,000 | 3,344.0 ms | 3,344.2 ms | 1,748.5 ms | 69.12 MiB |
 
 The model publishes sorted rows together. A 2 ms poll observes the count, so the paint callback can run first. CPU and RSS include sorting by Size in both directions, sorting by Modified and scrolling to the end and back. They exclude the server, GVfs and compositor.
+
+The current probe also enables Type, groups by month and tracks the largest gap between 10 ms GTK timer callbacks. Run `python3 scripts/measure-webdav.py` in a GTK session. The fixture uses a common file size and modification time. Odyssey stores each repeated value once per batch of up to 255 rows. Distinct values use packed columns. Files with a display label different from their original filename retain both names and their listing metadata.
 
 ### Remote browsing and regular file transfers
 

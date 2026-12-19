@@ -11,6 +11,10 @@ use std::{
     rc::Rc,
 };
 
+use futures_util::{
+    FutureExt,
+    future::{LocalBoxFuture, Shared, WeakShared},
+};
 use gtk::{gio, glib, prelude::*};
 
 use crate::{
@@ -319,10 +323,15 @@ fn column_headings(directory: &Directory) -> (gtk::Box, gtk::Label) {
 const MAX_REMOTE_READS: u8 = 16;
 const REMOTE_HISTORY: usize = 128;
 
+type DetailRead = LocalBoxFuture<'static, Result<gio::FileInfo, glib::Error>>;
+
 // The view already tracks mapped rows. Revisit that bounded set when a
 // slot opens instead of queuing file objects for rows that may be recycled.
 #[derive(Default)]
 struct RemoteReads {
+    // Use the model object as the key. Refresh replaces it, so a late
+    // response cannot satisfy a request for a new file at the same URI.
+    pending: RefCell<std::collections::HashMap<(gio::FileInfo, String), WeakShared<DetailRead>>>,
     active: Cell<u8>,
     waiting: Cell<bool>,
     // Directory stores weak row identities. Keep a few pages alive, never
@@ -331,6 +340,29 @@ struct RemoteReads {
 }
 
 impl RemoteReads {
+    fn query(
+        &self,
+        info: &gio::FileInfo,
+        file: &gio::File,
+        attributes: &str,
+    ) -> Shared<DetailRead> {
+        let mut pending = self.pending.borrow_mut();
+        let key = (info.clone(), attributes.to_owned());
+        if let Some(read) = pending.get(&key).and_then(WeakShared::upgrade) {
+            return read;
+        }
+        pending.retain(|_, read| read.upgrade().is_some());
+        let query = file
+            .query_info_future(
+                attributes,
+                gio::FileQueryInfoFlags::NONE,
+                glib::Priority::DEFAULT,
+            )
+            .shared();
+        pending.insert(key, query.downgrade().unwrap());
+        query
+    }
+
     fn remember(&self, info: &gio::FileInfo) {
         let mut recent = self.recent.borrow_mut();
         if recent.len() == REMOTE_HISTORY {
@@ -350,6 +382,9 @@ impl RemoteReads {
 
     fn release(&self) -> bool {
         self.active.set(self.active.get() - 1);
+        if self.active.get() == 0 {
+            self.pending.borrow_mut().clear();
+        }
         self.waiting.take()
     }
 }
@@ -509,50 +544,63 @@ impl RowQuery {
         };
         #[cfg(test)]
         self.requests.set(self.requests.get() + 1);
-        file.query_info_async(
-            &attributes,
-            flags,
-            glib::Priority::DEFAULT,
-            Some(&request),
-            {
-                let columns = Rc::downgrade(columns);
-                let request = request.clone();
-                move |result| {
-                    if let Some((reads, list, dirty, _)) = &remote
-                        && reads.release()
-                        && let Some(list) = list.upgrade()
-                    {
-                        dirty.set(true);
-                        list.queue_draw();
+        let shared = remote
+            .as_ref()
+            .map(|(reads, _, _, info)| reads.query(info, &file, &attributes));
+        let finish = {
+            let columns = Rc::downgrade(columns);
+            let request = request.clone();
+            move |result: Result<gio::FileInfo, glib::Error>| {
+                if let Some((reads, list, dirty, _)) = &remote
+                    && reads.release()
+                    && let Some(list) = list.upgrade()
+                {
+                    dirty.set(true);
+                    list.queue_draw();
+                }
+                let Some(columns) = columns.upgrade() else {
+                    return;
+                };
+                if request.is_cancelled() {
+                    return;
+                }
+                state.request.take();
+                // A failed read must not retry on every scroll. A fresh
+                // binding (including refresh) permits another attempt.
+                state.finished.set(true);
+                if let Ok(details) = result {
+                    if let Some((reads, _, _, listed)) = remote {
+                        // A partial response must not erase values that
+                        // were present in the directory listing.
+                        columns.bind_details(&merge_details(&listed, &details));
+                        reads.remember(&listed);
+                    } else {
+                        columns.bind_details(&details);
                     }
-                    let Some(columns) = columns.upgrade() else {
-                        return;
-                    };
-                    if request.is_cancelled() {
-                        return;
-                    }
-                    state.request.take();
-                    // A failed read must not retry on every scroll. A fresh
-                    // binding (including refresh) permits another attempt.
-                    state.finished.set(true);
-                    if let Ok(details) = result {
-                        if let Some((reads, _, _, listed)) = remote {
-                            // A partial response must not erase values that
-                            // were present in the directory listing.
-                            columns.bind_details(&merge_details(&listed, &details));
-                            reads.remember(&listed);
-                        } else {
-                            columns.bind_details(&details);
-                        }
-                        if in_trash && let Some(path) = crate::trash::original_path(&details) {
-                            columns
-                                .name
-                                .set_tooltip_text(Some(&glib::filename_display_name(path)));
-                        }
+                    if in_trash && let Some(path) = crate::trash::original_path(&details) {
+                        columns
+                            .name
+                            .set_tooltip_text(Some(&glib::filename_display_name(path)));
                     }
                 }
-            },
-        );
+            }
+        };
+        if let Some(shared) = shared {
+            // Cancelling one recycled row detaches only that waiter. GIO
+            // cancels the underlying query when its last waiter leaves.
+            glib::spawn_future_local(async move {
+                let result = gio::CancellableFuture::new(shared, request).await;
+                finish(result.unwrap_or_else(|e| Err(e.into())));
+            });
+        } else {
+            file.query_info_async(
+                &attributes,
+                flags,
+                glib::Priority::DEFAULT,
+                Some(&request),
+                finish,
+            );
+        }
     }
 }
 
@@ -649,6 +697,20 @@ mod tests {
             crate::scan::SortKey::Modified.value_from_info(&info, info.file_type()),
             Some((42, 123_000))
         );
+    }
+
+    #[test]
+    fn concurrent_detail_reads_follow_the_row_and_requested_attributes() {
+        let reads = RemoteReads::default();
+        let row = gio::FileInfo::new();
+        let file = gio::File::for_path(".");
+        let first = reads.query(&row, &file, "standard::size");
+        let second = reads.query(&row, &file, "standard::size");
+        assert!(first.ptr_eq(&second));
+        drop(first);
+        assert!(second.ptr_eq(&reads.query(&row, &file, "standard::size")));
+        assert!(!second.ptr_eq(&reads.query(&row, &file, "time::modified")));
+        assert!(!second.ptr_eq(&reads.query(&row.dup(), &file, "standard::size")));
     }
 
     #[test]
