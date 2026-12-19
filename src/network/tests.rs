@@ -300,7 +300,7 @@ pub(crate) fn dav_download(home: &Path, share: &gio::File) {
     assert_eq!(saved + appended, 512 * 1024);
     let bytes = fs::read(&target).unwrap();
     assert_eq!(bytes.len(), 512 * 1024);
-    for (i, block) in bytes.chunks_exact(8192).enumerate() {
+    for (i, block) in bytes.as_chunks::<8192>().0.iter().enumerate() {
         assert!(block.iter().all(|&byte| byte == i as u8));
     }
     record.discard();
