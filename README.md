@@ -784,6 +784,8 @@ Run the directory tests without a graphical desktop or GTK development packages.
 cargo test --locked -p odyssey-core
 ```
 
+Shared versions and features live in `[workspace.dependencies]` in the root Cargo manifest. The core uses `rustix` at runtime and `tempfile` only in tests. For a dependency update, run `cargo update -p <crate>`, review the lockfile diff and inspect `cargo tree --locked -p odyssey-core -e normal,build` and `cargo tree --locked -p odyssey -e features`. With GTK installed and dependencies fetched, run `cargo test --locked --offline --test dependency_graph`. The workspace test checks for desktop libraries in the core and its build and test dependencies, changes to direct production dependencies and additional GTK, rustix or ZIP features. Review the size and launch impact before changing the [approved dependencies](tests/dependency_graph.rs).
+
 Run the workspace checks with GTK installed. These include the launch comparison tests.
 
 ```sh
