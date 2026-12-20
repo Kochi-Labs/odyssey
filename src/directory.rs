@@ -693,6 +693,11 @@ impl Directory {
 
     fn reorder(&self) {
         let state = self.imp();
+        // Keep the chosen order for retry. A sort alone cannot restore the
+        // monitor after a failed worker or reconnect a stale remote folder.
+        if self.has_error() && state.monitor.borrow().is_none() && state.scan.borrow().is_none() {
+            return;
+        }
         state.sort_requested.set(true);
         if let Some(task) = state.refresh.take() {
             task.abort();

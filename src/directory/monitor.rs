@@ -5,7 +5,7 @@ use super::*;
 use futures_channel::mpsc;
 use futures_util::StreamExt;
 use std::{
-    sync::{OnceLock, mpsc as sync},
+    sync::{Mutex, mpsc as sync},
     time::Instant,
 };
 
@@ -35,28 +35,43 @@ enum Event {
 
 // One sleeping main loop serves all native watches. GVfs has a separate
 // lazy loop so a stalled backend cannot delay local monitor delivery.
-fn context(native: bool) -> &'static glib::MainContext {
-    static LOCAL: OnceLock<glib::MainContext> = OnceLock::new();
-    static NETWORK: OnceLock<glib::MainContext> = OnceLock::new();
+fn context(native: bool) -> std::io::Result<glib::MainContext> {
+    static LOCAL: Mutex<Option<glib::MainContext>> = Mutex::new(None);
+    static NETWORK: Mutex<Option<glib::MainContext>> = Mutex::new(None);
     let slot = if native { &LOCAL } else { &NETWORK };
-    slot.get_or_init(|| {
-        let context = glib::MainContext::new();
-        let worker = context.clone();
-        std::thread::Builder::new()
-            .name("folder-watch".into())
-            .spawn(move || {
-                worker
-                    .with_thread_default(|| glib::MainLoop::new(Some(&worker), false).run())
-                    .unwrap()
-            })
-            .expect("could not start directory monitor");
-        context
-    })
+    let mut slot = slot.lock().unwrap_or_else(|error| error.into_inner());
+    if let Some(context) = slot.as_ref() {
+        return Ok(context.clone());
+    }
+    let context = glib::MainContext::new();
+    let worker = context.clone();
+    std::thread::Builder::new()
+        .name("folder-watch".into())
+        .spawn(move || {
+            worker
+                .with_thread_default(|| glib::MainLoop::new(Some(&worker), false).run())
+                .unwrap()
+        })?;
+    *slot = Some(context.clone());
+    Ok(context)
 }
 
 pub(super) fn watch(directory: &Directory, folder: &gio::File) -> Setup {
-    let cancel = gio::Cancellable::new();
+    watch_on(directory, folder, context(folder.is_native()))
+}
+
+fn watch_on(
+    directory: &Directory,
+    folder: &gio::File,
+    context: std::io::Result<glib::MainContext>,
+) -> Setup {
     let (ready, setup) = sync::channel();
+    let Ok(context) = context else {
+        // Dropping the sender also releases the listing immediately.
+        directory.monitor_unsupported();
+        return setup;
+    };
+    let cancel = gio::Cancellable::new();
     let (mut send, mut receive) = mpsc::channel(128);
     let weak = directory.downgrade();
     let token = cancel.clone();
@@ -86,7 +101,7 @@ pub(super) fn watch(directory: &Directory, folder: &gio::File) -> Setup {
     let folder = folder.clone();
     let deadline = Instant::now() + SETUP_BUDGET;
     let queued = cancel.clone();
-    let install = context(folder.is_native()).spawn(async move {
+    let install = context.spawn(async move {
         if cancel.is_cancelled() {
             return;
         }
@@ -125,6 +140,19 @@ pub(super) fn watch(directory: &Directory, folder: &gio::File) -> Setup {
 }
 
 #[test]
+fn failed_monitor_start_releases_the_scan_immediately() {
+    let directory: Directory = glib::Object::new();
+    let folder = gio::File::for_path("/");
+    let setup = watch_on(
+        &directory,
+        &folder,
+        Err(std::io::ErrorKind::WouldBlock.into()),
+    );
+    assert_eq!(setup.try_recv(), Err(sync::TryRecvError::Disconnected));
+    assert!(directory.imp().monitor.borrow().is_none());
+}
+
+#[test]
 fn stalled_setup_allows_navigation_and_reconciles_the_unwatched_interval() {
     let ui = glib::MainContext::new();
     ui.with_thread_default(|| {
@@ -135,7 +163,7 @@ fn stalled_setup_allows_navigation_and_reconciles_the_unwatched_interval() {
         let (started, wait) = sync::channel();
         // Hold the monitor context exactly where a blocking mount would
         // hold it, without mounting anything or pausing the GTK context.
-        context(true).spawn(async move {
+        context(true).unwrap().spawn(async move {
             started.send(()).unwrap();
             let _ = blocked.recv_timeout(Duration::from_secs(3));
         });
