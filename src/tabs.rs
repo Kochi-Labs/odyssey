@@ -428,6 +428,17 @@ pub(super) fn verify_tabs(
     );
     assert_eq!(window.title().as_deref(), Some("folder with spaces"));
 
+    // Switching tabs must route the window shortcut to the active page's button.
+    activate("win.show-hidden");
+    assert!(second.shows_hidden() && !first.shows_hidden());
+    activate("win.previous-tab");
+    activate("win.show-hidden");
+    assert!(first.shows_hidden() && second.shows_hidden());
+    activate("win.show-hidden");
+    activate("win.next-tab");
+    activate("win.show-hidden");
+    assert!(!first.shows_hidden() && !second.shows_hidden());
+
     // Close before the worker's completion is dispatched, even on a fast disk.
     for _ in 0..=CLOSED_LIMIT {
         activate("win.new-tab");

@@ -1,0 +1,298 @@
+//! Route actions and shortcuts to this page, including its search and library views.
+use super::{Controls, Layout, PageSetup};
+use crate::{
+    Directory, context_menu::FileMenu, duplicates, edit, job_ui, network, places,
+    search::SearchBar, siblings, tabs, transfer_ui,
+};
+use gtk::{gio, glib, prelude::*};
+use std::rc::Rc;
+
+impl PageSetup<'_> {
+    pub(super) fn search_actions(
+        &self,
+        search: &Rc<SearchBar>,
+        focus_files: impl Fn() + 'static,
+    ) -> gio::SimpleAction {
+        search.entry.connect_stop_search(glib::clone!(
+            #[weak]
+            search,
+            move |_| {
+                search.reset();
+                focus_files();
+            }
+        ));
+        let focus_filter = gio::SimpleAction::new("filter", None);
+        let recursive = gio::SimpleAction::new("search-subfolders", None);
+        for (action, include_subfolders) in [(&focus_filter, false), (&recursive, true)] {
+            action.connect_activate(glib::clone!(
+                #[weak]
+                search,
+                move |_, _| search.focus(include_subfolders)
+            ));
+            self.actions.add_action(action);
+        }
+        let search_access = glib::clone!(
+            #[weak]
+            search,
+            #[weak]
+            recursive,
+            move |dir: &Directory| {
+                let enabled = dir.is_local() || network::remote(dir);
+                search.scope.set_sensitive(enabled);
+                recursive.set_enabled(enabled);
+            }
+        );
+        self.directory.watch_folder(search_access.clone());
+        self.directory.connect_status_notify(search_access);
+        self.app
+            .set_accels_for_action("win.filter", &["<Control>f"]);
+        self.app
+            .set_accels_for_action("win.search-subfolders", &["<Control><Shift>f"]);
+        focus_filter
+    }
+
+    pub(super) fn visibility_actions(&self, hidden: &gtk::ToggleButton, search: &Rc<SearchBar>) {
+        let directory = &self.directory;
+        // The toolbar, contextual actions, and reveal operations all toggle this
+        // page's button. A shortcut on the active pane uses the same transition.
+        let show_hidden = gio::SimpleAction::new("show-hidden", None);
+        show_hidden.connect_activate(glib::clone!(
+            #[weak]
+            hidden,
+            move |_, _| hidden.set_active(!hidden.is_active())
+        ));
+        hidden.connect_toggled(glib::clone!(
+            #[weak]
+            directory,
+            move |button| directory.show_hidden(button.is_active())
+        ));
+        directory.watch_folder(glib::clone!(
+            #[weak]
+            hidden,
+            #[weak]
+            show_hidden,
+            move |directory| {
+                let enabled = !directory.is_trash() && !directory.is_library();
+                hidden.set_sensitive(enabled);
+                show_hidden.set_enabled(enabled);
+            }
+        ));
+        self.actions.add_action(&show_hidden);
+        self.app
+            .set_accels_for_action("win.show-hidden", &["<Control>h"]);
+        let refresh = gio::SimpleAction::new("refresh", None);
+        refresh.connect_activate(glib::clone!(
+            #[weak]
+            directory,
+            #[weak]
+            search,
+            #[weak]
+            hidden,
+            move |_, _| {
+                if search.scope.is_active() {
+                    search.update(&directory, &hidden);
+                } else {
+                    directory.refresh();
+                }
+            }
+        ));
+        self.actions.add_action(&refresh);
+        self.app
+            .set_accels_for_action("win.refresh", &["F5", "<Control>r"]);
+    }
+
+    pub(super) fn install_shortcuts(&self, controls: &Controls, layout: &Layout) {
+        let search = &controls.search;
+        transfer_ui::shortcuts(&layout.content, &self.list, &layout.files);
+        // Let popovers handle Escape first. A filter remains active when focus
+        // moves to a row, a sort heading or the hidden-files toggle.
+        let keys = gtk::EventControllerKey::new();
+        keys.connect_key_pressed(glib::clone!(
+            #[weak]
+            search,
+            #[upgrade_or]
+            glib::Propagation::Proceed,
+            move |_, key, _, _| {
+                if key == gtk::gdk::Key::Escape
+                    && (search.scope.is_active() || !search.entry.text().is_empty())
+                {
+                    search.entry.emit_stop_search();
+                    return glib::Propagation::Stop;
+                }
+                glib::Propagation::Proceed
+            }
+        ));
+        layout.content.add_controller(keys);
+    }
+
+    pub(super) fn install_actions(
+        &self,
+        controls: &Controls,
+        layout: &Layout,
+        rows: &Rc<FileMenu>,
+    ) -> places::library::LibraryPane {
+        let Self {
+            directory,
+            actions,
+            list,
+            ..
+        } = self;
+        self.app
+            .set_accels_for_action("win.location", &["<Control>l"]);
+        actions.add_action(&controls.address.action());
+        edit::install(
+            self.window,
+            actions,
+            list,
+            directory,
+            &controls.hidden,
+            rows,
+            self.jobs,
+        );
+        let reveal_file = self.reveal_file(controls, rows);
+        let reveal = {
+            let reveal_file = reveal_file.clone();
+            move |path: &std::path::Path| reveal_file(&gio::File::for_path(path))
+        };
+        siblings::install(&layout.files, directory, self.jobs, reveal.clone());
+        duplicates::install(self.window, actions, directory, reveal);
+        actions.add_action(&controls.navigation.back);
+        actions.add_action(&controls.navigation.forward);
+        controls.view.install(
+            self.app,
+            actions,
+            &controls.file_controls,
+            &layout.files,
+            list,
+            rows,
+        );
+        job_ui::install(
+            self.app,
+            self.window,
+            actions,
+            &controls.buttons,
+            self.jobs,
+            list,
+            directory,
+        );
+        controls.buttons.append(&tabs::menu());
+        self.install_panels(controls, layout, reveal_file)
+    }
+
+    fn install_panels(
+        &self,
+        controls: &Controls,
+        layout: &Layout,
+        reveal_file: impl Fn(&gio::File) + Clone + 'static,
+    ) -> places::library::LibraryPane {
+        let show_folder = self.folder_visibility(layout);
+        let Controls {
+            file_controls,
+            focus_filter,
+            ..
+        } = controls;
+        controls.search.install(
+            &self.directory,
+            &layout.body,
+            &controls.hidden,
+            show_folder.clone(),
+            reveal_file.clone(),
+        );
+        places::library::install(
+            self.window,
+            &self.actions,
+            &self.directory,
+            reveal_file,
+            &layout.body,
+            glib::clone!(
+                #[weak]
+                file_controls,
+                #[weak]
+                focus_filter,
+                move |open| {
+                    show_folder(!open);
+                    file_controls.set_visible(!open);
+                    focus_filter.set_enabled(!open);
+                }
+            ),
+        )
+    }
+
+    fn folder_visibility(&self, layout: &Layout) -> impl Fn(bool) + Clone + 'static + use<> {
+        let Layout {
+            files,
+            footer,
+            footer_line,
+            ..
+        } = layout;
+        let Self {
+            actions, directory, ..
+        } = self;
+        // Navigation and leaving a search can independently change availability.
+        let update_actions = glib::clone!(
+            #[weak]
+            files,
+            #[weak]
+            actions,
+            move |directory: &Directory| {
+                let visible = files.get_visible();
+                let local = visible && directory.is_local();
+                let trash = visible
+                    && directory.is_trash()
+                    && directory.file().is_some_and(|f| f.parent().is_none());
+                for (names, enabled) in [
+                    (&["select-pattern", "invert-selection"][..], visible),
+                    (
+                        &["rename", "new-folder"][..],
+                        local || (visible && network::writable(directory)),
+                    ),
+                    (
+                        &["copy-files-to"][..],
+                        local || (visible && network::remote(directory)),
+                    ),
+                    (
+                        &["move-to-trash", "compress", "extract", "find-duplicates"][..],
+                        local,
+                    ),
+                    (
+                        &[
+                            "restore-trash",
+                            "restore-trash-to",
+                            "empty-trash",
+                            "discard-trash",
+                        ][..],
+                        trash,
+                    ),
+                ] {
+                    for name in names {
+                        if let Some(action) = actions
+                            .lookup_action(name)
+                            .and_downcast::<gio::SimpleAction>()
+                        {
+                            action.set_enabled(enabled);
+                        }
+                    }
+                }
+            }
+        );
+        directory.watch_folder(update_actions.clone());
+        directory.connect_status_notify(update_actions.clone());
+        directory.connect_read_only_notify(update_actions.clone());
+        glib::clone!(
+            #[weak]
+            files,
+            #[weak]
+            footer,
+            #[weak]
+            footer_line,
+            #[weak]
+            directory,
+            move |visible: bool| {
+                files.set_visible(visible);
+                footer.set_visible(visible);
+                footer_line.set_visible(visible);
+                update_actions(&directory);
+            }
+        )
+    }
+}
