@@ -356,6 +356,8 @@ ZIP creation accepts UTF-8 names, regular files and folders. Extraction supports
 
 ### How listing works
 
+[Directory listing](src/directory/listing.rs) runs in three stages. The GTK thread captures a request with the current sort order, snapshot and pending changes. A worker builds the next snapshot without touching widgets. GTK publishes it only if the request still belongs to the open folder. If a sort cancels a scan, Odyssey combines the captured edits with any newer changes before trying again.
+
 Odyssey starts monitoring and scanning the initial folder during application startup. A background worker reads and sorts the entries. GTK receives the sorted list. Each row requests its size, modification time, and icon when GTK maps it for display. If GTK unmaps or reuses a row, Odyssey cancels its pending request. Navigating away cancels the previous scan.
 
 On Linux the scanner reads directory entries into a reusable buffer. Ordinary UTF-8 names up to 14 bytes fit inside the entry itself. Longer names share chunks of up to 256 entries and 65,535 bytes. Both representations use the same bytes for display and opening the file. Entries with a different display name retain their original filename bytes. [Native traversal](crates/odyssey-core/src/native.rs) and [row indexing](crates/odyssey-core/src/rows.rs) live in `odyssey-core`, which builds without GTK or GIO. The application maps native types and errors to GIO and manages file monitoring, cancellation and selection.
