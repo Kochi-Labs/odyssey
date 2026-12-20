@@ -43,6 +43,37 @@ impl History {
     pub fn pop(&mut self) {
         self.items -= self.actions.pop_back().unwrap().items.len();
     }
+
+    // Reserve a fresh receipt before the worker can start. Cancelling a queued
+    // job simply drops the work. A dialog in another window keeps its old,
+    // immutable snapshot and cannot submit again without a fresh review.
+    pub fn begin(&mut self) {
+        let receipt = self.actions.back_mut().unwrap();
+        *receipt = Arc::new(Batch {
+            items: receipt.items.clone(),
+            retry: true,
+        });
+    }
+
+    pub fn completed(&mut self, original: &Batch, index: usize) {
+        // Single renames can add newer history while a batch is running.
+        // Never reorder history or resurrect an entry evicted by the limits.
+        // Reverse iteration keeps lower indices stable as items are removed.
+        let Some(position) = self.actions.iter().rposition(|batch| {
+            batch
+                .items
+                .get(index)
+                .is_some_and(|item| Arc::ptr_eq(item, &original.items[index]))
+        }) else {
+            return;
+        };
+        let batch = Arc::make_mut(&mut self.actions[position]);
+        batch.items.remove(index);
+        self.items -= 1;
+        if batch.items.is_empty() {
+            self.actions.remove(position);
+        }
+    }
 }
 
 // O_PATH keeps the inode allocated even if the user deletes the item and
@@ -155,7 +186,7 @@ struct Item {
 }
 
 impl Item {
-    fn reverse(&self) -> io::Result<()> {
+    fn reverse(&self, committed: impl FnOnce()) -> io::Result<()> {
         let name = self.original.file_name().unwrap();
         let parent = &self.pins.parent;
         match &self.change {
@@ -168,19 +199,23 @@ impl Item {
                     name,
                     RenameFlags::NOREPLACE,
                 )?;
+                committed();
             }
             Change::Trash(item) => {
                 self.pins.verify(&self.original, &item.payload)?;
-                item.undo(&fd_path(parent).join(name))?;
+                item.undo(&fd_path(parent).join(name), committed)?;
             }
         }
         Ok(())
     }
 }
 
-#[derive(Default, Debug)]
+#[derive(Clone, Default, Debug)]
 pub(crate) struct Batch {
-    items: VecDeque<Item>,
+    // Share the original descriptors with the retry receipt without opening
+    // the paths again or pinning another pair of descriptors per item.
+    items: VecDeque<Arc<Item>>,
+    retry: bool,
 }
 
 impl Batch {
@@ -188,7 +223,7 @@ impl Batch {
         if self.items.len() == MAX_ITEMS {
             self.items.pop_front();
         }
-        self.items.push_back(item);
+        self.items.push_back(Arc::new(item));
     }
 
     pub fn rename_checked(&mut self, source: &RenameSource, target: PathBuf) -> io::Result<()> {
@@ -232,7 +267,7 @@ impl Batch {
         if let Some(pins) = pins
             && pins.verify(&original, &target).is_ok()
         {
-            batch.items.push_back(Item {
+            batch.remember(Item {
                 original,
                 pins,
                 change: Change::Rename(target),
@@ -266,6 +301,9 @@ impl Batch {
     }
 
     pub fn title(&self) -> &'static str {
+        if self.retry {
+            return "Retry Undo";
+        }
         match self.items[0].change {
             Change::Rename(_) => "Undo Rename",
             Change::Trash(_) => "Undo Move to Trash",
@@ -277,6 +315,7 @@ impl Batch {
         let display = |path: &Path| gio::File::for_path(path).parse_name();
         self.items
             .iter()
+            .rev()
             .map(|item| match &item.change {
                 Change::Rename(current) => {
                     format!("Rename {} to {}", display(current), display(&item.original))
@@ -287,18 +326,31 @@ impl Batch {
             .join("\n")
     }
 
-    pub fn reverse(&self, index: usize) -> (PathBuf, io::Result<()>) {
+    pub fn reverse(&self, index: usize, committed: impl FnOnce()) -> (PathBuf, io::Result<()>) {
         let item = &self.items[index];
-        let result = item.reverse().map_err(|error| {
-            let recovery = match item.change {
-                Change::Rename(_) => "Locate the original item and use F2 to choose a free name.",
-                Change::Trash(_) => "Check Places → Trash and use Restore to choose a free name.",
-            };
-            io::Error::new(
-                error.kind(),
-                format!("Could not undo this item. {error}. {recovery}"),
-            )
-        });
+        let mut restored = false;
+        let result = item
+            .reverse(|| {
+                restored = true;
+                committed();
+            })
+            .map_err(|error| {
+                if restored {
+                    return error;
+                }
+                let recovery = match item.change {
+                    Change::Rename(_) => {
+                        "If the original name is occupied, free it with F2, then choose Retry Undo."
+                    }
+                    Change::Trash(_) => {
+                        "Free the original name and choose Retry Undo, or use Restore in Trash."
+                    }
+                };
+                io::Error::new(
+                    error.kind(),
+                    format!("Could not undo this item. {error}. {recovery}"),
+                )
+            });
         (item.original.clone(), result)
     }
 }

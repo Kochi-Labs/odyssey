@@ -59,6 +59,7 @@ fn production_dependencies_and_costly_features_are_reviewed() {
         (
             "odyssey",
             &[
+                "flate2",
                 "futures-channel",
                 "futures-util",
                 "gtk4",
@@ -66,6 +67,7 @@ fn production_dependencies_and_costly_features_are_reviewed() {
                 "odyssey-core",
                 "png",
                 "rustix",
+                "tar",
                 "tempfile",
                 "zip",
             ][..],
@@ -79,7 +81,10 @@ fn production_dependencies_and_costly_features_are_reviewed() {
             direct.insert(name);
             // Check resolved features, including any enabled through other crates.
             let approved = match name {
-                "gtk4" => "",
+                "gtk4" | "tar" => "",
+                "flate2" => {
+                    "any_impl,any_zlib,default,miniz_oxide,runtime_detection,rust_backend,zlib-rs"
+                }
                 "rustix" => "alloc,default,fs,std",
                 "zip" => "_deflate-any,deflate-flate2,deflate-flate2-zlib-rs",
                 _ => continue,

@@ -4,6 +4,7 @@ mod copy;
 mod download;
 pub(crate) mod edit;
 mod journal;
+mod upload;
 use crate::Directory;
 use copy::Outcome;
 pub(crate) use copy::revision;
@@ -308,14 +309,23 @@ impl Job {
         } else {
             0
         };
+        let upload = matches!(self.state.get(), State::Paused | State::Failed)
+            && self.journal.borrow().upload().is_some();
         if saved > 0 {
-            text.push_str(&format!("{saved} bytes saved. "));
+            if upload {
+                text.push_str(&format!("{saved} bytes sent before interruption. "));
+            } else {
+                text.push_str(&format!("{saved} bytes saved. "));
+            }
         }
         text.push_str(match self.state.get() {
             State::Waiting => "Queued",
-            State::Running => "\nSingle-file downloads can resume after verification.",
+            State::Running => "\nSupported single-file transfers can resume after verification.",
             State::Pausing => "Pausing…",
             State::Cancelling => "Cancelling…",
+            State::Paused | State::Failed if upload => {
+                "Resume verifies the server copy. Restart Upload leaves the partial file on the server."
+            }
             State::Paused | State::Failed if saved > 0 => {
                 "Recovery checks the source and saved data first."
             }
@@ -383,6 +393,9 @@ impl Job {
                         |j| j.state.set(State::Waiting),
                     );
                 }
+                if self.journal.borrow().upload().is_some() {
+                    add("Restart Upload", Self::restart_upload);
+                }
                 add("Skip", |j| {
                     j.skipped.set(j.skipped.get() + 1);
                     j.items.borrow_mut().pop_front();
@@ -400,6 +413,13 @@ impl Job {
         }
         row.append(&buttons);
         row
+    }
+
+    fn restart_upload(&self) {
+        // Keep the original source identity and the no-overwrite check.
+        // A fresh journal selects a new private server-side name.
+        self.forget();
+        self.state.set(State::Waiting);
     }
 
     fn forget(&self) {

@@ -423,6 +423,136 @@ fn paused_download(local: &Path, remote: &gio::File, expected: &[u8]) {
     assert!(!stage.exists() && journal::load().is_empty());
 }
 
+#[test]
+fn upload_matches_the_reviewed_descriptor_before_sending_any_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("source");
+    fs::write(&path, b"first").unwrap();
+    let mut request = item(
+        gio::File::for_path(&path),
+        gio::File::for_path(dir.path().join("out")),
+    );
+    let active = gio::Cancellable::new();
+    let meta = copy::info(&request.source, &active).unwrap();
+    request.version = copy::revision(&meta);
+    fs::rename(&path, dir.path().join("original")).unwrap();
+    fs::write(&path, b"other").unwrap();
+    let mut journal = Journal::new();
+    journal.path = dir.path().join("private/record");
+    let mut sent = 0;
+    assert!(
+        upload::transfer(
+            &request,
+            &meta,
+            &journal,
+            &mut Vec::new(),
+            &active,
+            &mut |_, _, bytes| sent += bytes
+        )
+        .is_err()
+    );
+    assert_eq!(sent, 0);
+    assert!(journal.upload().is_none());
+}
+
+#[test]
+fn resumed_upload_rejects_damaged_or_substituted_stages() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("source");
+    fs::write(&path, b"abcdef").unwrap();
+    let dest = dir.path().join("out");
+    let mut request = item(gio::File::for_path(&path), gio::File::for_path(&dest));
+    let active = gio::Cancellable::new();
+    let meta = copy::info(&request.source, &active).unwrap();
+    request.version = copy::revision(&meta);
+    let mut journal = Journal::new();
+    journal.path = dir.path().join("private/record");
+    let id = glib::uuid_string_random();
+    let stage = dir.path().join(format!(".odyssey-{id}"));
+    journal.save_upload(&request, &id, 2).unwrap();
+    for damaged in ["xyz", "abcdefg", "abc"] {
+        fs::write(&stage, damaged).unwrap();
+        let mut replaced = false;
+        let result = upload::transfer(
+            &request,
+            &meta,
+            &journal,
+            &mut Vec::new(),
+            &active,
+            &mut |done, total, _| {
+                if done == total && !replaced {
+                    fs::rename(&stage, dir.path().join("moved")).unwrap();
+                    fs::write(&stage, b"second").unwrap();
+                    replaced = true;
+                }
+            },
+        );
+        assert_eq!(replaced, damaged == "abc");
+        assert!(result.is_err());
+        assert!(!dest.exists());
+        assert_eq!(
+            fs::read_to_string(&stage).unwrap(),
+            if replaced { "second" } else { damaged }
+        );
+    }
+}
+
+// Reopen a durable checkpoint with a fresh client-side job. Count validation
+// separately so rewriting the prefix cannot pass just by producing correct bytes.
+pub(crate) fn resumable_upload(local: &Path, share: &gio::File) {
+    let path = local.join("folder # α/large");
+    let dest = share.child("resumed-upload");
+    let mut request = item(gio::File::for_path(&path), dest.clone());
+    let record = Journal::new();
+    let pause = gio::Cancellable::new();
+    let offset = 512 * 1024;
+    let stopped = transfer(&mut request, Some(&record), &pause, &mut |done, _| {
+        if done >= offset {
+            pause.cancel();
+        }
+    });
+    assert!(stopped.is_err() && pause.is_cancelled());
+    assert!(!dest.query_exists(gio::Cancellable::NONE));
+    assert_eq!(record.offset(), offset as u64);
+    drop(record);
+    let (record, mut recovered) = journal::load().pop().unwrap();
+    let mut validated = 0;
+    let mut uploaded = 0;
+    let mut readback = 0;
+    let active = gio::Cancellable::new();
+    assert!(matches!(
+        copy::transfer(
+            &mut recovered,
+            Some(&record),
+            &mut Vec::new(),
+            &active,
+            &mut |done, total, delta| {
+                if done == offset {
+                    validated += delta as i64;
+                } else if offset + uploaded == done && done == total {
+                    readback += delta as i64;
+                } else {
+                    uploaded += delta as i64;
+                    assert_eq!(done, offset + uploaded);
+                }
+            }
+        )
+        .unwrap(),
+        Outcome::Done
+    ));
+    assert_eq!(validated, offset);
+    assert!(readback == 0 || readback == offset + uploaded);
+    assert_eq!(offset + uploaded, fs::metadata(&path).unwrap().len() as i64);
+    assert_eq!(
+        dest.load_contents(gio::Cancellable::NONE)
+            .unwrap()
+            .0
+            .as_ref(),
+        fs::read(&path).unwrap()
+    );
+    record.discard();
+}
+
 // Called only in the disposable, authenticated SFTP session.
 pub(crate) fn lost_connection(
     local: &Path,
@@ -446,16 +576,24 @@ pub(crate) fn lost_connection(
         assert!(result.is_err() && cancel.is_cancelled());
         assert!(!dest.query_exists(gio::Cancellable::NONE));
         drop(record);
-        let (record, mut recovered) = journal::load().pop().unwrap();
+        let (record, recovered) = journal::load().pop().unwrap();
         if offset == 4096 {
             record.discard();
             continue;
         }
         let active = gio::Cancellable::new();
+        // Servers that cannot append still allow an explicit fresh upload.
+        let job = Job::new(VecDeque::from([recovered]), record, State::Paused);
+        job.restart_upload();
+        assert!(job.state.get() == State::Waiting);
+        let mut recovered = job.items.borrow_mut().pop_front().unwrap();
+        let record = job.journal.borrow().clone();
+        assert!(record.upload().is_none());
         assert!(matches!(
             transfer(&mut recovered, Some(&record), &active, &mut |_, _| {}).unwrap(),
             Outcome::Done
         ));
+        drop(job);
         drop(record);
         let (record, mut recovered) = journal::load().pop().unwrap();
         let err = transfer(&mut recovered, Some(&record), &active, &mut |_, _| {

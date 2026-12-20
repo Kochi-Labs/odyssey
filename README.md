@@ -133,7 +133,7 @@ Open **Places → Connect to Server** to enter a host, account, port and folder 
 
 | Backend | Example | Tested on isolated servers |
 | --- | --- | --- |
-| SFTP | `odyssey 'sftp://sam@host/reports'` | Authentication, denied access, navigation, upload, download, conflicts and interrupted download recovery |
+| SFTP | `odyssey 'sftp://sam@host/reports'` | Authentication, denied access, navigation, upload, download, conflicts and interrupted upload and download recovery |
 | SMB | `smb://server/share/Quarter%20Notes` | Guest and authenticated access, rejected login, read-only and denied shares, reconnect and disconnect across panes |
 | WebDAV | `davs://host/share` or `dav://host:8080/share` | HTTPS authentication, denial, interrupted listing, reconnect, delayed HTTP listings and HTTP range recovery |
 
@@ -145,7 +145,7 @@ The listing supplies names and available sizes, types and modification times for
 
 #### Work on a share
 
-On a writable share, use **Ctrl+Shift+N** for a folder, **Ctrl+Alt+N** for an empty file and **F2** for a single rename. Odyssey checks the selection again before renaming, then reveals the server-confirmed name. If the server stops responding, check the refreshed folder before repeating the edit. **Properties** shows reported permissions. The permission editor appears only when the backend supports UNIX mode changes and supplies sufficient identity and access information. Odyssey rechecks the item before applying changes, then reads back the result. **Include folder contents** requests a recursive size calculation up to 512 folders, 100,000 entries and 32 levels. Access, capacity and change notifications depend on the server.
+On a writable share, use **Ctrl+Shift+N** for a folder, **Ctrl+Alt+N** for an empty file and **F2** for a single rename. Odyssey checks the selection again before renaming, then reveals the server-confirmed name. If the server stops responding, check the refreshed folder before repeating the edit. **Properties** shows reported permissions. The permission editor appears only when the backend supports UNIX mode changes and supplies sufficient identity and access information. Remote modes with special bits are read-only. Odyssey rechecks the item before applying changes, then reads back the result. **Include folder contents** requests a recursive size calculation up to 512 folders, 100,000 entries and 32 levels. Access, capacity and change notifications depend on the server.
 
 Use **Remove from Share…** to review removal. Server Trash and permanent deletion require explicit confirmation and sufficient identity and access information from the backend. Restore through the same account’s server Trash interface. Odyssey offers only actions supported by the entire selection. A failed Trash request never switches to deletion. After an uncertain reply, inspect the reported path before retrying. **Delete Permanently** requires its own confirmation and cannot be undone.
 
@@ -153,11 +153,13 @@ Use **Copy To**, drag between panes, or press **Ctrl+C** and **Ctrl+V**. **Opera
 
 Use **Cut** and **Paste**, or choose **Move Here**. Odyssey clears its cut clipboard only if every network item moved and the clipboard is still unchanged. A move can rename directly on the same mount when the backend supplies a stable identity and version. If it must copy across filesystems, Odyssey keeps the original and reports that in **Operations**. Verify the copy before deciding whether to remove the source.
 
-**Pause** interrupts the current item. Reconnect and choose **Resume** or **Retry** in **Operations**. For a single file download with a known size and revision, Odyssey checks the source revision and verifies the saved bytes locally using SHA-256. It writes only the remaining bytes. Folders and uploads restart the current item. Completed items stay in place.
+**Pause** interrupts the current item. Reconnect and choose **Resume** or **Retry** in **Operations**. For a single file download with a known size and revision, Odyssey checks the source revision and verifies the saved bytes locally using SHA-256. It writes only the remaining bytes. Folders restart the current item. Completed items stay in place.
+
+For a regular file uploaded from this computer to SFTP or SMB, Odyssey can resume when the server lets it read, seek and append to the partial file. It checks the local source and compares the bytes actually present on the server before sending the remainder. If the server cannot identify the open output file, Odyssey reads back the completed upload after appending. These checks use the same bounded transfer buffer and add network traffic. **Restart Upload** starts a new copy when verification or append fails. It leaves the old partial file on the server. Other upload types restart the current item.
 
 On seekable WebDAV streams with a strong HTTP entity tag, Odyssey seeks directly to the saved offset. For SFTP, SMB and other streams without that guarantee, Odyssey reads the saved portion from the server again and compares its SHA-256 checksum before continuing. These checks count toward bytes streamed while the file position stays fixed. A mismatch stops recovery even when the server reports the original size and timestamp.
 
-After restarting Odyssey, open **Operations** to review interrupted items. Recovery requires your action and retries as a copy. A private `.odyssey-transfer-…` folder beside the destination holds the unfinished download. Checkpoints in `$XDG_STATE_HOME/odyssey/network` (default `~/.local/state/odyssey/network`) store the active item's addresses and metadata, plus the staging identity, byte offset and checksum for a resumable download. Odyssey records progress every 8 MiB and on pause or connection loss. After a sudden exit, it downloads any bytes beyond the last checkpoint again.
+After restarting Odyssey, open **Operations** to review interrupted items. Recovery requires your action and retries as a copy. A private `.odyssey-transfer-…` folder beside the destination holds the unfinished download. Checkpoints in `$XDG_STATE_HOME/odyssey/network` (default `~/.local/state/odyssey/network`) store the active item's addresses and metadata, plus the staging identity, byte offset and checksum for a resumable download. For resumable uploads, the checkpoint identifies the temporary file on the server. The displayed byte count is how much Odyssey sent, which can differ from how much the server saved. For downloads, Odyssey records progress every 8 MiB and on pause or connection loss. After a sudden exit, it downloads any bytes beyond the last checkpoint again.
 
 If the destination appeared during the interruption, Odyssey blocks replay. Compare the two locations and choose **Skip** for a completed item or **Discard** to forget the checkpoint and remaining queue. A changed source or damaged partial download may require a fresh selection. Server timestamps alone cannot identify every change made while a transfer is running.
 
@@ -190,7 +192,7 @@ ODYSSEY_TEST_WEBDAV_PORT=18765 cargo test --locked --bin odyssey places::locatio
 
 Run `scripts/network-tests.sh` from the repository root on a GTK display, or use `xvfb-run -a scripts/network-tests.sh` on a headless machine. The Linux checks workflow lists the Ubuntu packages for this job. Ordinary tests need neither rclone nor a network connection.
 
-The checks use temporary homes, private D-Bus sessions and loopback servers. They cover sign-in cancellation, a missing backend and failed navigation. A credential-free WebDAV fixture verifies that the HTTP range request starts at the saved byte and checks the finished file. The writable SFTP test interrupts a 16 MiB download by stopping the server, reloads the checkpoint and reconnects. It checks validation traffic, the offset where writing resumes and every byte of the finished file. It also tests repeated pauses, a same-size source rewrite with the original timestamp, a new destination file and corrupted saved data. Run `scripts/samba-tests.sh` separately with Samba and the GVfs SMB backend. CI runs both scripts twice.
+The checks use temporary homes, private D-Bus sessions and loopback servers. They cover sign-in cancellation, a missing backend and failed navigation. A credential-free WebDAV fixture verifies that the HTTP range request starts at the saved byte and checks the finished file. The writable SFTP test interrupts a 16 MiB download by stopping the server, reloads the checkpoint and reconnects. It checks validation traffic, the offset where writing resumes and every byte of the finished file. The upload test reopens a checkpoint, counts verified bytes separately from new writes and compares the completed file with the original. The suite also tests repeated pauses, a same-size source rewrite with the original timestamp, a new destination file and corrupted saved data. Run `scripts/samba-tests.sh` separately with Samba and the GVfs SMB backend. CI runs both scripts twice.
 
 For delayed WebDAV measurements, run the [Rust fixture](examples/network-fixture.rs) on a GTK display with the GVfs WebDAV backend. The fixture launches the release test executable for each folder size in a private D-Bus session.
 
@@ -215,7 +217,9 @@ For a regular file, choose **Calculate** under **SHA-256** to read it on a backg
 
 **Properties** shows the owner, group and Unix permission bits for local files and folders. To run your own script, select **Execute** in the **Owner** row and choose **Apply Permissions**. For a folder, **Read** lists names and **Execute** allows entering the folder and accessing items by name. Changes affect the selected item, including any hard links to it. Its children keep their existing permissions.
 
-Closing the dialog discards unapplied edits. Only the owner or an administrator can edit permissions. Odyssey checks the item’s identity again before saving and reports any failure in the dialog. Symbolic links show their target without offering permission edits.
+Use the checkboxes or enter three octal digits, such as `750` for full owner access, group read and execute, and no access for others. Compare **Current** and **Pending** before applying. **Reset** or closing the dialog discards unapplied edits. The editor preserves existing special bits on local items and warns about changes such as granting write access to everyone.
+
+Only the owner or an administrator can edit local permissions. Odyssey checks identity, ownership and the current mode before saving and verifies the result afterward. If the item changed or the result is uncertain, reopen **Properties** to review the latest permissions. Symbolic links show their target without offering permission edits.
 
 Press **Alt+P** in the file list or choose **Preview** to toggle a pane that follows the selection. It reads local and remote UTF-8 text up to 64 KiB and PNG or JPEG images up to 8 MiB and 8 million pixels. Selecting a different file or closing the pane cancels the previous request. Preview skips symbolic links and special files. Remote files need a known size.
 
@@ -314,7 +318,9 @@ When a restore reaches the worker, it checks the selected file and its Trash rec
 
 Open **Operations** (**Ctrl+J**) when the queue is idle. Choose **Undo Rename** or **Undo Move to Trash**, review the full paths and confirm **Undo**. This works after you navigate away. Only successfully recorded items are listed, even if part of a batch failed or was cancelled.
 
-Odyssey keeps up to 16 operations and 64 items in memory for this session. For a larger Bulk Rename or Trash batch, Undo covers the last 64 recorded items. It checks the original item and parent folder, verifies the Trash record where applicable, and refuses to overwrite a destination. Each confirmed Undo uses its history entry. If an item changed, a name is occupied or you cancelled Undo, check **View Errors** and use **F2** or **Places → Trash → Restore** to recover remaining items.
+Odyssey keeps up to 16 operations and 64 items in memory for this session. For a larger Bulk Rename or Trash batch, Undo covers the last 64 recorded items. It checks the original item and parent folder, verifies the Trash record where applicable, and refuses to overwrite a destination. Undo works backward through the batch. If you cancel or a name is occupied, **Retry Undo** lists only the unfinished items. Check **View Errors**, resolve any conflicts, then review the paths again. A restored file stays restored even if removing its Trash metadata fails.
+
+**Forget Undo** removes the reviewed history entry without changing any files. Use it to reach an older entry when you no longer need to undo the latest operation. If another window changes the history while the confirmation is open, reopen **Operations** to review the current entry.
 
 ### Background file operations
 
@@ -350,11 +356,11 @@ Search respects **Show hidden**, including each folder’s `.hidden` list. It sk
 
 Both searches treat the query as literal text and ignore case. For example, `ss` matches `Straße` and `[12]` matches the brackets themselves. The app handles display names and Unicode case folding. `odyssey-core` builds one search table per query and reuses it across filenames.
 
-### ZIP archives
+### ZIP, TAR and gzip archives
 
-Right-click a local selection and choose **Compress Selection…** to save a new ZIP. Select one ZIP and choose **Extract to Folder…** to create a folder named after the archive inside the chosen destination. Follow progress or cancel in **Operations**. Both actions require a new destination name. Odyssey stages output on the destination filesystem and publishes it only after the whole operation succeeds.
+Right-click a local selection and choose **Compress Selection…**. Save the file with a `.zip`, `.tar`, `.tar.gz` or `.tgz` extension to choose the format. A name without an extension defaults to ZIP. Select one archive and choose **Extract to Folder…** to create a folder named after the archive inside the chosen destination. For example, `photos.tar.gz` extracts to `photos`. Follow progress or cancel in **Operations**. Both actions require a new destination name. Odyssey stages output on the destination filesystem and publishes it only after the whole operation succeeds.
 
-ZIP creation accepts UTF-8 names, regular files and folders. Extraction supports stored and deflated files. Links, unsafe paths and unreadable entries stop the operation without publishing a partial result.
+ZIP creation requires UTF-8 names. TAR preserves non-UTF-8 Linux filenames. ZIP extraction supports stored and deflated files. Odyssey accepts regular files and folders, checks available space and rejects links, special files and unsafe paths. It stages the entire result before publishing it and leaves existing destinations untouched.
 
 ### How listing works
 

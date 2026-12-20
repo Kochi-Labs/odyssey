@@ -37,12 +37,21 @@ fn rename_receipts_follow_the_same_object_and_reject_replacements_and_conflicts(
     assert!(jobs.errors(undo, 0, 1)[0].1.contains("F2"));
     assert_eq!(fs::read(&a).unwrap(), b"other");
     assert_eq!(fs::read(&b).unwrap(), b"data");
+    let retry = jobs
+        .latest_undo()
+        .expect("conflicting rename lost its retry");
+    assert!(jobs.undo(&first).is_err(), "old confirmation accepted");
+    fs::remove_file(&a).unwrap();
+    jobs.undo(&retry).unwrap();
+    wait_idle(&jobs);
+    assert_eq!(fs::read(&a).unwrap(), b"data");
     assert!(jobs.latest_undo().is_none());
 
+    fs::rename(&a, &b).unwrap();
     let stale = Batch::rename(b.clone(), c.clone()).unwrap();
     fs::remove_file(&c).unwrap();
     fs::write(&c, b"same name").unwrap();
-    assert!(stale.reverse(0).1.is_err());
+    assert!(stale.reverse(0, || panic!("unexpected commit")).1.is_err());
     assert!(!b.exists());
     assert_eq!(fs::read(&c).unwrap(), b"same name");
 
@@ -54,14 +63,176 @@ fn rename_receipts_follow_the_same_object_and_reject_replacements_and_conflicts(
     fs::rename(&folder, &moved).unwrap();
     fs::create_dir(&folder).unwrap();
     fs::hard_link(moved.join("new"), folder.join("new")).unwrap();
-    assert!(stale.reverse(0).1.is_err(), "parent was replaced");
+    assert!(
+        stale.reverse(0, || panic!("unexpected commit")).1.is_err(),
+        "parent was replaced"
+    );
 
     let link = dir.join("link");
     symlink("missing", &link).unwrap();
     let link_action = Batch::rename(link.clone(), b).unwrap();
-    link_action.reverse(0).1.unwrap();
+    link_action.reverse(0, || {}).1.unwrap();
     assert_eq!(fs::read_link(&link).unwrap(), Path::new("missing"));
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn restored_payload_leaves_history_even_if_record_cleanup_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let original = root.join("item");
+    let payload = root.join("files/item");
+    let info = root.join("info");
+    fs::create_dir(root.join("files")).unwrap();
+    fs::create_dir(&info).unwrap();
+    fs::write(info.join("item.trashinfo"), b"info").unwrap();
+    fs::write(&original, b"contents").unwrap();
+    let pins = Pins::open(&original).unwrap();
+    fs::rename(&original, &payload).unwrap();
+    let mut batch = Batch::default();
+    batch.remember(Item {
+        original: original.clone(),
+        pins,
+        change: Change::Trash(TrashItem::from_payload(original.clone(), payload).unwrap()),
+    });
+    let mut history = History::default();
+    history.push(batch);
+    let receipt = history.latest().unwrap().clone();
+    history.begin();
+    let (_, result) = receipt.reverse(0, || {
+        history.completed(&receipt, 0);
+        // Force ENOTDIR between publication and the cleanup identity check.
+        fs::rename(&info, root.join("old-info")).unwrap();
+        fs::write(&info, []).unwrap();
+    });
+    let warning = result.unwrap_err().to_string();
+    assert!(warning.contains("could not be cleaned up"));
+    assert!(!warning.contains("Retry Undo"));
+    assert!(history.latest().is_none());
+    assert_eq!(fs::read(original).unwrap(), b"contents");
+}
+
+#[test]
+fn retry_only_reverses_conflicting_renames_and_preserves_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = |name: &str| dir.path().join(name);
+    let jobs = Jobs::default();
+    fs::write(file("a"), b"first").unwrap();
+    fs::write(file("c"), b"second").unwrap();
+    let mut batch = Batch::default();
+    for (from, to) in [("a", "b"), ("c", "a")] {
+        batch
+            .rename_checked(&RenameSource::read(file(from)).unwrap(), file(to))
+            .unwrap();
+    }
+    jobs.remember(batch);
+    let receipt = jobs.latest_undo().unwrap();
+    jobs.undo(&receipt).unwrap();
+    wait_idle(&jobs);
+    assert_eq!(fs::read(file("a")).unwrap(), b"first");
+    assert_eq!(fs::read(file("c")).unwrap(), b"second");
+    assert!(jobs.latest_undo().is_none());
+
+    let mut batch = Batch::default();
+    for (from, to) in [("a", "b"), ("c", "d")] {
+        batch
+            .rename_checked(&RenameSource::read(file(from)).unwrap(), file(to))
+            .unwrap();
+    }
+    jobs.remember(batch);
+    fs::write(file("c"), b"taken").unwrap();
+    let receipt = jobs.latest_undo().unwrap();
+    jobs.undo(&receipt).unwrap();
+    wait_idle(&jobs);
+    let retry = jobs.latest_undo().unwrap();
+    assert_eq!(retry.len(), 1);
+    assert_eq!(retry.items[0].original, file("c"));
+    assert_eq!(fs::read(file("c")).unwrap(), b"taken");
+    fs::remove_file(file("c")).unwrap();
+    jobs.undo(&retry).unwrap();
+    wait_idle(&jobs);
+    assert_eq!(jobs.snapshots().last().unwrap().completed, 1);
+    assert_eq!(fs::read(file("c")).unwrap(), b"second");
+    assert!(jobs.latest_undo().is_none());
+}
+
+#[test]
+fn forgetting_a_stuck_retry_reveals_older_undo_without_touching_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = |name: &str| dir.path().join(name);
+    let jobs = Jobs::default();
+    fs::write(file("a"), b"first").unwrap();
+    fs::write(file("c"), b"second").unwrap();
+    jobs.remember(Batch::rename(file("a"), file("b")).unwrap());
+    let first = jobs.latest_undo().unwrap();
+    jobs.remember(Batch::rename(file("c"), file("d")).unwrap());
+    let second = jobs.latest_undo().unwrap();
+    fs::write(file("c"), b"taken").unwrap();
+    jobs.undo(&second).unwrap();
+    wait_idle(&jobs);
+    let pending = jobs.latest_undo().unwrap();
+    assert_eq!(pending.title(), "Retry Undo");
+    assert!(jobs.forget_undo(&first).is_err());
+    assert!(jobs.forget_undo(&second).is_err());
+    jobs.forget_undo(&pending).unwrap();
+    assert_eq!(fs::read(file("c")).unwrap(), b"taken");
+    assert_eq!(fs::read(file("d")).unwrap(), b"second");
+    assert!(jobs.forget_undo(&pending).is_err());
+    jobs.undo(&first).unwrap();
+    wait_idle(&jobs);
+    assert_eq!(fs::read(file("a")).unwrap(), b"first");
+    assert!(jobs.latest_undo().is_none());
+}
+
+#[test]
+#[ignore = "requires a private GTK display and D-Bus"]
+fn review_can_forget_a_newer_step_then_retry_an_older_conflict() {
+    crate::tests::in_private_trash_session(
+        "undo::tests::review_can_forget_a_newer_step_then_retry_an_older_conflict",
+        |home| {
+            gtk::init().unwrap();
+            let jobs = Jobs::default();
+            let original = home.join("original");
+            let renamed = home.join("renamed");
+            let conflict = home.join("conflict");
+            fs::write(&original, b"first").unwrap();
+            jobs.remember(Batch::rename(original.clone(), renamed.clone()).unwrap());
+            fs::write(&original, b"second").unwrap();
+            jobs.undo(&jobs.latest_undo().unwrap()).unwrap();
+            wait_idle(&jobs);
+            jobs.remember(Batch::rename(original.clone(), conflict.clone()).unwrap());
+            let window = gtk::Window::new();
+            let undo = button(&jobs);
+            window.set_child(Some(&undo.widget));
+            window.present();
+            let review = |title: &str| {
+                undo.update(&jobs);
+                assert_eq!(undo.widget.label().as_deref(), Some(title));
+                undo.widget.emit_clicked();
+                gtk::Window::list_toplevels()
+                    .into_iter()
+                    .filter_map(|w| w.downcast::<gtk::Dialog>().ok())
+                    .find(|d| d.is_visible() && d.title().as_deref() == Some(title))
+                    .unwrap()
+            };
+            review("Undo Rename").response(gtk::ResponseType::Cancel);
+            let dialog = review("Undo Rename");
+            let forget = dialog
+                .widget_for_response(gtk::ResponseType::Reject)
+                .and_downcast::<gtk::Button>()
+                .unwrap();
+            assert_eq!(forget.label().as_deref(), Some("Forget Undo"));
+            forget.emit_clicked();
+            assert!(!original.exists());
+            review("Retry Undo").response(gtk::ResponseType::Accept);
+            wait_idle(&jobs);
+            assert_eq!(fs::read(&original).unwrap(), b"first");
+            assert_eq!(fs::read(&conflict).unwrap(), b"second");
+            assert!(!renamed.exists());
+            assert!(jobs.latest_undo().is_none());
+            window.close();
+        },
+    );
 }
 
 #[test]
@@ -118,6 +289,13 @@ fn partial_trash_undo_preserves_duplicates_and_rejects_reused_records() {
             assert_eq!(fs::read(&right).unwrap(), b"other");
             assert_eq!(jobs.errors(undo, 0, 1)[0].0, left);
             assert!(jobs.errors(undo, 0, 1)[0].1.contains("Restore"));
+            let retry = jobs.latest_undo().unwrap();
+            assert_eq!(retry.len(), 1);
+            assert_eq!(retry.items[0].original, left);
+            fs::remove_file(&left).unwrap();
+            jobs.undo(&retry).unwrap();
+            wait_idle(&jobs);
+            assert_eq!(fs::read(&left).unwrap(), b"first");
             assert!(jobs.latest_undo().is_none());
 
             jobs.enqueue_trash([right.clone()].into_iter()).unwrap();
@@ -128,7 +306,7 @@ fn partial_trash_undo_preserves_duplicates_and_rejects_reused_records() {
             };
             let payload = item.payload.clone();
             // A different file manager restores and trashes the very same inode.
-            item.undo(&right).unwrap();
+            item.undo(&right, || {}).unwrap();
             gio::File::for_path(&right)
                 .trash(gio::Cancellable::NONE)
                 .unwrap();
