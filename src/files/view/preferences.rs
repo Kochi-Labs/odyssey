@@ -17,7 +17,7 @@ use futures_channel::mpsc;
 use futures_util::{StreamExt, future::LocalBoxFuture};
 use gtk::{gio, glib, prelude::*};
 
-use super::{Layout, MAX, MIN, View};
+use super::{Layout, MAX, MIN, Mode, View};
 
 fn folder_key(file: &gio::File) -> Option<String> {
     // Keep path bytes distinct, including non-UTF-8 names. Never store a URI.
@@ -53,13 +53,16 @@ fn read(path: &Path) -> Option<Layout> {
     if parts.next()? != "v1" {
         return None;
     }
-    let mut layout = Layout::default().with_mode(parts.next()?)?;
-    layout.zoom = parts.next()?.parse().ok()?;
+    let layout = Layout {
+        mode: Mode::parse(parts.next()?)?,
+        zoom: parts.next()?.parse().ok()?,
+        ..Layout::default()
+    };
     ((MIN..=MAX).contains(&layout.zoom) && parts.next().is_none()).then_some(layout)
 }
 
 fn save(path: &Path, layout: Layout) -> io::Result<()> {
-    write_setting(path, &format!("v1 {} {}", layout.mode(), layout.zoom))
+    write_setting(path, &format!("v1 {} {}", layout.mode.key(), layout.zoom))
 }
 
 fn write_setting(path: &Path, setting: &str) -> io::Result<()> {
@@ -291,6 +294,34 @@ mod tests {
     use crate::{Directory, tabs::Page, tests::wait_for};
 
     #[test]
+    fn v1_view_settings_round_trip_every_mode_and_zoom() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("setting");
+        for mode in Mode::ALL {
+            let key = mode.key();
+            for zoom in MIN..=MAX {
+                let layout = Layout {
+                    mode,
+                    zoom,
+                    thumbnails: true,
+                };
+                save(&path, layout).unwrap();
+                assert_eq!(
+                    fs::read(&path).unwrap(),
+                    format!("v1 {key} {zoom}\n").as_bytes()
+                );
+                assert_eq!(
+                    read(&path),
+                    Some(Layout {
+                        thumbnails: false,
+                        ..layout
+                    })
+                );
+            }
+        }
+    }
+
+    #[test]
     fn invalid_preferences_fall_back_and_paths_stay_private() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("setting");
@@ -326,9 +357,12 @@ mod tests {
     fn check(page: &Page, mode: &str, zoom: i8) {
         flush();
         let layout = page.view.layout.get();
-        assert_eq!((layout.mode(), layout.zoom), (mode, zoom));
+        assert_eq!((layout.mode.key(), layout.zoom), (mode, zoom));
         assert_eq!(page.actions.action_state("view"), Some(mode.to_variant()));
-        assert_eq!(page.file_widget().is::<gtk::GridView>(), mode == "icons");
+        assert_eq!(
+            page.file_widget().is::<gtk::GridView>(),
+            matches!(mode, "icons" | "gallery")
+        );
         assert_eq!(page.actions.is_action_enabled("zoom-out"), zoom > MIN);
     }
 
@@ -411,6 +445,8 @@ mod tests {
                 first.directory.open(&a);
                 check(&first, "compact", MIN);
                 assert!(!config().join(folder_key(&a).unwrap()).exists());
+                first.directory.open(&gio::File::for_path(home));
+                check(&first, "gallery", 0);
                 return;
             }
 
@@ -447,6 +483,13 @@ mod tests {
             for file in [&a, &b] {
                 assert_eq!(fs::read_dir(file.path().unwrap()).unwrap().count(), 0);
             }
+            second.directory.open(&gio::File::for_path(home));
+            second
+                .actions
+                .activate_action("view", Some(&"gallery".to_variant()));
+            activate(&second, "zoom-reset");
+            activate(&second, "save-folder-view");
+            check(&second, "gallery", 0);
             for window in app.windows() {
                 window.close();
             }
