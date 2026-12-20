@@ -6,11 +6,11 @@ Odyssey is a native Linux file explorer written in Rust with GTK4. It lists fold
 
 | List a 1,000-file folder | List a 100,000-file folder | Resident RAM at 100,000 files | CPU time to list 100,000 files |
 | :---: | :---: | :---: | :---: |
-| **124.8 ms**<br>Dolphin 790 ms<br>Nautilus 1,520 ms | **143.2 ms**<br>Dolphin 2,480 ms<br>Nautilus 4,170 ms | **56.89 MiB**<br>Dolphin 213.16 MiB<br>Nautilus 252.88 MiB | **125 ms**<br>Dolphin 7,740 ms<br>Nautilus 4,950 ms |
+| **111.6 ms**<br>Dolphin 790 ms<br>Nautilus 1,520 ms | **117.9 ms**<br>Dolphin 2,480 ms<br>Nautilus 4,170 ms | **57.18 MiB**<br>Dolphin 213.16 MiB<br>Nautilus 252.88 MiB | **110 ms**<br>Dolphin 7,740 ms<br>Nautilus 4,950 ms |
 
-Odyssey’s figures are [medians on AC power](#compact-directory-entries-on-ac-power). Load time covers launch through the full sorted count on a running desktop. The earlier battery results used a different build. The historical Dolphin and Nautilus tests included desktop startup. Power conditions weren’t matched across applications, so the figures aren’t directly comparable.
+Odyssey’s figures are [medians on AC power](#launch-on-ac-and-battery). Load time covers launch through the full sorted count on a running desktop. Battery measurements are reported separately below. The historical Dolphin and Nautilus tests included desktop startup. Power conditions weren’t matched across applications, so the figures aren’t directly comparable.
 
-[Battery results](#battery-performance) · [Browsing 100,000 files](#browsing-100000-files-on-battery) · [Reproduce the measurements](#reproduce-the-measurements)
+[Current AC and battery results](#launch-on-ac-and-battery) · [Earlier battery results](#battery-performance) · [Browsing 100,000 files](#browsing-100000-files-on-battery) · [Reproduce the measurements](#reproduce-the-measurements)
 
 ## Run locally
 
@@ -378,6 +378,19 @@ Size and Modified collect the active sort field on a background worker. On Linux
 
 ## Benchmark details
 
+### Launch on AC and battery
+
+We compared `7961e5f` with `ccdc0b2` (release binary SHA-256 prefix `0a15ec61bd98`) on a Core Ultra 5 125H with Fedora 44, Btrfs on NVMe, GTK 4.22.5, Cairo, Adwaita and AT-SPI. Each pair started two fresh processes in alternating order on a running desktop. Load time ends at the full sorted count. RSS and settled CPU were sampled four seconds later. CPU counters advance in 10 ms steps. [Paired measurements](https://github.com/Kochi-Labs/odyssey/pull/203)
+
+On AC at the 80% charge limit, ten alternating pairs per size used `balance_performance`. All 40 launches recorded zero idle CPU ticks. Every candidate launch finished in under 200 ms and median launch CPU stayed below 150 ms. Both sizes exceeded the 50 MiB RSS target.
+
+- **1,000 files** took 111.55 ms by median, down from 117.30 ms. The slowest candidate took 119.1 ms. The median first populated frame went from 79.0 to 75.6 ms. Median CPU was 90 ms at both samples for both builds. Median RSS went from 55.48 to 55.50 MiB and **Back** navigation from 306.70 to 305.45 ms.
+- **100,000 files** took 117.85 ms by median, down from 129.45 ms. The slowest candidate took 136.4 ms. The median first populated frame went from 90.40 to 82.95 ms, launch CPU from 115 to 110 ms and four-second CPU from 120 to 115 ms. Median RSS was essentially unchanged at 57.170 and 57.175 MiB. **Back** navigation went from 313.65 to 313.50 ms.
+
+On battery, ten alternating pairs per size used `balance_power` before and after every launch. For **1,000 files**, median time to the full count went from 222.0 to 219.5 ms, launch CPU from 170 to 165 ms and RSS from 55.41 to 55.64 MiB. **Back** navigation went from 348.6 to 360.8 ms.
+
+For **100,000 files**, the laptop suspended for 45 minutes partway through the battery series. Treat these measurements as provisional. The median count time went from 206.4 to 206.9 ms, launch CPU from 195 to 200 ms, four-second CPU from 205 to 200 ms and RSS from 56.98 to 57.00 MiB. **Back** navigation went from 357.3 to 364.2 ms. Both sizes missed the battery targets for load time, CPU and RAM.
+
 ### Compact directory entries on AC power
 
 Each directory entry now occupies 16 bytes on x86-64, down from 24. Short names still fit inline. Longer names share storage within a batch. Unusual file types retain the full provider value.
@@ -388,7 +401,7 @@ We compared `daefaa1` with `b129185` plus the compact entry change (release bina
 - **100,000 files** took 143.2 ms by median, previously 144.9 ms. The slowest launch took 185.3 ms. The first populated frame took 97.4 ms. Median launch CPU fell from 130 to 125 ms and settled CPU fell from 135 to 130 ms. Median settled and peak RSS fell from 57.73 to 56.89 MiB. Median **Back** time rose from 324.0 to 334.8 ms.
 - **1,000,000 files** took 222.5 ms by median across five launches (153.4–606.6 ms). Median first frame was 183.1 ms, CPU was 270 ms, settled RSS was 71.39 MiB and peak RSS reached 71.82 MiB. The earlier series had a different background load.
 
-All 40 paired launches and five million-file launches recorded zero idle ticks. The two smaller workloads met the median CPU target on AC. Both missed the 50 MiB memory target. The 1,000-file case missed the per-launch time limit. Battery performance for this build remains unmeasured.
+All 40 paired launches and five million-file launches recorded zero idle ticks. The two smaller workloads met the median CPU target on AC. Both missed the 50 MiB memory target. The 1,000-file case missed the per-launch time limit. That comparison did not include a battery run.
 
 ### Battery performance
 
