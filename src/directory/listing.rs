@@ -24,19 +24,15 @@ struct ScanRequest {
     order: SortOrder,
     grouping: GroupBy,
     previous: Option<Arc<Snapshot>>,
-    changes: Changes,
+    changes: Arc<Changes>,
     incremental: bool,
     detached_write: bool,
     bound: HashSet<PathBuf>,
     remote_rows: Option<RemoteRows>,
 }
 
-// Keep the journal even on failure. A cancelled sort must return it to GTK
-// before the replacement scan can start.
 struct ScanResult {
-    cancel: gio::Cancellable,
     result: Result<Snapshot, glib::Error>,
-    changes: Changes,
     aliased: bool,
     invalidate: Vec<PathBuf>,
     remote_rows: Option<RemoteRows>,
@@ -52,11 +48,15 @@ impl Directory {
         let request = self.capture_scan(folder, setup);
         let fresh = listing.is_some() || request.changes.pending() || request.previous.is_none();
         let directory = self.downgrade();
+        // Keep ownership on the main context even if submission fails or the
+        // worker unwinds. A cancelled sort must replay this exact journal.
+        let cancel = request.cancel.clone();
+        let changes = request.changes.clone();
         let work = request.dispatch(listing);
         glib::spawn_future_local(async move {
-            let outcome = work.await.expect("directory scan worker panicked");
+            let outcome = work.await;
             if let Some(directory) = directory.upgrade() {
-                directory.finish_scan(outcome, fresh);
+                directory.finish_scan(cancel, Arc::unwrap_or_clone(changes), outcome, fresh);
             }
         });
     }
@@ -108,7 +108,7 @@ impl Directory {
             order,
             grouping,
             previous,
-            changes,
+            changes: Arc::new(changes),
             incremental,
             detached_write,
             bound,
@@ -116,15 +116,13 @@ impl Directory {
         }
     }
 
-    fn finish_scan(&self, outcome: ScanResult, fresh: bool) {
-        let ScanResult {
-            cancel,
-            result,
-            changes: mut changed,
-            aliased,
-            invalidate,
-            remote_rows,
-        } = outcome;
+    fn finish_scan(
+        &self,
+        cancel: gio::Cancellable,
+        mut changed: Changes,
+        outcome: Result<ScanResult, glib::Error>,
+        fresh: bool,
+    ) {
         let state = self.imp();
         if state.scan.borrow().as_ref() != Some(&cancel) {
             return; // The user has navigated to another folder.
@@ -136,6 +134,33 @@ impl Directory {
             self.start_scan();
             return;
         }
+        let Ok(ScanResult {
+            result,
+            aliased,
+            invalidate,
+            remote_rows,
+        }) = outcome
+        else {
+            // Stop the watch too. A stream of events must not keep retrying a
+            // failed scheduler. F5 reopens the folder and installs a new watch.
+            self.stop_io();
+            state.sort_requested.set(false);
+            state.ready.set(false);
+            state.error.set(true);
+            if state.remote.get() {
+                let message = "Folder scan failed. Listing may be stale. Press F5 to retry.";
+                self.set_status_text(message);
+                if let Some(location) = state.location.borrow().upgrade()
+                    && let Some(folder) = self.file()
+                {
+                    location.offer_retry(folder, message);
+                }
+            } else {
+                self.publish(Rows::default(), &changed.names);
+                self.set_status_text("Folder scan failed. Press F5 to retry.");
+            }
+            return;
+        };
         state.changes.borrow_mut().carry_alias_changes(&changed);
         state.linked_manifest.set(aliased);
         state.error.set(result.is_err());
@@ -209,7 +234,7 @@ impl ScanRequest {
     fn dispatch(
         self,
         listing: Option<RemoteListing>,
-    ) -> impl Future<Output = std::thread::Result<ScanResult>> {
+    ) -> impl Future<Output = Result<ScanResult, glib::Error>> {
         // A shared read must be awaited outside the bounded worker pool.
         // Other panes can cancel independently and sort their own snapshots.
         use futures_util::future::Either;
@@ -248,9 +273,7 @@ impl ScanRequest {
             self.snapshot(path.as_deref(), aliased, listing, &mut invalidate)
         });
         ScanResult {
-            cancel: self.cancel,
             result,
-            changes: self.changes,
             aliased,
             invalidate,
             remote_rows: self.remote_rows,

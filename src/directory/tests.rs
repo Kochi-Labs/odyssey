@@ -461,6 +461,11 @@ fn long_scroll_keeps_held_items_and_refreshes_the_visible_position() {
 
 #[test]
 fn cancelled_scan_replays_captured_and_queued_edits() {
+    replay_cancelled_scan(false);
+    replay_cancelled_scan(true);
+}
+
+fn replay_cancelled_scan(reject_submission: bool) {
     let context = glib::MainContext::new();
     context
         .with_thread_default(|| {
@@ -483,25 +488,96 @@ fn cancelled_scan_replays_captured_and_queued_edits() {
                 );
             };
             create("before");
+            if reject_submission {
+                crate::scan::fail_next_worker();
+            }
             directory.start_scan();
             create("during");
             // Cancel before polling the main context, even if the worker
             // already completed. Keep the order so the retry is incremental.
             directory.reorder();
             assert!(state.scan.borrow().as_ref().unwrap().is_cancelled());
-            let until = std::time::Instant::now() + Duration::from_secs(5);
-            while state.scan.borrow().is_some() {
-                assert!(
-                    std::time::Instant::now() < until,
-                    "replacement scan timed out"
-                );
-                context.iteration(false);
-                std::thread::sleep(Duration::from_millis(1));
-            }
+            wait_for_scan(&context, &directory);
             assert_eq!(directory.n_items(), 2);
             assert!(directory.file_at(0).unwrap().equal(&folder.child("before")));
             assert!(directory.file_at(1).unwrap().equal(&folder.child("during")));
             assert!(!state.changes.borrow().pending());
+        })
+        .unwrap();
+}
+
+fn wait_for_scan(context: &glib::MainContext, directory: &Directory) {
+    context.block_on(async {
+        glib::future_with_timeout(Duration::from_secs(5), async {
+            while directory.imp().scan.borrow().is_some() {
+                glib::timeout_future(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .unwrap();
+    });
+}
+
+#[test]
+fn rejected_scan_stops_until_refresh_and_late_failure_cannot_replace_a_new_folder() {
+    let context = glib::MainContext::new();
+    context
+        .with_thread_default(|| {
+            let local = tempfile::tempdir().unwrap();
+            let folder = gio::File::for_path(local.path());
+            std::fs::write(local.path().join("keep"), []).unwrap();
+            crate::scan::fail_next_worker();
+            let directory = Directory::for_folder(&folder);
+            wait_for_scan(&context, &directory);
+            assert!(directory.has_error() && !directory.is_ready());
+            assert!(directory.status().contains("F5"));
+            assert!(directory.imp().refresh.borrow().is_none());
+            assert!(directory.imp().monitor.borrow().is_none());
+            directory.sort_by(SortKey::Size);
+            wait_for_scan(&context, &directory);
+            assert!(directory.has_error() && !directory.is_reordering());
+            directory.refresh();
+            wait_for_scan(&context, &directory);
+            assert!(directory.is_ready() && !directory.has_error());
+            assert_eq!(directory.sort_order().key, SortKey::Size);
+            assert!(directory.imp().monitor.borrow().is_some());
+            assert!(directory.file_at(0).unwrap().equal(&folder.child("keep")));
+
+            let other = tempfile::tempdir().unwrap();
+            crate::scan::fail_next_worker();
+            directory.open(&gio::File::for_path(other.path()));
+            directory.open(&folder);
+            wait_for_scan(&context, &directory);
+            assert!(directory.is_ready() && !directory.has_error());
+            assert!(directory.file_at(0).unwrap().equal(&folder.child("keep")));
+        })
+        .unwrap();
+}
+
+#[test]
+fn failed_remote_sort_retains_rows_with_a_stale_warning() {
+    let context = glib::MainContext::new();
+    context
+        .with_thread_default(|| {
+            let local = tempfile::tempdir().unwrap();
+            std::fs::write(local.path().join("retained"), []).unwrap();
+            let folder = gio::File::for_path(local.path());
+            let directory = Directory::for_folder(&folder);
+            wait_for_scan(&context, &directory);
+            directory.stop();
+            let state = directory.imp();
+            state.remote.set(true);
+            state
+                .file
+                .replace(Some(gio::File::for_uri("sftp://private.invalid/folder")));
+            crate::scan::fail_next_worker();
+            directory.sort_by(SortKey::Modified);
+            wait_for_scan(&context, &directory);
+            assert!(directory.has_error() && !directory.is_reordering());
+            assert_eq!(directory.n_items(), 1);
+            assert!(directory.status().contains("stale"));
+            assert!(!directory.status().contains("private.invalid"));
+            assert!(state.refresh.borrow().is_none());
         })
         .unwrap();
 }

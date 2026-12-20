@@ -15,12 +15,13 @@ use crate::scan::{
 
 use super::Snapshot;
 
+#[derive(Clone)]
 pub(crate) enum NameEdit {
     Discard(PathBuf),
     Rename(PathBuf, PathBuf),
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Changes {
     pub edits: Vec<NameEdit>,
     pub names: HashSet<PathBuf>,
