@@ -1,0 +1,507 @@
+use super::*;
+use crate::scan::scan;
+use std::rc::Rc;
+
+#[test]
+fn library_navigation_cancels_folder_work_and_skips_filesystem_reads() {
+    let context = glib::MainContext::new();
+    context
+        .with_thread_default(|| {
+            let local = tempfile::tempdir().unwrap();
+            let folder = gio::File::for_path(local.path());
+            let directory = Directory::for_folder(&folder);
+            let (scan, monitor) = directory.pending_read();
+            for uri in ["odyssey-library:///starred", "odyssey-library:///recent"] {
+                let place = gio::File::for_uri(uri);
+                directory.open(&place);
+                assert!(scan.is_cancelled() && monitor.is_cancelled());
+                assert_eq!(directory.file().as_ref(), Some(&place));
+                assert!(directory.is_ready() && !directory.has_error());
+                assert_eq!(directory.n_items(), 0);
+                directory.refresh();
+                directory.refresh_if_unmonitored();
+                directory.group_by(GroupBy::Month);
+                directory.sort_by(SortKey::Modified);
+                let state = directory.imp();
+                assert!(state.monitor.borrow().is_none());
+                assert!(state.warmup.borrow().is_none());
+                assert!(state.scan.borrow().is_none());
+                assert!(state.refresh.borrow().is_none());
+                assert!(!state.sort_requested.get());
+            }
+            directory.open(&folder);
+            let (scan, monitor) = directory.pending_read();
+            assert!(!scan.is_cancelled() && !monitor.is_cancelled());
+        })
+        .unwrap();
+}
+
+#[test]
+fn remote_monitor_fallback_preserves_errors_and_stays_idle() {
+    let model: Directory = glib::Object::new();
+    model.imp().ready.set(true);
+    model.update_count();
+    assert_eq!(model.status(), "Empty folder");
+    model.imp().remote.set(true);
+    model.monitor_unsupported();
+    assert!(model.status().contains("F5"));
+    assert!(model.imp().refresh.borrow().is_none());
+    model.set_status_text("Connection interrupted");
+    model.monitor_unsupported();
+    assert_eq!(model.status(), "Connection interrupted");
+    model.update_count();
+    assert!(model.status().contains("F5"));
+}
+
+#[test]
+fn remote_sort_only_rebinds_changed_or_visible_details() {
+    let snapshot = Snapshot {
+        order: SortOrder::default().activate(SortKey::Size),
+        values: SortValues::Sizes(vec![42]),
+        ..Snapshot::default()
+    };
+    let row = gio::FileInfo::new();
+    row.set_file_type(gio::FileType::Regular);
+    row.set_attribute_boolean(REMOTE_DETAILS, false);
+    assert!(!snapshot.needs_rebind(&row, 0));
+    assert_eq!(row.size(), 42);
+    row.set_attribute_boolean(REMOTE_DETAILS, true);
+    assert!(!snapshot.needs_rebind(&row, 0));
+    row.set_size(41);
+    assert!(snapshot.needs_rebind(&row, 0));
+    row.remove_attribute(gio::FILE_ATTRIBUTE_STANDARD_SIZE);
+    assert!(snapshot.needs_rebind(&row, 0));
+}
+
+#[test]
+fn remote_month_group_checks_non_heading_dates_even_when_sorted_by_name() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut snapshot = Snapshot::default();
+    for name in ["a", "b"] {
+        std::fs::write(folder.path().join(name), []).unwrap();
+        let info = gio::FileInfo::new();
+        info.set_name(name);
+        info.set_file_type(gio::FileType::Regular);
+        snapshot.entries.push(Entry::from_info(&info));
+    }
+    snapshot.groups = Groups::build(
+        GroupBy::Month,
+        &gio::File::for_path(folder.path()),
+        &snapshot.entries,
+        snapshot.order,
+        &snapshot.values,
+        None,
+        &gio::Cancellable::new(),
+    )
+    .unwrap();
+    let row = gio::FileInfo::new();
+    row.set_file_type(gio::FileType::Regular);
+    row.set_attribute_boolean(REMOTE_DETAILS, true);
+    row.set_attribute_uint64("time::modified", 1);
+    assert!(snapshot.needs_rebind(&row, 1));
+    snapshot.fill_remote_fields(&row, 1);
+    assert!(row.attribute_uint64("time::modified") > 1);
+    assert!(!snapshot.needs_rebind(&row, 1));
+}
+
+#[test]
+fn remote_reveal_waits_for_replacement_listing_and_sort() {
+    let model: Directory = glib::Object::new();
+    model.imp().remote.set(true);
+    model.imp().ready.set(true);
+    assert!(model.ready_for_reveal());
+    model.imp().scan.replace(Some(gio::Cancellable::new()));
+    assert!(model.is_ready());
+    assert!(!model.ready_for_reveal());
+    model.imp().scan.take();
+    model.imp().sort_requested.set(true);
+    assert!(!model.ready_for_reveal());
+    model.imp().sort_requested.set(false);
+    assert!(model.ready_for_reveal());
+}
+
+#[test]
+fn remote_sorted_rows_reuse_keys_until_refresh() {
+    let model: Directory = glib::Object::new();
+    model
+        .imp()
+        .file
+        .replace(Some(gio::File::for_uri("dav://example.test/")));
+    model.imp().remote.set(true);
+    let info = gio::FileInfo::new();
+    info.set_name("file");
+    info.set_file_type(gio::FileType::Regular);
+    let publish = |size| {
+        let snapshot = Snapshot {
+            entries: vec![Entry::from_info(&info)],
+            order: SortOrder::default().activate(SortKey::Size),
+            values: SortValues::Sizes(vec![size]),
+            groups: None,
+        };
+        let changed = model.imp().changes.take();
+        model.publish(model.rows_for(Arc::new(snapshot)), &changed.names);
+        model.item(0).and_downcast::<gio::FileInfo>().unwrap()
+    };
+    let old = publish(10);
+    assert!(old.has_attribute(REMOTE_DETAILS));
+    assert_eq!(old.size(), 10);
+    model.mark_rescan();
+    let new = publish(20);
+    assert_ne!(old, new);
+    assert_eq!(new.size(), 20);
+    model.publish(Rows::default(), &HashSet::new());
+    assert_eq!(publish(30).size(), 30);
+}
+
+#[test]
+fn filename_filter_matches_literal_display_text_and_reuses_the_snapshot() {
+    let model: Directory = glib::Object::new();
+    let info = gio::FileInfo::new();
+    info.set_file_type(gio::FileType::Regular);
+    info.set_is_symlink(false);
+    let entries = [
+        ("a", "Final Report [1].PDF", false),
+        ("b", "Straße.txt", false),
+        ("report", "notes.txt", false),
+        ("c", "Hidden Report", true),
+    ]
+    .map(|(name, display, hidden)| {
+        info.set_name(name);
+        info.set_display_name(display);
+        info.set_is_hidden(hidden);
+        Entry::from_info(&info)
+    });
+    let snapshot = Snapshot::names(entries.into());
+    model.imp().ready.set(true);
+    model.publish(model.rows_for(snapshot.clone()), &HashSet::new());
+    for (query, expected) in [
+        ("report", "a"),
+        (" [1].p", "a"),
+        ("STRASSE", "b"),
+        ("notes", "report"),
+    ] {
+        model.set_filter_text(query);
+        assert_eq!(model.n_items(), 1);
+        assert_eq!(
+            model.imp().rows.borrow().at(0).unwrap().name(),
+            Path::new(expected)
+        );
+    }
+    // Refinements operate on previous hits. A deletion, a replacement, or a
+    // hidden-file toggle must consult the whole snapshot again.
+    model.set_filter_text("r");
+    model.set_filter_text("REP");
+    assert_eq!(model.n_items(), 1);
+    model.show_hidden(true);
+    assert_eq!(model.n_items(), 2);
+    model.set_filter_text("hidden report");
+    assert_eq!(model.n_items(), 1);
+    model.set_filter_text("r");
+    assert_eq!(model.n_items(), 3);
+    model.show_hidden(false);
+    model.set_filter_text("*.txt");
+    assert_eq!(model.status(), "No matches");
+    model.set_filter_text("REPORT");
+    model.show_hidden(true);
+    assert_eq!(model.n_items(), 2);
+    model.set_filter_text("");
+    assert_eq!(model.n_items(), 4);
+    assert!(Arc::ptr_eq(&snapshot, &model.imp().rows.borrow().snapshot));
+    assert!(model.imp().scan.borrow().is_none());
+    assert!(model.imp().objects.borrow().is_empty());
+}
+
+#[test]
+#[ignore = "requires a private D-Bus session and the GVfs Trash backend"]
+fn trash_monitor_preserves_duplicate_hidden_names() {
+    use std::{fs, time::Instant};
+    crate::tests::in_private_trash_session(
+        "directory::tests::trash_monitor_preserves_duplicate_hidden_names",
+        |home| {
+            let context = glib::MainContext::default();
+            let trash = gio::File::for_uri("trash:///");
+            let model = Directory::for_folder(&trash);
+            model.sort_by(SortKey::Size); // Change preference during backend warmup.
+            // Leave before the asynchronous Trash setup returns. Only
+            // this local folder's scan may publish into the replacement view.
+            let local = home.join("navigate-during-load");
+            fs::create_dir(&local).unwrap();
+            fs::write(local.join("local-marker"), b"").unwrap();
+            model.open(&gio::File::for_path(&local));
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !model.imp().ready.get() {
+                assert!(Instant::now() < deadline, "{}", model.status());
+                context.iteration(false);
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            assert!(!model.is_trash());
+            assert_eq!(model.n_items(), 1);
+            assert_eq!(
+                model.file_at(0).unwrap().basename().unwrap(),
+                Path::new("local-marker")
+            );
+            model.open(&trash);
+            let name = format!(
+                ".duplicate-{}",
+                home.parent()
+                    .unwrap()
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+            );
+            let fixture_rows = || {
+                let rows = model.imp().rows.borrow();
+                (0..rows.visible.len())
+                    .filter_map(|i| rows.at(i))
+                    .filter(|row| row.display_name() == name)
+                    .map(|row| (row.name().to_owned(), row.generation().unwrap()))
+                    .collect::<Vec<_>>()
+            };
+            let wait_for_count = |expected| {
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while !model.imp().ready.get() || fixture_rows().len() != expected {
+                    assert!(Instant::now() < deadline, "{}", model.status());
+                    context.iteration(false);
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            };
+            wait_for_count(0);
+            let other = home.join("other");
+            fs::create_dir(&other).unwrap();
+            let paths = [home.join(&name), other.join(&name)];
+            for path in &paths {
+                fs::write(path, b"trash fixture").unwrap();
+                gio::File::for_path(path)
+                    .trash(gio::Cancellable::NONE)
+                    .unwrap();
+            }
+            wait_for_count(2);
+            let fixture = fixture_rows();
+            assert_ne!(fixture[0].0, fixture[1].0);
+            let mut originals = HashSet::new();
+            for (key, _) in &fixture {
+                let info = model
+                    .file()
+                    .unwrap()
+                    .child(key)
+                    .query_info(
+                        gio::FILE_ATTRIBUTE_TRASH_ORIG_PATH,
+                        gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS,
+                        gio::Cancellable::NONE,
+                    )
+                    .unwrap();
+                originals.insert(crate::trash::original_path(&info).unwrap());
+            }
+            assert_eq!(originals, HashSet::from(paths));
+            for (key, generation) in fixture {
+                crate::trash::restore_selected(&key, generation).unwrap();
+            }
+            wait_for_count(0);
+        },
+    );
+}
+
+#[test]
+fn filter_positions_use_snapshot_indices_even_in_group_order() {
+    let info = gio::FileInfo::new();
+    info.set_file_type(gio::FileType::Regular);
+    info.set_is_symlink(false);
+    info.set_is_hidden(false);
+    let snapshot = Snapshot::names(
+        (0..6)
+            .map(|i| {
+                info.set_name(i.to_string());
+                info.set_display_name("same label");
+                Entry::from_info(&info)
+            })
+            .collect(),
+    );
+    let sections = [
+        (Arc::from("A"), vec![5]),
+        (Arc::from("B"), vec![2, 3]),
+        (Arc::from("C"), vec![1, 4]),
+        (Arc::from("D"), vec![0]),
+    ];
+    let grouped = Rows {
+        snapshot: snapshot.clone(),
+        visible: VisibleRows::grouped(6, &sections, |_| true),
+    };
+    let filtered = Rows {
+        snapshot,
+        visible: VisibleRows::grouped(6, &sections, |i| !matches!(i, 1 | 2)),
+    };
+    assert_eq!(grouped.position_in(1, &filtered), None);
+    assert_eq!(grouped.position_in(2, &filtered), Some(1));
+    assert_eq!(filtered.position_in(2, &grouped), Some(4));
+    assert_eq!(filtered.position_in(3, &grouped), Some(5));
+}
+
+#[test]
+fn monitor_burst_matches_a_fresh_scan() {
+    use std::{
+        ffi::OsStr,
+        fs,
+        os::unix::{ffi::OsStrExt, fs::symlink},
+        time::Instant,
+    };
+
+    let context = glib::MainContext::new();
+    context
+        .with_thread_default(|| {
+            let path = glib::mkdtemp(std::env::temp_dir().join("odyssey-monitor-XXXXXX")).unwrap();
+            let file = gio::File::for_path(&path);
+            for i in 0..192 {
+                fs::write(path.join(format!("old-{i}")), b"").unwrap();
+            }
+            fs::write(path.join(".hidden"), b"hidden-by-manifest").unwrap();
+            let model = Directory::for_folder(&file);
+            let verify = || {
+                let expected = scan(&file, &gio::Cancellable::new()).unwrap();
+                let until = Instant::now() + Duration::from_secs(5);
+                while model.imp().rows.borrow().snapshot.entries.as_slice() != expected {
+                    assert!(
+                        Instant::now() < until,
+                        "live snapshot differs from a full scan"
+                    );
+                    context.iteration(false);
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                assert_eq!(
+                    model.n_items() as usize,
+                    expected.iter().filter(|entry| !entry.hidden()).count()
+                );
+            };
+            verify();
+            for i in 0..24 {
+                fs::rename(path.join(format!("old-{i}")), path.join(format!("new-{i}"))).unwrap();
+                fs::remove_file(path.join(format!("old-{}", i + 24))).unwrap();
+            }
+            fs::create_dir(path.join("sort-first")).unwrap();
+            fs::write(path.join("hidden-by-manifest"), b"").unwrap();
+            fs::write(path.join(OsStr::from_bytes(b"invalid-\xff")), b"").unwrap();
+            verify();
+
+            symlink("sort-first", path.join("link")).unwrap();
+            verify();
+            let link_info = || {
+                model
+                    .iter::<gio::FileInfo>()
+                    .map(Result::unwrap)
+                    .find(|row| row.name() == Path::new("link"))
+                    .unwrap()
+            };
+            let held_link = link_info();
+            fs::write(path.join("unrelated-file"), b"").unwrap();
+            verify();
+            assert_eq!(link_info(), held_link);
+            fs::remove_dir(path.join("sort-first")).unwrap();
+            fs::write(path.join("sort-first"), b"").unwrap();
+            verify();
+            fs::write(path.join(".hidden"), b"new-2").unwrap();
+            verify();
+
+            fs::remove_file(path.join(".hidden")).unwrap();
+            fs::write(path.join("manifest-target"), b"new-2").unwrap();
+            symlink("manifest-target", path.join(".hidden")).unwrap();
+            verify();
+            fs::write(path.join("manifest-target"), b"new-3").unwrap();
+            verify();
+
+            fs::remove_file(path.join(".hidden")).unwrap();
+            fs::hard_link(path.join("manifest-target"), path.join(".hidden")).unwrap();
+            verify();
+            fs::write(path.join("manifest-target"), b"new-4").unwrap();
+            verify();
+            drop(model);
+            fs::remove_dir_all(path).unwrap();
+        })
+        .unwrap();
+}
+
+#[test]
+fn long_scroll_keeps_held_items_and_refreshes_the_visible_position() {
+    use std::fs;
+
+    let folder = glib::mkdtemp(std::env::temp_dir().join("odyssey-rows-XXXXXX")).unwrap();
+    for i in 0..1200 {
+        fs::File::create(folder.join(format!("row-{i:04}"))).unwrap();
+    }
+    fs::write(folder.join(".hidden"), b"row-0003\n").unwrap();
+    let file = gio::File::for_path(&folder);
+    let entries = scan(&file, &gio::Cancellable::new()).unwrap();
+    let model: Directory = glib::Object::new();
+    model.imp().file.replace(Some(file));
+    model.imp().ready.set(true);
+    model.publish(model.rows_for(Snapshot::names(entries)), &HashSet::new());
+
+    let first = model.item(0).unwrap();
+    for position in 1..model.n_items() {
+        assert!(model.item(position).is_some());
+    }
+    assert!(model.imp().objects.borrow().len() < 512);
+    assert_eq!(model.item(0).unwrap(), first);
+
+    let after_gap = model.item(3).and_downcast::<gio::FileInfo>().unwrap();
+    assert_eq!(after_gap.name(), Path::new("row-0004"));
+    let event = Rc::new(Cell::new(None));
+    model.connect_items_changed(glib::clone!(
+        #[strong]
+        event,
+        move |_, pos, removed, added| {
+            event.set(Some((pos, removed, added)));
+        }
+    ));
+    model.refresh_details(Path::new("row-0004"));
+    assert_eq!(event.take(), Some((3, 1, 1)));
+    model.show_hidden(true);
+    assert_eq!(model.n_items(), 1201);
+    assert_eq!(model.item(1).unwrap(), first);
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn cancelled_scan_replays_captured_and_queued_edits() {
+    let context = glib::MainContext::new();
+    context
+        .with_thread_default(|| {
+            let local = tempfile::tempdir().unwrap();
+            let folder = gio::File::for_path(local.path());
+            // Use a ready, empty snapshot without a watch so only these two
+            // events can populate the replacement scan's journal.
+            let directory: Directory = glib::Object::new();
+            let state = directory.imp();
+            state.file.replace(Some(folder.clone()));
+            state.ready.set(true);
+            let create = |name: &str| {
+                std::fs::write(local.path().join(name), []).unwrap();
+                state.changes.borrow_mut().record(
+                    &folder,
+                    &folder.child(name),
+                    None,
+                    gio::FileMonitorEvent::Created,
+                    SortKey::Name,
+                );
+            };
+            create("before");
+            directory.start_scan();
+            create("during");
+            // Cancel before polling the main context, even if the worker
+            // already completed. Keep the order so the retry is incremental.
+            directory.reorder();
+            assert!(state.scan.borrow().as_ref().unwrap().is_cancelled());
+            let until = std::time::Instant::now() + Duration::from_secs(5);
+            while state.scan.borrow().is_some() {
+                assert!(
+                    std::time::Instant::now() < until,
+                    "replacement scan timed out"
+                );
+                context.iteration(false);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert_eq!(directory.n_items(), 2);
+            assert!(directory.file_at(0).unwrap().equal(&folder.child("before")));
+            assert!(directory.file_at(1).unwrap().equal(&folder.child("during")));
+            assert!(!state.changes.borrow().pending());
+        })
+        .unwrap();
+}
