@@ -203,7 +203,7 @@ The search command measures the recursive walker with zero, sparse and full matc
 
 ### Browse in tabs
 
-Open the **Tabs** menu or press **Ctrl+T** to open the current location in another tab. Select a folder and press **Ctrl+Enter** or choose **Open in New Tab** from its context menu. Switch with **Ctrl+Tab** and **Ctrl+Shift+Tab**, or **Ctrl+Page Down** and **Ctrl+Page Up**. Each tab keeps its own history, selection, filter and scroll position.
+Open the **Tabs** menu or press **Ctrl+T** to open the current location in another tab. Select a folder and press **Ctrl+Enter** or choose **Open in New Tab** from its context menu. Switch with **Ctrl+Tab** and **Ctrl+Shift+Tab**, or **Ctrl+Page Down** and **Ctrl+Page Up**. Each tab keeps its own history, selection, filter and scroll position. **Ctrl+H** toggles hidden files only in the active pane. Switching tabs restores that tab’s **Show hidden** setting.
 
 **Ctrl+W** closes the active tab and focuses the file list on the right, or the left if there is no tab to the right. Closing the only tab closes the window. **Tabs → Reopen Closed Tab** (**Ctrl+Shift+T**) opens the last closed location with a fresh listing. Each window remembers up to ten locations for the current session. If a folder has disappeared, the reopened tab displays a read error. Use **Up** or **Places** to choose another folder.
 
