@@ -670,7 +670,14 @@ pub(crate) fn lost_connection(
         let record = job.journal.borrow().clone();
         assert!(record.upload().is_none());
         assert!(matches!(
-            transfer(&mut recovered, Some(&record), &active, &mut |_, _| {}).unwrap(),
+            transfer(&mut recovered, Some(&record), &active, &mut |done, _| {
+                // Cross an SFTP timestamp tick. Older rclone reports different
+                // stream and file modification times for the same upload.
+                if done == 128 * 1024 {
+                    std::thread::sleep(std::time::Duration::from_millis(1050));
+                }
+            })
+            .unwrap(),
             Outcome::Done
         ));
         drop(job);

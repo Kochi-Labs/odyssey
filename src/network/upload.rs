@@ -1,5 +1,5 @@
 //! Recover uploads without trusting acknowledgements, timestamps or a saved offset.
-//! Only an interrupted transfer reads back a prefix. The normal path streams once.
+//! Read back interrupted or ambiguous uploads. The normal path streams once.
 use super::{
     Item, Journal,
     copy::{self, error},
@@ -182,20 +182,26 @@ pub(super) fn transfer(
             }
             output.close(Some(cancel))?;
             etag = output.etag();
-            // On servers with no stable output identity a path could have
-            // changed during append. Compare the closed result before rename.
-            if recovering && stream_id.is_none() {
-                input
-                    .rewind()
-                    .map_err(|_| error("Cannot reread local source."))?;
-                validated = Some(verify(&stage, &mut input, total, buffer, cancel, progress)?);
-            }
         }
         let complete = copy::info(&stage, cancel)?;
+        let unidentified_append = recovering && stream_id.is_none() && validated.is_none();
         if size(&complete)? != total
             || stream_id.is_some_and(|id| complete.attribute_string("id::file") != Some(id))
+        {
+            return Err(error(CHANGED));
+        }
+        // Some SFTP servers report the close time on the output stream
+        // and the creation time on the path. Require a full, stable byte
+        // comparison on disagreement or when an append lacks a stable ID.
+        if unidentified_append
             || etag.is_some_and(|tag| complete.attribute_string("etag::value") != Some(tag))
-            || validated.is_some_and(|info| !copy::same_revision(&info, &complete))
+        {
+            input
+                .rewind()
+                .map_err(|_| error("Cannot reread local source."))?;
+            validated = Some(verify(&stage, &mut input, total, buffer, cancel, progress)?);
+        }
+        if validated.is_some_and(|info| !copy::same_revision(&info, &complete))
             || !source_matches()?
             || !copy::same_revision(meta, &copy::info(&item.source, cancel)?)
         {
