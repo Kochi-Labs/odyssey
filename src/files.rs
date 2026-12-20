@@ -2,9 +2,9 @@ mod fields;
 mod grid;
 mod view;
 use fields::{FIELDS, Field, Widths};
-pub(super) use view::View;
 #[cfg(test)]
 pub(crate) use view::verify_display;
+pub(super) use view::{View, gallery_active};
 
 use std::{
     cell::{Cell, OnceCell, RefCell},

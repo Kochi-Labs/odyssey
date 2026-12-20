@@ -30,9 +30,62 @@ pub(super) enum Mode {
 }
 
 impl Mode {
+    const ALL: [Self; 4] = [Self::Details, Self::Compact, Self::Icons, Self::Gallery];
+
+    // The stable v1 preference key is also the menu's action target.
+    const fn definition(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Details => ("details", "Details"),
+            Self::Compact => ("compact", "Compact"),
+            Self::Icons => ("icons", "Icons"),
+            Self::Gallery => ("gallery", "Gallery"),
+        }
+    }
+
+    const fn key(self) -> &'static str {
+        self.definition().0
+    }
+
+    fn parse(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|mode| mode.key() == value)
+    }
+
+    fn menu() -> gio::Menu {
+        let menu = gio::Menu::new();
+        for mode in Self::ALL {
+            let (key, label) = mode.definition();
+            let item = gio::MenuItem::new(Some(label), None);
+            item.set_action_and_target_value(Some("win.view"), Some(&key.to_variant()));
+            menu.append_item(&item);
+        }
+        menu
+    }
+
+    fn action() -> gio::SimpleAction {
+        gio::SimpleAction::new_stateful(
+            "view",
+            Some(glib::VariantTy::STRING),
+            &Self::default().key().to_variant(),
+        )
+    }
+
+    fn connect(action: &gio::SimpleAction, apply: impl Fn(Self) + 'static) {
+        action.connect_activate(move |_, value| {
+            if let Some(mode) = value.and_then(|v| Self::parse(v.str()?)) {
+                apply(mode);
+            }
+        });
+    }
+
     pub fn uses_grid(self) -> bool {
         matches!(self, Self::Icons | Self::Gallery)
     }
+}
+
+pub(crate) fn gallery_active(action: &gio::SimpleAction) -> bool {
+    action
+        .state()
+        .is_some_and(|s| s.str() == Some(Mode::Gallery.key()))
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -50,26 +103,6 @@ impl Layout {
     pub fn icon_size(self) -> i32 {
         let normal = if self.compact() { 1 } else { 2 };
         ICON_SIZES[(normal + self.zoom) as usize]
-    }
-
-    fn mode(self) -> &'static str {
-        match self.mode {
-            Mode::Icons => "icons",
-            Mode::Compact => "compact",
-            Mode::Gallery => "gallery",
-            Mode::Details => "details",
-        }
-    }
-
-    fn with_mode(self, value: &str) -> Option<Self> {
-        let mode = match value {
-            "compact" => Mode::Compact,
-            "details" => Mode::Details,
-            "icons" => Mode::Icons,
-            "gallery" => Mode::Gallery,
-            _ => return None,
-        };
-        Some(Self { mode, ..self })
     }
 
     fn zoom_by(self, step: i8) -> Self {
@@ -126,12 +159,7 @@ impl View {
     ) -> Rc<Self> {
         let (headings, name) = column_headings(directory);
         let menu = gio::Menu::new();
-        let modes = gio::Menu::new();
-        modes.append(Some("Details"), Some("win.view::details"));
-        modes.append(Some("Compact"), Some("win.view::compact"));
-        modes.append(Some("Icons"), Some("win.view::icons"));
-        modes.append(Some("Gallery"), Some("win.view::gallery"));
-        menu.append_section(None, &modes);
+        menu.append_section(None, &Mode::menu());
         menu.append(Some("Image Thumbnails"), Some("win.thumbnails"));
         menu.append(
             Some("Remote Thumbnails (1 MiB each)"),
@@ -228,11 +256,7 @@ impl View {
         list: &gtk::ListView,
         rows: &Rc<FileMenu>,
     ) {
-        let mode = gio::SimpleAction::new_stateful(
-            "view",
-            Some(glib::VariantTy::STRING),
-            &"details".to_variant(),
-        );
+        let mode = Mode::action();
         if let Some(directory) = self.directory.upgrade() {
             crate::inspect::install(body, list, &directory, &mode);
         }
@@ -343,7 +367,7 @@ impl View {
                     focused,
                     take_focus,
                 );
-                mode.set_state(&layout.mode().to_variant());
+                mode.set_state(&layout.mode.key().to_variant());
                 if !layout.mode.uses_grid()
                     && let Some(pos) = focused
                 {
@@ -353,17 +377,19 @@ impl View {
         );
         let restore = change.clone();
         let change = move |layout| change(layout, false);
-        mode.connect_activate(glib::clone!(
-            #[strong]
-            change,
-            #[strong(rename_to = view)]
-            self,
-            move |_, value| {
-                if let Some(layout) = value.and_then(|v| view.layout.get().with_mode(v.str()?)) {
-                    change(layout);
-                }
-            }
-        ));
+        Mode::connect(
+            &mode,
+            glib::clone!(
+                #[strong]
+                change,
+                #[strong(rename_to = view)]
+                self,
+                move |mode| change(Layout {
+                    mode,
+                    ..view.layout.get()
+                })
+            ),
+        );
         actions.add_action(&mode);
         thumbnails.connect_activate(glib::clone!(
             #[strong]
@@ -928,6 +954,49 @@ mod tests {
     use super::*;
 
     #[test]
+    fn view_menu_targets_select_the_expected_modes() {
+        let menu = Mode::menu();
+        let action = Mode::action();
+        assert_eq!(action.name(), "view");
+        assert_eq!(action.state(), Some("details".to_variant()));
+        Mode::connect(
+            &action,
+            glib::clone!(
+                #[weak]
+                action,
+                move |mode| action.set_state(&mode.key().to_variant())
+            ),
+        );
+
+        let expected = [
+            (Mode::Details, "details", "Details"),
+            (Mode::Compact, "compact", "Compact"),
+            (Mode::Icons, "icons", "Icons"),
+            (Mode::Gallery, "gallery", "Gallery"),
+        ];
+        assert_eq!(menu.n_items() as usize, expected.len());
+        for (i, (mode, key, label)) in expected.into_iter().enumerate() {
+            assert!(Mode::ALL[..i].iter().all(|other| other.key() != mode.key()));
+            let attr = |name: &str| menu.item_attribute_value(i as i32, name, None).unwrap();
+            let target = attr(gio::MENU_ATTRIBUTE_TARGET);
+            assert_eq!(attr(gio::MENU_ATTRIBUTE_LABEL), label.to_variant());
+            assert_eq!(attr(gio::MENU_ATTRIBUTE_ACTION), "win.view".to_variant());
+            assert_eq!(target, key.to_variant());
+            assert_eq!(action.parameter_type().as_deref(), Some(target.type_()));
+            assert_eq!(Mode::parse(key), Some(mode));
+            assert_eq!(mode.key(), key);
+            action.activate(Some(&target));
+            assert_eq!(action.state(), Some(target));
+            assert_eq!(gallery_active(&action), mode == Mode::Gallery);
+        }
+        for invalid in ["", "Icons", "unknown", "gallery "] {
+            assert_eq!(Mode::parse(invalid), None);
+            action.activate(Some(&invalid.to_variant()));
+            assert!(gallery_active(&action));
+        }
+    }
+
+    #[test]
     fn only_consecutive_large_jumps_defer_details() {
         let motion = ScrollMotion::default();
         assert!(!motion.rapid(500., 500, 1));
@@ -943,7 +1012,7 @@ mod tests {
 
     #[test]
     fn zoom_is_bounded_and_reset_tracks_density() {
-        for mode in [Mode::Details, Mode::Compact] {
+        for mode in Mode::ALL {
             let initial = Layout {
                 mode,
                 ..Layout::default()
@@ -954,7 +1023,8 @@ mod tests {
             assert_eq!(small.zoom, MIN);
             assert!(small.icon_size() < initial.icon_size());
             assert!(large.icon_size() > initial.icon_size());
-            assert_eq!(large.zoom_by(0).icon_size(), initial.icon_size());
+            assert_eq!(large.zoom_by(0), initial);
+            assert_eq!(small.zoom_by(0), initial);
         }
     }
 }

@@ -225,7 +225,7 @@ Open **View** with the keyboard or mouse. **Details** shows metadata beside each
 
 Set the mode and zoom, then choose **View → Use as Default View** for new windows and folder visits. **Save View for This Folder** saves a separate choice for the current local folder. **Reset Folder to Default** removes that choice and applies the current default. Other open windows keep their current view until you change folders.
 
-Odyssey stores these choices under `$XDG_CONFIG_HOME/odyssey/views` (normally `~/.config/odyssey/views`). Folder settings use a hash of the local path, so a renamed folder uses the default at its new path. Missing, unreadable or unsupported settings fall back to the default. Image thumbnails remain a temporary choice.
+Odyssey stores these choices under `$XDG_CONFIG_HOME/odyssey/views` (normally `~/.config/odyssey/views`). The saved format is `v1 <mode> <zoom>`. The [view definitions](src/files/view.rs) supply the same mode keys for menu actions and saved settings (`details`, `compact`, `icons`, `gallery`). Zoom steps range from `-1` to `4`, with `0` for normal size. Folder settings use a hash of the local path, so a renamed folder uses the default at its new path. Missing, unreadable or unsupported settings fall back to the default. Image thumbnails remain a temporary choice.
 
 Choose **View → Details Columns…** to show or hide Size, Modified and Type. Use **Tab** to reach each checkbox and width field, **Space** to toggle a column and the arrow keys to adjust its width. Name fills the remaining space. Widths adapt to narrower windows, returning to your choices when space permits. If the active sort column is hidden, Name shows the sort field and direction.
 

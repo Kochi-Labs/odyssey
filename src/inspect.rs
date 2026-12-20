@@ -24,7 +24,7 @@ use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use gtk::{gdk, gio, glib, prelude::*};
 
-use crate::Directory;
+use crate::{Directory, files::gallery_active};
 use preview::Content;
 
 const DETAILS: &str = "standard::display-name,standard::type,standard::fast-content-type,standard::size,standard::symlink-target,time::modified";
@@ -476,7 +476,7 @@ pub(super) fn install(
         #[weak]
         body,
         move |dir| {
-            let gallery = mode.state().is_some_and(|s| s.str() == Some("gallery"));
+            let gallery = gallery_active(&mode);
             toggle.set_enabled(
                 !gallery && (dir.is_local() || dir.file().as_ref().is_some_and(remote)),
             );
@@ -525,7 +525,7 @@ pub(super) fn install(
         #[weak]
         model,
         move |mode| {
-            let gallery = mode.state().is_some_and(|s| s.str() == Some("gallery"));
+            let gallery = gallery_active(mode);
             if preview.borrow().as_ref().is_some_and(|p| p.gallery) == gallery {
                 return;
             }
