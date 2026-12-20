@@ -348,6 +348,8 @@ In a local folder, turn on **Subfolders** next to the search field, or press **C
 
 Search respects **Show hidden**, including each folder’s `.hidden` list. It skips inaccessible items and never descends into directory symlinks. **Ctrl+F** still filters only the loaded folder.
 
+Both searches treat the query as literal text and ignore case. For example, `ss` matches `Straße` and `[12]` matches the brackets themselves. The app handles display names and Unicode case folding. `odyssey-core` builds one search table per query and reuses it across filenames.
+
 ### ZIP archives
 
 Right-click a local selection and choose **Compress Selection…** to save a new ZIP. Select one ZIP and choose **Extract to Folder…** to create a folder named after the archive inside the chosen destination. Follow progress or cancel in **Operations**. Both actions require a new destination name. Odyssey stages output on the destination filesystem and publishes it only after the whole operation succeeds.

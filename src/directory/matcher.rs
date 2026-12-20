@@ -1,32 +1,12 @@
-//! Literal case-insensitive substring search over displayed filenames.
+//! Match displayed filenames using GLib's filename conversion and case folding.
 use gtk::glib;
+use odyssey_core::FoldedMatcher;
 
-pub(crate) struct FilenameMatcher {
-    folded: glib::GString,
-    ascii: bool,
-    // Horspool shifts for every possible byte, shared by all names in this query.
-    // Capping the shift only examines extra positions for unusually long queries.
-    shift: [u8; 256],
-}
+pub(crate) struct FilenameMatcher(FoldedMatcher<glib::GString>);
 
 impl FilenameMatcher {
     pub(crate) fn new(query: &str) -> Self {
-        let folded = glib::casefold(query);
-        let bytes = folded.as_bytes();
-        let capped = |n| u8::try_from(n).unwrap_or(u8::MAX);
-        let mut shift = [capped(bytes.len()); 256];
-        if let Some((_, prefix)) = bytes.split_last() {
-            for (i, &byte) in prefix.iter().enumerate() {
-                let distance = capped(prefix.len() - i);
-                shift[byte as usize] = distance;
-                shift[byte.to_ascii_uppercase() as usize] = distance;
-            }
-        }
-        Self {
-            ascii: folded.is_ascii(),
-            folded,
-            shift,
-        }
+        Self(FoldedMatcher::new(glib::casefold(query)))
     }
 
     // In a UTF-8 locale, ASCII bytes are already the displayed name.
@@ -34,7 +14,7 @@ impl FilenameMatcher {
     pub(crate) fn matches_filename(&self, name: &std::ffi::OsStr) -> bool {
         let bytes = name.as_encoded_bytes();
         if bytes.is_ascii() {
-            self.ascii && self.contains_ascii(bytes)
+            self.0.matches_ascii(bytes)
         } else if let Some(text) = name.to_str() {
             self.matches(text)
         } else {
@@ -43,42 +23,13 @@ impl FilenameMatcher {
     }
 
     pub(crate) fn matches(&self, filename: &str) -> bool {
-        self.direct_match(filename)
-            .unwrap_or_else(|| glib::casefold(filename).contains(self.folded.as_str()))
-    }
-
-    // An ASCII hit remains a hit after folding any surrounding Unicode.
-    // A miss may still match after folding (e.g. "ss" in "Straße").
-    fn direct_match(&self, filename: &str) -> Option<bool> {
-        if self.ascii && self.contains_ascii(filename.as_bytes()) {
-            Some(true)
-        } else {
-            filename.is_ascii().then_some(false)
-        }
-    }
-
-    fn contains_ascii(&self, bytes: &[u8]) -> bool {
-        let Some((&last, prefix)) = self.folded.as_bytes().split_last() else {
-            return true;
-        };
-        if prefix.is_empty() {
-            return bytes.contains(&last)
-                || last.is_ascii_alphabetic() && bytes.contains(&last.to_ascii_uppercase());
-        }
-        let mut end = prefix.len();
-        while let Some(&byte) = bytes.get(end) {
-            if byte.eq_ignore_ascii_case(&last)
-                && bytes[end - prefix.len()..end].eq_ignore_ascii_case(prefix)
-            {
-                return true;
-            }
-            end += usize::from(self.shift[usize::from(byte)]);
-        }
-        false
+        self.0
+            .direct_match(filename)
+            .unwrap_or_else(|| self.0.matches_folded(&glib::casefold(filename)))
     }
 
     pub(super) fn refines(&self, previous: &Self) -> bool {
-        self.folded.contains(previous.folded.as_str())
+        self.0.refines(&previous.0)
     }
 }
 
@@ -87,13 +38,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ascii_hits_in_mixed_names_do_not_need_full_case_folding() {
-        let query = FilenameMatcher::new("fIlE-");
-        assert_eq!(query.direct_match("File-東京"), Some(true));
-        assert_eq!(query.direct_match("東京-FILE-123"), Some(true));
-        assert_eq!(query.direct_match("résumé"), None);
-        assert_eq!(FilenameMatcher::new("ss").direct_match("Straße"), None);
-        assert!(FilenameMatcher::new("ss").matches("Straße"));
+    fn raw_filenames_match_their_glib_display_name() {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+        let raw = OsStr::from_bytes(b"Image-\xff-\xfe.TxT");
+        let displayed = glib::filename_display_name(raw);
+        for query in ["", "IMAGE", "txt", "�", "missing", &displayed] {
+            let matcher = FilenameMatcher::new(query);
+            assert_eq!(
+                matcher.matches_filename(raw),
+                glib::casefold(&displayed).contains(glib::casefold(query).as_str()),
+                "{query:?} in {displayed:?}",
+            );
+        }
+    }
+
+    #[test]
+    fn refinement_follows_unicode_expansions() {
+        let query = FilenameMatcher::new("Straße.TXT");
+        assert!(query.refines(&FilenameMatcher::new("ASS")));
+        assert!(!query.refines(&FilenameMatcher::new("ASX")));
     }
 
     #[test]
