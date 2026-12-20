@@ -133,7 +133,7 @@ pub(super) fn transfer(
                         .is_some_and(|id| opened.attribute_string("id::file").as_ref() != Some(&id))
                 {
                     return Err(error(
-                        "The server cannot verify the append stream. Use Restart Upload.",
+                        "The server did not preserve a verifiable append position.",
                     ));
                 }
                 stream.seek(done, glib::SeekType::Set, Some(cancel))?;
