@@ -23,6 +23,8 @@ rustix.workspace = true
 gtk = { package = "gtk4", version = "0.11" }
 
 zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+tar = { version = "0.4", default-features = false }
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 tempfile.workspace = true
 
 [[example]]

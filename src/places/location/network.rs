@@ -109,6 +109,30 @@ fn authenticated_shares() {
                 gio::MountOperation::NONE,
             ))
             .unwrap();
+        // The default rclone VFS cannot append. Exercise a second session
+        // with random writes enabled, keeping the original fixture intact.
+        drop(restarted);
+        command.args([
+            "--vfs-cache-mode",
+            "writes",
+            "--vfs-write-back",
+            "0s",
+            "--cache-dir",
+            "sftp-cache",
+        ]);
+        let _append = Server::start(&mut command, addr, "sftp");
+        let (prompt, _) = sign_in(None, Some(&password));
+        glib::MainContext::default()
+            .block_on(check_folder(share.clone(), move || prompt, SortKey::Name))
+            .unwrap();
+        crate::network::tests::resumable_upload(&folder, &share);
+        let mount = share.find_enclosing_mount(gio::Cancellable::NONE).unwrap();
+        glib::MainContext::default()
+            .block_on(mount.unmount_with_operation_future(
+                gio::MountUnmountFlags::NONE,
+                gio::MountOperation::NONE,
+            ))
+            .unwrap();
     } else {
         exercise(&scheme, &home, &location, &local, &check_local);
     }

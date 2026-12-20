@@ -122,6 +122,21 @@ struct State {
 }
 
 impl State {
+    fn check_undo(&self, expected: &Arc<Batch>) -> io::Result<()> {
+        // A different window may have submitted work since the review opened.
+        if self.worker_live
+            || !self
+                .undo
+                .latest()
+                .is_some_and(|batch| Arc::ptr_eq(batch, expected))
+        {
+            return Err(io::Error::other(
+                "Operations changed. Review the latest Undo before retrying.",
+            ));
+        }
+        Ok(())
+    }
+
     fn notify(&mut self) {
         // A full mailbox already represents every change since its last read.
         self.listeners
@@ -365,31 +380,38 @@ impl Jobs {
         state.undo.latest().filter(|_| !state.worker_live).cloned()
     }
 
+    pub fn forget_undo(&self, expected: &Arc<Batch>) -> io::Result<()> {
+        let mut state = self.0.lock().unwrap();
+        state.check_undo(expected)?;
+        state.undo.pop();
+        state.notify();
+        Ok(())
+    }
+
     pub fn undo(&self, expected: &Arc<Batch>) -> io::Result<JobId> {
         let mut state = self.0.lock().unwrap();
-        // Another window may have started an operation or changed the top
-        // of the history while the user was reviewing this confirmation.
-        if state.worker_live
-            || !state
-                .undo
-                .latest()
-                .is_some_and(|batch| Arc::ptr_eq(batch, expected))
-        {
-            return Err(io::Error::other(
-                "Operations changed. Review the latest Undo before retrying.",
-            ));
-        }
+        state.check_undo(expected)?;
+        self.submit_undo(&mut state, expected)
+    }
+
+    fn submit_undo(&self, state: &mut State, expected: &Arc<Batch>) -> io::Result<JobId> {
+        let queue = Arc::downgrade(&self.0);
         let batch = expected.clone();
-        let mut indices = 0..batch.len();
+        let mut indices = (0..batch.len()).rev();
         let next: Box<NextItem> = Box::new(move |cancel, _, _| {
             if cancel.load(Ordering::Relaxed) {
                 return None;
             }
-            let (path, result) = batch.reverse(indices.next()?);
+            let index = indices.next()?;
+            let (path, result) = batch.reverse(index, || {
+                if let Some(queue) = queue.upgrade() {
+                    queue.lock().unwrap().undo.completed(&batch, index);
+                }
+            });
             Some((path, result, None))
         });
-        let id = self.submit_locked(&mut state, Operation::Undo, expected.len(), next)?;
-        state.undo.pop();
+        let id = self.submit_locked(state, Operation::Undo, expected.len(), next)?;
+        state.undo.begin();
         Ok(id)
     }
 
@@ -569,3 +591,7 @@ impl Jobs {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "undo/queue_tests.rs"]
+mod undo_queue_tests;

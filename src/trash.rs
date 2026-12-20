@@ -127,7 +127,7 @@ impl Conflict {
             return Err(io::Error::other("The item in Trash has changed; select it again").into());
         }
         let destination = self.occupied.with_file_name(name);
-        item.publish_to(Some(&self.key), &destination, self.folder.as_ref())
+        item.publish_to(Some(&self.key), &destination, self.folder.as_ref(), || {})
     }
 }
 
@@ -234,13 +234,13 @@ impl TrashItem {
         })
     }
 
-    pub(crate) fn undo(&self, destination: &Path) -> io::Result<()> {
+    pub(crate) fn undo(&self, destination: &Path, committed: impl FnOnce()) -> io::Result<()> {
         // The payload can be the same inode after an external restore and
         // second move to Trash. The sidecar must still be the original one.
         if record_identity(&self.record)? != self.identity.record {
             return Err(io::Error::other("The Trash record has changed"));
         }
-        self.publish_to(None, destination, None)
+        self.publish_to(None, destination, None, committed)
             .map_err(|error| match error {
                 RestoreError::Other(error) => error,
                 RestoreError::Conflict(_) => io::ErrorKind::AlreadyExists.into(),
@@ -248,7 +248,7 @@ impl TrashItem {
     }
 
     fn publish(&self, key: &Path, destination: &Path) -> Result<(), RestoreError> {
-        self.publish_to(Some(key), destination, None)
+        self.publish_to(Some(key), destination, None, || {})
     }
 
     fn publish_to(
@@ -256,6 +256,7 @@ impl TrashItem {
         key: Option<&Path>,
         destination: &Path,
         folder: Option<&Arc<fs::File>>,
+        committed: impl FnOnce(),
     ) -> Result<(), RestoreError> {
         // If the sidecar cannot be removed, keep a recoverable pair in Trash.
         // Recheck the real removal result below in case permissions change.
@@ -337,6 +338,7 @@ impl TrashItem {
         // The .trashinfo entry reserves the payload name while restoring.
         // Remove only the record we read. Publication is the commit point;
         // a stale sidecar must never trigger a retry of the completed move.
+        committed();
         let cleanup = match fs::symlink_metadata(&self.record) {
             Ok(meta) if RecordIdentity::from(&meta) == self.identity.record => {
                 fs::remove_file(&self.record)
@@ -386,7 +388,12 @@ pub(crate) fn restore_to(
         .original
         .file_name()
         .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?;
-    item.publish_to(Some(key), &folder.join(name), Some(&Arc::new(pinned)))
+    item.publish_to(
+        Some(key),
+        &folder.join(name),
+        Some(&Arc::new(pinned)),
+        || {},
+    )
 }
 
 /// Capture precisely the top-level records covered by the upcoming confirmation,

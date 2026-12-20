@@ -334,6 +334,20 @@ pub(super) fn transfer(
     }
     item.started = true;
     if let Some(journal) = journal {
+        if source.is_native()
+            && super::upload::supported(target)
+            && item.version.is_some()
+            && meta.file_type() == gio::FileType::Regular
+            && meta.has_attribute("standard::size")
+            && meta.size() > 0
+        {
+            super::upload::transfer(item, &meta, journal, buffer, cancel, progress)?;
+            return Ok(if item.moving {
+                Outcome::Retained
+            } else {
+                Outcome::Done
+            });
+        }
         if parent.is_native()
             && !source.is_native()
             && item.version.is_some()

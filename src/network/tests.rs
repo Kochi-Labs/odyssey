@@ -423,6 +423,216 @@ fn paused_download(local: &Path, remote: &gio::File, expected: &[u8]) {
     assert!(!stage.exists() && journal::load().is_empty());
 }
 
+#[test]
+fn upload_matches_the_reviewed_descriptor_before_sending_any_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("source");
+    fs::write(&path, b"first").unwrap();
+    let mut request = item(
+        gio::File::for_path(&path),
+        gio::File::for_path(dir.path().join("out")),
+    );
+    let active = gio::Cancellable::new();
+    let meta = copy::info(&request.source, &active).unwrap();
+    request.version = copy::revision(&meta);
+    fs::rename(&path, dir.path().join("original")).unwrap();
+    fs::write(&path, b"other").unwrap();
+    let mut journal = Journal::new();
+    journal.path = dir.path().join("private/record");
+    let mut sent = 0;
+    assert!(
+        upload::transfer(
+            &request,
+            &meta,
+            &journal,
+            &mut Vec::new(),
+            &active,
+            &mut |_, _, bytes| sent += bytes
+        )
+        .is_err()
+    );
+    assert_eq!(sent, 0);
+    assert!(journal.upload().is_none());
+}
+
+#[test]
+fn resumed_upload_rejects_damaged_or_substituted_stages() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("source");
+    fs::write(&path, b"abcdef").unwrap();
+    let dest = dir.path().join("out");
+    let mut request = item(gio::File::for_path(&path), gio::File::for_path(&dest));
+    let active = gio::Cancellable::new();
+    let meta = copy::info(&request.source, &active).unwrap();
+    request.version = copy::revision(&meta);
+    let mut journal = Journal::new();
+    journal.path = dir.path().join("private/record");
+    let id = glib::uuid_string_random();
+    let stage = dir.path().join(format!(".odyssey-{id}"));
+    journal.save_upload(&request, &id, 2).unwrap();
+    for damaged in ["xyz", "abcdefg", "abc"] {
+        fs::write(&stage, damaged).unwrap();
+        let mut replaced = false;
+        let result = upload::transfer(
+            &request,
+            &meta,
+            &journal,
+            &mut Vec::new(),
+            &active,
+            &mut |done, total, _| {
+                if done == total && !replaced {
+                    fs::rename(&stage, dir.path().join("moved")).unwrap();
+                    fs::write(&stage, b"second").unwrap();
+                    replaced = true;
+                }
+            },
+        );
+        assert_eq!(replaced, damaged == "abc");
+        assert!(result.is_err());
+        assert!(!dest.exists());
+        assert_eq!(
+            fs::read_to_string(&stage).unwrap(),
+            if replaced { "second" } else { damaged }
+        );
+    }
+}
+
+#[test]
+fn resumed_upload_uses_the_validated_length_even_when_acknowledgements_differ() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("source");
+    fs::write(&path, b"abcdef").unwrap();
+    let active = gio::Cancellable::new();
+    for offset in [2, 4, 6] {
+        let dest = dir.path().join(format!("out-{offset}"));
+        let mut request = item(gio::File::for_path(&path), gio::File::for_path(&dest));
+        let meta = copy::info(&request.source, &active).unwrap();
+        request.version = copy::revision(&meta);
+        let mut journal = Journal::new();
+        journal.path = dir.path().join("private/record");
+        let id = glib::uuid_string_random();
+        let stage = dir.path().join(format!(".odyssey-{id}"));
+        fs::write(&stage, &b"abcdef"[..offset]).unwrap();
+        journal.save_upload(&request, &id, 3).unwrap();
+        let mut checked = 0;
+        let mut written = 0;
+        upload::transfer(
+            &request,
+            &meta,
+            &journal,
+            &mut Vec::new(),
+            &active,
+            &mut |done, _, delta| {
+                if done == offset as i64 {
+                    checked += delta;
+                } else {
+                    written += delta;
+                    assert_eq!(done as usize, offset + written);
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!((checked, written), (offset, 6 - offset));
+        assert_eq!(fs::read(dest).unwrap(), b"abcdef");
+        journal.discard();
+    }
+}
+
+// Check the fixture independently of Odyssey. Ubuntu's rclone 1.60 truncates
+// an existing file on append even with VFS caching. Newer servers preserve it.
+fn append_truncates(share: &gio::File, cancel: &gio::Cancellable) -> bool {
+    let probe = share.child("append-probe");
+    let stream = probe
+        .create(gio::FileCreateFlags::PRIVATE, Some(cancel))
+        .unwrap();
+    assert_eq!(stream.write(b"x", Some(cancel)).unwrap(), 1);
+    stream.close(Some(cancel)).unwrap();
+    let stream = probe
+        .append_to(gio::FileCreateFlags::PRIVATE, Some(cancel))
+        .unwrap();
+    let size = copy::info(&probe, cancel).unwrap().size();
+    stream.close(Some(cancel)).unwrap();
+    assert!(matches!(size, 0 | 1));
+    size == 0
+}
+
+// Reopen a durable checkpoint with a fresh client-side job. Count validation
+// separately so rewriting the prefix cannot pass just by producing correct bytes.
+pub(crate) fn resumable_upload(local: &Path, share: &gio::File) {
+    let path = local.join("folder # α/large");
+    let dest = share.child("resumed-upload");
+    let mut request = item(gio::File::for_path(&path), dest.clone());
+    let record = Journal::new();
+    let pause = gio::Cancellable::new();
+    let offset = 512 * 1024;
+    let stopped = transfer(&mut request, Some(&record), &pause, &mut |done, _| {
+        if done >= offset {
+            pause.cancel();
+        }
+    });
+    assert!(stopped.is_err() && pause.is_cancelled());
+    assert!(!dest.query_exists(gio::Cancellable::NONE));
+    assert_eq!(record.offset(), offset as u64);
+    drop(record);
+    let (record, mut recovered) = journal::load().pop().unwrap();
+    let mut validated = 0;
+    let mut uploaded = 0;
+    let mut readback = 0;
+    let active = gio::Cancellable::new();
+    let truncates = append_truncates(share, &active);
+    let result = copy::transfer(
+        &mut recovered,
+        Some(&record),
+        &mut Vec::new(),
+        &active,
+        &mut |done, total, delta| {
+            if done == offset {
+                validated += delta as i64;
+            } else if offset + uploaded == done && done == total {
+                readback += delta as i64;
+            } else {
+                uploaded += delta as i64;
+                assert_eq!(done, offset + uploaded);
+            }
+        },
+    );
+    assert_eq!(validated, offset);
+    let record = if truncates {
+        let message = copy::diagnostic(&result.unwrap_err());
+        assert!(
+            message.contains("append position") && message.contains("Restart Upload"),
+            "{message}"
+        );
+        assert_eq!((uploaded, readback), (0, 0));
+        assert!(!dest.query_exists(Some(&active)));
+        let stage = share.child(format!(".odyssey-{}", record.upload().unwrap()));
+        assert_eq!(copy::info(&stage, &active).unwrap().size(), 0);
+        let job = Job::new(VecDeque::from([recovered]), record, State::Failed);
+        job.restart_upload();
+        let fresh = job.journal.borrow().clone();
+        assert!(fresh.upload().is_none());
+        let mut request = job.items.borrow_mut().pop_front().unwrap();
+        assert!(matches!(
+            transfer(&mut request, Some(&fresh), &active, &mut |_, _| {}).unwrap(),
+            Outcome::Done
+        ));
+        fresh
+    } else {
+        assert!(matches!(result.unwrap(), Outcome::Done));
+        assert!(readback == 0 || readback == offset + uploaded);
+        assert_eq!(offset + uploaded, fs::metadata(&path).unwrap().len() as i64);
+        record
+    };
+    assert_eq!(
+        dest.load_contents(gio::Cancellable::NONE)
+            .unwrap()
+            .0
+            .as_ref(),
+        fs::read(&path).unwrap()
+    );
+    record.discard();
+}
+
 // Called only in the disposable, authenticated SFTP session.
 pub(crate) fn lost_connection(
     local: &Path,
@@ -446,16 +656,31 @@ pub(crate) fn lost_connection(
         assert!(result.is_err() && cancel.is_cancelled());
         assert!(!dest.query_exists(gio::Cancellable::NONE));
         drop(record);
-        let (record, mut recovered) = journal::load().pop().unwrap();
+        let (record, recovered) = journal::load().pop().unwrap();
         if offset == 4096 {
             record.discard();
             continue;
         }
         let active = gio::Cancellable::new();
+        // Servers that cannot append still allow an explicit fresh upload.
+        let job = Job::new(VecDeque::from([recovered]), record, State::Paused);
+        job.restart_upload();
+        assert!(job.state.get() == State::Waiting);
+        let mut recovered = job.items.borrow_mut().pop_front().unwrap();
+        let record = job.journal.borrow().clone();
+        assert!(record.upload().is_none());
         assert!(matches!(
-            transfer(&mut recovered, Some(&record), &active, &mut |_, _| {}).unwrap(),
+            transfer(&mut recovered, Some(&record), &active, &mut |done, _| {
+                // Cross an SFTP timestamp tick. Older rclone reports different
+                // stream and file modification times for the same upload.
+                if done == 128 * 1024 {
+                    std::thread::sleep(std::time::Duration::from_millis(1050));
+                }
+            })
+            .unwrap(),
             Outcome::Done
         ));
+        drop(job);
         drop(record);
         let (record, mut recovered) = journal::load().pop().unwrap();
         let err = transfer(&mut recovered, Some(&record), &active, &mut |_, _| {

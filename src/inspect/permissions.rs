@@ -1,7 +1,6 @@
 //! The Properties dialog holds an O_PATH descriptor for the item it describes.
 //! Permission changes never reopen the selected row or follow a new pathname.
 use std::{
-    cell::Cell,
     fs::{self, File, Metadata, Permissions},
     io,
     os::unix::{
@@ -9,8 +8,6 @@ use std::{
         io::AsRawFd,
     },
     path::PathBuf,
-    rc::Rc,
-    sync::Arc,
 };
 
 use gtk::{gio, glib, prelude::*};
@@ -91,6 +88,13 @@ struct Target {
     handle: File,
 }
 
+#[derive(Debug)]
+pub(super) enum ApplyError {
+    Retry(io::Error),
+    Stale,
+    Unverified,
+}
+
 impl Target {
     fn open(path: PathBuf, identity: Identity) -> io::Result<(Self, u32)> {
         let handle = File::options()
@@ -105,30 +109,38 @@ impl Target {
                 identity,
                 handle,
             },
-            metadata.mode() & 0o777,
+            metadata.mode() & 0o7777,
         ))
     }
 
-    fn apply(&self, initial: u32, requested: u32) -> io::Result<u32> {
+    fn verified_mode(&self) -> io::Result<u32> {
         self.identity.check(&fs::symlink_metadata(&self.path)?)?;
         let metadata = self.handle.metadata()?;
         self.identity.check(&metadata)?;
-        let current = metadata.mode() & 0o7777;
-        // Preserve special bits and changes made elsewhere since opening.
-        let changed = (initial ^ requested) & 0o777;
-        let mode = (current & !changed) | (requested & changed);
-        if mode != current {
+        Ok(metadata.mode() & 0o7777)
+    }
+
+    fn apply(&self, initial: u32, requested: u32) -> Result<u32, ApplyError> {
+        // An exact octal edit must match what the user reviewed, including
+        // the special bits that cannot be edited here.
+        if !self.identity.editable()
+            || requested & !0o777 != initial & 0o7000
+            || self.verified_mode().ok() != Some(initial)
+        {
+            return Err(ApplyError::Stale);
+        }
+        if requested != initial {
             // Linux fchmod rejects O_PATH. Its procfs descriptor path also
             // works for an owned file with no read or write permission.
             let pinned = format!("/proc/self/fd/{}", self.handle.as_raw_fd());
-            fs::set_permissions(pinned, Permissions::from_mode(mode))?;
-            if self.handle.metadata()?.mode() & 0o7777 != mode {
-                return Err(io::Error::other(
-                    "Some permissions changed unexpectedly. Reopen Properties to review them.",
-                ));
+            let result = fs::set_permissions(pinned, Permissions::from_mode(requested));
+            match (result, self.verified_mode()) {
+                (Ok(()), Ok(mode)) if mode == requested => {}
+                (Err(error), Ok(mode)) if mode == initial => return Err(ApplyError::Retry(error)),
+                _ => return Err(ApplyError::Unverified),
             }
         }
-        Ok(mode & 0o777)
+        Ok(requested)
     }
 }
 
@@ -173,130 +185,8 @@ pub(super) fn install(grid: &gtk::Grid, row: i32, file: &gio::File, info: &gio::
     });
 }
 
-pub(super) fn editor(
-    grid: &gtk::Grid,
-    row: i32,
-    directory: bool,
-    editable: bool,
-    mode: u32,
-    change: impl Fn(u32, u32) -> io::Result<u32> + Send + Sync + 'static,
-    saved: impl Fn() + 'static,
-) {
-    let title = message("Permissions");
-    title.add_css_class("heading");
-    title.set_margin_top(8);
-    grid.attach(&title, 0, row, 2, 1);
-    let matrix = gtk::Grid::builder()
-        .column_spacing(12)
-        .row_spacing(4)
-        .sensitive(editable)
-        .build();
-    grid.attach(&matrix, 0, row + 1, 2, 1);
-    let apply = gtk::Button::builder()
-        .label("Apply Permissions")
-        .halign(gtk::Align::End)
-        .sensitive(false)
-        .build();
-    let baseline = Rc::new(Cell::new(mode));
-    let requested = Rc::new(Cell::new(mode));
-    let status = message("");
-    let mut checks = Vec::new();
-    for (y, class) in ["Owner", "Group", "Others"].into_iter().enumerate() {
-        matrix.attach(&message(class), 0, y as i32, 1, 1);
-        for (x, label) in ["Read", "Write", "Execute"].into_iter().enumerate() {
-            let bit = 0o400 >> (3 * y + x);
-            let check = gtk::CheckButton::builder()
-                .label(label)
-                .tooltip_text(format!("{class} {label}"))
-                .active(mode & bit != 0)
-                .build();
-            check.connect_toggled(glib::clone!(
-                #[weak]
-                apply,
-                #[strong]
-                baseline,
-                #[strong]
-                requested,
-                #[strong]
-                status,
-                move |check| {
-                    status.set_label("");
-                    let mode = requested.get() & !bit;
-                    requested.set(if check.is_active() { mode | bit } else { mode });
-                    apply.set_sensitive(requested.get() != baseline.get());
-                }
-            ));
-            matrix.attach(&check, x as i32 + 1, y as i32, 1, 1);
-            checks.push((check, bit));
-        }
-    }
-    let explanation = if directory {
-        "Execute allows entering this folder and reaching items by name. Read lists their names. Write and execute together allow adding or removing items."
-    } else {
-        "Execute allows running the file as a program. Only enable it for files you trust."
-    };
-    grid.attach(&message(explanation), 0, row + 2, 2, 1);
-    if !editable {
-        grid.attach(
-            &message("Only the owner or an administrator can change these permissions."),
-            0,
-            row + 3,
-            2,
-            1,
-        );
-        return;
-    }
-    grid.attach(&status, 0, row + 3, 2, 1);
-    grid.attach(&apply, 0, row + 4, 2, 1);
-    let change = Arc::new(change);
-    let saved = Rc::new(saved);
-    apply.connect_clicked(move |button| {
-        button.set_sensitive(false);
-        matrix.set_sensitive(false);
-        status.set_label("Applying permissions…");
-        let change = change.clone();
-        let saved = saved.clone();
-        let before = baseline.get();
-        let after = requested.get();
-        glib::spawn_future_local(glib::clone!(
-            #[weak]
-            button,
-            #[strong]
-            checks,
-            #[strong]
-            matrix,
-            #[strong]
-            baseline,
-            #[strong]
-            requested,
-            #[strong]
-            status,
-            async move {
-                let result = gio::spawn_blocking(move || change(before, after)).await;
-                matrix.set_sensitive(true);
-                match result {
-                    Ok(Ok(mode)) => {
-                        baseline.set(mode);
-                        requested.set(mode);
-                        for (check, bit) in checks {
-                            check.set_active(mode & bit != 0);
-                        }
-                        status.set_label("Permissions saved.");
-                        saved();
-                    }
-                    failure => {
-                        let error = failure.ok().and_then(Result::err).map_or_else(
-                            || "Reopen Properties and try again.".into(),
-                            |e| e.to_string(),
-                        );
-                        status.set_label(&format!("Could not save permissions. {error}"));
-                        button.set_sensitive(true);
-                    }
-                }
-            }
-        ));
-    });
-}
+mod editor;
+pub(super) use editor::editor;
 
 #[cfg(test)]
 mod tests;

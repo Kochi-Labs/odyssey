@@ -1,14 +1,18 @@
-//! ZIP jobs publish one new file or directory only after the whole job succeeds.
+//! Archive jobs publish one new file or directory only after the whole job succeeds.
 use std::{
-    fs::{self, File},
+    ffi::OsStr,
+    fs::File,
     io::{self, Read, Write},
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
-    path::{Component, Path, PathBuf},
+    os::unix::{ffi::OsStrExt, fs::OpenOptionsExt},
+    path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
 };
 
-use rustix::fs::{CWD, RenameFlags, renameat_with};
-use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
+mod create;
+mod extract;
+
+use create::compress;
+use extract::extract;
 
 struct Transfer<'a> {
     cancel: &'a AtomicBool,
@@ -25,11 +29,19 @@ impl Transfer<'_> {
         }
     }
 
+    fn read_chunk(&mut self, from: &mut impl Read) -> io::Result<usize> {
+        self.checkpoint()?;
+        // TAR creation streams through the builder and needs no second buffer.
+        if self.buffer.is_empty() {
+            self.buffer.resize(128 * 1024, 0);
+        }
+        from.read(&mut self.buffer)
+    }
+
     fn copy(&mut self, mut from: impl Read, mut to: impl Write, size: u64) -> io::Result<()> {
         let mut done = 0;
         loop {
-            self.checkpoint()?;
-            let n = from.read(&mut self.buffer)?;
+            let n = self.read_chunk(&mut from)?;
             if n == 0 {
                 break;
             }
@@ -58,113 +70,88 @@ fn regular(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
-fn validate(name: &str) -> io::Result<()> {
-    if name.is_empty()
-        || name.contains(['\\', '\0'])
-        || name.as_bytes().get(1) == Some(&b':')
-        || !Path::new(name)
-            .components()
-            .all(|part| matches!(part, Component::Normal(_)))
-        || name
-            .trim_end_matches('/')
-            .split('/')
-            .any(|p| p == "." || p.is_empty())
-    {
-        Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "Invalid ZIP entry path",
-        ))
-    } else {
-        Ok(())
-    }
+// The chooser may point through a symlink. Use the same directory handle
+// throughout staging, publication and cleanup even if that link changes.
+fn destination(path: &Path) -> io::Result<(File, &OsStr)> {
+    let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    let folder = File::options()
+        .read(true)
+        .custom_flags(libc::O_PATH | libc::O_DIRECTORY)
+        .open(parent)?;
+    Ok((folder, path.file_name().ok_or(io::ErrorKind::InvalidInput)?))
 }
 
-fn compress(
-    sources: impl Iterator<Item = PathBuf>,
-    output: &Path,
-    transfer: &mut Transfer<'_>,
-) -> io::Result<()> {
-    let parent = output
-        .parent()
-        .ok_or(io::ErrorKind::InvalidInput)?
-        .canonicalize()?;
-    let mut file = tempfile::NamedTempFile::new_in(&parent)?;
-    let mut writer = ZipWriter::new(file.as_file_mut());
-    for source in sources {
-        transfer.checkpoint()?;
-        if parent.starts_with(source.canonicalize()?) {
-            return Err(io::Error::other(
-                "Choose a destination outside the selected folder",
-            ));
-        }
-        let base = source.parent().ok_or(io::ErrorKind::InvalidInput)?;
-        let mut pending = vec![source.clone()];
-        while let Some(path) = pending.pop() {
-            transfer.checkpoint()?;
-            let name = path
-                .strip_prefix(base)
-                .map_err(io::Error::other)?
-                .to_str()
-                .ok_or_else(|| io::Error::other("ZIP creation requires UTF-8 filenames"))?;
-            validate(name)?;
-            let metadata = path.symlink_metadata()?;
-            if metadata.is_dir() {
-                writer.add_directory(name, SimpleFileOptions::default())?;
-                for child in fs::read_dir(&path)? {
-                    transfer.checkpoint()?;
-                    pending.push(child?.path());
-                }
-            } else if metadata.is_file() {
-                let input = regular(&path)?;
-                let size = input.metadata()?.len();
-                writer.start_file(
-                    name,
-                    SimpleFileOptions::default().large_file(size >= u32::MAX as u64),
-                )?;
-                transfer.copy(input, &mut writer, size)?;
-            } else {
-                return Err(io::Error::other(
-                    "Remove links and special files from the selection before compressing.",
-                ));
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Format {
+    Zip,
+    Tar,
+    TarGz,
+}
+
+impl Format {
+    // Keep suffix handling independent of the locale and preserve raw filename bytes.
+    fn suffix(path: &Path) -> io::Result<(Self, &OsStr)> {
+        let name = path
+            .file_name()
+            .ok_or(io::ErrorKind::InvalidInput)?
+            .as_bytes();
+        for (kind, suffix) in [
+            (Self::TarGz, ".tar.gz"),
+            (Self::TarGz, ".tgz"),
+            (Self::Tar, ".tar"),
+            (Self::Zip, ".zip"),
+        ] {
+            let (stem, end) = name.split_at(name.len().saturating_sub(suffix.len()));
+            if end.eq_ignore_ascii_case(suffix.as_bytes()) {
+                return Ok((kind, OsStr::from_bytes(stem)));
             }
         }
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Choose a .zip, .tar, .tar.gz or .tgz archive.",
+        ))
     }
-    writer.finish()?.sync_all()?;
-    transfer.checkpoint()?;
-    file.persist_noclobber(output).map_err(|e| e.error)?;
-    Ok(())
+
+    fn of(path: &Path) -> io::Result<Self> {
+        Self::suffix(path).map(|(kind, _)| kind)
+    }
 }
 
-fn extract(source: &Path, output: &Path, transfer: &mut Transfer<'_>) -> io::Result<()> {
-    transfer.checkpoint()?;
-    let mut zip = ZipArchive::new(regular(source)?)?;
-    let parent = output.parent().ok_or(io::ErrorKind::InvalidInput)?;
-    let stage = tempfile::Builder::new()
-        .permissions(fs::Permissions::from_mode(0o700))
-        .tempdir_in(parent)?;
-    for i in 0..zip.len() {
-        transfer.checkpoint()?;
-        let mut entry = zip.by_index(i)?;
-        let name = entry.name()?;
-        validate(&name)?;
-        if entry.is_symlink() || entry.enclosed_name().is_none() {
-            return Err(io::Error::other(
-                "ZIP links and escaping paths are unsupported",
-            ));
-        }
-        let target = stage.path().join(name.as_ref());
-        if entry.is_dir() {
-            fs::create_dir_all(&target)?;
-        } else {
-            fs::create_dir_all(target.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
-            let file = File::create_new(target)?;
-            let size = entry.size();
-            transfer.copy(&mut entry, file, size)?;
-        }
+fn folder_name(path: &Path) -> io::Result<&OsStr> {
+    let (_, stem) = Format::suffix(path)?;
+    if Path::new(stem).file_name() != Some(stem) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Choose an archive with a name before the extension.",
+        ));
     }
-    transfer.checkpoint()?;
-    renameat_with(CWD, stage.path(), CWD, output, RenameFlags::NOREPLACE)?;
-    let _ = stage.keep();
+    Ok(stem)
+}
+
+fn archive_name(mut path: PathBuf) -> io::Result<PathBuf> {
+    if path.extension().is_none() && Format::of(&path).is_err() {
+        path.set_extension("zip");
+    }
+    folder_name(&path)?;
+    Ok(path)
+}
+
+fn validate(path: &Path) -> io::Result<()> {
+    // Accept one trailing slash for an explicit directory.
+    let bytes = path.as_os_str().as_bytes();
+    let bytes = bytes.strip_suffix(b"/").unwrap_or(bytes);
+    if bytes.get(1) == Some(&b':')
+        || bytes.contains(&b'\\')
+        || bytes.contains(&0)
+        || bytes
+            .split(|&b| b == b'/')
+            .any(|part| matches!(part, b"" | b"." | b".."))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Unsafe archive entry path",
+        ));
+    }
     Ok(())
 }
 
@@ -183,13 +170,10 @@ fn submit(
 ) -> io::Result<()> {
     let source = if extracting {
         let source = paths.next().ok_or(io::ErrorKind::InvalidInput)?;
-        let stem = source.file_stem().ok_or(io::ErrorKind::InvalidInput)?;
-        output.push(stem);
-        if output.file_name() != Some(stem) {
-            return Err(io::ErrorKind::InvalidInput.into());
-        }
+        output.push(folder_name(&source)?);
         Some(source)
     } else {
+        output = archive_name(output)?;
         None
     };
     let operation = if extracting {
@@ -207,7 +191,7 @@ fn submit(
         let mut transfer = Transfer {
             cancel,
             progress,
-            buffer: vec![0; 128 * 1024],
+            buffer: Vec::new(),
         };
         if let Some(source) = &source {
             extract(source, output, &mut transfer)
@@ -249,7 +233,7 @@ async fn choose(
             let dialog = gtk::MessageDialog::builder()
                 .transient_for(&window)
                 .modal(true)
-                .text("Could not start ZIP operation")
+                .text("Could not start archive operation")
                 .secondary_text(error.to_string())
                 .buttons(gtk::ButtonsType::Close)
                 .build();
@@ -293,7 +277,7 @@ pub(super) fn install(
                     )
                 } else {
                     (
-                        "Compress selection to a new ZIP file",
+                        "Save as .zip, .tar, .tar.gz or .tgz",
                         gtk::FileChooserAction::Save,
                         "Compress",
                     )
@@ -325,88 +309,4 @@ pub(super) fn install(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn nested_round_trip_collision_and_cancel_are_atomic() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
-        let folder = root.join("Bücher");
-        fs::create_dir_all(folder.join("空")).unwrap();
-        fs::write(folder.join("π.md"), [42; 4096]).unwrap();
-        let output = root.join("books.zip");
-        let destination = root.join("unpacked");
-        let cancel = AtomicBool::new(false);
-        let mut progress = |_, _| {};
-        let mut t = Transfer {
-            cancel: &cancel,
-            progress: &mut progress,
-            buffer: vec![0; 64],
-        };
-        let create = |t: &mut Transfer<'_>| compress(std::iter::once(folder.clone()), &output, t);
-        create(&mut t).unwrap();
-        assert_eq!(
-            create(&mut t).unwrap_err().kind(),
-            io::ErrorKind::AlreadyExists
-        );
-        extract(&output, &destination, &mut t).unwrap();
-        assert!(destination.join("Bücher/空").is_dir());
-        assert_eq!(
-            fs::read(destination.join("Bücher/π.md")).unwrap(),
-            [42; 4096]
-        );
-        fs::write(destination.join("Bücher/π.md"), "keep").unwrap();
-        assert!(extract(&output, &destination, &mut t).is_err());
-        assert_eq!(fs::read(destination.join("Bücher/π.md")).unwrap(), b"keep");
-        let mut stop = |_, _| cancel.store(true, Ordering::Relaxed);
-        t.progress = &mut stop;
-        let target = root.join("cancelled");
-        assert_eq!(
-            extract(&output, &target, &mut t).unwrap_err().kind(),
-            io::ErrorKind::Interrupted
-        );
-        assert!(!target.exists());
-        assert_eq!(fs::read_dir(root).unwrap().count(), 3);
-    }
-
-    #[test]
-    fn corrupt_zip_traversal_and_links_leave_no_output() {
-        let root = tempfile::tempdir().unwrap();
-        let source = root.path().join("input.zip");
-        let output = root.path().join("out");
-        let mut t = Transfer {
-            cancel: &AtomicBool::new(false),
-            progress: &mut |_, _| {},
-            buffer: vec![0; 128],
-        };
-        fs::write(&source, b"bad zip").unwrap();
-        assert!(extract(&source, &output, &mut t).is_err());
-        for bad in [
-            "/absolute",
-            "../escape",
-            "sub/../x",
-            "C:/bad",
-            r"..\bad",
-            "link",
-        ] {
-            let mut writer = ZipWriter::new(File::create(&source).unwrap());
-            writer
-                .start_file("ok", SimpleFileOptions::default())
-                .unwrap();
-            if bad == "link" {
-                writer
-                    .add_symlink("link", "../escape", SimpleFileOptions::default())
-                    .unwrap();
-            } else {
-                writer
-                    .start_file(bad, SimpleFileOptions::default())
-                    .unwrap();
-            }
-            writer.finish().unwrap();
-            assert!(extract(&source, &output, &mut t).is_err(), "{bad}");
-            assert!(!output.exists());
-            assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
-        }
-    }
-}
+mod tests;

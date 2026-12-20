@@ -52,8 +52,25 @@ pub(crate) fn button(jobs: &Jobs) -> UndoButton {
                 .modal(true)
                 .default_width(480)
                 .build();
+            let warning = if batch.retry {
+                "Only unfinished items are shown. Forget Undo removes this step from history without changing any files."
+            } else {
+                "Forget Undo removes this step from history without changing any files."
+            };
+            let notice = gtk::Label::builder()
+                .label(warning)
+                .wrap(true)
+                .xalign(0.)
+                .max_width_chars(52)
+                .margin_start(12)
+                .margin_end(12)
+                .margin_top(12)
+                .build();
+            dialog.content_area().append(&notice);
             dialog.add_button("Cancel", gtk::ResponseType::Cancel);
-            dialog.add_button("Undo", gtk::ResponseType::Accept);
+            dialog.add_button("Forget Undo", gtk::ResponseType::Reject);
+            let action = if batch.retry { "Retry Undo" } else { "Undo" };
+            dialog.add_button(action, gtk::ResponseType::Accept);
             let details = gtk::Label::builder()
                 .label(batch.details())
                 .wrap(true)
@@ -75,12 +92,16 @@ pub(crate) fn button(jobs: &Jobs) -> UndoButton {
             let queue = queue.clone();
             dialog.connect_response(move |dialog, response| {
                 dialog.close();
-                if response != gtk::ResponseType::Accept {
-                    return;
-                }
-                match queue.undo(&batch) {
-                    Ok(_) => {
-                        if let Some(app) = parent.application() {
+                let result = match response {
+                    gtk::ResponseType::Accept => queue.undo(&batch).map(|_| ()),
+                    gtk::ResponseType::Reject => queue.forget_undo(&batch),
+                    _ => return,
+                };
+                match result {
+                    Ok(()) => {
+                        if response == gtk::ResponseType::Accept
+                            && let Some(app) = parent.application()
+                        {
                             job_ui::track(&app, &queue, &Rc::new(Cell::new(false)));
                         }
                         let _ = WidgetExt::activate_action(&parent, "win.operations", None);
@@ -90,7 +111,7 @@ pub(crate) fn button(jobs: &Jobs) -> UndoButton {
                             .transient_for(&parent)
                             .modal(true)
                             .destroy_with_parent(true)
-                            .text("Could not start Undo")
+                            .text("Could not update Undo")
                             .secondary_text(error.to_string())
                             .buttons(gtk::ButtonsType::Close)
                             .build();

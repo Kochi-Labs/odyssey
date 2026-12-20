@@ -18,7 +18,13 @@ pub(super) struct Journal {
 
 struct Record {
     handle: fs::File,
-    download: Option<Checkpoint>,
+    partial: Option<Partial>,
+}
+
+#[derive(Clone)]
+enum Partial {
+    Download(Checkpoint),
+    Upload { id: String, offset: u64 },
 }
 
 fn root() -> PathBuf {
@@ -38,7 +44,17 @@ impl Journal {
     }
 
     pub fn checkpoint(&self) -> Option<Checkpoint> {
-        self.lock.lock().unwrap().as_ref()?.download.clone()
+        match self.lock.lock().unwrap().as_ref()?.partial.as_ref()? {
+            Partial::Download(checkpoint) => Some(checkpoint.clone()),
+            Partial::Upload { .. } => None,
+        }
+    }
+
+    pub fn upload(&self) -> Option<String> {
+        match self.lock.lock().unwrap().as_ref()?.partial.as_ref()? {
+            Partial::Upload { id, .. } => Some(id.clone()),
+            Partial::Download(_) => None,
+        }
     }
 
     pub fn offset(&self) -> u64 {
@@ -46,11 +62,28 @@ impl Journal {
             .lock()
             .unwrap()
             .as_ref()
-            .and_then(|r| r.download.as_ref())
-            .map_or(0, |d| d.offset)
+            .and_then(|r| r.partial.as_ref())
+            .map_or(0, |partial| match partial {
+                Partial::Download(d) => d.offset,
+                Partial::Upload { offset, .. } => *offset,
+            })
     }
 
     pub fn save(&self, item: &Item, download: Option<&Checkpoint>) -> io::Result<()> {
+        self.store(item, download.cloned().map(Partial::Download))
+    }
+
+    pub fn save_upload(&self, item: &Item, id: &str, offset: u64) -> io::Result<()> {
+        self.store(
+            item,
+            Some(Partial::Upload {
+                id: id.into(),
+                offset,
+            }),
+        )
+    }
+
+    fn store(&self, item: &Item, partial: Option<Partial>) -> io::Result<()> {
         let Some(version) = &item.version else {
             return Ok(());
         };
@@ -73,18 +106,20 @@ impl Journal {
             item.target.uri(),
             version
         )?;
-        if let Some(download) = download {
-            writeln!(file, "{download}")?;
+        match &partial {
+            Some(Partial::Download(download)) => writeln!(file, "{download}")?,
+            Some(Partial::Upload { id, offset }) => writeln!(file, "upload-v1 {id} {offset}")?,
+            None => (),
+        }
+        if file.as_file().metadata()?.len() > MAX_BYTES {
+            return Err(io::ErrorKind::InvalidInput.into());
         }
         let mut guard = self.lock.lock().unwrap();
         if guard.as_ref().is_some_and(|r| !owns(&r.handle, &self.path)) {
             return Err(io::ErrorKind::InvalidData.into());
         }
         let handle = file.persist(&self.path)?;
-        *guard = Some(Record {
-            handle,
-            download: download.cloned(),
-        });
+        *guard = Some(Record { handle, partial });
         Ok(())
     }
 
@@ -93,7 +128,7 @@ impl Journal {
         if let Some(record) = guard.as_ref()
             && owns(&record.handle, &self.path)
         {
-            if let Some(partial) = &record.download {
+            if let Some(Partial::Download(partial)) = &record.partial {
                 partial.discard();
             }
             let _ = fs::remove_file(&self.path);
@@ -116,7 +151,7 @@ pub(super) fn owns(handle: &fs::File, path: &std::path::Path) -> bool {
         && (open.dev(), open.ino()) == (link.dev(), link.ino())
 }
 
-fn parse(s: &str) -> Option<(Item, Option<Checkpoint>)> {
+fn parse(s: &str) -> Option<(Item, Option<Partial>)> {
     let mut lines = s.lines();
     let file = |uri: &str| {
         if let Ok((path, None)) = glib::filename_from_uri(uri) {
@@ -128,9 +163,20 @@ fn parse(s: &str) -> Option<(Item, Option<Checkpoint>)> {
     let source = file(lines.next()?)?;
     let target = file(lines.next()?)?;
     let version = lines.next()?;
-    let download = match lines.next() {
+    let partial = match lines.next() {
         Some(line) if !source.is_native() && target.is_native() => {
-            Some(Checkpoint::parse(line, target.path()?)?)
+            Some(Partial::Download(Checkpoint::parse(line, target.path()?)?))
+        }
+        Some(line) if source.is_native() && super::upload::supported(&target) => {
+            let (id, bytes) = line.strip_prefix("upload-v1 ")?.split_once(' ')?;
+            let offset = bytes.parse::<u64>().ok()?;
+            if !glib::uuid_string_is_valid(id) || offset > i64::MAX as u64 {
+                return None;
+            }
+            Some(Partial::Upload {
+                id: id.into(),
+                offset,
+            })
         }
         Some(_) => return None,
         None => None,
@@ -150,7 +196,7 @@ fn parse(s: &str) -> Option<(Item, Option<Checkpoint>)> {
             moving: false,
             started: true,
         },
-        download,
+        partial,
     ))
 }
 
@@ -191,13 +237,13 @@ pub(super) fn load() -> Vec<(Journal, Item)> {
             if text.len() as u64 > MAX_BYTES {
                 return None;
             }
-            let (item, download) = parse(&text)?;
+            let (item, partial) = parse(&text)?;
             Some((
                 Journal {
                     path,
                     lock: std::sync::Arc::new(std::sync::Mutex::new(Some(Record {
                         handle,
-                        download,
+                        partial,
                     }))),
                 },
                 item,
@@ -228,7 +274,7 @@ fn download_records_require_a_safe_stage_name_and_local_target() {
         "f".repeat(64)
     );
     let valid = format!("{header}{line}");
-    let (_, Some(saved)) = parse(&valid).unwrap() else {
+    let (_, Some(Partial::Download(saved))) = parse(&valid).unwrap() else {
         panic!()
     };
     assert_eq!(saved.to_string(), line);
@@ -237,6 +283,27 @@ fn download_records_require_a_safe_stage_name_and_local_target() {
         valid.replace("download-v1 ", "download-v1 ../"),
         valid.replace(" 5 ", " -5 "),
         format!("{valid}\nextra"),
+    ] {
+        assert!(parse(&bad).is_none());
+    }
+}
+
+#[test]
+fn upload_records_require_a_uuid_and_local_source_on_a_supported_backend() {
+    let prefix = format!(
+        "file:///tmp/input\nsftp://host/output\n{}\n",
+        "a".repeat(64)
+    );
+    let id = glib::uuid_string_random();
+    let valid = format!("{prefix}upload-v1 {id} 131072");
+    assert!(parse(&valid).is_some());
+    for bad in [
+        valid.replace("sftp:", "dav:"),
+        valid.replace("file:///tmp/input", "sftp://other/input"),
+        valid.replace(id.as_str(), "../other"),
+        valid.replace("131072", "-1"),
+        format!("{valid} extra"),
+        format!("{valid}\nmore"),
     ] {
         assert!(parse(&bad).is_none());
     }
@@ -254,7 +321,7 @@ fn discard_leaves_replaced_checkpoints_alone() {
     assert!(owns(&file, &record.path));
     *record.lock.lock().unwrap() = Some(Record {
         handle: file,
-        download: None,
+        partial: None,
     });
     fs::rename(&record.path, dir.path().join("old")).unwrap();
     fs::write(&record.path, "other instance").unwrap();
