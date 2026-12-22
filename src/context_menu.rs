@@ -578,7 +578,10 @@ impl FileMenu {
                 menu.append_section(None, section);
             }
         }
-        let popup = gtk::PopoverMenu::from_model_full(&menu, gtk::PopoverMenuFlags::NESTED);
+        // A nested popup takes its own grab on hover, dismissing our
+        // non-autohiding parent before the pointer reaches later actions.
+        // Keep submenus in the same surface and open them on activation.
+        let popup = gtk::PopoverMenu::from_model(Some(&menu));
         popup.set_halign(gtk::Align::Start);
         popup.insert_action_group("files", Some(&actions));
         self.popup.replace(Some((popup.downgrade(), targets)));
@@ -1027,6 +1030,13 @@ mod tests {
                     let menu = find(&view, &|p: &gtk::PopoverMenu| p.is_visible()).unwrap();
                     assert!(!menu.is_autohide(), "GTK must not swallow outside presses");
                     let outside = gesture(main.upcast_ref(), 0);
+                    let root_page = menu.visible_submenu().unwrap();
+                    for page in ["Open In", "Quick Actions"] {
+                        menu.set_visible_submenu(Some(page));
+                        assert_eq!(menu.visible_submenu().as_deref(), Some(page));
+                        menu.set_visible_submenu(Some(&root_page));
+                        assert!(menu.is_visible());
+                    }
                     press(a, b);
                     wait_for(|| menu.parent().is_none());
                     assert!(outside.widget().is_none(), "remove the temporary handler");
