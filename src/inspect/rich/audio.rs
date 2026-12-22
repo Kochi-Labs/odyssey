@@ -52,10 +52,10 @@ impl Pcm {
                 self.tick += 1;
             }
         }
-        for bytes in self.bytes.chunks_exact_mut(2) {
-            let sample = i16::from_le_bytes([bytes[0], bytes[1]]);
+        for bytes in self.bytes.as_chunks_mut::<2>().0 {
+            let sample = i16::from_le_bytes(*bytes);
             let scaled = (i32::from(sample) * i32::from(volume) / 100) as i16;
-            bytes.copy_from_slice(&scaled.to_le_bytes());
+            *bytes = scaled.to_le_bytes();
         }
         Ok(Some(&self.bytes))
     }

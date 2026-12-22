@@ -44,11 +44,11 @@ fn members(
                 &[b'A'; 512],
             )?,
             _ => {
-                for bytes in noise.chunks_exact_mut(4) {
+                for bytes in noise.as_chunks_mut::<4>().0 {
                     seed ^= seed << 13;
                     seed ^= seed >> 17;
                     seed ^= seed << 5;
-                    bytes.copy_from_slice(&seed.to_le_bytes());
+                    *bytes = seed.to_le_bytes();
                 }
                 emit(&format!("media/{group:02}/{id:06}.bin"), &noise)?;
             }

@@ -71,7 +71,7 @@ impl MoveReview {
             return Err(io::ErrorKind::InvalidData.into());
         }
         let offset = self.revision.len() - WORDS * 8 - 1;
-        let mut words = self.revision[offset..].chunks_exact(8);
+        let mut words = self.revision[offset..].as_chunks::<8>().0.iter();
         for meta in [
             fs::metadata(source.parent().unwrap())?,
             fs::symlink_metadata(source)?,
@@ -79,7 +79,7 @@ impl MoveReview {
             fs::symlink_metadata(target)?,
         ] {
             for field in identity(&meta) {
-                if words.next() != Some(field.to_le_bytes().as_slice()) {
+                if words.next() != Some(&field.to_le_bytes()) {
                     return Err(io::Error::other("A move location changed"));
                 }
             }

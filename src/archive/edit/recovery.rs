@@ -80,14 +80,14 @@ fn slot(target: &Path) -> PathBuf {
 fn version(meta: &Metadata) -> [u8; STAMP] {
     // An exchange changes ctime on Linux for both inodes.
     let mut bytes = [0; STAMP];
-    for (out, value) in bytes.chunks_exact_mut(8).zip([
+    for (out, value) in bytes.as_chunks_mut::<8>().0.iter_mut().zip([
         meta.dev(),
         meta.ino(),
         meta.len(),
         meta.mtime() as u64,
         meta.mtime_nsec() as u64,
     ]) {
-        out.copy_from_slice(&value.to_le_bytes());
+        *out = value.to_le_bytes();
     }
     bytes
 }

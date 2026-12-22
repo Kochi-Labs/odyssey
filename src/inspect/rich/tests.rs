@@ -226,7 +226,9 @@ fn isolated_word_first_page_contains_the_source_text() {
     assert!(
         small
             .pixels
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .any(|c| c[0] > 200 && c[1] < 150 && c[2] < 150)
     );
 }
