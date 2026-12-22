@@ -54,6 +54,21 @@ fn gallery_follows_selection_and_releases_images() {
             model.select_item(1, true);
             switch("gallery");
             assert_eq!(window.action_state("view"), Some("gallery".to_variant()));
+            // If GTK has already mapped the selected tile, a key press can
+            // arrive before the next tick or the asynchronous image decode.
+            if let Some(grid) = strip()
+                && find(grid.upcast_ref(), &|l: &gtk::Label| {
+                    l.is_mapped() && l.text() == "b.png"
+                })
+                .is_some()
+            {
+                assert!(
+                    grid.focus_child().is_some_and(|row| {
+                        find(&row, &|l: &gtk::Label| l.text() == "b.png").is_some()
+                    }),
+                    "mapped gallery row must receive keyboard focus immediately"
+                );
+            }
             wait_for(|| preview().is_some_and(|p| p.intrinsic_width() == 400));
             let grid = strip().unwrap();
             assert_eq!(grid.orientation(), gtk::Orientation::Horizontal);

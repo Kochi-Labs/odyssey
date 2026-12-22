@@ -182,6 +182,16 @@ impl Grid {
             None
         };
         if let Some(pos) = previewed.or(focus) {
+            // A cached preview can appear before the next frame clock tick.
+            // Focus an already mapped tile now so the first arrow key starts
+            // there. Unbound tiles still need the scroll and tick fallback.
+            if strip
+                && let Some(row) = active.rows.bound_row(pos)
+                && row.is_mapped()
+                && row.grab_focus()
+            {
+                return;
+            }
             active.rows.focus_position(&active.grid, pos);
         } else {
             active.grid.grab_focus();
