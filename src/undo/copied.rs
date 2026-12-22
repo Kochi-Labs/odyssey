@@ -65,27 +65,25 @@ impl Batch {
         output: File,
         staged: Option<fs::Metadata>,
     ) {
-        // Reopen the exact output through procfs. Retaining a writable
-        // descriptor would stop the user executing the copy (ETXTBSY).
+        // A descriptor reopened from an anonymous temporary file retains
+        // its deleted name after linkat. Pin the published directory entry
+        // so its procfs link follows the subsequent move into Trash.
         let receipt = staged.and_then(|meta| {
-            let item = File::options()
-                .read(true)
-                .custom_flags(libc::O_PATH)
-                .open(fd_path(&output))
-                .ok()?;
-            let pins = Pins {
-                item: Arc::new(item),
-                parent: parent.clone(),
-            };
-            let version = Version::from(&meta)
-                .verify(&pins, &original, &original, true)
-                .ok()?;
+            let pins = Pins::open_with_parent(&original, parent.clone()).ok()?;
+            let version = Version::from(&meta);
+            if !same_object(&pins.item, meta).ok()? {
+                return None;
+            }
+            let version = version.verify(&pins, &original, &original, true).ok()?;
             Some(Item {
                 original,
                 pins,
                 change: Change::Copy(version),
             })
         });
+        // Keep the original inode alive through verification, then release
+        // the writable descriptor so the copy can be executed.
+        drop(output);
         if let Some(item) = receipt {
             self.remember(item);
         } else {

@@ -398,6 +398,13 @@ fn copy_undo_checks_versions_and_redo_restores_only_the_recorded_payload() {
             for round in 0..2 {
                 let undo = jobs.latest_undo().unwrap();
                 assert_eq!(undo.title(), "Undo Copy");
+                // The pin must follow the published name into Trash, even
+                // when the worker originally created an anonymous temporary file.
+                let pin = &undo.items[0].pins.item;
+                assert_eq!(
+                    fs::read_link(fd_path(pin)).unwrap(),
+                    copy.canonicalize().unwrap()
+                );
                 assert!(undo.details().contains("to Trash"));
                 jobs.undo(&undo).unwrap();
                 wait_idle(&jobs);
@@ -486,4 +493,25 @@ fn copy_receipts_reject_edits_links_and_replaced_names_or_folders() {
         );
         assert!(copy.exists());
     }
+}
+
+#[test]
+fn copy_receipt_rejects_a_substitution_before_the_name_is_pinned() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("output");
+    let original = File::create(&path).unwrap();
+    let staged = original.metadata().unwrap();
+    fs::rename(&path, root.path().join("moved")).unwrap();
+    let replacement = File::create(&path).unwrap();
+    replacement
+        .set_modified(staged.modified().unwrap())
+        .unwrap();
+    let parent = Arc::new(File::open(root.path()).unwrap());
+    let mut batch = Batch::default();
+    batch.copied(path.clone(), &parent, original, Some(staged));
+    assert_eq!((batch.len(), batch.omitted()), (0, 1));
+    assert_eq!(
+        path.metadata().unwrap().ino(),
+        replacement.metadata().unwrap().ino()
+    );
 }
