@@ -16,12 +16,16 @@ use std::{
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 #[path = "compare-launch/assessment.rs"]
 mod assessment;
+#[path = "compare-launch/context.rs"]
+mod context;
 #[path = "compare-launch/evidence.rs"]
 mod evidence;
 #[path = "compare-launch/million.rs"]
 mod million;
 
 const HELP: &str = "compare-launch --million BINARY  (five launches, JSON lines to stdout)
+compare-launch --write-context NEW.json BASE_MANIFEST BASELINE NEW_MANIFEST CANDIDATE
+    --host NAME --session NAME --filesystem NAME --package NAME --features NAME --cache NAME --thermal-policy NAME
 compare-launch --assess CONTROL1.jsonl CONTROL2.jsonl TRIAL.jsonl
 compare-launch BASELINE CANDIDATE --context RUN.json --ready-desktop --pairs 30 --output NEW.jsonl
 compare-launch BASELINE CANDIDATE --output NEW.jsonl
@@ -289,12 +293,7 @@ fn ticks_per_second() -> Result<u32> {
 fn benchmark(opts: Options) -> Result<ExitCode> {
     let smoke = env::current_exe()?.with_file_name("smoke-linux");
     let hz = ticks_per_second()?;
-    let [before, after] = opts.binaries.each_ref().map(|path| -> Result<_> {
-        Ok(
-            glib::compute_checksum_for_data(glib::ChecksumType::Sha256, &fs::read(path)?)
-                .ok_or("SHA256 unavailable")?,
-        )
-    });
+    let [before, after] = opts.binaries.each_ref().map(context::digest);
     let hashes = [before?, after?];
     if let Some(context) = &opts.context {
         assessment::check_context(context, [&hashes[0], &hashes[1]])?;
@@ -305,9 +304,7 @@ fn benchmark(opts: Options) -> Result<ExitCode> {
             (smoke.clone(), "smoke_sha256"),
             (env::current_exe()?, "harness_sha256"),
         ] {
-            let hash =
-                glib::compute_checksum_for_data(glib::ChecksumType::Sha256, &fs::read(path)?)
-                    .ok_or("SHA256 unavailable")?;
+            let hash = context::digest(path)?;
             if context[field] != hash.as_str() {
                 return Err(format!("incorrect {field}").into());
             }
@@ -425,6 +422,11 @@ fn main() -> ExitCode {
 
 fn run() -> Result<ExitCode> {
     let args: Vec<_> = env::args_os().skip(1).collect();
+    if let [mode, rest @ ..] = args.as_slice()
+        && mode == "--write-context"
+    {
+        return context::write(rest, &env::current_exe()?);
+    }
     if let [mode, a, b, trial] = args.as_slice()
         && mode == "--assess"
     {

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run with GNU gettext 0.26+ and Python 3. --update rewrites only the template.
+# Run with GNU gettext 0.26+ and rustc. --update rewrites only the template.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export LC_ALL=C.UTF-8
@@ -62,16 +62,5 @@ done < po/LINGUAS
 
 # Runtime substitutions require exact named tokens, even if a translator
 # dropped the rust-format flag or added a valid Rust format specifier.
-python3 - "$tmp"/*.mo <<'PY'
-import gettext, re, sys
-
-def placeholders(text):
-    return sorted(re.findall(r'\{[a-z_]+\}|[{}]', text))
-
-for path in sys.argv[1:]:
-    with open(path, 'rb') as stream:
-        for key, translated in gettext.GNUTranslations(stream)._catalog.items():
-            source = key[0] if isinstance(key, tuple) else key
-            if source and placeholders(source) != placeholders(translated):
-                sys.exit(f'{path}: placeholder mismatch for {key!r}: {translated!r}')
-PY
+rustc --edition=2024 scripts/check-i18n.rs -o "$tmp/check-i18n"
+"$tmp/check-i18n" "$tmp"/*.mo

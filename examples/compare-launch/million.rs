@@ -5,8 +5,7 @@ const FILES: u32 = 1_000_000;
 
 pub(super) fn run(binary: &OsString) -> Result<ExitCode> {
     let smoke = env::current_exe()?.with_file_name("smoke-linux");
-    let hash = glib::compute_checksum_for_data(glib::ChecksumType::Sha256, &fs::read(binary)?)
-        .ok_or("SHA256 unavailable")?;
+    let hash = context::digest(binary)?;
     let hz = ticks_per_second()?;
     let root = tempfile::Builder::new()
         .prefix("odyssey-million-")

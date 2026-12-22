@@ -26,7 +26,9 @@ jobs:
       - uses: actions/checkout@v4
       - name: Check Rust extraction, plurals and named placeholders
         run: |
-          dnf -y install gettext python3 findutils diffutils
+          dnf -y install gettext rust findutils diffutils
+          rustc --edition=2024 --test scripts/check-i18n.rs -o /tmp/check-i18n-tests
+          /tmp/check-i18n-tests
           scripts/check-i18n.sh
 
   core:

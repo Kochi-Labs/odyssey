@@ -6,16 +6,17 @@ use std::io::{BufRead, BufReader};
 const N: usize = 30;
 type Arms = [Vec<Value>; 2];
 
+pub(super) const CONDITIONS: [&str; 7] = [
+    "host",
+    "session",
+    "filesystem",
+    "package",
+    "features",
+    "cache",
+    "thermal_policy",
+];
 pub(super) fn check_context(context: &Value, hashes: [&str; 2]) -> Result<()> {
-    for key in [
-        "host",
-        "session",
-        "filesystem",
-        "package",
-        "features",
-        "cache",
-        "thermal_policy",
-    ] {
+    for key in CONDITIONS {
         if context[key].as_str().is_none_or(|s| s.trim().is_empty()) {
             return Err(format!("missing condition {key}").into());
         }
