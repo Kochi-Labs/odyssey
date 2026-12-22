@@ -17,6 +17,7 @@ use std::{
 #[derive(Debug)]
 pub(crate) struct Conflict {
     pub description: String,
+    pub can_rename: bool,
     kinds: [gio::FileType; 2],
 }
 
@@ -84,9 +85,17 @@ fn valid(name: &str) -> bool {
 }
 
 impl Conflict {
-    pub(crate) fn new(kinds: [gio::FileType; 2], source: String, target: String) -> Self {
+    pub(crate) fn new(
+        kinds: [gio::FileType; 2],
+        source: String,
+        target: String,
+        can_rename: bool,
+    ) -> Self {
         use gio::FileType::{Directory, Regular};
         let message = match kinds {
+            _ if !can_rename => {
+                "The server cannot identify this version. Skip or cancel and select it again."
+            }
             [Directory, Directory] => {
                 "Both are folders. Keep Both uses a separate folder without merging."
             }
@@ -96,6 +105,7 @@ impl Conflict {
             _ => "The item types differ or a link is involved. Keep Both uses a separate name.",
         };
         Self {
+            can_rename,
             description: format!("Source {source}\nDestination {target}\n{message}"),
             kinds,
         }
@@ -111,11 +121,12 @@ impl Conflict {
             [kind(meta), kind(existing)],
             describe(source, meta),
             describe(target, existing),
+            true,
         )
     }
 
     pub(crate) fn automatic(&self, policy: Option<Policy>) -> Option<Choice> {
-        let policy = policy.filter(|p| self.kinds == p.kinds)?;
+        let policy = policy.filter(|p| self.kinds == p.kinds && (!p.keep || self.can_rename))?;
         Some(if policy.keep {
             Choice::KeepBoth
         } else {
@@ -163,8 +174,12 @@ impl Conflict {
         area.append(&repeat);
         dialog.add_button("Cancel Batch", gtk::ResponseType::Cancel);
         dialog.add_button("Skip", gtk::ResponseType::Reject);
-        dialog.add_button("Keep Both", gtk::ResponseType::Accept);
+        dialog
+            .add_button("Keep Both", gtk::ResponseType::Accept)
+            .set_visible(self.can_rename);
+        name.set_visible(self.can_rename);
         let rename = dialog.add_button("Use New Name", gtk::ResponseType::Apply);
+        rename.set_visible(self.can_rename);
         rename.set_sensitive(false);
         name.connect_changed(move |entry| rename.set_sensitive(valid(&entry.text())));
         // An external cancellation or a closing parent must release the
@@ -264,11 +279,13 @@ fn names_are_single_components_and_repeat_applies_only_to_matching_pairs() {
         assert!(valid(other.to_str().unwrap()));
         assert_ne!(other, name);
     }
-    let make = |kinds| Conflict::new(kinds, String::new(), String::new());
+    let make = |kinds| Conflict::new(kinds, String::new(), String::new(), true);
     let pair = make([Regular, Directory]);
     assert!(pair.repeat(&Choice::Rename("one".into())).is_none());
     assert!(pair.repeat(&Choice::Cancel).is_none());
     let policy = pair.repeat(&Choice::KeepBoth);
+    let unverified = Conflict::new([Regular, Directory], String::new(), String::new(), false);
+    assert!(unverified.automatic(policy).is_none());
     assert!(matches!(pair.automatic(policy), Some(Choice::KeepBoth)));
     assert!(make([Directory, Regular]).automatic(policy).is_none());
     assert!(make([Regular, Regular]).automatic(policy).is_none());

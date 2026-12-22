@@ -404,7 +404,7 @@ fn details(
     let later = total - completed - failed - 1;
     format!(
         "{status}\nSource  {source:?}\nRequested destination  {target}\n\
-         Items in job  {total}\nEarlier items · {completed} completed · {failed} failed\n\
+         Items in job  {total}\nEarlier items · {completed} completed · {failed} failed or skipped\n\
          Remaining after this item  {later}"
     )
 }
@@ -483,7 +483,7 @@ mod tests {
         assert!(text.contains(r#""/to/\\n""#));
         assert_eq!(text.lines().count(), 6);
         assert!(text.contains("Current item completed"));
-        assert!(text.contains("Earlier items · 2 completed · 1 failed"));
+        assert!(text.contains("Earlier items · 2 completed · 1 failed or skipped"));
         assert!(text.contains("Remaining after this item  3"));
     }
 

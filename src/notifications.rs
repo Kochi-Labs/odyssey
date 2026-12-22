@@ -134,6 +134,11 @@ pub(crate) fn install(app: &gtk::Application, jobs: &Jobs) {
                         "File operation needs attention",
                         &format!("{} of {} items failed.", job.failed, job.total),
                     ),
+                    Some(Outcome::Complete) if job.skipped > 0 => send(
+                        &app,
+                        "File operation complete",
+                        &format!("{} completed · {} skipped", job.completed, job.skipped),
+                    ),
                     Some(Outcome::Complete) => send(
                         &app,
                         "File operation complete",

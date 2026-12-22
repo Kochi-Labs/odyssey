@@ -48,6 +48,7 @@ fn item(source: gio::File, target: gio::File) -> Item {
         started: false,
         moving: false,
         version: None,
+        reviewed_parent: None,
     }
 }
 
@@ -1212,4 +1213,45 @@ fn suspended_uploads_protect_the_local_working_copy_until_discarded() {
         job.discard();
         assert!(!needs_source(&local));
     }
+}
+
+#[test]
+fn reviewed_download_cannot_follow_a_replaced_destination() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = gio::File::for_path(temp.path());
+    let out = temp.path().join("out");
+    fs::create_dir(&out).unwrap();
+    fs::write(temp.path().join("source"), "selected").unwrap();
+    fs::write(out.join("file"), "existing").unwrap();
+    let cancel = gio::Cancellable::new();
+    let mut request = item(root.child("source"), root.child("out").child("file"));
+    assert!(matches!(
+        transfer(&mut request, None, &cancel, &mut |_, _| {}),
+        Ok(Outcome::Conflict(_))
+    ));
+    let job = Job::new(VecDeque::from([request]), Journal::new(), State::Conflict);
+    fs::rename(&out, temp.path().join("previous")).unwrap();
+    fs::create_dir(&out).unwrap();
+    job.resolve(Choice::Rename("another".into()));
+    let mut request = job.items.borrow_mut().pop_front().unwrap();
+    assert!(transfer(&mut request, None, &cancel, &mut |_, _| {}).is_err());
+    assert_eq!(fs::read_dir(&out).unwrap().count(), 0);
+    assert_eq!(
+        fs::read(temp.path().join("previous/file")).unwrap(),
+        b"existing"
+    );
+}
+
+#[test]
+fn missing_source_version_requires_reselection_before_an_alternate() {
+    let root = gio::File::for_path("/tmp");
+    let request = item(root.child("source"), root.child("target"));
+    let job = Job::new(VecDeque::from([request]), Journal::new(), State::Conflict);
+    for choice in [Choice::Rename("new".into()), Choice::KeepBoth] {
+        job.resolve(choice);
+        assert!(job.state.get() == State::Conflict);
+        assert!(job.items.borrow()[0].target.equal(&root.child("target")));
+    }
+    job.resolve(Choice::Skip);
+    assert_eq!(job.skipped.get(), 1);
 }

@@ -191,14 +191,15 @@ impl Plan {
     }
 
     pub fn scan(roots: [PathBuf; 2], verify: bool, cancel: &gio::Cancellable) -> io::Result<Self> {
-        let [a, b] = roots;
-        let roots = [a.canonicalize()?, b.canonicalize()?];
-        if roots[0].starts_with(&roots[1]) || roots[1].starts_with(&roots[0]) {
+        // Preserve the paths displayed to the user for the worker's identity
+        // checks. A retargeted pane must not authorize writes to its old path.
+        let canonical = [roots[0].canonicalize()?, roots[1].canonicalize()?];
+        if canonical[0].starts_with(&canonical[1]) || canonical[1].starts_with(&canonical[0]) {
             return Err(io::Error::other(
                 "Choose two distinct folders that do not overlap.",
             ));
         }
-        let dirs = [open(&roots[0])?, open(&roots[1])?];
+        let dirs = [open(&canonical[0])?, open(&canonical[1])?];
         let mut plan = Self::default();
         let mut scan = Scan {
             roots,

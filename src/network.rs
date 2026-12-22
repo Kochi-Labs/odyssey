@@ -28,6 +28,7 @@ struct Item {
     moving: bool,
     started: bool,
     version: Option<String>,
+    reviewed_parent: Option<std::sync::Arc<std::fs::File>>,
 }
 
 #[derive(PartialEq, Eq, Clone, Copy)]
@@ -239,6 +240,7 @@ pub(crate) fn submit_with_owner(
                 moving,
                 started: false,
                 version: None,
+                reviewed_parent: None,
             })
         })
         .collect();
@@ -264,6 +266,7 @@ pub(crate) fn with_queued_transfer(source: gio::File, target: gio::File, check: 
         moving: false,
         started: false,
         version: None,
+        reviewed_parent: None,
     };
     let job = Job::new(VecDeque::from([item]), Journal::new(), State::Waiting);
     JOBS.with_borrow_mut(|jobs| jobs.push(job.clone()));
@@ -441,7 +444,14 @@ impl Job {
                         });
                     });
                     buttons.append(&review);
-                    add("Keep Both", |j| j.resolve(Choice::KeepBoth));
+                    if self
+                        .items
+                        .borrow()
+                        .front()
+                        .is_some_and(|i| i.version.is_some())
+                    {
+                        add("Keep Both", |j| j.resolve(Choice::KeepBoth));
+                    }
                 } else {
                     add(
                         if self.state.get() == State::Paused {
@@ -470,6 +480,15 @@ impl Job {
     }
 
     fn resolve(&self, choice: Choice) {
+        if matches!(choice, Choice::Rename(_) | Choice::KeepBoth)
+            && self
+                .items
+                .borrow()
+                .front()
+                .is_none_or(|i| i.version.is_none())
+        {
+            return;
+        }
         self.conflict.take();
         match choice {
             Choice::Skip => {

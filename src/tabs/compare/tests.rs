@@ -87,3 +87,22 @@ fn reviewed_copy_rejects_edits_late_collisions_and_replaced_directories() {
         assert!(!paths[1].join(name).exists());
     }
 }
+
+#[test]
+fn retargeted_destination_link_invalidates_the_preview() {
+    let (tmp, [left, right]) = folders();
+    let alias = tmp.path().join("pane");
+    let other = tmp.path().join("other");
+    fs::create_dir(&other).unwrap();
+    fs::write(left.join("selected"), b"selected").unwrap();
+    symlink(&right, &alias).unwrap();
+    let plan = Plan::scan([left, alias.clone()], false, &gio::Cancellable::new()).unwrap();
+    fs::remove_file(&alias).unwrap();
+    symlink(&other, &alias).unwrap();
+    let jobs = Jobs::default();
+    plan.submit(&jobs, [true]).unwrap();
+    wait(&jobs);
+    assert_eq!(jobs.snapshots()[0].failed, 1);
+    assert!(!right.join("selected").exists());
+    assert!(!other.join("selected").exists());
+}
