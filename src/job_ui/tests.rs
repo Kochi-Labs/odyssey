@@ -340,3 +340,68 @@ fn verify_paste(window: &gtk::ApplicationWindow, jobs: &Jobs, directory: &Direct
     fs::remove_dir(dest).unwrap();
     wait_for(|| model.n_items() == 0);
 }
+
+#[test]
+#[ignore = "requires a display and a private session bus"]
+fn interrupted_local_record_is_reviewed_without_touching_either_path() {
+    crate::tests::in_private_trash_session(
+        "job_ui::tests::interrupted_local_record_is_reviewed_without_touching_either_path",
+        |home| {
+            use crate::local_recovery::{Action, Journal, available};
+            gtk::init().unwrap();
+            let source = home.join("source");
+            let target = home.join("target");
+            std::fs::write(&source, b"first").unwrap();
+            std::fs::write(&target, b"second").unwrap();
+            let mut journal = Journal::new(true, 1);
+            journal.begin(Action::Copy, &source, Some(&target));
+            assert!(!available());
+            drop(journal);
+            assert!(available());
+
+            let button = gtk::MenuButton::builder().label("Operations").build();
+            recovery::install(&button);
+            let jobs = Jobs::default();
+            let popover = panel(&jobs, &Rc::new(Cell::new(false)));
+            button.set_popover(Some(&popover));
+            let window = gtk::Window::builder()
+                .child(&button)
+                .default_width(540)
+                .build();
+            window.present();
+            wait_for(|| button.label().as_deref() == Some("Operations · Review"));
+            button.popup();
+            let toggle = find(popover.upcast_ref(), &|button: &gtk::CheckButton| {
+                button.label().as_deref() == Some("Keep interruption records")
+            })
+            .unwrap();
+            wait_for(|| toggle.is_sensitive());
+            assert!(!toggle.is_active());
+            toggle.set_active(true);
+            wait_for(|| toggle.is_sensitive() && crate::local_recovery::enabled());
+            let row = || find(popover.upcast_ref(), &|_: &gtk::Expander| true);
+            wait_for(|| row().is_some());
+            assert!(!available());
+            button.popdown();
+            wait_for(available);
+            button.popup();
+            wait_for(|| row().is_some());
+            let entry = row().unwrap();
+            entry.set_expanded(true);
+            let dismiss = find(entry.upcast_ref(), &|b: &gtk::Button| {
+                b.label().as_deref() == Some("Dismiss record")
+            })
+            .unwrap();
+            wait_for(|| toggle.is_sensitive() && toggle.is_active());
+            toggle.set_active(false);
+            wait_for(|| toggle.is_sensitive() && !crate::local_recovery::enabled());
+            dismiss.emit_clicked();
+            wait_for(|| button.label().as_deref() == Some("Operations") && row().is_none());
+            button.popdown();
+            window.close();
+            assert!(!available());
+            assert_eq!(std::fs::read(source).unwrap(), b"first");
+            assert_eq!(std::fs::read(target).unwrap(), b"second");
+        },
+    );
+}

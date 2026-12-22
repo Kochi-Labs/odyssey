@@ -40,8 +40,8 @@ fn queued_and_running_cancellation_preserve_exactly_unfinished_items() {
         let mut work = state.pending.pop_front().unwrap();
         let mut next = work.next;
         let queue = jobs.clone();
-        work.next = Box::new(move |cancel, progress, batch| {
-            let result = next(cancel, progress, batch);
+        work.next = Box::new(move |cancel, progress, batch, journal| {
+            let result = next(cancel, progress, batch, journal);
             queue.cancel(running);
             result
         });
@@ -98,8 +98,8 @@ fn concurrent_rename_does_not_absorb_or_erase_an_in_progress_redo() {
         let x = file("x");
         let y = file("y");
         fs::write(&x, "concurrent").unwrap();
-        work.next = Box::new(move |cancel, progress, batch| {
-            let result = next(cancel, progress, batch);
+        work.next = Box::new(move |cancel, progress, batch, journal| {
+            let result = next(cancel, progress, batch, journal);
             if x.exists() {
                 queue.remember(Batch::rename(x.clone(), y.clone()).unwrap());
             }

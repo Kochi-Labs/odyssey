@@ -19,6 +19,7 @@ mod inspect;
 mod job_copy;
 mod job_ui;
 mod jobs;
+mod local_recovery;
 mod network;
 mod notifications;
 mod open_with;

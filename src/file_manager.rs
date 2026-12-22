@@ -308,7 +308,7 @@ pub(super) fn run(app: &gtk::Application, on_demand: bool) -> Result<glib::ExitC
     } else {
         Some(app.hold())
     };
-    let jobs = Jobs::default();
+    let jobs = Jobs::with_user_preferences();
     crate::notifications::install(app, &jobs);
     let registration = register(&bus, app, &jobs)?;
     let lost = Rc::new(Cell::new(false));

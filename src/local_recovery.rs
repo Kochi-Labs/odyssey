@@ -1,0 +1,227 @@
+//! A worker records only its active local item. This is a review hint after a
+//! process exit. No path from disk is ever passed to an operation or queried.
+mod preference;
+mod store;
+pub(crate) use preference::{enabled, set_enabled};
+use std::{
+    ffi::OsStr,
+    io,
+    os::unix::ffi::OsStrExt,
+    path::{Path, PathBuf},
+};
+use store::Record;
+
+fn root() -> PathBuf {
+    std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .unwrap_or_else(|| gtk::glib::home_dir().join(".local/state"))
+        .join("odyssey/local")
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Action {
+    Copy = 1,
+    Move,
+    Rename,
+    Trash,
+}
+
+pub(crate) struct Review {
+    handle: Record,
+    pub operation: &'static str,
+    pub source: PathBuf,
+    pub target: Option<PathBuf>,
+    pub completed: usize,
+    pub failed: usize,
+    pub total: usize,
+}
+
+impl Review {
+    pub fn discard(&self) -> io::Result<()> {
+        self.handle.discard()
+    }
+
+    fn decode(handle: Record, bytes: &[u8]) -> Option<Self> {
+        let (&action, mut remaining) = bytes.strip_prefix(b"ODL1")?.split_first()?;
+        let operation = match action {
+            1 => "Copy",
+            2 => "Move",
+            3 => "Rename",
+            4 => "Move to Trash",
+            _ => return None,
+        };
+        let mut count = || {
+            let (number, rest) = remaining.split_at_checked(8)?;
+            remaining = rest;
+            usize::try_from(u64::from_le_bytes(number.try_into().ok()?)).ok()
+        };
+        let total = count()?;
+        let completed = count()?;
+        let failed = count()?;
+        if completed.checked_add(failed)? >= total {
+            return None;
+        }
+        let mut paths = remaining.split(|&byte| byte == 0);
+        let source = PathBuf::from(OsStr::from_bytes(paths.next()?));
+        let target = paths
+            .next()
+            .map(|raw| PathBuf::from(OsStr::from_bytes(raw)));
+        if !source.is_absolute()
+            || paths.next().is_some()
+            || (action == Action::Trash as u8) != target.is_none()
+            || target.as_ref().is_some_and(|path| !path.is_absolute())
+        {
+            return None;
+        }
+        Some(Self {
+            handle,
+            operation,
+            source,
+            target,
+            total,
+            completed,
+            failed,
+        })
+    }
+}
+
+fn load_at(root: &Path) -> io::Result<Vec<Review>> {
+    store::load_valid(root, |(handle, data)| Review::decode(handle, &data))
+}
+
+pub(crate) fn load() -> io::Result<Vec<Review>> {
+    load_at(&root())
+}
+
+pub(crate) fn available() -> bool {
+    load().is_ok_and(|records| !records.is_empty())
+}
+
+// Creating state under the source would mutate the tree and could export
+// the active record with the copy. Resolve symlinks in existing ancestors
+// even before the private directory has been created.
+fn inside_source(root: &Path, source: &Path) -> io::Result<bool> {
+    use std::{fs, os::unix::fs::MetadataExt};
+    if root.starts_with(source) {
+        return Ok(true);
+    }
+    let meta = match fs::symlink_metadata(source) {
+        Ok(meta) if meta.is_dir() => meta,
+        Ok(_) => return Ok(false),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    for parent in root.ancestors() {
+        let resolved = match parent.canonicalize() {
+            Ok(path) => path,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        };
+        for ancestor in resolved.ancestors() {
+            let item = fs::metadata(ancestor)?;
+            if (item.dev(), item.ino()) == (meta.dev(), meta.ino()) {
+                return Ok(true);
+            }
+        }
+        return Ok(false);
+    }
+    Ok(true)
+}
+
+pub(crate) struct Journal {
+    root: Option<PathBuf>,
+    record: Option<Record>,
+    data: Vec<u8>,
+    total: usize,
+    completed: usize,
+    failed: usize,
+    unavailable: bool,
+}
+
+impl Journal {
+    pub fn new(enabled: bool, total: usize) -> Self {
+        Self {
+            root: enabled.then(root),
+            record: None,
+            data: Vec::new(),
+            total,
+            completed: 0,
+            failed: 0,
+            unavailable: false,
+        }
+    }
+
+    // Recording is best effort. An unwritable state directory must not prevent
+    // a user from moving files to free space. Surface failures in Operations.
+    pub fn transfer(&mut self, action: Action, source: &Path, destination: &Path, name: &OsStr) {
+        if self.root.is_some() && !self.unavailable {
+            self.begin(action, source, Some(&destination.join(name)));
+        }
+    }
+
+    pub fn begin(&mut self, action: Action, source: &Path, target: Option<&Path>) {
+        let Some(root) = self.root.as_deref() else {
+            return;
+        };
+        if self.unavailable {
+            return;
+        }
+        if !source.is_absolute()
+            || target.is_some_and(|p| !p.is_absolute())
+            || source
+                .as_os_str()
+                .len()
+                .saturating_add(target.map_or(0, |p| p.as_os_str().len()))
+                > store::MAX_BYTES - 30
+            || inside_source(root, source).unwrap_or(true)
+            || target.is_some_and(|path| root.starts_with(path))
+        {
+            self.disable();
+            return;
+        }
+        let data = &mut self.data;
+        data.clear();
+        data.extend_from_slice(b"ODL1");
+        data.push(action as u8);
+        for value in [self.total, self.completed, self.failed] {
+            data.extend_from_slice(&(value as u64).to_le_bytes());
+        }
+        data.extend_from_slice(source.as_os_str().as_bytes());
+        if let Some(path) = target {
+            data.push(0);
+            data.extend_from_slice(path.as_os_str().as_bytes());
+        }
+        let result = match &mut self.record {
+            Some(handle) => handle.replace(data),
+            None => Record::create(root, data).map(|handle| self.record = Some(handle)),
+        };
+        if result.is_err() {
+            self.disable();
+        }
+    }
+
+    fn disable(&mut self) {
+        self.unavailable = true;
+        if let Some(handle) = self.record.take() {
+            let _ = handle.discard();
+        }
+    }
+
+    pub fn outcome(&mut self, success: bool) {
+        if success {
+            self.completed += 1;
+        } else {
+            self.failed += 1;
+        }
+    }
+
+    // A worker that unwinds or exits without finish() leaves a review record.
+    pub fn finish(self) -> bool {
+        let cleanup_failed = self.record.is_some_and(|record| record.discard().is_err());
+        self.unavailable || cleanup_failed
+    }
+}
+
+#[cfg(test)]
+mod tests;
