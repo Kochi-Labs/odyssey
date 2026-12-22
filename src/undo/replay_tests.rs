@@ -247,3 +247,96 @@ fn mixed_move_records_only_same_volume_items() {
     assert_eq!(fs::read(out.join("b")).unwrap(), b"cross-volume");
     assert!(!b.exists());
 }
+
+#[test]
+fn undo_new_folder_rejects_nonempty_replacements_links_and_moved_parents() {
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join("folder");
+    let moved = root.path().join("moved");
+    fs::create_dir(&folder).unwrap();
+    let name = Path::new("New\nFolder");
+    let path = folder.join(name);
+    let batch = Batch::create_folder(&folder, name).unwrap();
+    assert_eq!(batch.title(), "Undo New Folder");
+    assert_eq!(batch.details().lines().count(), 1);
+    assert!(batch.details().contains("to Trash"));
+    let reject = || {
+        batch
+            .reverse(0, |_| panic!("unexpected commit"))
+            .1
+            .unwrap_err()
+    };
+    fs::write(path.join(".hidden"), b"keep").unwrap();
+    assert!(reject().to_string().contains("no longer empty"));
+    assert_eq!(fs::read(path.join(".hidden")).unwrap(), b"keep");
+    fs::remove_file(path.join(".hidden")).unwrap();
+    let old = folder.join("old");
+    fs::rename(&path, &old).unwrap();
+    fs::create_dir(&path).unwrap();
+    reject();
+    assert!(path.is_dir() && old.is_dir());
+    fs::remove_dir(&path).unwrap();
+    symlink(&old, &path).unwrap();
+    reject();
+    assert!(path.is_symlink() && old.is_dir());
+    fs::remove_file(&path).unwrap();
+    fs::rename(&old, &path).unwrap();
+    fs::rename(&folder, &moved).unwrap();
+    fs::create_dir(&folder).unwrap();
+    fs::rename(moved.join(name), &path).unwrap();
+    reject();
+    assert!(path.is_dir());
+}
+
+#[test]
+#[ignore = "requires a private D-Bus session and GVfs"]
+fn new_folder_undo_keeps_the_same_inode_and_redo_recovers_from_conflicts() {
+    crate::tests::in_private_trash_session(
+        "undo::replay_tests::new_folder_undo_keeps_the_same_inode_and_redo_recovers_from_conflicts",
+        |home| {
+            let jobs = Jobs::default();
+            let name = Path::new("Project");
+            let path = home.join(name);
+            jobs.remember(Batch::create_folder(home, name).unwrap());
+            let initial = path.metadata().unwrap();
+            for _ in 0..2 {
+                let undo = jobs.latest_undo().unwrap();
+                assert_eq!(undo.title(), "Undo New Folder");
+                jobs.undo(&undo).unwrap();
+                wait_idle(&jobs);
+                assert!(!path.exists());
+                let redo = jobs.latest_redo().unwrap();
+                assert_eq!(redo.title(), "Redo New Folder");
+                assert!(redo.details().contains("from Trash"));
+                let Change::RestoreNewFolder(item) = &redo.items[0].change else {
+                    panic!("missing receipt")
+                };
+                let payload = item.payload.clone();
+                assert_eq!(payload.metadata().unwrap().ino(), initial.ino());
+
+                // Refuse a later occupant and leave the recorded payload intact.
+                fs::write(&path, b"occupied").unwrap();
+                jobs.redo(&redo).unwrap();
+                wait_idle(&jobs);
+                assert_eq!(fs::read(&path).unwrap(), b"occupied");
+                fs::remove_file(&path).unwrap();
+                let retry = jobs.latest_redo().unwrap();
+                assert_eq!(retry.title(), "Retry Redo");
+                fs::write(payload.join("new"), b"unexpected").unwrap();
+                jobs.redo(&retry).unwrap();
+                wait_idle(&jobs);
+                assert!(!path.exists());
+                assert_eq!(fs::read(payload.join("new")).unwrap(), b"unexpected");
+                fs::remove_file(payload.join("new")).unwrap();
+                jobs.redo(&jobs.latest_redo().unwrap()).unwrap();
+                wait_idle(&jobs);
+                let restored = path.metadata().unwrap();
+                assert_eq!(
+                    (restored.ino(), restored.mode()),
+                    (initial.ino(), initial.mode())
+                );
+                assert!(!payload.exists());
+            }
+        },
+    );
+}

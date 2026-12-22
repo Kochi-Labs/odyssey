@@ -18,6 +18,7 @@ use crate::trash::{self, TrashItem};
 const MAX_BATCHES: usize = 16;
 const MAX_ITEMS: usize = 64;
 
+mod folder;
 mod history;
 pub(crate) use history::History;
 
@@ -39,6 +40,13 @@ fn fd_path(file: &File) -> PathBuf {
 }
 
 impl Pins {
+    fn duplicate(&self) -> io::Result<Self> {
+        Ok(Self {
+            item: self.item.try_clone()?,
+            parent: self.parent.try_clone()?,
+        })
+    }
+
     fn open(path: &Path) -> io::Result<Self> {
         let parent = File::options()
             .read(true)
@@ -119,6 +127,8 @@ impl RenameSource {
 
 #[derive(Debug)]
 enum Change {
+    NewFolder,
+    RestoreNewFolder(TrashItem),
     Rename(PathBuf),
     Move {
         current: PathBuf,
@@ -143,6 +153,8 @@ impl Item {
         let name = self.original.file_name().unwrap();
         let parent = &self.pins.parent;
         match &self.change {
+            Change::NewFolder => self.undo_folder(committed)?,
+            Change::RestoreNewFolder(item) => self.redo_folder(item, committed)?,
             Change::Rename(current) | Change::Move { current, .. } => {
                 let other = match &self.change {
                     Change::Move { destination, .. } => {
@@ -178,12 +190,9 @@ impl Item {
                 // A new Trash operation gets a different payload and record.
                 // Reuse neither the old Trash key nor an unverified replacement.
                 self.pins.verify(&self.original, &self.original)?;
-                let pins = Pins {
-                    item: self.pins.item.try_clone()?,
-                    parent: parent.try_clone()?,
-                };
+                let pins = self.pins.duplicate()?;
                 trash::move_to_trash(&self.original)?;
-                let inverse = Self::trashed(&self.original, pins);
+                let inverse = Self::trashed(&self.original, pins, Change::Trash);
                 let recorded = inverse.is_some();
                 committed(inverse.map(Arc::new));
                 if !recorded {
@@ -202,7 +211,7 @@ impl Item {
         Ok(())
     }
 
-    fn trashed(original: &Path, pins: Pins) -> Option<Self> {
+    fn trashed(original: &Path, pins: Pins, change: fn(TrashItem) -> Change) -> Option<Self> {
         // GIO does not return the generated Trash key. Follow the original
         // descriptor to distinguish entries with duplicate basenames.
         let payload = fs::read_link(fd_path(&pins.item)).ok()?;
@@ -214,7 +223,7 @@ impl Item {
         Some(Self {
             original: original.into(),
             pins,
-            change: Change::Trash(item),
+            change: change(item),
         })
     }
 }
@@ -294,7 +303,7 @@ impl Batch {
     pub fn trash(&mut self, original: &Path) -> io::Result<()> {
         let pins = Pins::open(original).ok();
         trash::move_to_trash(original)?;
-        if let Some(receipt) = pins.and_then(|pins| Item::trashed(original, pins)) {
+        if let Some(receipt) = pins.and_then(|pins| Item::trashed(original, pins, Change::Trash)) {
             self.remember(receipt);
         } else {
             self.omitted += 1;
@@ -346,6 +355,8 @@ impl Batch {
             };
         }
         match (&self.items[0].change, self.redo) {
+            (Change::NewFolder, _) => "Undo New Folder",
+            (Change::RestoreNewFolder(_), _) => "Redo New Folder",
             (Change::Rename(_), false) => "Undo Rename",
             (Change::Move { .. }, false) => "Undo Move",
             (Change::Trash(_), false) => "Undo Move to Trash",
@@ -364,6 +375,10 @@ impl Batch {
             .map(|item| {
                 let original = &item.original;
                 match &item.change {
+                    Change::NewFolder => format!("Move the empty folder {original:?} to Trash"),
+                    Change::RestoreNewFolder(_) => {
+                        format!("Restore the empty folder {original:?} from Trash")
+                    }
                     Change::Rename(current) | Change::Move { current, .. } => {
                         let verb = if matches!(item.change, Change::Rename(_)) {
                             "Rename"
@@ -402,6 +417,12 @@ impl Batch {
                     return error;
                 }
                 let recovery = match (&item.change, self.redo) {
+                    (Change::NewFolder, _) => {
+                        "Only an empty original folder can be moved to Trash. Check it before retrying."
+                    }
+                    (Change::RestoreNewFolder(_), _) => {
+                        "Check the original name and the empty folder in Trash, then choose Retry Redo."
+                    }
                     (Change::Trash(_), false) => {
                         "Free the original name and choose Retry Undo, or use Restore in Trash."
                     }
