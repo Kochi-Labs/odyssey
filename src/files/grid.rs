@@ -517,8 +517,7 @@ impl Tile {
         });
         if !visible {
             if self.request.take().is_some() {
-                let (mime, _) = gio::content_type_guess(Some(info.display_name().as_str()), None);
-                self.fallback(&mime);
+                self.fallback(&super::filename_mime(&info.display_name()));
             }
         } else if self.request.borrow().is_none() {
             let Some(request) = thumbnails::request(info, file, &self.icon, *kind) else {
@@ -561,7 +560,7 @@ impl Tile {
             super::bind_folder_icon(&self.icon);
             return;
         }
-        let (mime, _) = gio::content_type_guess(Some(name.as_str()), None);
+        let mime = super::filename_mime(&name);
         self.fallback(&mime);
         let kind = crate::inspect::ThumbnailKind::from_mime(&mime);
         let image = crate::inspect::image_mime(&mime);

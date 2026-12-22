@@ -65,6 +65,26 @@ fn bind_file_icon(icon: &gtk::Image, mime: &str) {
     }
 }
 
+// Minimal desktops may lack shared-mime-info. Match the image preview
+// formats by suffix when the row has no usable type, without reading files.
+fn filename_mime(name: &str) -> glib::GString {
+    if let Some((_, ext)) = name.rsplit_once('.') {
+        for (suffix, mime) in [
+            ("jpg", "image/jpeg"),
+            ("jpeg", "image/jpeg"),
+            ("png", "image/png"),
+            ("gif", "image/gif"),
+            ("webp", "image/webp"),
+            ("bmp", "image/bmp"),
+        ] {
+            if ext.eq_ignore_ascii_case(suffix) {
+                return mime.into();
+            }
+        }
+    }
+    gio::content_type_guess(Some(name), None).0
+}
+
 fn file_icon(mime: &str) -> gio::ThemedIcon {
     // Put a recolorable document before GIO's full-color fallbacks.
     let generic = gio::content_type_get_generic_icon_name(mime);
@@ -306,8 +326,7 @@ impl Columns {
             // Empty files have no useful content type. Use the extension
             // from the bound row. Local metadata queries omit display-name.
             if mime == "application/x-zerosize" || gio::content_type_is_unknown(&mime) {
-                let (guess, _) = gio::content_type_guess(Some(name.text().as_str()), None);
-                bind_file_icon(icon, &guess);
+                bind_file_icon(icon, &filename_mime(&name.text()));
             } else {
                 bind_file_icon(icon, &mime);
             }
@@ -880,6 +899,8 @@ mod tests {
                 );
                 for (name, expected) in [
                     ("photo.jpg", "image-x-generic-symbolic"),
+                    ("photo.JPEG", "image-x-generic-symbolic"),
+                    ("photo.PnG", "image-x-generic-symbolic"),
                     ("unknown", "text-x-generic-symbolic"),
                 ] {
                     Columns::bind_icon(&icon, &info, &gtk::Label::new(Some(name)));
