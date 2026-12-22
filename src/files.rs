@@ -76,6 +76,7 @@ fn filename_mime(name: &str) -> glib::GString {
             ("gif", "image/gif"),
             ("webp", "image/webp"),
             ("bmp", "image/bmp"),
+            ("ico", "image/vnd.microsoft.icon"),
         ] {
             if ext.eq_ignore_ascii_case(suffix) {
                 return mime.into();

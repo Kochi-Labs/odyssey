@@ -43,6 +43,8 @@ cargo build --release --locked
 cargo run --locked --example desktop-install -- install
 ```
 
+Run `cargo run --locked --example desktop-install -- verify` to check a user installation without launching it or changing files. This compares the executable, launchers, service, icon, metadata and translations against the local installation record. Run it with the same HOME and XDG_DATA_HOME as the install. It checks consistency only. A modified record cannot establish authenticity.
+
 The installer records checksums in `~/.local/share/odyssey/desktop-install.json`. It stops before replacing unrelated files or removing customized files. Keep the same `XDG_DATA_HOME` for upgrades and removal. If you installed Odyssey by hand, back up and move those old files before using the installer.
 
 Choose **Odyssey** in the application menu. Under **View → Odyssey → Desktop Integration**, choose **Use Odyssey for Folders** to change the folder association. Xfce also offers **Use Odyssey in Xfce** for its preferred file manager helper. A desktop-specific override can take precedence. Check the reported current handler after changing it. **Restore Previous Default** restores the saved folder association if Odyssey is still selected. Other file types retain their existing handlers.
@@ -113,6 +115,12 @@ Choose **Search options** beside the entry or press **Alt+Down** in the search f
 | Exact name | `notes.txt` | `Notes.txt` |
 | Wildcard pattern | `photo-??.p*` | `photo-01.png` |
 | Extension | `jpg, .png, tar.gz` | `photo.JPG`, `map.png`, `backup.tar.gz` |
+| Fuzzy | `rpt` | `report.pdf` |
+| Regular expression | `^log-[0-9]+[.]txt$` | `log-42.txt` |
+
+**Fuzzy** matches letters in order with gaps. **Regular expression** uses Rust regex syntax on filenames. Patterns are limited to 1 KiB, 32 nesting levels and a bounded compiled size. Invalid expressions show an error. File contents always use literal matching.
+
+Use **Save name filter** in Search options to reuse up to 12 filters in this pane. A filter remembers its name query, mode, item type and case setting. It excludes the folder, content phrase, tags and ratings. Closing the pane clears the filters.
 
 Wildcard patterns match the full name. Use `*` for any number of characters and `?` for one character. Extension lists accept optional leading dots and ignore spaces around commas.
 
@@ -142,6 +150,8 @@ The path bar shows the size of selected regular files. Hover over the total for 
 
 ### Custom file actions
 
+Search installed action packs by label or ID. Before restoring a previous version, compare its saved command with the current command. If the backup changes during review, reopen the manager and review it again.
+
 Open **View → Plugins…** to manage action packs or review custom actions. To review a command, select 1–64 local files or folders. You can also right-click the selection and choose **Quick Actions → Custom Actions…**. Define tools in `$XDG_CONFIG_HOME/odyssey/actions.conf` (normally `~/.config/odyssey/actions.conf`). For example, if Kate is installed at `/usr/bin/kate`, you can use the following entry.
 
 ```ini
@@ -157,6 +167,8 @@ The UTF-8 configuration file is limited to 64 KiB and 64 actions. Each action ac
 ### Open in Terminal
 
 In a build with `terminal-panel`, press **Ctrl+Shift+P** and choose **Terminal Panel** in a local folder. Each tab can run its own shell. Hiding it keeps the session alive. **Restart Here** starts a fresh shell in the active folder. **Ctrl+Shift+F6** returns focus to files.
+
+Use **Ctrl++**, **Ctrl+-** and **Ctrl+0** or the panel controls to zoom the current terminal from 60% to 240% or reset its size. Paste review displays control and directional characters so you can inspect them before sending the original text to the shell.
 
 Right-click empty space in a local folder or a single folder row and choose **Open in Terminal**. Odyssey sets the working directory directly. Set `TERMINAL` to an executable name or path to override the desktop choice. Otherwise Odyssey looks for `xdg-terminal-exec`, then `x-terminal-emulator`, then common installed terminals.
 
@@ -320,6 +332,7 @@ Only the owner or an administrator can edit local permissions. Odyssey checks id
 
 Press **Alt+P** in the file list or choose **Preview** to follow the selection. Changing the selection or closing the pane cancels the previous request. Preview skips symbolic links and special files, rejects incomplete reads and checks for changes during a read. Remote files need a known size.
 
+- **ICO files** can display a single static PNG or uncompressed 32-bit bitmap frame in Preview, Gallery and thumbnails. Odyssey reads up to 64 frame entries and accepts images up to 256 × 256 pixels. Older indexed bitmap encodings are unsupported.
 - **Images** support PNG, JPEG, BMP, the first frame of a GIF and static WebP when the corresponding system decoder is installed. Images are limited to 8 MiB and 8 million pixels. Odyssey applies embedded orientation when available. Use **Fit**, **100%**, **−** and **+** below the image to inspect details without rereading the file.
 - **Local PDFs and videos** use desktop thumbnails when available. For isolated previews, install Bubblewrap, Poppler utilities and FFmpeg. Use **Preview PDF** to navigate pages, **Show video poster** for stills, or **Play muted** for a silent preview. Raise **Volume** to opt into sound. Audio requires `/usr/bin/pacat` and a local PulseAudio or PipeWire Pulse socket. It uses a second isolated decoder and a bounded 24 kHz mono stream. An unavailable audio backend leaves the preview muted. Playback runs at up to 640 × 360 and 15 fps for up to a minute per request. Large or slow files can stop earlier. Use **Open With…** for full playback.
 - **Text** supports UTF-8 up to 64 KiB. For larger local files with a recognized text type, the pane labels the first 64 KiB as a partial preview and stops at a complete character. Larger remote text files show no preview.
@@ -333,6 +346,8 @@ Open **View** with the keyboard or mouse. **Details** shows metadata beside each
 Drag the icon size slider at the bottom right or click its small and large icons to zoom the current pane. Hover over the slider to see the pixel size. Turn on **View → Show Status Bar** if the slider is hidden. Use **Ctrl+0** to return to normal size.
 
 Right-click the toolbar or open **View → Customize Toolbar…** to show or hide navigation and search, add Up, Refresh or Quick Look, and reorder the file controls. The first enabled row appears farthest left. Smaller windows make room for the folder title by showing fewer controls. **View** and **More Actions** stay available.
+
+In **Customize Toolbar**, focus an item and press **Alt+↑** or **Alt+↓** to move it. Focus stays with the item. Choose **Apply** to keep the layout or **Cancel** to discard the changes.
 
 Right-click the sidebar or open **View → Customize Sidebar…** to choose Narrow, Standard or Wide and show or hide individual places, Tags and Folder Tree. These choices leave your bookmarks and files intact. **Apply** saves changes across windows and launches. **Reset** followed by **Apply** restores the defaults for the current dialog.
 
@@ -370,7 +385,7 @@ Press **F3** or choose **Tabs → Split View** to open a second pane at the curr
 
 Drag files to the other pane and choose **Copy Here** or **Move Here**. When names collide, local transfers open a review. For a network conflict, open **Operations → Review…**. Press **F3** again to keep the active pane, or **F4** to browse its folder in Column View. Transfers continue in **Operations** after you close a pane.
 
-For two different local folders, choose **More Actions → Panes → Compare Folders…**. The scan includes hidden files in shared subfolders. By default it compares file sizes and modification times. Select **Verify file contents when sizes match** for a byte comparison. You can cancel the scan.
+For two different local folders, choose **More Actions → Panes → Compare Folders…** or press **Ctrl+Shift+P** and search for **Compare Folders**. The scan includes hidden files in shared subfolders. By default it compares file sizes and modification times. Select **Verify file contents when sizes match** for a byte comparison. You can cancel the scan.
 
 Review the directions and total bytes before choosing **Copy Selected**. Select individual files, one direction, or **Both ways**. Only missing regular files in existing folders are eligible. Odyssey rechecks the source version and destination folder in the copy queue. An occupied name always stays untouched. Compare again to see what remains.
 

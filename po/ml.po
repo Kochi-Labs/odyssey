@@ -657,3 +657,138 @@ msgstr "മറ്റൊരു ഡ്രൈവിലേക്ക് മാറ്�
 
 msgid "Cannot save a cross-drive move record. The original was kept."
 msgstr "മറ്റൊരു ഡ്രൈവിലേക്ക് മാറ്റിയതിന്റെ രേഖ സംരക്ഷിക്കാനായില്ല. യഥാർത്ഥ ഇനം നിലനിർത്തി."
+
+msgid "Invalid or too complex regular expression"
+msgstr "റെഗുലർ എക്സ്പ്രഷൻ അസാധുവാണ് അല്ലെങ്കിൽ വളരെ സങ്കീർണ്ണമാണ്"
+
+msgid "Fuzzy"
+msgstr "ഏകദേശ തിരയൽ"
+
+msgid "Letters in order, e.g. rpt"
+msgstr "അക്ഷരങ്ങൾ ക്രമത്തിൽ, ഉദാ. rpt"
+
+msgid "Regular expression"
+msgstr "റെഗുലർ എക്സ്പ്രഷൻ"
+
+msgid "Match characters in order, with gaps allowed."
+msgstr "അക്ഷരങ്ങൾ ഇതേ ക്രമത്തിൽ വരണം. ഇടയിൽ മറ്റു അക്ഷരങ്ങൾ വരാം."
+
+msgid "Rust regex, up to 1 KiB. Use ^ and $ to match the full name."
+msgstr "Rust റെഗുലർ എക്സ്പ്രഷൻ, പരമാവധി 1 KiB. മുഴുവൻ പേരും പൊരുത്തപ്പെടാൻ ^ ഉം $ ഉം ഉപയോഗിക്കുക."
+
+msgid "Remove a saved filter before saving another."
+msgstr "മറ്റൊരു ഫിൽട്ടർ സൂക്ഷിക്കുന്നതിന് മുമ്പ് സൂക്ഷിച്ചിട്ടുള്ള ഒന്ന് നീക്കം ചെയ്യുക."
+
+msgid "Use at most 1 KiB without URLs or control characters."
+msgstr "URL അല്ലെങ്കിൽ നിയന്ത്രണ ചിഹ്നങ്ങൾ ഇല്ലാതെ പരമാവധി 1 KiB ഉപയോഗിക്കുക."
+
+msgid "Save name filter"
+msgstr "പേരിന്റെ ഫിൽട്ടർ സൂക്ഷിക്കുക"
+
+msgid "Keep up to 12 name filters until this pane closes."
+msgstr "ഈ പാളി അടയ്ക്കുന്നതുവരെ പേരിന്റെ പരമാവധി 12 ഫിൽട്ടറുകൾ സൂക്ഷിക്കാം."
+
+msgid "Compare Folders…"
+msgstr "ഫോൾഡറുകൾ താരതമ്യം ചെയ്യുക…"
+
+msgid "Open two local folders in Split View (F3) to compare them."
+msgstr "താരതമ്യം ചെയ്യാൻ വിഭജിച്ച കാഴ്ചയിൽ (F3) രണ്ട് പ്രാദേശിക ഫോൾഡറുകൾ തുറക്കുക."
+
+msgid "Compare Folders"
+msgstr "ഫോൾഡറുകൾ താരതമ്യം ചെയ്യുക"
+
+msgid "Left"
+msgstr "ഇടത്"
+
+msgid "Right"
+msgstr "വലത്"
+
+msgid "Compare shared subfolders, including hidden files. Links and missing folders are excluded. No deletions or replacements."
+msgstr "രണ്ടിടത്തുമുള്ള ഉപഫോൾഡറുകൾ മറഞ്ഞിരിക്കുന്ന ഫയലുകൾ ഉൾപ്പെടെ താരതമ്യം ചെയ്യും. ലിങ്കുകളും ഒരിടത്ത് മാത്രമുള്ള ഫോൾഡറുകളും ഒഴിവാക്കും. ഒന്നും നീക്കുകയോ മാറ്റിയെഴുതുകയോ ചെയ്യില്ല."
+
+msgid "Verify file contents when sizes match"
+msgstr "വലുപ്പം തുല്യമെങ്കിൽ ഫയലുകളുടെ ഉള്ളടക്കം പരിശോധിക്കുക"
+
+msgid "Compare"
+msgstr "താരതമ്യം ചെയ്യുക"
+
+msgid "Comparing folders…"
+msgstr "ഫോൾഡറുകൾ താരതമ്യം ചെയ്യുന്നു…"
+
+msgid "Comparison interrupted."
+msgstr "താരതമ്യം തടസ്സപ്പെട്ടു."
+
+msgid "Could not compare folders"
+msgstr "ഫോൾഡറുകൾ താരതമ്യം ചെയ്യാനായില്ല"
+
+msgid "Select missing files to copy. Up to 100 choices per comparison. Compare again after copying to see what remains."
+msgstr "പകർത്താൻ ഇല്ലാത്ത ഫയലുകൾ തിരഞ്ഞെടുക്കുക. ഓരോ താരതമ്യത്തിലും 100 വരെ തിരഞ്ഞെടുക്കാം. ബാക്കിയുള്ളവ കാണാൻ പകർത്തിയ ശേഷം വീണ്ടും താരതമ്യം ചെയ്യുക."
+
+msgid "Copy Selected"
+msgstr "തിരഞ്ഞെടുത്തവ പകർത്തുക"
+
+msgid "No files selected"
+msgstr "ഫയലുകളൊന്നും തിരഞ്ഞെടുത്തിട്ടില്ല"
+
+msgid "{selected} selected · {bytes} bytes"
+msgstr "തിരഞ്ഞെടുത്തത് {selected} · {bytes} ബൈറ്റുകൾ"
+
+msgid "Left → Right"
+msgstr "ഇടത് → വലത്"
+
+msgid "Right → Left"
+msgstr "വലത് → ഇടത്"
+
+msgid "Both ways"
+msgstr "ഇരുവശത്തേക്കും"
+
+msgid "Clear"
+msgstr "തിരഞ്ഞെടുപ്പ് നീക്കുക"
+
+msgid "Folders changed. Compare again before copying."
+msgstr "ഫോൾഡറുകൾ മാറി. പകർത്തുന്നതിന് മുമ്പ് വീണ്ടും താരതമ്യം ചെയ്യുക."
+
+msgid "Could not queue all copies"
+msgstr "എല്ലാ പകർപ്പുകളും ക്യൂവിൽ ചേർക്കാനായില്ല"
+
+msgid "Check Operations."
+msgstr "പ്രവർത്തനങ്ങൾ പരിശോധിക്കുക."
+
+msgid "Skipped existing item."
+msgstr "നിലവിലുള്ള ഇനം ഒഴിവാക്കി."
+
+msgid "The server cannot identify this version. Skip or cancel and select it again."
+msgstr "സെർവറിന് ഈ പതിപ്പ് തിരിച്ചറിയാനാകില്ല. ഇനം ഒഴിവാക്കുക അല്ലെങ്കിൽ റദ്ദാക്കി വീണ്ടും തിരഞ്ഞെടുക്കുക."
+
+msgid "Both are folders. Keep Both uses a separate folder without merging."
+msgstr "രണ്ടും ഫോൾഡറുകളാണ്. ‘രണ്ടും നിലനിർത്തുക’ തിരഞ്ഞെടുത്താൽ ഒന്നിപ്പിക്കാതെ വേറൊരു ഫോൾഡർ ഉപയോഗിക്കും."
+
+msgid "Keep Both uses a separate name. The existing file stays unchanged."
+msgstr "‘രണ്ടും നിലനിർത്തുക’ തിരഞ്ഞെടുത്താൽ മറ്റൊരു പേര് ഉപയോഗിക്കും. നിലവിലുള്ള ഫയൽ മാറില്ല."
+
+msgid "The item types differ or a link is involved. Keep Both uses a separate name."
+msgstr "ഇനങ്ങളുടെ തരം വ്യത്യസ്തമാണ് അല്ലെങ്കിൽ ഒരു ലിങ്കുണ്ട്. ‘രണ്ടും നിലനിർത്തുക’ തിരഞ്ഞെടുത്താൽ മറ്റൊരു പേര് ഉപയോഗിക്കും."
+
+msgid "Source"
+msgstr "ഉറവിടം"
+
+msgid "Destination"
+msgstr "ലക്ഷ്യസ്ഥാനം"
+
+msgid "An item with this name already exists"
+msgstr "ഈ പേരിൽ ഒരു ഇനം നിലവിലുണ്ട്"
+
+msgid "New name"
+msgstr "പുതിയ പേര്"
+
+msgid "Apply Skip or Keep Both to matching types in this batch"
+msgstr "ഈ കൂട്ടത്തിലെ സമാന തരങ്ങൾക്ക് ‘ഒഴിവാക്കുക’ അല്ലെങ്കിൽ ‘രണ്ടും നിലനിർത്തുക’ ബാധകമാക്കുക"
+
+msgid "Cancel Batch"
+msgstr "കൂട്ടം റദ്ദാക്കുക"
+
+msgid "Skip"
+msgstr "ഒഴിവാക്കുക"
+
+msgid "Use New Name"
+msgstr "പുതിയ പേര് ഉപയോഗിക്കുക"

@@ -189,6 +189,18 @@ fn both_walkers_traverse_nonmatching_folders_and_classify_links_separately() {
             "R*.???",
             vec!["sub/Report.PDF"],
         ),
+        (
+            ItemKind::Files,
+            NameMode::Fuzzy,
+            "rpt",
+            vec!["sub/Report.PDF"],
+        ),
+        (
+            ItemKind::Files,
+            NameMode::Regex,
+            r"^re.+\.pdf$",
+            vec!["sub/Report.PDF"],
+        ),
         (ItemKind::Folders, NameMode::Exact, "SUB", vec!["sub"]),
         (
             ItemKind::Links,
@@ -298,6 +310,38 @@ fn options_follow_scope_hide_links_preserve_tabs_and_clear_on_reveal() {
             assert_eq!(directory.n_items(), 3);
             assert_eq!(kind.selected(), 0);
 
+            mode.set_selected(7);
+            bar.entry.set_text("[");
+            assert!(bar.entry.has_css_class("error"));
+            assert!(directory.invalid_filter());
+            assert_eq!(directory.n_items(), 0);
+            bar.entry.set_text(r"^report\.pdf$");
+            assert!(!bar.entry.has_css_class("error"));
+            assert_eq!(directory.n_items(), 1);
+            let filter_button = |id: &str| {
+                find(panel.upcast_ref(), &|b: &gtk::Button| b.widget_name() == id).unwrap()
+            };
+            let saved = field("odyssey-saved-filters");
+            let save = filter_button("odyssey-save-filter");
+            kind.set_selected(1);
+            save.emit_clicked();
+            save.emit_clicked();
+            assert_eq!(saved.model().unwrap().n_items(), 1);
+            mode.set_selected(6);
+            bar.entry.set_text("rpt");
+            assert_eq!(directory.n_items(), 1);
+            save.emit_clicked();
+            assert_eq!(saved.model().unwrap().n_items(), 2);
+            reset.emit_clicked();
+            assert_eq!(directory.n_items(), 0);
+            saved.set_selected(0);
+            filter_button("odyssey-apply-filter").emit_clicked();
+            assert_eq!(directory.filter_options().mode, NameMode::Regex);
+            assert_eq!(directory.filter_options().kind, ItemKind::Files);
+            assert_eq!(directory.n_items(), 1);
+            assert_eq!(bar.entry.text(), r"^report\.pdf$");
+            filter_button("odyssey-remove-filter").emit_clicked();
+            assert_eq!(saved.model().unwrap().n_items(), 1);
             mode.set_selected(5);
             kind.set_selected(1);
             bar.entry.set_text("pdf, txt");
@@ -312,6 +356,16 @@ fn options_follow_scope_hide_links_preserve_tabs_and_clear_on_reveal() {
                         .is_some_and(|p| p.active.borrow().is_none() && p.results.n_items() == n)
                 })
             };
+            done(2);
+            mode.set_selected(7);
+            bar.entry.set_text("(");
+            done(0);
+            assert_eq!(
+                bar.panel.borrow().as_ref().unwrap().status.text(),
+                INVALID_REGEX
+            );
+            mode.set_selected(5);
+            bar.entry.set_text("pdf, txt");
             done(2);
             assert_eq!(crate::tests::summary(window.upcast_ref()), "2 items");
             assert_eq!(directory.n_items(), 3);

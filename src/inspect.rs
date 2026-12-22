@@ -39,7 +39,7 @@ pub(crate) async fn thumbnail(
 }
 
 const GALLERY_HINT: &str =
-    "Select a PNG, JPEG, GIF, WebP or BMP image, or a local PDF, Word document or video.";
+    "Select a PNG, JPEG, GIF, WebP, BMP or ICO image, or a local PDF, Word document or video.";
 
 pub(crate) fn remote(file: &gio::File) -> bool {
     crate::places::backend(file) == Backend::Remote

@@ -342,6 +342,14 @@ impl Directory {
         self.imp().filter_options.get()
     }
 
+    pub(crate) fn invalid_filter(&self) -> bool {
+        self.imp()
+            .matcher
+            .borrow()
+            .as_deref()
+            .is_some_and(SearchQuery::invalid)
+    }
+
     pub(crate) fn is_filtered(&self) -> bool {
         self.imp().matcher.borrow().is_some()
     }
@@ -1136,6 +1144,12 @@ impl Directory {
         let state = self.imp();
         let show_hidden = state.hidden.get() || self.is_trash();
         let query = state.matcher.borrow();
+        if query.as_deref().is_some_and(SearchQuery::invalid) {
+            return Rows {
+                snapshot,
+                visible: VisibleRows::default(),
+            };
+        }
         let entries = &snapshot.entries;
         let include = |i: usize| {
             let entry = &entries[i];

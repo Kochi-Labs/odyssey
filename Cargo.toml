@@ -22,6 +22,7 @@ rusqlite = { version = "0.32.1", optional = true }
 vte4-sys = { version = "0.10", optional = true }
 odyssey-core = { path = "crates/odyssey-core" }
 png = "0.18"
+regex = { version = "1", default-features = false, features = ["std", "unicode", "perf-dfa", "perf-inline", "perf-literal"] }
 futures-channel = "0.3"
 futures-util = { version = "0.3", default-features = false }
 libc = "0.2"

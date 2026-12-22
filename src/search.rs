@@ -5,9 +5,10 @@ mod content;
 mod index;
 mod options;
 mod results;
+mod saved;
 mod walk;
 use crate::directory::{SearchOptions, SearchQuery};
-use crate::i18n::{counts, plural, tr};
+use crate::i18n::{counts, mark, plural, tr};
 use results::{Paths, Results};
 #[cfg(test)]
 use walk::walk;
@@ -28,6 +29,7 @@ use odyssey_core::backend::Action;
 use crate::Directory;
 
 const PACKET_SIZE: usize = 512;
+const INVALID_REGEX: &str = mark("Invalid or too complex regular expression");
 
 #[derive(Default)]
 struct Pending {
@@ -204,6 +206,9 @@ impl Panel {
             let worker = gio::spawn_blocking(move || {
                 let send = |paths| outgoing.push(paths, &wake);
                 let query = SearchQuery::new(&query, options);
+                if query.invalid() {
+                    return Err(INVALID_REGEX);
+                }
                 let skipped = if root.is_native() {
                     let Some(path) = root.path() else {
                         return Ok(1);
@@ -229,7 +234,7 @@ impl Panel {
                             minimum,
                             &worker_cancel,
                         ) else {
-                            return Err(());
+                            return Err(mark("Could not load the annotation filter"));
                         };
                         walk::filtered(
                             path,
@@ -282,7 +287,7 @@ impl Panel {
                 panel.cancel.set_sensitive(false);
                 let count = panel.results.n_items();
                 panel.status.set_label(&match finished {
-                    Ok(Err(())) => tr("Could not load the annotation filter").to_string(),
+                    Ok(Err(message)) => tr(message).to_string(),
                     Ok(Ok(0)) if count == 0 => tr("No matches").to_string(),
                     Ok(Ok(0)) => counts(&tr("{count} found"), count, 0),
                     Ok(Ok(n)) if searching_text => {
@@ -624,6 +629,23 @@ impl SearchBar {
         self.panel.borrow().as_ref().map(|p| p.list.clone())
     }
 
+    fn warn_invalid_filter(&self, invalid: bool) {
+        if self.entry.has_css_class("error") == invalid {
+            return;
+        }
+        if invalid {
+            self.entry.add_css_class("error");
+            let message = tr(INVALID_REGEX);
+            self.entry.set_tooltip_text(Some(&message));
+            crate::accessibility::set_label(self.entry.upcast_ref(), &message);
+        } else {
+            self.entry.remove_css_class("error");
+            crate::accessibility::set_label(self.entry.upcast_ref(), &tr("Search by name"));
+            self.entry
+                .set_tooltip_text(Some(&tr("Search this folder (Ctrl+F)")));
+        }
+    }
+
     pub fn update(&self, directory: &Directory) {
         if self.syncing.get() {
             return;
@@ -662,6 +684,7 @@ impl SearchBar {
             body,
             move |scope| {
                 if scope.is_active() {
+                    bar.warn_invalid_filter(false);
                     if directory.is_filtered()
                         || directory.filter_options() != SearchOptions::default()
                     {
@@ -748,6 +771,7 @@ impl SearchBar {
             move |dir| {
                 if !bar.scope.is_active() {
                     bar.sync_settings(dir.filter_options());
+                    bar.warn_invalid_filter(dir.invalid_filter());
                     let text = dir.filter_text();
                     // Reopening a tab restores its filter without focusing the entry.
                     if !text.is_empty() || bar.settings() != SearchOptions::default() {
