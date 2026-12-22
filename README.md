@@ -30,33 +30,45 @@ cargo run --release --locked -- ~/Downloads
 
 For support, choose **View → About Odyssey** to copy the application version, GTK version, platform and build details. The dialog includes links to the guide and issue tracker. The same information is available without a graphical session through `odyssey --diagnostics`. Use `odyssey --version` for the version alone.
 
-### Install the desktop launcher for your user
+### Install Odyssey for your user
 
-Run these commands from the repository root. The launcher uses the `odyssey` executable on your **desktop session’s PATH**. If you just added `$HOME/.local/bin` to your login PATH, sign out and back in before testing. The `desktop-file-utils` package supplies the validation and MIME database commands.
+Build and install the launcher, application service, icon, Xfce helper and catalog entry from the repository root. Install `desktop-file-utils` to refresh the desktop database. The installer uses an absolute executable path and also works for upgrades.
 
 ```sh
 cargo build --release --locked
-data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
-app_id=io.github.kochi_labs.Odyssey
-desktop-file-validate "data/$app_id.desktop"
-install -Dm755 target/release/odyssey "$HOME/.local/bin/odyssey"
-install -Dm644 "data/$app_id.svg" "$data_home/icons/hicolor/scalable/apps/$app_id.svg"
-install -Dm644 "data/$app_id.desktop" "$data_home/applications/$app_id.desktop"
-install -Dm644 "data/$app_id.metainfo.xml" "$data_home/metainfo/$app_id.metainfo.xml"
-update-desktop-database "$data_home/applications"
+cargo run --locked --example desktop-install -- install
 ```
 
-Choose **Odyssey** from the application menu to open Home. For a local folder, choose **Open With → Odyssey** where the desktop offers folder handlers. You can check the same launch with `gio launch "$data_home/applications/$app_id.desktop" "/path/to/Folder With Spaces"`. Set a preferred file manager separately in your desktop settings if desired.
+The installer records checksums in `~/.local/share/odyssey/desktop-install.json`. It stops before replacing unrelated files or removing customized files. Keep the same `XDG_DATA_HOME` for upgrades and removal. If you installed Odyssey by hand, back up and move those old files before using the installer.
 
-To remove this user-local installation, run the following. If you selected Odyssey as your default, choose another file manager in desktop settings first.
+Choose **Odyssey** in the application menu. Under **View → Desktop Integration**, choose **Use Odyssey for Folders** to change the folder association. Xfce also offers **Use Odyssey in Xfce** for its preferred file manager helper. A desktop-specific override can take precedence. Check the reported current handler after changing it. **Restore Previous Default** restores the saved folder association if Odyssey is still selected. Other file types retain their existing handlers.
+
+**Notify me about background file operations** controls completion and error summaries. Your desktop controls notification delivery. Summaries omit filenames and network addresses. **View Operations** opens the running primary application's transfer panel. Independent windows launched by the FileManager1 service or by a direct remote command have their own queues and send summaries without an action. **Ctrl+J** opens the panel in the current window.
+
+To remove this user-local installation, first let transfers finish and close Odyssey. The uninstaller restores preferences set through Odyssey and removes its managed activation file. It preserves later choices made in other applications.
 
 ```sh
-data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
-app_id=io.github.kochi_labs.Odyssey
-rm -f "$HOME/.local/bin/odyssey" "$data_home/applications/$app_id.desktop" \
-    "$data_home/icons/hicolor/scalable/apps/$app_id.svg" "$data_home/metainfo/$app_id.metainfo.xml"
-update-desktop-database "$data_home/applications"
+cargo run --locked --example desktop-install -- uninstall
 ```
+
+For a system package, run `odyssey --restore-desktop` as each user who enabled integration before removing the package. Each account owns its settings. A running provider releases its name when it exits or you sign out.
+
+### Build Linux packages
+
+Use `cargo run --locked --example package-linux -- rpm` (or replace `rpm` with `deb` or `flatpak`) to create local artifacts under `target/packages`. Build native packages on the target distribution using its GTK development libraries and RPM or Debian packaging tools. The Flatpak bundle uses the installed GNOME 50 runtime and a host-built executable. Verify runtime compatibility before distribution. It requests access to home files and GVfs. Configure host defaults through desktop settings when using Flatpak.
+
+### Verify desktop integration
+
+Run `cargo test --locked --test desktop_install --test desktop_activation -- --include-ignored` on a private display with `dbus-run-session`, `gio`, `desktop-file-utils` and `appstreamcli` installed. The Rust tests use disposable profiles and start a separate session bus for activation.
+
+For release testing use a disposable login on each of Plasma, GNOME, Xfce and Cinnamon, with the same native build installed. Start with the original file manager selected. Run the first command, follow its instructions, then sign out and back in before the second command. Use the same persistent results directory across the two logins. Use the installed binary path for the package under test.
+
+```sh
+cargo run --locked --example desktop-release -- start ~/desktop-results ~/.local/bin/odyssey
+cargo run --locked --example desktop-release -- check ~/desktop-results ~/.local/bin/odyssey
+```
+
+The check validates the effective folder handler and the executables handling D-Bus requests. It also requires a tester to confirm real browser downloads, transfers with the desktop’s file manager, notifications, removable storage, accessibility and restoration. Use test files only. Collect the four completed JSON reports together and run `cargo run --locked --example desktop-release -- verify ~/desktop-results ~/.local/bin/odyssey`. Missing checks or a different executable fail verification.
 
 ### Browse a folder
 
@@ -128,7 +140,9 @@ Right-click empty space in a local folder or a single folder row and choose **Op
 
 ### Show in Folder from another app
 
-Run `odyssey --file-manager1` to handle **Open Folder** and **Show in Folder** requests on your desktop session bus. Keep it running while you need the service. Stop it with **Ctrl+C** after any background jobs finish. If another app already owns `org.freedesktop.FileManager1`, Odyssey exits and leaves that app in control. Ordinary launches do not claim the name. Odyssey leaves default applications and D-Bus activation settings unchanged.
+**View → Desktop Integration → Enable Activation** lets other applications start Odyssey on demand to open folders, reveal items and display properties. This is separate from the folder association. If another file manager owns the service, close it before enabling. Odyssey refuses to replace an active owner or overwrite a conflicting user service. **Disable Activation** removes the managed service file. Reopen the dialog to check the current settings.
+
+For a temporary session, run `odyssey --file-manager1` and stop it with **Ctrl+C** after any background jobs finish. The service handles `ShowFolders`, `ShowItems` and `ShowItemProperties`. Requests for remote locations require confirmation before connecting.
 
 For example, create a test file and request it from a second terminal in the same session.
 

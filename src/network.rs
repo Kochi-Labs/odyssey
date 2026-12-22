@@ -580,6 +580,13 @@ async fn run(job: Rc<Job>) {
     for folder in destination.iter().chain(moved_from.iter()) {
         refresh(folder);
     }
+    match job.state.get() {
+        State::Failed | State::Conflict => crate::notifications::network(true),
+        State::Finished => {
+            crate::notifications::network(job.skipped.get() > 0 || job.retained.get() > 0)
+        }
+        _ => {}
+    }
     schedule();
 }
 

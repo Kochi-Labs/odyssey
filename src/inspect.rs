@@ -124,7 +124,7 @@ fn details(file: &gio::File, info: &gio::FileInfo) -> Vec<(&'static str, String)
     rows
 }
 
-fn properties(list: &gtk::ListView, directory: &Directory, file: gio::File) {
+pub(super) fn properties(list: &gtk::ListView, directory: &Directory, file: gio::File) {
     let Some(parent) = list.root().and_downcast::<gtk::Window>() else {
         return;
     };

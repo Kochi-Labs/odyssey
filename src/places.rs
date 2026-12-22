@@ -11,6 +11,12 @@ use std::{path::PathBuf, rc::Rc};
 
 use gtk::{gio, glib, prelude::*};
 
+// D-Bus input validation runs on the bus worker, where constructing a
+// GVfs-backed GFile could itself require a synchronous D-Bus round trip.
+pub(crate) fn valid_remote_uri(uri: &str) -> bool {
+    location::remote_uri(uri).is_ok()
+}
+
 pub(super) fn sidebar(location: &Rc<Location>, jobs: &crate::jobs::Jobs) -> gtk::Box {
     let directory = &location.directory;
     let sidebar = gtk::Box::builder()

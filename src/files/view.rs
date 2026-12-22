@@ -472,6 +472,10 @@ impl View {
         navigation.append(Some("Refresh Folder"), Some("win.refresh"));
         navigation.append(Some("Toggle Places"), Some("win.toggle-places"));
         navigation.append(Some("Appearance…"), Some("win.appearance"));
+        navigation.append(
+            Some("Desktop Integration…"),
+            Some("win.desktop-integration"),
+        );
         navigation.append(Some("Find a Command…"), Some("win.commands"));
         navigation.append(Some("Keyboard Shortcuts"), Some("win.shortcut-guide"));
         navigation.append(Some("About Odyssey"), Some("win.support"));
