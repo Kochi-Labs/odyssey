@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.kochi_labs.Odyssey</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-only</project_license>
+  <name>Odyssey</name>
+  <summary>Browse local folders and network shares</summary>
+  <summary xml:lang="de">Lokale Ordner und Netzwerkfreigaben durchsuchen</summary>
+  <summary xml:lang="es">Explora carpetas locales y recursos compartidos en red</summary>
+  <summary xml:lang="fr">Parcourir les dossiers locaux et les partages réseau</summary>
+  <developer id="io.github.kochi_labs">
+    <name>Kochi Labs</name>
+  </developer>
+  <description>
+    <p>Odyssey is a file manager for Linux. Open folders in tabs or split the window to work in two locations. Filter by name, type or extension, and search inside local text files.</p>
+    <p>Preview images and text, inspect archives before extracting them, compare checksums and find duplicate files. Review interrupted network transfers and resume supported copies after reconnecting.</p>
+  </description>
+  <launchable type="desktop-id">io.github.kochi_labs.Odyssey.desktop</launchable>
+  <provides>
+    <binary>odyssey</binary>
+    <mediatype>inode/directory</mediatype>
+  </provides>
+  <categories>
+    <category>System</category>
+    <category>FileManager</category>
+  </categories>
+  <url type="homepage">https://github.com/Kochi-Labs/odyssey</url>
+  <url type="bugtracker">https://github.com/Kochi-Labs/odyssey/issues</url>
+  <url type="help">https://github.com/Kochi-Labs/odyssey#readme</url>
+  <content_rating type="oars-1.1" />
+</component>
