@@ -11,6 +11,15 @@ Each screen alternated two pairs per folder size against `eaf0313`. File count a
 - [Window shadow experiment](2026-12-23-shadow.jsonl) used an intermediate working tree with the transfer changes. The 1,000-file median count time went from 171.10 to 208.80 ms. At 100,000 files the median went from 230.15 to 198.20 ms, with 250 ms launch CPU, 260 ms settled CPU and 62.59 MiB RSS. The shadow change was discarded. The binary digest identifies this experimental build, which has no separate source commit.
 - [First-page icon scheduling and workflow changes](2026-12-23-icons.jsonl) used the staged default release built from the application sources at `71a0860`. At 1,000 files the launch CPU median went from 170 to 210 ms. At 100,000 files the median went from 245 to 230 ms. These comparisons include several changes and cannot isolate a causal effect. The [README](../../README.md#battery-screening) lists the principal results.
 
+## Installed executable on AC
+
+A [separate four-pair run per size](2026-12-23-install-ac.jsonl) compared `eaf0313` with the default release from `962cc6b` in a disposable user installation. All ten managed files passed the installer verification. The executable matched the [staged stress test](2026-12-23-stress.json) byte for byte. The laptop was charging with the balanced platform profile and `balance_performance` CPU preference. The same probes and fixtures ran with `--pairs 4` and without `--battery`.
+
+- At 1,000 files median count went from 128.65 to 127.50 ms. CPU through count was 115 ms in both builds. Cumulative CPU went from 125 to 120 ms and settled RSS from 60.84 to 61.39 MiB.
+- At 100,000 files median count went from 113.05 to 136.65 ms. CPU through count went from 150 to 185 ms, cumulative CPU from 155 to 190 ms and settled RSS from 62.32 to 63.09 MiB. The slowest candidate count took 233 ms.
+
+The screen returned status 1. It flagged count, first populated frame and both CPU measurements for the larger workload. Four pairs are insufficient for the paired confidence test. These samples predate the ICO decoder lint adjustment.
+
 ## Reproduction
 
 Build the application at both revisions using `cargo build --release --locked`. Keep each executable separately. Build the probes together with `cargo build --release --locked --example smoke-linux --example compare-launch`. Supply paths to the two executables. The short screening command used the following options.

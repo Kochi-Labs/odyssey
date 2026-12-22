@@ -29,7 +29,7 @@ pub(super) fn decode(bytes: &[u8]) -> io::Result<Pixbuf> {
     let dimension = |n: u8| if n == 0 { 256 } else { n as usize };
     let mut best = None;
     let mut largest = 0;
-    for entry in entries.chunks_exact(16) {
+    for entry in entries.as_chunks::<16>().0 {
         let offset = dword(&entry[12..]);
         let length = dword(&entry[8..]);
         if entry[3] != 0 || offset < end || length == 0 {
@@ -122,11 +122,11 @@ impl Frame<'_> {
             return Err(bad());
         }
         let (colors, mask) = self.data[40..].split_at(stride * self.height);
-        let alpha = colors.chunks_exact(4).any(|color| color[3] != 0);
+        let alpha = colors.as_chunks::<4>().0.iter().any(|color| color[3] != 0);
         let mut pixels = Vec::with_capacity(colors.len());
         for row in (0..self.height).rev() {
             let line = &colors[row * stride..(row + 1) * stride];
-            for (x, color) in line.chunks_exact(4).enumerate() {
+            for (x, color) in line.as_chunks::<4>().0.iter().enumerate() {
                 let a = if alpha {
                     color[3]
                 } else if mask[row * mask_stride + x / 8] & (0x80 >> (x % 8)) != 0 {

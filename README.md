@@ -671,6 +671,8 @@ The 23 December screening compared the default Rust release at `eaf0313` with a 
 
 Both workloads missed the 150 ms CPU and 50 MiB RSS targets. All eight launches had zero idle CPU ticks. A separate smaller-shadow experiment also missed both targets and was removed. The later network safeguards and new desktop workflows require another battery series. See the [screening notes and raw samples](docs/benchmarks/2026-12-23-screening.md).
 
+A later [installed-build screen on AC](docs/benchmarks/2026-12-23-screening.md#installed-executable-on-ac) at `962cc6b` also missed the memory target at both sizes. The 100,000-file median count rose from 113.05 to 136.65 ms and CPU through count rose from 150 to 185 ms over four alternating pairs.
+
 ### Launch on AC and battery
 
 We compared `7961e5f` with `ccdc0b2` (release binary SHA-256 prefix `0a15ec61bd98`) on a Core Ultra 5 125H with Fedora 44, Btrfs on NVMe, GTK 4.22.5, Cairo, Adwaita and AT-SPI. Each pair started two fresh processes in alternating order on a running desktop. Load time ends at the full sorted count. RSS and settled CPU were sampled four seconds later. CPU counters advance in 10 ms steps. [Paired measurements](https://github.com/Kochi-Labs/odyssey/pull/203)
