@@ -5,6 +5,165 @@ use std::{fs, time::Duration};
 
 #[test]
 #[ignore = "requires a private GTK display and D-Bus"]
+fn long_names_fit_the_grid_and_layout_changes_keep_selection() {
+    in_private_trash_session(
+        "files::view::gallery_tests::long_names_fit_the_grid_and_layout_changes_keep_selection",
+        |home| {
+            gtk::init().unwrap();
+            let app = gtk::Application::builder()
+                .application_id("io.github.kochi_labs.Odyssey.LayoutTest")
+                .flags(gio::ApplicationFlags::NON_UNIQUE)
+                .build();
+            app.register(gio::Cancellable::NONE).unwrap();
+            for index in 0..24 {
+                fs::write(
+                    home.join(format!(
+                        "Very_Long_Unbroken_Filename_{}_Report_{index:02}.txt",
+                        "Project".repeat(6)
+                    )),
+                    [],
+                )
+                .unwrap();
+            }
+            let directory = Directory::for_folder(&gio::File::for_path(home));
+            let model = directory.selection_model();
+            let _tabs = crate::show_browser(&app, directory, &Default::default());
+            let window = app.active_window().unwrap();
+            window.set_default_size(1894, 800);
+            let root = window.upcast_ref::<gtk::Widget>();
+            root.activate_action("win.view", Some(&"icons".to_variant()))
+                .unwrap();
+            let grid = || find(root, &|g: &gtk::GridView| g.is_mapped() && g.width() > 0);
+            wait_for(|| grid().is_some() && model.n_items() == 24);
+            let grid = grid().unwrap();
+            let name = || {
+                find(grid.upcast_ref(), &|l: &gtk::Label| {
+                    l.has_css_class("od-grid-name") && l.is_mapped() && l.width() > 0
+                })
+            };
+            wait_for(|| name().is_some());
+            let label = name().unwrap();
+            assert!(
+                label.width() < 160,
+                "name was {} px wide in a {} px grid",
+                label.width(),
+                grid.width()
+            );
+            assert_eq!(label.lines(), 2);
+            assert_eq!(label.tooltip_text().unwrap(), label.text());
+            let width = label.width();
+            model.select_item(2, true);
+            let open = || {
+                root.activate_action("win.icon-layout", None).unwrap();
+                let dialog = gtk::Window::list_toplevels()
+                    .into_iter()
+                    .find_map(|w| {
+                        w.downcast::<gtk::Dialog>()
+                            .ok()
+                            .filter(|d| d.title().as_deref() == Some("Icon Layout"))
+                    })
+                    .unwrap();
+                wait_for(|| dialog.is_mapped() && dialog.is_sensitive());
+                dialog
+            };
+            let dialog = open();
+            find(dialog.upcast_ref(), &|_: &gtk::Scale| true)
+                .unwrap()
+                .set_value(48.);
+            for first in ["Compact", "1 line"] {
+                find(dialog.upcast_ref(), &|d: &gtk::DropDown| {
+                    d.model()
+                        .unwrap()
+                        .item(0)
+                        .and_downcast::<gtk::StringObject>()
+                        .unwrap()
+                        .string()
+                        == first
+                })
+                .unwrap()
+                .set_selected(0);
+            }
+            dialog.response(gtk::ResponseType::Accept);
+            wait_for(|| {
+                !dialog.is_visible() && name().is_some_and(|l| l.lines() == 1 && l.width() < width)
+            });
+            assert!(model.is_selected(2));
+            let dialog = open();
+            let scale = find(dialog.upcast_ref(), &|_: &gtk::Scale| true).unwrap();
+            assert_eq!(scale.value(), 48.);
+            dialog.response(gtk::ResponseType::Other(1));
+            assert_eq!(scale.value(), 72.);
+            dialog.response(gtk::ResponseType::Cancel);
+            assert_eq!(name().unwrap().lines(), 1);
+            window.close();
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires a private GTK display and D-Bus"]
+fn icons_preview_local_images_by_default_and_respect_opt_out() {
+    in_private_trash_session(
+        "files::view::gallery_tests::icons_preview_local_images_by_default_and_respect_opt_out",
+        |home| {
+            gtk::init().unwrap();
+            let app = gtk::Application::builder()
+                .application_id("io.github.kochi_labs.Odyssey.IconsTest")
+                .flags(gio::ApplicationFlags::NON_UNIQUE)
+                .build();
+            app.register(gio::Cancellable::NONE).unwrap();
+            let pixels = Pixbuf::new(Colorspace::Rgb, false, 8, 800, 400).unwrap();
+            pixels.fill(0x13dd42ff);
+            fs::write(
+                home.join("pasted file.png"),
+                pixels.save_to_bufferv("png", &[]).unwrap(),
+            )
+            .unwrap();
+            let page = crate::show_browser(
+                &app,
+                Directory::for_folder(&gio::File::for_path(home)),
+                &Default::default(),
+            )
+            .initial_page();
+            let icons = || {
+                page.actions
+                    .activate_action("view", Some(&"icons".to_variant()))
+            };
+            icons();
+            let texture = || {
+                find(page.file_widget(), &|i: &gtk::Image| {
+                    i.is_mapped() && i.paintable().is_some_and(|p| p.is::<gtk::gdk::Texture>())
+                })
+            };
+            assert_eq!(
+                page.actions.action_state("thumbnails"),
+                Some(true.to_variant())
+            );
+            assert_eq!(
+                page.actions.action_state("remote-thumbnails"),
+                Some(false.to_variant())
+            );
+            wait_for(|| texture().is_some());
+            let icon = texture().unwrap();
+            let preview = icon.paintable().unwrap();
+            assert_eq!(preview.intrinsic_width(), 2 * preview.intrinsic_height());
+            page.actions.activate_action("thumbnails", None);
+            assert!(texture().is_none());
+            page.actions
+                .activate_action("view", Some(&"details".to_variant()));
+            icons();
+            assert_eq!(
+                page.actions.action_state("thumbnails"),
+                Some(false.to_variant())
+            );
+            assert!(texture().is_none());
+            app.active_window().unwrap().close();
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires a private GTK display and D-Bus"]
 fn gallery_follows_selection_and_releases_images() {
     in_private_trash_session(
         "files::view::gallery_tests::gallery_follows_selection_and_releases_images",
@@ -88,7 +247,10 @@ fn gallery_follows_selection_and_releases_images() {
             );
             wait_for(|| {
                 find(grid.upcast_ref(), &|i: &gtk::Image| {
-                    i.is_mapped() && i.paintable().is_some_and(|p| p.intrinsic_width() == 128)
+                    i.is_mapped()
+                        && i.paintable().is_some_and(|p| {
+                            p.is::<gtk::gdk::Texture>() && p.intrinsic_width() == 128
+                        })
                 })
                 .is_some()
             });

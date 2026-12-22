@@ -1,3 +1,4 @@
+use crate::i18n::tr;
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use gtk::{gdk, gio, glib, prelude::*};
@@ -198,7 +199,14 @@ impl FileMenu {
         let local = access.backend == Backend::Native;
         let remote = access.backend == Backend::Remote && access.allows(Action::Copy);
         let writable = access.allows(Action::Modify);
-        let menu = gio::Menu::new();
+        // Keep the same groups in every location. Skip empty sections when
+        // permissions or the current selection rule out their commands.
+        let open = gio::Menu::new();
+        let info = gio::Menu::new();
+        let edit = gio::Menu::new();
+        let clipboard = gio::Menu::new();
+        let quick = gio::Menu::new();
+        let tools = gio::Menu::new();
         let actions = gio::SimpleActionGroup::new();
         if selected.size() == 1 && !directory.is_trash() {
             let pos = selected.minimum();
@@ -207,7 +215,7 @@ impl FileMenu {
                 .and_downcast::<gio::FileInfo>()
                 .map(|info| info.file_type());
             if writable {
-                menu.append(Some("Rename…"), Some("win.rename"));
+                edit.append(Some("Rename…"), Some("win.rename"));
             }
             if directory.may_open(pos)
                 && matches!(
@@ -215,34 +223,57 @@ impl FileMenu {
                     Some(gio::FileType::Directory | gio::FileType::Regular)
                 )
             {
-                let open = gio::MenuItem::new(Some("Open"), None);
-                open.set_action_and_target_value(
+                let item = gio::MenuItem::new(Some("Open"), None);
+                item.set_action_and_target_value(
                     Some("list.activate-item"),
                     Some(&pos.to_variant()),
                 );
-                menu.append_item(&open);
+                open.append_item(&item);
                 if kind == Some(gio::FileType::Directory) {
-                    menu.append(Some("Open in New Tab"), Some("win.open-folder-tab"));
-                    menu.append(
+                    open.append(Some("Open in New Tab"), Some("win.open-folder-tab"));
+                    let destinations = gio::Menu::new();
+                    destinations.append(
                         Some("Open in Background Tab"),
                         Some("win.open-background-tab"),
                     );
-                    menu.append(
+                    destinations.append(
                         Some("Open Folder in Other Pane"),
                         Some("win.open-folder-other-pane"),
                     );
-                    menu.append(
+                    destinations.append(
                         Some("Open Folder in New Window"),
                         Some("win.open-folder-window"),
                     );
+                    open.append_submenu(Some("Open In"), &destinations);
                 }
                 if directory.is_regular_file_at(pos)
                     && let Some(file) = directory.file_at(pos)
                 {
                     if crate::places::library::can_save(&file.uri()) {
+                        if file.is_native() && file.has_uri_scheme("file") {
+                            add_action(
+                                &actions,
+                                &quick,
+                                "annotate",
+                                &tr("Tags and Rating…"),
+                                glib::clone!(
+                                    #[weak]
+                                    list,
+                                    #[strong]
+                                    file,
+                                    move || {
+                                        if let Some(parent) =
+                                            list.root().and_downcast::<gtk::ApplicationWindow>()
+                                        {
+                                            crate::places::library::annotate(parent, file.clone());
+                                        }
+                                    }
+                                ),
+                            );
+                        }
                         add_action(
                             &actions,
-                            &menu,
+                            &quick,
                             "star",
                             "Star File",
                             glib::clone!(
@@ -256,7 +287,7 @@ impl FileMenu {
                     }
                     add_action(
                         &actions,
-                        &menu,
+                        &open,
                         "open-with",
                         "Open With…",
                         glib::clone!(
@@ -272,7 +303,7 @@ impl FileMenu {
         {
             add_action(
                 &actions,
-                &menu,
+                &open,
                 "open-documents",
                 "Open",
                 glib::clone!(
@@ -290,13 +321,13 @@ impl FileMenu {
                         .all(|pos| directory.may_open(pos) && !directory.is_symlink_at(pos))
                 })
             {
-                menu.append(Some("Copy"), Some("transfer.copy"));
-                menu.append(Some("Copy Files To…"), Some("win.copy-files-to"));
+                clipboard.append(Some("Copy"), Some("transfer.copy"));
+                clipboard.append(Some("Copy Files To…"), Some("win.copy-files-to"));
                 if writable {
-                    menu.append(Some("Cut"), Some("transfer.cut"));
+                    clipboard.append(Some("Cut"), Some("transfer.cut"));
                     add_action(
                         &actions,
-                        &menu,
+                        &edit,
                         "remove-remote",
                         "Remove from Share…",
                         glib::clone!(
@@ -310,29 +341,62 @@ impl FileMenu {
                 }
             }
             if writable {
-                menu.append(Some("Paste"), Some("transfer.paste"));
+                clipboard.append(Some("Paste"), Some("transfer.paste"));
             }
         }
         if local {
             if target.is_some() {
-                if selected.size() > 1 {
-                    menu.append(Some("Bulk Rename…"), Some("win.rename"));
+                if (2..=64).contains(&selected.size())
+                    && let Some((rest, first)) = gtk::BitsetIter::init_first(&selected)
+                    && std::iter::once(first).chain(rest).all(|pos| {
+                        directory.may_open(pos)
+                            && directory.is_regular_file_at(pos)
+                            && !directory.is_symlink_at(pos)
+                    })
+                    && let Some(paths) = directory.selected_paths(&selected)
+                {
+                    let paths = RefCell::new(Some(paths));
+                    add_action(
+                        &actions,
+                        &quick,
+                        "annotate",
+                        &tr("Tags and Rating…"),
+                        glib::clone!(
+                            #[weak]
+                            list,
+                            move || {
+                                if let Some(parent) = list.root().and_downcast::<gtk::Window>()
+                                    && let Some(snapshot) = paths.take()
+                                {
+                                    glib::spawn_future_local(
+                                        crate::places::library::edit_selection(
+                                            parent,
+                                            snapshot.collect(),
+                                        ),
+                                    );
+                                }
+                            }
+                        ),
+                    );
                 }
-                menu.append(Some("Copy"), Some("transfer.copy"));
-                menu.append(Some("Cut"), Some("transfer.cut"));
+                if selected.size() > 1 {
+                    edit.append(Some("Bulk Rename…"), Some("win.rename"));
+                }
+                clipboard.append(Some("Copy"), Some("transfer.copy"));
+                clipboard.append(Some("Cut"), Some("transfer.cut"));
                 if directory.can_duplicate(&selected) {
-                    menu.append(Some("Duplicate"), Some("siblings.duplicate"));
-                    menu.append(Some("Create Symbolic Link"), Some("siblings.link"));
+                    edit.append(Some("Duplicate"), Some("siblings.duplicate"));
+                    edit.append(Some("Create Symbolic Link"), Some("siblings.link"));
                 }
                 if selected.size() == 1 && directory.is_symlink_at(selected.minimum()) {
-                    menu.append(Some("Show Target"), Some("siblings.show-target"));
+                    open.append(Some("Show Target"), Some("siblings.show-target"));
                 }
             }
-            menu.append(Some("Paste"), Some("transfer.paste"));
+            clipboard.append(Some("Paste"), Some("transfer.paste"));
             if target.is_none()
                 && let Some(folder) = directory.file().and_then(|file| file.path())
             {
-                crate::clipboard_file::offer(&actions, &menu, list, folder);
+                crate::clipboard_file::offer(&actions, &clipboard, list, folder);
             }
         }
         if target.is_none()
@@ -340,31 +404,34 @@ impl FileMenu {
                 .file()
                 .is_some_and(|f| f.has_uri_scheme("trash") && f.parent().is_none())
         {
-            menu.append(Some("Empty Trash…"), Some("win.empty-trash"));
+            edit.append(Some("Empty Trash…"), Some("win.empty-trash"));
         }
         if target.is_some() {
             if let Some(folder) = directory.file() {
                 if folder.has_uri_scheme("trash") {
                     if folder.parent().is_none() {
-                        menu.append(Some("Restore"), Some("win.restore-trash"));
+                        open.append(Some("Restore"), Some("win.restore-trash"));
                         if selected.size() == 1 {
-                            menu.append(Some("Restore To…"), Some("win.restore-trash-to"));
+                            open.append(Some("Restore To…"), Some("win.restore-trash-to"));
                         }
-                        menu.append(Some("Delete Permanently…"), Some("win.discard-trash"));
+                        edit.append(Some("Delete Permanently…"), Some("win.discard-trash"));
                     }
                 } else if local {
                     if selected.size() > 1 || directory.is_regular_file_at(selected.minimum()) {
-                        menu.append(Some("Copy Files To…"), Some("win.copy-files-to"));
+                        clipboard.append(Some("Copy Files To…"), Some("win.copy-files-to"));
                     }
-                    crate::custom_actions::offer(&actions, &menu, list, directory, &selected);
-                    menu.append(Some("Compress Selection…"), Some("win.compress"));
-                    if selected.size() == 1 && directory.is_regular_file_at(selected.minimum()) {
-                        if crate::archive::can_browse(directory, selected.minimum()) {
-                            menu.append(Some("Browse Archive…"), Some("win.browse-archive"));
+                    quick.append(Some("Compress Selection…"), Some("win.compress"));
+                    if selected.size() > 0
+                        && crate::archive::can_browse(directory, selected.minimum())
+                    {
+                        if selected.size() == 1 {
+                            open.append(Some("Browse Archive"), Some("win.browse-archive"));
                         }
-                        menu.append(Some("Extract to Folder…"), Some("win.extract"));
+                        quick.append(Some("Extract Here"), Some("win.extract-here"));
+                        quick.append(Some("Extract to Folder…"), Some("win.extract"));
                     }
-                    menu.append(Some("Move to Trash"), Some("win.move-to-trash"));
+                    crate::custom_actions::offer(&actions, &quick, list, directory, &selected);
+                    edit.append(Some("Move to Trash"), Some("win.move-to-trash"));
                 }
             }
             if local {
@@ -375,7 +442,7 @@ impl FileMenu {
                 };
                 add_action(
                     &actions,
-                    &menu,
+                    &clipboard,
                     "copy-paths",
                     label,
                     glib::clone!(
@@ -396,7 +463,7 @@ impl FileMenu {
             };
             add_action(
                 &actions,
-                &menu,
+                &clipboard,
                 "copy-locations",
                 label,
                 glib::clone!(
@@ -423,25 +490,25 @@ impl FileMenu {
             );
             if targets.size() == 1 {
                 if local && directory.is_regular_file_at(targets.minimum()) {
-                    crate::convert::append_menu(&menu);
+                    crate::convert::append_menu(&quick);
                 }
                 if access.allows(Action::Preview)
                     && (local
                         || (directory.may_open(targets.minimum())
                             && directory.is_regular_file_at(targets.minimum())))
                 {
-                    menu.append(Some("Preview"), Some("inspect.preview"));
+                    info.append(Some("Preview"), Some("inspect.preview"));
                 }
-                menu.append(Some("Properties"), Some("inspect.properties"));
+                info.append(Some("Properties"), Some("inspect.properties"));
             }
-            menu.append(Some("Clear Selection"), Some("list.unselect-all"));
+            tools.append(Some("Clear Selection"), Some("list.unselect-all"));
         } else if !directory.is_trash() {
             if writable {
-                menu.append(Some("New Folder…"), Some("win.new-folder"));
-                menu.append(Some("New Document…"), Some("document.new"));
+                open.append(Some("New Folder…"), Some("win.new-folder"));
+                open.append(Some("New Document…"), Some("document.new"));
             }
             if local {
-                menu.append(Some("Find Identical Files…"), Some("win.find-duplicates"));
+                tools.append(Some("Find Identical Files…"), Some("win.find-duplicates"));
             }
             let label = if hidden.is_active() {
                 "Hide Hidden Files"
@@ -450,7 +517,7 @@ impl FileMenu {
             };
             add_action(
                 &actions,
-                &menu,
+                &tools,
                 "hidden",
                 label,
                 glib::clone!(
@@ -475,7 +542,7 @@ impl FileMenu {
         if local && let Some(folder) = terminal_folder {
             add_action(
                 &actions,
-                &menu,
+                if target.is_some() { &quick } else { &tools },
                 "terminal",
                 "Open in Terminal",
                 glib::clone!(
@@ -485,11 +552,22 @@ impl FileMenu {
                 ),
             );
         }
-        if model.selection().size() < u64::from(model.n_items()) {
-            menu.append(Some("Select All"), Some("list.select-all"));
+        if targets.size() < u64::from(model.n_items()) {
+            tools.append(Some("Select All"), Some("list.select-all"));
         }
 
-        let popup = gtk::PopoverMenu::from_model(Some(&menu));
+        if quick.n_items() > 0 {
+            tools.prepend_submenu(Some("Quick Actions"), &quick);
+        }
+        let menu = gio::Menu::new();
+        for section in [&open, &info, &edit, &clipboard, &tools] {
+            if section.n_items() > 0 {
+                menu.append_section(None, section);
+            }
+        }
+        let popup = gtk::PopoverMenu::from_model_full(&menu, gtk::PopoverMenuFlags::NESTED);
+        popup.set_has_arrow(false);
+        popup.set_halign(gtk::Align::Start);
         popup.insert_action_group("files", Some(&actions));
         popup.set_parent(list);
         popup.set_pointing_to(Some(&anchor));

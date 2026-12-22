@@ -266,8 +266,13 @@ fn cancelled_and_completed_cross_volume_moves() {
     assert_eq!(fs::read(&source).unwrap(), b"newer and different");
     assert_eq!(fs::read_dir(&dest).unwrap().count(), 0);
 
+    fs::hard_link(&source, tree.join("hard")).unwrap();
     transfer(Action::Move, &tree, &dest).unwrap();
     assert!(!tree.exists());
+    assert_eq!(
+        fs::read(dest.join("folder/hard")).unwrap(),
+        b"newer and different"
+    );
     assert_eq!(
         fs::read(dest.join("folder/link")).unwrap(),
         b"newer and different"
@@ -394,4 +399,188 @@ fn regular_copy_uses_one_pinned_destination_and_respects_dangling_conflicts() {
         )
         .unwrap();
     assert_eq!(fs::read(target).unwrap(), b"original");
+}
+
+#[test]
+#[ignore = "requires a writable tmpfs on a separate filesystem"]
+fn interrupted_cross_drive_move() {
+    use std::{
+        process::Command,
+        time::{Duration, Instant},
+    };
+
+    const TEST: &str = "transfer::tests::interrupted_cross_drive_move";
+    if let Some(root) = std::env::var_os("ODYSSEY_TEST_MOVE_ROOT") {
+        let root = PathBuf::from(root);
+        let destination = PathBuf::from(std::env::var_os("ODYSSEY_TEST_MOVE_OUT").unwrap());
+        if !root.join("published").exists() {
+            crate::local_recovery::set_enabled(true).unwrap();
+            let jobs = crate::jobs::Jobs::with_user_preferences();
+            // An opted-in move must stop before publication if the journal
+            // cannot be created. Restore storage and exercise a fresh job.
+            let blocked = root.join("state");
+            fs::write(&blocked, b"occupied").unwrap();
+            jobs.enqueue_transfer([root.join("tree")], destination.clone(), Action::Move)
+                .unwrap();
+            while !jobs.is_idle() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(jobs.snapshots()[0].failed, 1);
+            assert!(jobs.snapshots()[0].recovery_unavailable);
+            assert_eq!(fs::read(&blocked).unwrap(), b"occupied");
+            assert_eq!(fs::read(root.join("tree/hard")).unwrap(), b"original");
+            assert_eq!(fs::read_dir(&destination).unwrap().count(), 0);
+            fs::remove_file(blocked).unwrap();
+            jobs.enqueue_transfer([root.join("tree")], destination, Action::Move)
+                .unwrap();
+            while !jobs.is_idle() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("move worker passed the publication barrier");
+        }
+        let reviews = crate::local_recovery::load().unwrap();
+        assert_eq!(reviews.len(), 1);
+        assert_eq!(reviews[0].operation, "Cross-drive move");
+        assert_eq!(reviews[0].source, root.join("tree"));
+        assert_eq!(reviews[0].target.as_ref(), Some(&destination.join("tree")));
+        assert!(!reviews[0].cross_drive.as_ref().unwrap().cleaning);
+        reviews[0].check_move().unwrap();
+        return;
+    }
+
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    let out = tempfile::tempdir_in("/dev/shm").expect("a writable second filesystem is required");
+    assert_ne!(
+        root.metadata().unwrap().dev(),
+        out.path().metadata().unwrap().dev(),
+        "a separate filesystem is required to exercise EXDEV"
+    );
+    let tree = root.join("tree");
+    let raw = OsStr::from_bytes(b"nested/\xff");
+    fs::create_dir_all(tree.join("nested")).unwrap();
+    fs::write(tree.join(raw), b"original").unwrap();
+    fs::hard_link(tree.join(raw), tree.join("hard")).unwrap();
+    fs::write(tree.join("empty"), b"").unwrap();
+    fs::write(root.join("outside"), b"untouched").unwrap();
+    symlink(root.join("outside"), tree.join("link")).unwrap();
+    let before = tree.join(raw).metadata().unwrap();
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
+        .args(["--exact", TEST, "--ignored"])
+        .env("ODYSSEY_TEST_MOVE_ROOT", root)
+        .env("ODYSSEY_TEST_MOVE_OUT", out.path())
+        .env("XDG_CONFIG_HOME", root.join("config"))
+        .env("XDG_STATE_HOME", root.join("state"))
+        .env("XDG_DATA_HOME", root.join("data"));
+    let mut worker = command.spawn().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !root.join("published").exists() {
+        assert!(worker.try_wait().unwrap().is_none(), "worker exited early");
+        if Instant::now() >= deadline {
+            let _ = worker.kill();
+            let _ = worker.wait();
+            panic!("publication timed out");
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    worker.kill().unwrap();
+    worker.wait().unwrap();
+    for _ in 0..2 {
+        assert!(command.status().unwrap().success());
+        for folder in [&tree, &out.path().join("tree")] {
+            assert_eq!(fs::read(folder.join(raw)).unwrap(), b"original");
+            assert_eq!(fs::read(folder.join("hard")).unwrap(), b"original");
+            assert_eq!(folder.join("empty").metadata().unwrap().len(), 0);
+            assert_eq!(
+                fs::read_link(folder.join("link")).unwrap(),
+                root.join("outside")
+            );
+            assert_eq!(
+                folder.join(raw).metadata().unwrap().modified().unwrap(),
+                before.modified().unwrap()
+            );
+        }
+        assert!(same_file(&before, &tree.join("hard").metadata().unwrap()));
+        assert_eq!(fs::read(root.join("outside")).unwrap(), b"untouched");
+    }
+}
+
+// Only the worker on this test thread should see the injected race.
+thread_local! {
+    pub(super) static BEFORE_STAGING: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+    pub(super) static BEFORE_CLEANUP: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+}
+
+#[test]
+#[ignore = "requires a writable tmpfs on a separate filesystem"]
+fn exdev_rejects_source_replaced_between_rename_and_staging() {
+    let root = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir_in("/dev/shm").unwrap();
+    assert_ne!(
+        root.path().metadata().unwrap().dev(),
+        out.path().metadata().unwrap().dev()
+    );
+    let source = root.path().join("item");
+    let parked = root.path().join("original");
+    fs::write(&source, b"original").unwrap();
+    let (from, to) = (source.clone(), parked.clone());
+    BEFORE_STAGING.set(Some(Box::new(move || {
+        fs::rename(&from, to).unwrap();
+        fs::write(from, b"replacement").unwrap();
+    })));
+    assert!(transfer(Action::Move, &source, out.path()).is_err());
+    assert_eq!(fs::read(&source).unwrap(), b"replacement");
+    assert_eq!(fs::read(parked).unwrap(), b"original");
+    assert_eq!(fs::read_dir(out.path()).unwrap().count(), 0);
+}
+
+#[test]
+#[ignore = "requires a writable tmpfs on a separate filesystem"]
+fn exdev_cleanup_rechecks_source_and_published_leaves() {
+    for case in ["source", "published", "nested", "missing"] {
+        let root = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir_in("/dev/shm").unwrap();
+        assert_ne!(
+            root.path().metadata().unwrap().dev(),
+            out.path().metadata().unwrap().dev()
+        );
+        let source = root.path().join("item");
+        let target = out.path().join("item");
+        let nested = matches!(case, "nested" | "missing");
+        let leaf = if nested {
+            fs::create_dir(&source).unwrap();
+            source.join("child")
+        } else {
+            source.clone()
+        };
+        fs::write(&leaf, b"original").unwrap();
+        let from = leaf.clone();
+        BEFORE_CLEANUP.set(Some(Box::new(move || match case {
+            "source" => {
+                let before = from.metadata().unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                fs::write(&from, b"modified").unwrap();
+                File::open(&from)
+                    .unwrap()
+                    .set_modified(before.modified().unwrap())
+                    .unwrap();
+            }
+            "published" => fs::write(target, b"").unwrap(),
+            "nested" => fs::write(target.join("child"), b"").unwrap(),
+            _ => fs::remove_file(target.join("child")).unwrap(),
+        })));
+        assert!(
+            transfer(Action::Move, &source, out.path()).is_err(),
+            "{case}"
+        );
+        assert_eq!(
+            fs::read(leaf).unwrap(),
+            if case == "source" {
+                b"modified"
+            } else {
+                b"original"
+            }
+        );
+    }
 }

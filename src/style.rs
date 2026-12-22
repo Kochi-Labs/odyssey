@@ -1,34 +1,292 @@
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
 
-use gtk::gdk;
+use gtk::{gdk, glib, prelude::*};
+
+#[cfg(test)]
+mod tests;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Scheme {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+// Themes may resolve GTK's symbolic colors and the user's color-scheme media
+// queries independently. Keep menu contents, text and controls on one palette.
+const DARK: &str = r#"
+@define-color theme_base_color #1e1f22;
+@define-color theme_bg_color #2a2b2f;
+@define-color theme_fg_color #f0f1f4;
+@define-color accent_color #83bcff;
+"#;
+const LIGHT: &str = r#"
+@define-color theme_base_color #ffffff;
+@define-color theme_bg_color #f4f5f8;
+@define-color theme_fg_color #1d1e22;
+@define-color accent_color #0764cf;
+"#;
+const SURFACES: &str = r#"
+@define-color theme_text_color @theme_fg_color;
+@define-color window_bg_color @theme_bg_color;
+@define-color window_fg_color @theme_fg_color;
+@define-color headerbar_bg_color @theme_bg_color;
+@define-color headerbar_backdrop_color @theme_bg_color;
+@define-color headerbar_fg_color @theme_fg_color;
+@define-color view_bg_color @theme_base_color;
+@define-color view_fg_color @theme_fg_color;
+@define-color card_bg_color @theme_base_color;
+@define-color card_fg_color @theme_fg_color;
+@define-color dialog_bg_color @od_panel;
+@define-color dialog_fg_color @theme_fg_color;
+@define-color popover_bg_color @od_panel;
+@define-color popover_fg_color @theme_fg_color;
+@define-color secondary_sidebar_bg_color @od_panel;
+@define-color secondary_sidebar_fg_color @theme_fg_color;
+@define-color sidebar_bg_color @theme_bg_color;
+@define-color sidebar_fg_color @theme_fg_color;
+window.dialog, window.dialog headerbar, popover.background > contents, popover.background > arrow {
+    background: @od_panel;
+    color: @od_ink;
+}
+popover.menu modelbutton.flat > * { color: inherit; }
+popover.menu modelbutton.flat:hover:not(:disabled),
+popover.menu modelbutton.flat:focus-visible:not(:disabled) {
+    background: @od_selected;
+    color: white;
+}
+gridview.view, listview.view, treeview.view, textview, textview > text,
+list:not(.odyssey-bookmarks), entry {
+    color: @od_ink;
+    background-color: @od_surface;
+}
+window.dialog button:not(.flat):not(.suggested-action):not(.destructive-action):not(:checked),
+popover button:not(.flat):not(.suggested-action):not(.destructive-action):not(:checked) {
+    color: @od_ink;
+    background: alpha(@od_ink, 0.09);
+    text-shadow: none;
+}
+window.dialog button:not(.flat):not(.suggested-action):not(.destructive-action):hover:not(:disabled),
+popover button:not(.flat):not(.suggested-action):not(.destructive-action):hover:not(:disabled) {
+    background: alpha(@od_ink, 0.15);
+}
+window.dialog button.flat, popover button.flat { color: @od_ink; }
+.od-path-bar menubutton > button {
+    color: @od_ink;
+    background: transparent;
+    box-shadow: none;
+    text-shadow: none;
+}
+.od-path-bar menubutton > button:hover, .od-path-bar menubutton > button:checked {
+    background: alpha(@od_ink, 0.1);
+}
+.od-path-bar menubutton > button *,
+window.dialog button.text-button *, popover button.text-button * {
+    color: inherit;
+}
+window.dialog button:disabled, popover button:disabled { opacity: 0.52; }
+dropdown popover listview > row:selected {
+    color: white;
+    background: @od_selected;
+}
+"#;
+
+thread_local! {
+    static OVERRIDE: Cell<Scheme> = const { Cell::new(Scheme::System) };
+    static ACTIVE: Cell<Scheme> = const { Cell::new(Scheme::System) };
+    static PALETTE: gtk::CssProvider = gtk::CssProvider::new();
+}
+
+pub(crate) fn scheme() -> Scheme {
+    OVERRIDE.get()
+}
+
+pub(crate) fn set_scheme(scheme: Scheme) {
+    OVERRIDE.set(scheme);
+    if let Some(settings) = gtk::Settings::default() {
+        refresh_palette(&settings);
+    }
+}
+
+fn refresh_palette(settings: &gtk::Settings) {
+    // GTK 4.20 added the interface properties. Retain the older GTK fallback.
+    let prefers = |property: &str, nick: &str| {
+        settings.has_property(property)
+            && glib::EnumValue::from_value(&settings.property_value(property))
+                .is_some_and(|(_, value)| value.nick() == nick)
+    };
+    let theme = settings.gtk_theme_name().unwrap_or_default();
+    let effective = if matches!(theme.as_str(), "HighContrast" | "HighContrastInverse")
+        || prefers("gtk-interface-contrast", "more")
+    {
+        Scheme::System
+    } else if scheme() != Scheme::System {
+        scheme()
+    } else if prefers("gtk-interface-color-scheme", "light") {
+        Scheme::Light
+    } else if prefers("gtk-interface-color-scheme", "dark")
+        || settings.is_gtk_application_prefer_dark_theme()
+        || theme.to_ascii_lowercase().ends_with("dark")
+        || std::env::var("GTK_THEME").is_ok_and(|s| s.to_ascii_lowercase().ends_with("dark"))
+    {
+        Scheme::Dark
+    } else {
+        Scheme::System
+    };
+    if ACTIVE.replace(effective) != effective {
+        PALETTE.with(|provider| match effective {
+            Scheme::System => provider.load_from_data(""),
+            Scheme::Dark => provider.load_from_data(&[DARK, SURFACES].concat()),
+            Scheme::Light => provider.load_from_data(&[LIGHT, SURFACES].concat()),
+        });
+    }
+}
 
 // Both surfaces derive from the desktop palette so light and dark themes share the layout.
 const STYLESHEET: &str = r#"
 @define-color od_surface @theme_base_color;
 @define-color od_ink @theme_fg_color;
-@define-color od_rail mix(@theme_bg_color, @theme_base_color, 0.25);
+@define-color od_rail mix(@theme_bg_color, @theme_base_color, 0.12);
 @define-color od_line alpha(@theme_fg_color, 0.12);
 @define-color od_soft mix(@theme_base_color, @theme_fg_color, 0.075);
-@define-color od_accent mix(@theme_fg_color, #188b82, 0.72);
+@define-color od_accent mix(@theme_fg_color, #007aff, 0.78);
+@define-color od_selected #0867d5;
+@define-color od_panel mix(@theme_base_color, @theme_bg_color, 0.68);
+
+/* Keep native popover placement, keyboard navigation and focus rings. */
+popover.background > contents {
+    background: @od_panel;
+    color: @od_ink;
+    border: 1px solid alpha(@od_ink, 0.17);
+    border-radius: 12px;
+    box-shadow: 0 4px 12px alpha(black, 0.18);
+}
+popover.background > arrow { background: @od_panel; border-color: alpha(@od_ink, 0.17); }
+popover.menu > contents { padding: 5px; }
+popover.menu modelbutton.flat, dropdown popover listview > row {
+    min-height: 25px;
+    padding: 1px 8px;
+    border-radius: 6px;
+}
+popover.menu modelbutton.flat:disabled { color: alpha(@od_ink, 0.47); }
+popover.menu modelbutton.flat:hover:not(:disabled),
+popover.menu modelbutton.flat:focus-visible:not(:disabled),
+dropdown popover listview > row:selected {
+    background: @od_selected;
+    color: white;
+}
+popover.menu modelbutton accelerator { margin-left: 18px; color: inherit; opacity: 0.72; }
+popover.menu separator { margin: 4px 7px; background: @od_line; min-height: 1px; }
+window.dialog, window.dialog headerbar {
+    background: @od_panel;
+    color: @od_ink;
+}
+window.dialog headerbar { border-bottom: 1px solid @od_line; box-shadow: none; }
+window.dialog entry, window.dialog dropdown > button, window.dialog button,
+popover:not(.menu) entry, popover:not(.menu) button { border-radius: 7px; }
+window.dialog .dialog-action-area > button {
+    padding: 4px 14px;
+    min-height: 22px;
+    font-weight: 500;
+}
+window.dialog .dialog-action-area { margin: 0 12px 12px; }
+window.dialog .dialog-action-area button + button { margin-left: 8px; }
+window.dialog .dialog-action-area button.suggested-action:not(:disabled) {
+    background: @od_selected;
+    color: white;
+}
 
 .odyssey-window, .odyssey-main, listview.odyssey-list {
     background-color: @od_surface;
     color: @od_ink;
 }
+/* Share the UI font across the first page. Keep headings distinct by
+   weight and contrast without loading a different face for every region. */
+.od-window-title { font-weight: bold; margin: 0 8px; }
+.od-window-buttons { margin: 0 3px; }
+button.od-window-control {
+    min-width: 22px;
+    min-height: 30px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+}
+.od-dot {
+    min-width: 14px;
+    min-height: 14px;
+    font-weight: bold;
+    font-size: 0.88em;
+    color: transparent;
+    border-radius: 50%;
+    box-shadow: inset 0 0 0 1px alpha(black, 0.11);
+}
+.close .od-dot { background: #ff6058; }
+.minimize .od-dot { background: #ffbd44; }
+.maximize .od-dot { background: #2ac840; }
+.od-window-buttons:hover .od-dot, .od-window-control:focus-visible .od-dot { color: alpha(black, 0.67); }
+.od-window-control:active .od-dot { opacity: 0.7; }
+.od-rail-header { min-height: 54px; padding: 0 10px; }
+.odyssey-view-switch, .od-navigation {
+    background-color: alpha(@theme_fg_color, 0.065);
+    border-radius: 9px;
+    padding: 2px;
+}
+.odyssey-view-switch button.odyssey-tool, .od-navigation button.odyssey-tool {
+    min-width: 28px;
+    min-height: 26px;
+    border-radius: 7px;
+}
+.odyssey-view-switch button.odyssey-tool:checked {
+    background: mix(@od_surface, white, 0.15);
+    box-shadow: 0 1px 3px alpha(black, 0.26), inset 0 0 0 1px alpha(@od_ink, 0.06);
+    color: @od_ink;
+}
+.od-column-mode .odyssey-view-switch button.odyssey-tool:checked:not(.od-columns-button) {
+    background: transparent;
+    box-shadow: none;
+}
+.od-navigation button.odyssey-tool { min-width: 31px; }
+.od-navigation button + button { box-shadow: -1px 0 @od_line; }
+.od-path-bar {
+    background: mix(@od_surface, @od_rail, 0.48);
+    padding: 0 10px;
+}
+.od-path-bar button.odyssey-tool { min-height: 24px; min-width: 24px; }
+.od-library-actions button { padding: 4px 9px; border-radius: 7px; font-size: 0.9em; }
+.od-path-bar menubutton > button { min-height: 22px; min-width: 22px; padding: 2px 5px; background: transparent; border: none; box-shadow: none; border-radius: 6px; }
+.od-path-bar menubutton > button:hover { background: @od_soft; }
+button.odyssey-place.odyssey-unavailable { opacity: 0.52; }
+.odyssey-tabs > header { background: @od_rail; border-color: @od_line; }
+.odyssey-tabs > header tab { color: alpha(@od_ink, 0.78); }
+.odyssey-tabs > header tab:checked {
+    background: @od_surface;
+    color: @od_ink;
+    box-shadow: inset 0 -3px @od_accent;
+}
 .odyssey-columns { background-color: @od_line; }
+.odyssey-columns .focused-column .odyssey-location { background: alpha(@od_accent, 0.09); }
 .odyssey-columns .focused-column .odyssey-folder-title { color: @od_accent; }
 .odyssey-split .odyssey-main { border-top: 3px solid transparent; }
 .odyssey-split .focused-column .odyssey-main { border-top-color: @od_accent; }
 .odyssey-sidebar {
-    background-color: @od_rail;
+    background: linear-gradient(to bottom, @od_rail, mix(@od_rail, @od_ink, 0.026));
     border-right: 1px solid @od_line;
 }
 .odyssey-bookmarks { background: transparent; }
 .odyssey-bookmarks > row { padding: 0; }
-.odyssey-section-label, .odyssey-file-headings {
-    color: alpha(@od_ink, 0.86);
+.odyssey-section-label {
+    font-weight: bold;
+    color: alpha(@od_ink, 0.64);
+    margin-top: 5px;
 }
-button.odyssey-place, button.odyssey-tool {
+.odyssey-file-headings {
+    font-weight: bold;
+    color: alpha(@od_ink, 0.80);
+}
+button.odyssey-place, button.odyssey-tool, button.odyssey-tree-toggle,
+.odyssey-toolbar menubutton > button, .odyssey-footer menubutton > button {
     background: transparent;
     color: @od_ink;
     box-shadow: none;
@@ -36,33 +294,81 @@ button.odyssey-place, button.odyssey-tool {
     border-radius: 7px;
 }
 button.odyssey-place {
-    padding: 7px 10px;
-    min-height: 19px;
+    padding: 5px 9px;
+    font-weight: 400;
+    font-size: 1em;
+    min-height: 20px;
 }
-button.odyssey-place:hover, button.odyssey-tool:hover {
+button.odyssey-place:hover, button.odyssey-tool:hover, button.odyssey-tree-toggle:hover,
+.odyssey-toolbar menubutton > button:hover, .odyssey-footer menubutton > button:hover {
     background: @od_soft;
 }
-button.odyssey-place.current, button.odyssey-tool:checked {
+button.odyssey-place.current {
+    background: alpha(@od_ink, 0.095);
+    color: @od_ink;
+    font-weight: bold;
+}
+button.odyssey-tool:checked, button.odyssey-tree-toggle:checked,
+.odyssey-toolbar menubutton > button:checked, .odyssey-footer menubutton > button:checked {
     color: @od_ink;
     background: alpha(@od_accent, 0.17);
 }
-button.odyssey-place.current image, button.odyssey-tool:checked image { color: @od_accent; }
-button.odyssey-tool {
+button.odyssey-place .odyssey-symbolic { color: alpha(@od_ink, 0.86); }
+button.odyssey-tool:checked image { color: @od_accent; }
+button.odyssey-tool, .odyssey-toolbar menubutton > button {
     min-width: 30px;
     min-height: 30px;
     padding: 2px;
 }
-button.odyssey-tool:disabled { color: alpha(@od_ink, 0.34); }
+.odyssey-toolbar menubutton > button.text-button { padding: 2px 8px; }
+button.odyssey-tool:disabled, .odyssey-toolbar menubutton:disabled > button { color: alpha(@od_ink, 0.34); }
 .odyssey-toolbar {
-    background: @od_surface;
+    background: linear-gradient(to bottom, @od_surface, mix(@od_surface, @od_rail, 0.72));
+    min-height: 53px;
     border-bottom: 1px solid @od_line;
     box-shadow: none;
 }
-.odyssey-folder-title { font-size: 1.85em; }
-.odyssey-path, .odyssey-status { color: alpha(@od_ink, 0.73); }
+.odyssey-location {
+    border-radius: 9px;
+    padding: 3px 6px;
+}
+.odyssey-path link, .odyssey-path link:visited {
+    color: alpha(@od_ink, 0.72);
+    text-decoration-line: none;
+}
+.odyssey-path link:hover { color: @od_accent; text-decoration-line: underline; }
+.odyssey-selection-count { color: @od_accent; font-weight: bold; }
+.odyssey-footer { min-height: 27px; background-color: mix(@od_surface, @od_rail, 0.48); }
+.odyssey-footer .od-zoom button.odyssey-tool {
+    min-width: 24px;
+    min-height: 24px;
+    padding: 0;
+    color: alpha(@od_ink, 0.82);
+}
+.odyssey-footer .od-zoom button:disabled { color: alpha(@od_ink, 0.36); }
+.od-zoom scale { padding: 4px 7px; }
+.od-zoom scale trough, .od-zoom scale highlight {
+    min-height: 4px;
+    border: 0;
+    background: alpha(@od_ink, 0.23);
+    border-radius: 4px;
+}
+.od-zoom scale highlight { min-width: 0; margin: 0; padding: 0; background: @od_accent; }
+.od-zoom scale slider {
+    min-height: 12px;
+    min-width: 12px;
+    margin: -5px;
+    border: 1px solid alpha(black, 0.18);
+    border-radius: 50%;
+    background: white;
+    box-shadow: 0 1px 3px alpha(black, 0.23);
+}
+.od-zoom scale slider:hover { background: mix(white, @od_accent, 0.15); }
+.odyssey-status { color: alpha(@od_ink, 0.80); }
 .odyssey-file-headings {
-    background-color: mix(@od_surface, @od_rail, 0.68);
-    border-radius: 6px;
+    background-color: transparent;
+    border-bottom: 1px solid @od_line;
+    margin-bottom: 4px;
 }
 .odyssey-file-headings > button {
     padding: 0;
@@ -78,23 +384,64 @@ listview.odyssey-list > row {
     padding: 0;
     color: @od_ink;
 }
+listview.odyssey-list > row:nth-child(even) { background-color: alpha(@od_ink, 0.04); }
 listview.odyssey-list > row:hover { background-color: @od_soft; }
 listview.odyssey-list > row:selected {
-    background-color: alpha(@od_accent, 0.17);
-    color: @od_ink;
+    background-color: @od_selected;
+    color: white;
+}
+.odyssey-main gridview > child { border-radius: 9px; background: transparent; padding: 1px; margin: 1px; }
+.odyssey-main gridview > child:selected { background: transparent; color: @od_ink; }
+.odyssey-main gridview .odyssey-file-icon { border-radius: 9px; padding: 3px; }
+.odyssey-main gridview .od-page-preview { -gtk-icon-shadow: 0 1px 2px alpha(black, 0.28); }
+.odyssey-main gridview > rubberband, .odyssey-main listview.odyssey-list > rubberband {
+    background-color: alpha(@od_accent, 0.16);
+    border: 1px solid @od_accent;
+    border-radius: 3px;
+}
+.odyssey-main gridview > child:hover .odyssey-file-icon { background: @od_soft; }
+.odyssey-main gridview > child:selected .odyssey-file-icon { background: alpha(@od_ink, 0.14); }
+.od-grid-name {
+    font-size: 0.93em;
+    border-radius: 5px;
+    padding: 2px 4px;
+}
+.odyssey-main gridview > child:selected .od-grid-name { color: white; background: @od_selected; }
+listview.odyssey-list > row:focus-visible, .odyssey-main gridview > child:focus-visible,
+button.odyssey-tool:focus-visible, button.odyssey-place:focus-visible,
+button.odyssey-tree-toggle:focus-visible, .odyssey-file-headings > button:focus-visible,
+.odyssey-toolbar menubutton > button:focus-visible, .odyssey-footer menubutton > button:focus-visible {
+    outline: 2px solid currentColor;
+    outline-offset: -2px;
 }
 .odyssey-group-heading { color: @od_accent; border-bottom: 1px solid @od_line; padding: 8px 6px 7px; }
 .odyssey-file-detail { color: alpha(@od_ink, 0.72); }
-.odyssey-file-icon { color: alpha(@od_ink, 0.72); }
+listview.odyssey-list > row:selected .odyssey-file-detail { color: alpha(white, 0.90); }
+listview.odyssey-list > row:selected .odyssey-file-icon { color: white; }
+.odyssey-file-icon { color: alpha(@od_ink, 0.83); }
 .odyssey-folder-icon { color: @od_accent; }
+.od-reduce-motion * { transition: none; }
 .od-large listview.odyssey-list, .od-large gridview { font-size: 115%; }
 .od-roomy listview.odyssey-list > row { padding: 4px 0; }
 .od-lines listview.odyssey-list > row { border-bottom: 1px solid alpha(@od_ink,0.24); }
-.od-contrast .odyssey-path, .od-contrast .odyssey-file-detail, .od-contrast .odyssey-status,
-.od-contrast .odyssey-file-headings, .od-contrast .odyssey-section-label { color: @od_ink; }
-.od-contrast listview.odyssey-list > row:selected, .od-contrast gridview > child:selected {
-    outline: 2px solid currentColor;
-    outline-offset: -2px;
+.od-strong .odyssey-path link, .od-strong .odyssey-path link:visited,
+.od-strong .odyssey-path, .od-strong .odyssey-file-detail, .od-strong .odyssey-status,
+.od-strong .odyssey-file-headings, .od-strong .odyssey-section-label,
+.od-strong .odyssey-file-icon, .od-strong .odyssey-group-heading,
+.od-strong .odyssey-columns .focused-column .odyssey-folder-title,
+.od-strong .odyssey-selection-count, .od-strong .odyssey-tabs > header tab { color: @od_ink; }
+.od-strong listview.odyssey-list > row:selected, .od-strong .odyssey-main gridview > child:selected {
+    background: @theme_selected_bg_color;
+    color: @theme_selected_fg_color;
+    box-shadow: inset 0 0 0 2px currentColor;
+}
+.od-strong listview.odyssey-list > row:selected *,
+.od-strong .odyssey-main gridview > child:selected .od-grid-name,
+.od-strong .odyssey-main gridview > child:selected .odyssey-file-icon { color: inherit; background: transparent; }
+.od-strong listview.odyssey-list > row:selected:focus-visible,
+.od-strong gridview > child:selected:focus-visible {
+    outline: 2px dashed currentColor;
+    outline-offset: -5px;
 }
 "#;
 
@@ -109,6 +456,29 @@ pub(super) fn install() {
                 &provider,
                 gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
             );
+            // Only the palette needs precedence over user CSS declaring
+            // contradictory popover colors. Never modify the desktop theme.
+            PALETTE.with(|palette| {
+                gtk::style_context_add_provider_for_display(
+                    &gdk::Display::default().expect("GTK has an active display"),
+                    palette,
+                    gtk::STYLE_PROVIDER_PRIORITY_USER + 1,
+                );
+            });
+            let settings = gtk::Settings::default().expect("GTK has an active display");
+            refresh_palette(&settings);
+            for property in [
+                "gtk-interface-color-scheme",
+                "gtk-application-prefer-dark-theme",
+                "gtk-theme-name",
+                "gtk-interface-contrast",
+            ] {
+                if settings.has_property(property) {
+                    settings.connect_notify_local(Some(property), |settings, _| {
+                        refresh_palette(settings)
+                    });
+                }
+            }
         });
     });
 }

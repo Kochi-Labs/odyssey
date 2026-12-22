@@ -105,11 +105,13 @@ fn cancel_before_and_during_work_preserves_outcomes_and_queue_order() {
     jobs.dismiss(running);
     assert_eq!(view.snapshots()[0].phase, Phase::Cancelling);
     assert_eq!(view.snapshots()[1].phase, Phase::Finished);
+    assert_eq!(view.snapshots_with_finished_runs().1, 0);
     release.send(()).unwrap();
     at_next.recv_timeout(DEADLINE).unwrap();
     jobs.cancel(running);
     jobs.cancel(queued);
     assert_eq!(view.snapshots()[2].phase, Phase::Running);
+    assert_eq!(view.snapshots_with_finished_runs().1, 1);
     next_release.send(()).unwrap();
     wait_idle(&jobs);
     let snapshot = view.snapshots();
@@ -134,6 +136,7 @@ fn cancel_before_and_during_work_preserves_outcomes_and_queue_order() {
     jobs.dismiss(running);
     assert!(jobs.errors(running, 0, 10).is_empty());
     assert_eq!(jobs.snapshots().len(), 2);
+    assert_eq!(view.snapshots_with_finished_runs().1, 2);
 }
 
 #[test]

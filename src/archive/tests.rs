@@ -5,7 +5,7 @@ use zip::{ZipWriter, write::SimpleFileOptions};
 
 #[test]
 fn nested_round_trip_collision_and_cancel_are_atomic() {
-    for suffix in ["zip", "tar", "tar.gz", "tgz"] {
+    for suffix in ["zip", "tar", "tar.gz", "tgz", "tar.xz", "7z"] {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         let folder = root.join("Bücher");
@@ -16,6 +16,8 @@ fn nested_round_trip_collision_and_cancel_are_atomic() {
         let cancel = AtomicBool::new(false);
         let mut progress = |_, _| {};
         let mut t = Transfer {
+            creation: None,
+            reviewed: None,
             cancel: &cancel,
             progress: &mut progress,
             buffer: vec![0; 64],
@@ -30,6 +32,8 @@ fn nested_round_trip_collision_and_cancel_are_atomic() {
         match suffix {
             "zip" => assert!(bytes.starts_with(b"PK")),
             "tar" => assert_eq!(&bytes[257..262], b"ustar"),
+            "tar.xz" => assert!(bytes.starts_with(b"\xfd7zXZ\0")),
+            "7z" => assert!(bytes.starts_with(b"7z\xbc\xaf\x27\x1c")),
             _ => assert!(bytes.starts_with(&[0x1f, 0x8b])),
         }
         extract(&output, &destination, &mut t).unwrap();
@@ -69,6 +73,8 @@ fn corrupt_zip_traversal_and_links_leave_no_output() {
     let source = root.path().join("input.zip");
     let output = root.path().join("out");
     let mut t = Transfer {
+        creation: None,
+        reviewed: None,
         cancel: &AtomicBool::new(false),
         progress: &mut |_, _| {},
         buffer: vec![0; 128],
@@ -120,8 +126,11 @@ fn chooser_routes_by_final_suffix_and_keeps_stem_bytes() {
         archive_name("archive".into()).unwrap(),
         Path::new("archive.zip")
     );
-    assert!(archive_name("archive.7z".into()).is_err());
-    for bad in [".tgz", "..zip", "...tar.gz", "what.rar"] {
+    for name in ["a.b.rar", "a.b.7z.001", "a.b.tar.zst"] {
+        assert!(archive_name(name.into()).is_err());
+        assert_eq!(folder_name(Path::new(name)).unwrap(), OsStr::new("a.b"));
+    }
+    for bad in [".tgz", "..zip", "...tar.gz", "what.unknown"] {
         assert!(folder_name(Path::new(bad)).is_err(), "{bad}");
     }
     let raw = OsStr::from_bytes(b"raw-\xff.tgz");
@@ -134,6 +143,8 @@ fn chooser_routes_by_final_suffix_and_keeps_stem_bytes() {
 fn idle(progress: &mut dyn FnMut(u64, u64)) -> Transfer<'_> {
     static CANCEL: AtomicBool = AtomicBool::new(false);
     Transfer {
+        creation: None,
+        reviewed: None,
         cancel: &CANCEL,
         progress,
         buffer: vec![0; 128],
@@ -383,4 +394,100 @@ fn tar_rejects_pax_sparse_files_instead_of_writing_only_the_packed_bytes() {
     tar.finish().unwrap();
     assert!(extract(&source, &output, &mut t).is_err());
     assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn tar_zstd_checks_end_and_source_identity_before_publication() {
+    let tmp = tempfile::tempdir().unwrap();
+    let input = tmp.path().join("readme");
+    let tar = tmp.path().join("file.tar");
+    let archive = tmp.path().join("file.tar.zst");
+    let dest = tmp.path().join("out");
+    fs::write(&input, b"example").unwrap();
+    let mut t = Transfer {
+        creation: None,
+        reviewed: None,
+        cancel: &AtomicBool::new(false),
+        progress: &mut |_, _| {},
+        buffer: Vec::new(),
+    };
+    compress([input].into_iter(), &tar, &mut t).unwrap();
+    let data = fs::read(&tar).unwrap();
+    let mut bytes = ruzstd::encoding::compress_to_vec(
+        data.as_slice(),
+        ruzstd::encoding::CompressionLevel::Fastest,
+    );
+    fs::write(&archive, &bytes).unwrap();
+    t.reviewed = Some(request::Version::read(&archive).unwrap());
+    extract(&archive, &dest, &mut t).unwrap();
+    assert_eq!(fs::read(dest.join("readme")).unwrap(), b"example");
+    let bad = tmp.path().join("bad");
+    fs::rename(&archive, tmp.path().join("other")).unwrap();
+    fs::write(&archive, &bytes).unwrap();
+    assert!(extract(&archive, &bad, &mut t).is_err());
+    t.reviewed = None;
+    bytes.push(1);
+    fs::write(&archive, &bytes).unwrap();
+    assert!(extract(&archive, &bad, &mut t).is_err());
+    fs::write(&archive, &bytes[..bytes.len() - 2]).unwrap();
+    assert!(extract(&archive, &bad, &mut t).is_err());
+    assert!(!bad.exists());
+}
+
+#[test]
+fn compression_presets_preserve_ordinary_split_named_inputs() {
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("raw.7z.001");
+    let bytes = [42u8; 5120];
+    fs::write(&file, bytes).unwrap();
+    let inputs = [(file.clone(), request::Version::read(&file).unwrap())];
+    assert!(request::Version::archive(&file).is_err());
+    for (i, level) in [create::Level::Fast, create::Level::Balanced]
+        .into_iter()
+        .enumerate()
+    {
+        for suffix in ["zip", "7z", "tar.gz", "tar.xz"] {
+            let archive = temp.path().join(format!("sample-{i}.{suffix}"));
+            let mut transfer = Transfer {
+                creation: Some(create::Settings {
+                    sources: &inputs,
+                    level,
+                }),
+                reviewed: None,
+                cancel: &AtomicBool::new(false),
+                buffer: Vec::new(),
+                progress: &mut |_, _| {},
+            };
+            compress([file.clone()].into_iter(), &archive, &mut transfer).unwrap();
+            transfer.creation = None;
+            let out = temp.path().join(format!("out-{i}-{suffix}"));
+            extract(&archive, &out, &mut transfer).unwrap();
+            assert_eq!(fs::read(out.join("raw.7z.001")).unwrap(), bytes);
+        }
+    }
+}
+
+#[test]
+fn read_only_suffixes_cannot_be_created_by_the_worker() {
+    let tmp = tempfile::tempdir().unwrap();
+    let input = tmp.path().join("file");
+    fs::write(&input, b"example").unwrap();
+    for name in ["sample.7z.001", "sample.RAR", "sample.TAR.ZST"] {
+        let destination = tmp.path().join(name);
+        assert!(archive_name(destination.clone()).is_err());
+        let mut transfer = Transfer {
+            creation: None,
+            reviewed: None,
+            cancel: &AtomicBool::new(false),
+            progress: &mut |_, _| {},
+            buffer: Vec::new(),
+        };
+        let result = compress(std::iter::once(input.clone()), &destination, &mut transfer);
+        assert_eq!(
+            result.unwrap_err().kind(),
+            io::ErrorKind::Unsupported,
+            "{name}"
+        );
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
+    }
 }

@@ -217,12 +217,20 @@ fn view(location: &Rc<Location>) -> gtk::ListView {
 pub(super) fn install(sidebar: &gtk::Box, places: &gtk::ScrolledWindow, location: &Rc<Location>) {
     let toggle = gtk::ToggleButton::builder()
         .label("Folder Tree")
+        .css_classes(["odyssey-tree-toggle"])
         .margin_top(8)
         .margin_bottom(8)
         .margin_start(10)
         .margin_end(10)
         .build();
     sidebar.append(&toggle);
+    crate::customize::sidebar_item(&toggle, "tree");
+    // Hiding the switch while the tree is open must restore Places.
+    toggle.connect_visible_notify(|toggle| {
+        if !toggle.get_visible() {
+            toggle.set_active(false);
+        }
+    });
     let widgets = OnceCell::new();
     toggle.connect_toggled(glib::clone!(
         #[weak]

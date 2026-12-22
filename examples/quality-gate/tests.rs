@@ -1,0 +1,139 @@
+use super::*;
+
+fn study() -> (Value, Value) {
+    let mut plan = template();
+    plan[1] = json!("signed-plan-id");
+    plan[2] = json!([
+        ["kde", "artifact-a", "artifact-b"],
+        ["xfce", "artifact-a", "artifact-c"]
+    ]);
+    for rule in plan[3].as_array_mut().unwrap() {
+        rule[3] = json!(0.05);
+        rule[4] = json!(100);
+    }
+    let mut report = blank(&plan).unwrap();
+    for row in report[1].as_array_mut().unwrap() {
+        row[4] = json!("reviewer");
+        row[5] = json!("evidence-id");
+        row[6] = json!(true);
+    }
+    for row in report[2].as_array_mut().unwrap() {
+        row[4] = json!("reviewer");
+        row[5] = json!("evidence-id");
+        row[6] = json!(100);
+        row[7] = json!(["simultaneous-95", 0.09, 0.11]);
+        if row[8].is_array() {
+            row[8] = json!([100, 90, 100]);
+        }
+    }
+    (plan, report)
+}
+
+fn fail(report: &mut Value, i: usize) {
+    report[1][i][6] = json!(false);
+    report[1][i][7] = json!("issue-1");
+}
+
+#[test]
+fn nineteen_requires_all_mandatory_checks_across_environments() {
+    let (plan, mut report) = study();
+    let clean = quality(&plan, &report).unwrap();
+    assert!(clean.passed());
+    assert_eq!(clean.points, [20; 20]);
+    fail(&mut report, 4);
+    fail(&mut report, 404);
+    let result = quality(&plan, &report).unwrap();
+    assert_eq!(result.points[0], 19);
+    assert!(result.passed());
+    fail(&mut report, 9);
+    assert!(!quality(&plan, &report).unwrap().passed());
+    let (_, mut report) = study();
+    fail(&mut report, 400);
+    let result = quality(&plan, &report).unwrap();
+    assert_eq!(result.points[0], 19);
+    assert!(!result.passed());
+}
+
+#[test]
+fn reject_unreviewed_duplicate_missing_or_mismatched_rows() {
+    let (plan, report) = study();
+    for (column, bad) in [(4, json!(" ")), (5, Value::Null), (6, json!(false))] {
+        let mut copy = report.clone();
+        copy[1][0][column] = bad;
+        assert!(quality(&plan, &copy).is_err());
+    }
+    let mut copy = report.clone();
+    copy[1][1] = copy[1][0].clone();
+    assert!(quality(&plan, &copy).is_err());
+    copy[2].as_array_mut().unwrap().pop();
+    assert!(comparisons(&plan, &copy).is_err());
+    copy[0][3][0][3] = json!(0);
+    assert!(quality(&plan, &copy).is_err());
+}
+
+#[test]
+fn only_bounded_exact_ties_and_clear_wins_qualify() {
+    let (plan, mut report) = study();
+    assert!(comparisons(&plan, &report).unwrap().passed());
+    report[2][0][7] = json!(["simultaneous-95", -0.02, 0.02]);
+    report[2][0][8] = json!([100, 100, 100]);
+    let result = comparisons(&plan, &report).unwrap();
+    assert!(result.passed());
+    assert_eq!(result.perfect, 1);
+    report[2][0][8] = json!([99, 99, 100]);
+    report[2][0][9] = json!("issue-2");
+    assert!(!comparisons(&plan, &report).unwrap().passed());
+    report[2][0][8] = json!([100, 100, 0]);
+    assert!(comparisons(&plan, &report).is_err());
+    report[2][0][8] = json!([1, 1, 1]);
+    report[2][0][9] = Value::Null;
+    assert!(comparisons(&plan, &report).is_err());
+    assert!(
+        !Comparison {
+            perfect: 400,
+            ..Comparison::default()
+        }
+        .passed()
+    );
+}
+
+#[test]
+fn timing_is_never_a_perfect_tie_and_margin_is_exclusive() {
+    let (plan, mut report) = study();
+    let time = &mut report[2][3];
+    assert_eq!(time[3], "time");
+    time[7] = json!(["simultaneous-95", 0.05, 0.09]);
+    time[9] = json!("issue-3");
+    assert!(!comparisons(&plan, &report).unwrap().passed());
+    report[2][3][8] = json!([100, 100, 100]);
+    assert!(comparisons(&plan, &report).is_err());
+    report[2][3][8] = Value::Null;
+    report[2][3][6] = json!(29);
+    assert!(comparisons(&plan, &report).is_err());
+}
+
+#[test]
+fn predeclared_rules_cannot_drop_a_measure_or_lower_the_sample_floor() {
+    let (mut plan, _) = study();
+    plan[3][0][4] = json!(29);
+    assert!(blank(&plan).is_err());
+    plan[3][0][4] = json!(100);
+    plan[3].as_array_mut().unwrap().pop();
+    assert!(blank(&plan).is_err());
+    assert!(blank(&template()).is_err());
+}
+
+#[test]
+fn bounded_error_free_trials_have_a_floor_but_sampled_costs_do_not() {
+    for metric in [
+        "Wrong-pane actions",
+        "approval errors",
+        "orphan processes",
+        "failed activations",
+    ] {
+        assert_eq!(unit(metric), "fraction");
+    }
+    for metric in ["Crashes per hour", "CPU", "time", "p95 input delay"] {
+        assert_ne!(unit(metric), "fraction");
+    }
+}

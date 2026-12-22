@@ -1,7 +1,7 @@
 //! One configuration drives the chooser, header, recycled rows and GIO fields.
 use gtk::{gio, glib, prelude::*};
 
-use super::{GUTTER, SortKey, View};
+use super::{GUTTER, ROW_INSET, SortKey, View};
 use std::rc::Rc;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -100,26 +100,36 @@ impl Widths {
         }))
     }
 
-    // Reserve space for Name, then proportionally reduce optional columns in
-    // a narrow window. The user's chosen widths return as the window widens.
+    // Reserve room for a filename and extension. Keep details in display
+    // order while they fit, shrinking wider preferences proportionally.
     pub fn fit(self, width: i32, icon: i32) -> Self {
+        const NAME_SPACE: i32 = 208;
         if width == 0 {
             return self;
         }
-        let mut fitted = self;
-        let mut budget = (width - 32 - icon - GUTTER - 76).max(0);
-        let mut sum = 0;
-        for w in &mut fitted.0 {
-            if *w > 0 && budget >= GUTTER + 40 {
-                budget -= GUTTER + 40;
-                sum += *w - 40;
-            } else {
-                *w = 0;
+        let mut fitted = Self::NONE;
+        let mut budget = width - 2 * ROW_INSET - icon - GUTTER - NAME_SPACE;
+        let mut extra = 0;
+        for field in FIELDS {
+            let index = field as usize;
+            let requested = self.0[index];
+            let minimum = requested.min(match field {
+                Field::Size => 60,
+                Field::Modified | Field::Type => 96,
+                Field::Deleted => 128,
+                Field::Original => 112,
+            });
+            if minimum > 0 && budget >= GUTTER + minimum {
+                budget -= GUTTER + minimum;
+                fitted.0[index] = minimum;
+                extra += requested - minimum;
             }
         }
-        if sum > budget {
-            for w in fitted.0.iter_mut().filter(|w| **w > 0) {
-                *w = 40 + (*w - 40) * budget / sum;
+        if extra > 0 {
+            for (w, requested) in fitted.0.iter_mut().zip(self.0) {
+                if *w > 0 {
+                    *w += (requested - *w) * budget.min(extra) / extra;
+                }
             }
         }
         fitted
@@ -212,6 +222,17 @@ pub(super) fn choose(view: &Rc<View>, parent: &gtk::Window, trash: bool, widths:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn split_panes_keep_names_readable_before_showing_more_details() {
+        let normal = Widths::defaults(false);
+        assert_eq!(normal.fit(260, 20), Widths::NONE);
+        assert_eq!(normal.fit(432, 20), Widths([76, 0, 0, 0, 0]));
+        assert_eq!(normal.fit(512, 20), normal);
+        let custom = Widths([0, 140, 100, 0, 0]);
+        assert_eq!(custom.fit(432, 20), Widths([0, 140, 0, 0, 0]));
+        assert_eq!(custom.fit(680, 20), custom);
+    }
 
     #[test]
     fn queries_follow_visible_columns_and_keep_trash_attributes_local_to_trash() {

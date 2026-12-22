@@ -7,13 +7,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use rustix::fs::{Mode, OFlags, open, openat};
+use rustix::fs::{CWD, Mode, OFlags, ResolveFlags, mkdirat, openat, openat2};
 
-const MAX_BYTES: u64 = 64 * 1024;
-const MAX_ACTIONS: usize = 64;
-const MAX_ARGS: usize = 64;
+pub(super) const MAX_BYTES: u64 = 64 * 1024;
+pub(super) const MAX_ACTIONS: usize = 64;
+pub(super) const MAX_ARGS: usize = 64;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct Action {
     pub label: String,
     pub program: PathBuf,
@@ -31,18 +31,41 @@ fn trusted(file: &File) -> io::Result<()> {
     Ok(())
 }
 
-fn read(root: &Path) -> io::Result<String> {
+pub(super) fn folder(root: &Path, packs: bool, create: bool) -> io::Result<File> {
+    #[cfg(test)]
+    crate::tests::scroll::ACTIONS.hit();
     if !root.is_absolute() {
         return Err(io::Error::other("Use an absolute configuration folder."));
     }
+    let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::DIRECTORY | OFlags::NOFOLLOW;
+    let mut dir = File::from(openat2(
+        CWD,
+        root,
+        flags,
+        Mode::empty(),
+        ResolveFlags::NO_SYMLINKS,
+    )?);
+    trusted(&dir)?;
+    for name in ["odyssey", "actions.d"]
+        .into_iter()
+        .take(if packs { 2 } else { 1 })
+    {
+        if create
+            && let Err(e) = mkdirat(&dir, name, Mode::RWXU)
+            && e != rustix::io::Errno::EXIST
+        {
+            return Err(e.into());
+        }
+        dir = File::from(openat(dir, name, flags, Mode::empty())?);
+        trusted(&dir)?;
+    }
+    Ok(dir)
+}
+
+pub(super) fn read(dir: &File, name: &str) -> io::Result<String> {
     let flags =
         OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY;
-    let dir_flags = flags | OFlags::DIRECTORY;
-    let base = File::from(open(root, dir_flags, Mode::empty())?);
-    trusted(&base)?;
-    let dir = File::from(openat(base, "odyssey", dir_flags, Mode::empty())?);
-    trusted(&dir)?;
-    let file = File::from(openat(dir, "actions.conf", flags, Mode::empty())?);
+    let file = File::from(openat(dir, name, flags, Mode::empty())?);
     trusted(&file)?;
     let info = file.metadata()?;
     if !info.is_file() || info.nlink() != 1 {
@@ -53,13 +76,15 @@ fn read(root: &Path) -> io::Result<String> {
     let mut data = String::new();
     file.take(MAX_BYTES + 1).read_to_string(&mut data)?;
     if data.len() as u64 > MAX_BYTES {
-        return Err(io::Error::other("Keep actions.conf within 64 KiB."));
+        return Err(io::Error::other(
+            "Keep each action settings file within 64 KiB.",
+        ));
     }
     Ok(data)
 }
 
 pub(super) fn load(root: &Path) -> Result<Vec<Action>, String> {
-    match read(root) {
+    match folder(root, false, false).and_then(|dir| read(&dir, "actions.conf")) {
         Ok(text) => parse(&text),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(e) => Err(format!("Could not load actions.conf. {e}")),

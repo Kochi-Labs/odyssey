@@ -1,3 +1,4 @@
+mod accessibility;
 mod archive;
 mod browser_page;
 mod clipboard_file;
@@ -12,9 +13,12 @@ mod duplicates;
 mod edit;
 mod file_manager;
 mod files;
+use files::customize;
+mod finder_icons;
 mod footer;
 mod frame_probe;
 mod history;
+mod i18n;
 mod inspect;
 mod job_copy;
 mod job_ui;
@@ -44,7 +48,7 @@ mod undo;
 use std::cell::Cell;
 use std::{env, rc::Rc};
 
-use browser_page::{browser_page, menu_on_open, tool_button};
+use browser_page::{browser_page, icon_menu, menu_on_open, tool_button};
 use directory::Directory;
 #[cfg(test)]
 use history::FolderHistory;
@@ -71,6 +75,7 @@ fn launch_folder(arg: &std::ffi::OsStr) -> Result<gio::File, &'static str> {
 }
 
 fn main() -> glib::ExitCode {
+    i18n::init();
     const USAGE: &str = "Usage: odyssey [DIRECTORY | URI | --file-manager1 | --restore-desktop | --version | --diagnostics | --help]";
     let mut args = env::args_os().skip(1);
     let first = args.next();
@@ -138,7 +143,7 @@ fn show_browser(app: &gtk::Application, directory: Directory, jobs: &jobs::Jobs)
     show_browser_with_id(app, directory, jobs, "")
 }
 
-const INITIAL_WINDOW_HEIGHT: i32 = 620;
+const INITIAL_WINDOW_HEIGHT: i32 = 704;
 
 fn show_browser_with_id(
     app: &gtk::Application,
@@ -149,10 +154,15 @@ fn show_browser_with_id(
     style::install();
     let window = gtk::ApplicationWindow::builder()
         .application(app)
-        .default_width(960)
+        .default_width(1040)
         .default_height(INITIAL_WINDOW_HEIGHT)
         .css_classes(["odyssey-window"])
         .build();
+    // The active tab supplies its own draggable title row. Keep GTK's
+    // client-side resize handles without a second system title bar.
+    let titlebar = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    titlebar.set_visible(false);
+    window.set_titlebar(Some(&titlebar));
     if !startup_id.is_empty() {
         window.set_startup_id(startup_id);
     }
@@ -160,6 +170,8 @@ fn show_browser_with_id(
     shortcuts::install(app, &window);
     support::install(&window);
     files::appearance::install(app, &window);
+    files::icon_layout::install(app, &window);
+    customize::install(&window);
     undo::install(&window, jobs);
     let tabs = tabs::install(app, &window, directory, jobs);
     window.present();

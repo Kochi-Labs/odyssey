@@ -8,6 +8,7 @@ use crate::{Directory, job_ui, jobs::Jobs, transfer::Action};
 
 pub(crate) const COPIED: &str = "x-special/gnome-copied-files";
 pub(crate) const URIS: &str = "text/uri-list";
+const KDE_CUT: &str = "application/x-kde-cutselection";
 const MAX_BYTES: usize = 32 * 1024 * 1024;
 
 fn provider(directory: &Directory, action: Action) -> Option<gdk::ContentProvider> {
@@ -46,6 +47,10 @@ fn provider(directory: &Directory, action: Action) -> Option<gdk::ContentProvide
     Some(gdk::ContentProvider::new_union(&[
         gdk::ContentProvider::for_bytes(COPIED, &glib::Bytes::from_owned(copied)),
         gdk::ContentProvider::for_bytes(URIS, &glib::Bytes::from_owned(files)),
+        gdk::ContentProvider::for_bytes(
+            KDE_CUT,
+            &glib::Bytes::from_static(if action == Action::Move { b"1" } else { b"0" }),
+        ),
     ]))
 }
 
@@ -62,8 +67,10 @@ fn decode(bytes: &[u8], mime: &str) -> Result<(Action, Vec<gio::File>), &'static
             Some("copy") => Action::Copy,
             _ => return Err(INVALID),
         }
-    } else {
+    } else if mime == URIS {
         Action::Copy
+    } else {
+        return Err(INVALID);
     };
     let mut paths = Vec::new();
     for line in lines.filter(|line| !line.is_empty() && !line.starts_with('#')) {
@@ -75,13 +82,17 @@ fn decode(bytes: &[u8], mime: &str) -> Result<(Action, Vec<gio::File>), &'static
             paths.push(file);
             continue;
         }
+        if line.contains(['?', '#']) || line.chars().any(char::is_control) {
+            return Err(INVALID);
+        }
         let (path, host) = glib::filename_from_uri(line).map_err(|_| INVALID)?;
         if host.is_some_and(|host| !host.eq_ignore_ascii_case("localhost"))
             || !path.is_absolute()
             || path.file_name().is_none()
-            || path
-                .components()
-                .any(|c| c == std::path::Component::ParentDir)
+            // Path::components normalizes "." away, which can turn a
+            // dropped "folder/%2e" into a request to trash the folder.
+            || path.as_os_str().as_encoded_bytes().split(|&b| b == b'/')
+                .any(|part| matches!(part, b"." | b".."))
         {
             return Err(INVALID);
         }
@@ -97,20 +108,58 @@ async fn read_files(
     data: Result<(gio::InputStream, glib::GString), glib::Error>,
 ) -> Result<(Action, Vec<gio::File>), &'static str> {
     let (stream, mime) = data.map_err(|_| "No file list is available.")?;
+    decode(&read_bytes(&stream, MAX_BYTES).await?, &mime)
+}
+
+async fn read_bytes(stream: &gio::InputStream, limit: usize) -> Result<Vec<u8>, &'static str> {
     let mut bytes = Vec::new();
     loop {
         let chunk = stream
-            .read_bytes_future(64 * 1024, glib::Priority::DEFAULT)
+            .read_bytes_future((64 * 1024).min(limit + 1), glib::Priority::DEFAULT)
             .await
             .map_err(|_| "Could not read the file list.")?;
         if chunk.is_empty() {
-            return decode(&bytes, &mime);
+            return Ok(bytes);
         }
-        if bytes.len() + chunk.len() > MAX_BYTES {
+        if bytes.len() + chunk.len() > limit {
             return Err("The file list is too large. Try a smaller selection.");
         }
         bytes.extend_from_slice(&chunk);
     }
+}
+
+async fn read_clipboard(
+    clipboard: &gdk::Clipboard,
+) -> Result<(Action, Vec<gio::File>), &'static str> {
+    let formats = clipboard.formats();
+    // A GNOME offer has the operation and list together. Only consult KDE's
+    // separate marker when reading a plain URI list.
+    if formats.contain_mime_type(COPIED) {
+        return read_files(
+            clipboard
+                .read_future(&[COPIED], glib::Priority::DEFAULT)
+                .await,
+        )
+        .await;
+    }
+    let mut files = read_files(
+        clipboard
+            .read_future(&[URIS], glib::Priority::DEFAULT)
+            .await,
+    )
+    .await?;
+    if formats.contain_mime_type(KDE_CUT) {
+        let (stream, _) = clipboard
+            .read_future(&[KDE_CUT], glib::Priority::DEFAULT)
+            .await
+            .map_err(|_| "Could not read the clipboard operation.")?;
+        files.0 = match read_bytes(&stream, 1).await?.as_slice() {
+            b"1" => Action::Move,
+            b"0" => Action::Copy,
+            _ => return Err("Invalid clipboard operation."),
+        };
+    }
+    Ok(files)
 }
 
 struct Transfers {
@@ -166,25 +215,25 @@ impl Transfers {
         child: Option<u32>,
         confirm: bool,
         cut_owner: Option<&gdk::ContentProvider>,
-    ) -> bool {
+    ) {
         const CHANGED: &str =
             "Destination changed or is no longer writable. Check the folder and try again.";
         let (mut action, paths) = match files {
             Ok(files) => files,
             Err(error) => {
                 self.error(error);
-                return false;
+                return;
             }
         };
         let Some(list) = self.list.upgrade() else {
-            return false;
+            return;
         };
         let Some(window) = list.root().and_downcast::<gtk::Window>() else {
-            return false;
+            return;
         };
         if !self.accepts(&destination, child) {
             self.error(CHANGED);
-            return false;
+            return;
         }
         let remote = !destination.is_native() || paths.iter().any(|f| !f.is_native());
         if confirm || remote {
@@ -216,15 +265,15 @@ impl Transfers {
             action = match response {
                 gtk::ResponseType::Accept => Action::Copy,
                 gtk::ResponseType::Apply => Action::Move,
-                _ => return false,
+                _ => return,
             };
             if !self.accepts(&destination, child) {
                 self.error(CHANGED);
-                return false;
+                return;
             }
         }
         let Some(app) = window.application() else {
-            return false;
+            return;
         };
         if remote {
             crate::network::submit_with_owner(
@@ -235,21 +284,34 @@ impl Transfers {
                 cut_owner,
             );
             // The asynchronous worker clears a cut only after every rename succeeds.
-            return false;
+            return;
         }
         let paths = paths.into_iter().map(|f| f.path().unwrap());
         match self
             .jobs
             .enqueue_transfer(paths, destination.path().unwrap(), action)
         {
-            Ok(_) => {
+            Ok(id) => {
                 job_ui::track(&app, &self.jobs, &self.holding);
                 let _ = list.activate_action("win.operations", None);
-                action == Action::Move
+                if action == Action::Move
+                    && let Some(owner) = cut_owner
+                {
+                    let clipboard = list.clipboard();
+                    let owner = owner.downgrade();
+                    let jobs = self.jobs.clone();
+                    glib::spawn_future_local(async move {
+                        if jobs.wait_for_success(id).await
+                            && let Some(owner) = owner.upgrade()
+                            && clipboard.content().as_ref() == Some(&owner)
+                        {
+                            let _ = clipboard.set_content(gdk::ContentProvider::NONE);
+                        }
+                    });
+                }
             }
             Err(error) => {
                 self.error(&error.to_string());
-                false
             }
         }
     }
@@ -290,6 +352,88 @@ pub(super) fn shortcuts(content: &gtk::Box, list: &gtk::ListView, files: &gtk::B
         }
     ));
     content.add_controller(keys);
+}
+
+pub(super) fn drop_target() -> gtk::DropTargetAsync {
+    gtk::DropTargetAsync::new(
+        // Also match typed GTK file lists that GDK can serialize to URIs.
+        // Read the bytes below so every format passes the same validation.
+        Some(gdk::ContentFormats::new(&[URIS, COPIED]).union_serialize_types()),
+        gdk::DragAction::COPY,
+    )
+}
+
+pub(super) async fn read_drop(drop: &gdk::Drop) -> Result<(Action, Vec<gio::File>), &'static str> {
+    read_files(
+        drop.read_future(&[URIS, COPIED], glib::Priority::DEFAULT)
+            .await,
+    )
+    .await
+}
+
+// Only Odyssey's worker may remove a source when Move or Trash is confirmed.
+pub(super) fn finish_drop(drop: &gdk::Drop, accepted: bool) {
+    drop.finish(if accepted {
+        gdk::DragAction::COPY
+    } else {
+        gdk::DragAction::empty()
+    });
+}
+
+// A view item fills its entire cell, including the gaps between icons and
+// the unused end of an ellipsized label. Leave those gaps to GTK's marquee.
+// Drop targets and context menus can still use the full row.
+pub(crate) fn on_drag_content(view: &gtk::Widget, x: f64, y: f64, picked: &gtk::Widget) -> bool {
+    if picked.is::<gtk::Image>() {
+        return true;
+    }
+    let Some(label) = picked.downcast_ref::<gtk::Label>() else {
+        return false;
+    };
+    if label.has_css_class("odyssey-group-heading") {
+        return false;
+    }
+    let Some(point) = view.compute_point(label, &gtk::graphene::Point::new(x as f32, y as f32))
+    else {
+        return false;
+    };
+    let (left, top) = label.layout_offsets();
+    let scale = gtk::pango::SCALE as f32;
+    label
+        .layout()
+        .xy_to_index(
+            ((point.x() - left as f32) * scale) as i32,
+            ((point.y() - top as f32) * scale) as i32,
+        )
+        .0
+}
+
+// GTK's marquee can claim the pointer before DragSource reaches its drag
+// threshold. Reject just that marquee sequence over file content. Changing
+// enable-rubberband during dispatch would remove a live event controller.
+pub(crate) fn install_file_drag(view: &gtk::Widget, drag: gtk::DragSource) {
+    let controllers = view.observe_controllers();
+    let before = controllers
+        .iter::<glib::Object>()
+        .flatten()
+        .collect::<Vec<_>>();
+    view.set_property("enable-rubberband", true);
+    for controller in controllers.iter::<glib::Object>().flatten() {
+        if !before.contains(&controller)
+            && let Ok(marquee) = controller.downcast::<gtk::GestureDrag>()
+        {
+            marquee.connect_begin(|gesture, sequence| {
+                if let Some(view) = gesture.widget()
+                    && let Some((x, y)) = gesture.point(sequence)
+                    && let Some(picked) = view.pick(x, y, gtk::PickFlags::DEFAULT)
+                    && on_drag_content(&view, x, y, &picked)
+                {
+                    gesture.set_state(gtk::EventSequenceState::Denied);
+                }
+            });
+        }
+    }
+    view.add_controller(drag);
 }
 
 pub(super) fn install(
@@ -342,27 +486,29 @@ pub(super) fn install(
             let transfers = transfers.clone();
             let clipboard = list.clipboard();
             let owner = clipboard.content();
+            // External owners all report None. Watch changes from activation
+            // through the last read to avoid mixing two different offers.
+            let changed = Rc::new(Cell::new(false));
+            let handler = clipboard.connect_changed({
+                let changed = changed.clone();
+                move |_| changed.set(true)
+            });
             glib::spawn_future_local(async move {
-                let data = clipboard
-                    .read_future(&[COPIED, URIS], glib::Priority::DEFAULT)
-                    .await;
-                let files = read_files(data).await;
+                let files = read_clipboard(&clipboard).await;
+                clipboard.disconnect(handler);
+                if changed.get() {
+                    return;
+                }
                 let cut = matches!(files, Ok((Action::Move, _)));
-                if transfers
+                transfers
                     .submit(
                         files,
                         destination,
                         None,
-                        cut && (owner.is_none() || clipboard.content() != owner),
+                        cut && owner.is_none(),
                         owner.as_ref().filter(|_| cut),
                     )
-                    .await
-                    && cut
-                    && owner.is_some()
-                    && clipboard.content() == owner
-                {
-                    let _ = clipboard.set_content(gdk::ContentProvider::NONE);
-                }
+                    .await;
             });
         }
     ));
@@ -386,7 +532,11 @@ pub(super) fn install(
         #[upgrade_or]
         None,
         move |_, x, y| {
-            let position = row_at(&list.pick(x, y, gtk::PickFlags::DEFAULT)?)?;
+            let picked = list.pick(x, y, gtk::PickFlags::DEFAULT)?;
+            if !on_drag_content(&list, x, y, &picked) {
+                return None;
+            }
+            let position = row_at(&picked)?;
             let model = directory.selection_model();
             if !model.is_selected(position) {
                 model.select_item(position, true);
@@ -394,11 +544,8 @@ pub(super) fn install(
             provider(&directory, Action::Copy)
         }
     ));
-    list.add_controller(drag);
-    let target = gtk::DropTargetAsync::new(
-        Some(gdk::ContentFormats::new(&[URIS])),
-        gdk::DragAction::COPY,
-    );
+    install_file_drag(list, drag);
+    let target = drop_target();
     target.connect_drop(glib::clone!(
         #[weak]
         list,
@@ -426,13 +573,8 @@ pub(super) fn install(
             let drop = drop.clone();
             let transfers = transfers.clone();
             glib::spawn_future_local(async move {
-                let files =
-                    read_files(drop.read_future(&[URIS], glib::Priority::DEFAULT).await).await;
-                drop.finish(if files.is_ok() {
-                    gdk::DragAction::COPY
-                } else {
-                    gdk::DragAction::empty()
-                });
+                let files = read_drop(&drop).await;
+                finish_drop(&drop, files.is_ok());
                 transfers
                     .submit(files, destination, child, true, None)
                     .await;
@@ -546,8 +688,14 @@ fn desktop_file_lists_preserve_names_and_reject_unsafe_uris() {
         "cut\nhttps://remote.invalid/a",
         "cut\nfile://remote.invalid/a",
         "cut\nfile:///a/../b",
+        "cut\nfile:///a/%2e",
+        "cut\nfile:///a?query",
+        "cut\nfile:///a\rb",
         "bogus\nfile:///tmp/foo",
     ] {
         assert!(decode(input.as_bytes(), COPIED).is_err(), "{input}");
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -111,21 +111,24 @@ impl PageSetup<'_> {
         transfer_ui::shortcuts(&layout.content, &self.list, &layout.files);
         // Let popovers handle Escape first. A filter remains active when focus
         // moves to a row, a sort heading or the hidden-files toggle.
-        let keys = gtk::EventControllerKey::new();
-        keys.connect_key_pressed(glib::clone!(
-            #[weak]
-            search,
-            #[upgrade_or]
-            glib::Propagation::Proceed,
-            move |_, key, _, _| {
-                if key == gtk::gdk::Key::Escape && search.has_query() {
-                    search.entry.emit_stop_search();
-                    return glib::Propagation::Stop;
+        // In split view the toolbar is reparented outside the content box.
+        for target in [&layout.content, &controls.toolbar] {
+            let keys = gtk::EventControllerKey::new();
+            keys.connect_key_pressed(glib::clone!(
+                #[weak]
+                search,
+                #[upgrade_or]
+                glib::Propagation::Proceed,
+                move |_, key, _, _| {
+                    if key == gtk::gdk::Key::Escape && search.toggle.is_active() {
+                        search.entry.emit_stop_search();
+                        return glib::Propagation::Stop;
+                    }
+                    glib::Propagation::Proceed
                 }
-                glib::Propagation::Proceed
-            }
-        ));
-        layout.content.add_controller(keys);
+            ));
+            target.add_controller(keys);
+        }
     }
 
     pub(super) fn install_actions(
@@ -147,7 +150,7 @@ impl PageSetup<'_> {
         sidebar.connect_activate(glib::clone!(
             #[weak(rename_to = places)]
             controls.places,
-            move |_, _| places.set_active(!places.is_active())
+            move |_, _| places.emit_clicked()
         ));
         actions.add_action(&sidebar);
         self.app.set_accels_for_action("win.toggle-places", &["F9"]);
@@ -187,11 +190,13 @@ impl PageSetup<'_> {
         controls.view.install(
             self.app,
             actions,
-            &controls.file_controls,
+            &controls.buttons,
             &layout.files,
             list,
             rows,
         );
+        self.file_actions(&controls.view_switch);
+        crate::customize::toolbar(&controls.view_switch, self.window);
         job_ui::install(
             self.app,
             self.window,
@@ -201,7 +206,24 @@ impl PageSetup<'_> {
             list,
             directory,
         );
+        crate::archive::install_browser(
+            self.window,
+            actions,
+            directory,
+            self.jobs,
+            &layout.pane,
+            (
+                &controls.toolbar,
+                &controls.file_controls,
+                &controls.search.toggle,
+            ),
+            list,
+        );
         controls.buttons.append(&tabs::menu());
+        let search = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        search.append(&controls.search.toggle);
+        crate::customize::search(&search);
+        controls.buttons.append(&search);
         self.install_panels(controls, layout, reveal_file)
     }
 
@@ -235,20 +257,26 @@ impl PageSetup<'_> {
                 file_controls,
                 #[weak]
                 focus_filter,
-                move |open| {
-                    show_folder(!open);
-                    file_controls.set_visible(!open);
+                #[weak(rename_to = search)]
+                controls.search,
+                move |list: Option<gtk::ListView>| {
+                    let open = list.is_some();
+                    show_folder(list);
+                    file_controls.set_sensitive(!open);
+                    search.toggle.set_sensitive(!open);
                     focus_filter.set_enabled(!open);
                 }
             ),
         )
     }
 
-    fn folder_visibility(&self, layout: &Layout) -> impl Fn(bool) + Clone + 'static + use<> {
+    fn folder_visibility(
+        &self,
+        layout: &Layout,
+    ) -> impl Fn(Option<gtk::ListView>) + Clone + 'static + use<> {
         let Layout {
             files,
-            footer,
-            footer_line,
+            result_count,
             ..
         } = layout;
         let Self {
@@ -286,6 +314,7 @@ impl PageSetup<'_> {
                             "move-to-trash",
                             "compress",
                             "extract",
+                            "extract-here",
                             "find-duplicates",
                             "open-terminal",
                         ][..],
@@ -319,15 +348,12 @@ impl PageSetup<'_> {
             #[weak]
             files,
             #[weak]
-            footer,
-            #[weak]
-            footer_line,
+            result_count,
             #[weak]
             directory,
-            move |visible: bool| {
-                files.set_visible(visible);
-                footer.set_visible(visible);
-                footer_line.set_visible(visible);
+            move |list: Option<gtk::ListView>| {
+                files.set_visible(list.is_none());
+                crate::footer::show_results(&result_count, list);
                 update_actions(&directory);
             }
         )

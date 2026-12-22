@@ -1,5 +1,6 @@
 //! Instantiate command rows only on demand. Treat window actions as the
 //! source of availability, including the active pane and its current view.
+use crate::i18n::{context, mark, tr};
 use gtk::{gio, glib, prelude::*};
 
 pub(super) fn install(app: &gtk::Application, window: &gtk::ApplicationWindow) {
@@ -15,41 +16,46 @@ pub(super) fn install(app: &gtk::Application, window: &gtk::ApplicationWindow) {
 
 // Explicitly opt commands in. Enter must never start a destructive operation.
 const COMMANDS: &[(&str, &str)] = &[
-    ("location", "Enter folder location"),
-    ("filter", "Filter current folder"),
-    ("search-subfolders", "Search subfolders"),
-    ("search-tabs", "Search open tabs and panes"),
-    ("show-hidden", "Toggle hidden files"),
-    ("toggle-places", "Toggle Places sidebar"),
-    ("open-terminal", "Open in Terminal"),
-    ("new-tab", "New tab"),
-    ("next-tab", "Next tab"),
-    ("previous-tab", "Previous tab"),
-    ("reopen-tab", "Reopen closed tab"),
-    ("new-window", "New window"),
-    ("split-view", "Toggle split view"),
-    ("column-view", "Toggle column view"),
-    ("switch-pane", "Switch to other pane"),
-    ("refresh", "Refresh folder"),
-    ("back", "Go back"),
-    ("forward", "Go forward"),
-    ("up", "Go to parent folder"),
-    ("recent-files", "Recent files"),
-    ("starred-files", "Starred files"),
-    ("new-folder", "New folder…"),
-    ("select-pattern", "Select by pattern…"),
-    ("invert-selection", "Invert selection"),
-    ("find-duplicates", "Find identical files…"),
-    ("operations", "File operations and transfer recovery"),
-    ("columns", "Details columns…"),
-    ("thumbnails", "Toggle local image thumbnails"),
-    ("zoom-in", "Zoom in"),
-    ("zoom-out", "Zoom out"),
-    ("zoom-reset", "Reset zoom"),
-    ("appearance", "Appearance…"),
-    ("desktop-integration", "Desktop Integration…"),
-    ("shortcut-guide", "Keyboard shortcuts"),
-    ("support", "About Odyssey and support"),
+    ("location", mark("Enter folder location")),
+    ("filter", mark("Filter current folder")),
+    ("search-subfolders", mark("Search subfolders")),
+    ("search-tabs", mark("Search open tabs and panes")),
+    ("show-hidden", mark("Toggle hidden files")),
+    ("toggle-places", mark("Toggle Places sidebar")),
+    ("open-terminal", mark("Open in Terminal")),
+    #[cfg(feature = "terminal-panel")]
+    ("terminal-panel", mark("Terminal Panel")),
+    ("new-tab", mark("New tab")),
+    ("next-tab", mark("Next tab")),
+    ("previous-tab", mark("Previous tab")),
+    ("reopen-tab", mark("Reopen closed tab")),
+    ("new-window", mark("New window")),
+    ("split-view", mark("Toggle split view")),
+    ("column-view", mark("Toggle column view")),
+    ("switch-pane", mark("Switch to other pane")),
+    ("refresh", mark("Refresh folder")),
+    ("back", mark("Go back")),
+    ("forward", mark("Go forward")),
+    ("up", mark("Go to parent folder")),
+    ("recent-files", mark("Recent files")),
+    ("starred-files", mark("Starred files")),
+    ("new-folder", mark("New folder…")),
+    ("select-pattern", mark("Select by pattern…")),
+    ("invert-selection", mark("Invert selection")),
+    ("find-duplicates", mark("Find identical files…")),
+    ("operations", mark("File operations and transfer recovery")),
+    ("columns", mark("Details columns…")),
+    ("thumbnails", mark("Toggle local image thumbnails")),
+    ("zoom-in", mark("Zoom in")),
+    ("zoom-out", mark("Zoom out")),
+    ("zoom-reset", mark("Reset zoom")),
+    ("appearance", mark("Appearance…")),
+    ("icon-layout", mark("Icon Layout…")),
+    ("customize-toolbar", mark("Customize Toolbar…")),
+    ("customize-sidebar", mark("Customize Sidebar…")),
+    ("desktop-integration", mark("Desktop Integration…")),
+    ("shortcut-guide", mark("Keyboard shortcuts")),
+    ("support", mark("About Odyssey and support")),
 ];
 
 struct Entry {
@@ -63,15 +69,15 @@ fn show(window: &gtk::ApplicationWindow) {
         return;
     };
     let dialog = gtk::Dialog::builder()
-        .title("Find a Command")
+        .title(tr("Find a Command"))
         .transient_for(window)
         .modal(true)
         .destroy_with_parent(true)
         .default_width(510)
         .default_height(440)
         .build();
-    dialog.add_button("Cancel", gtk::ResponseType::Cancel);
-    dialog.add_button("Run", gtk::ResponseType::Accept);
+    dialog.add_button(&tr("Cancel"), gtk::ResponseType::Cancel);
+    dialog.add_button(&context("command", "Run"), gtk::ResponseType::Accept);
     let area = dialog.content_area();
     area.set_margin_start(12);
     area.set_margin_end(12);
@@ -79,11 +85,11 @@ fn show(window: &gtk::ApplicationWindow) {
     area.set_margin_bottom(12);
     area.set_spacing(8);
     let search = gtk::SearchEntry::builder()
-        .placeholder_text("Search commands and shortcuts")
+        .placeholder_text(tr("Search commands and shortcuts"))
         .build();
     area.append(&search);
     let list = gtk::ListBox::new();
-    list.set_placeholder(Some(&gtk::Label::new(Some("No matching commands"))));
+    list.set_placeholder(Some(&gtk::Label::new(Some(&tr("No matching commands")))));
     let scroll = gtk::ScrolledWindow::builder()
         .child(&list)
         .vexpand(true)
@@ -122,7 +128,7 @@ fn show(window: &gtk::ApplicationWindow) {
         });
     };
     for &(id, title) in COMMANDS {
-        add(id, title, None);
+        add(id, &tr(title), None);
     }
     for (key, title) in crate::files::view_modes() {
         add("view", &format!("View as {title}"), Some(key.to_variant()));

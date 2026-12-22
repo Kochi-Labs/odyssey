@@ -1,10 +1,12 @@
 //! A worker records only its active local item. This is a review hint after a
 //! process exit. Only an explicit user action can submit a guarded copy.
+mod moves;
 mod restart;
 use restart::Restart;
 pub(crate) use restart::supported;
 mod preference;
 mod store;
+use crate::i18n::mark;
 pub(crate) use preference::{enabled, set_enabled};
 use std::{
     ffi::OsStr,
@@ -34,6 +36,7 @@ pub(crate) enum Action {
 pub(crate) struct Review {
     handle: Record,
     restart: Option<Restart>,
+    pub cross_drive: Option<moves::MoveReview>,
     pub operation: &'static str,
     pub source: PathBuf,
     pub target: Option<PathBuf>,
@@ -46,11 +49,23 @@ pub(crate) struct Review {
 
 impl Review {
     pub fn discard(&self) -> io::Result<()> {
+        if let Some(item) = &self.cross_drive {
+            return self.handle.resolve(&item.revision, || Ok(()));
+        }
         self.handle.discard()
     }
 
     fn decode(handle: Record, bytes: &[u8]) -> Option<Self> {
-        let (data, restart) = if let Some(data) = bytes.strip_prefix(b"ODL2") {
+        let mut cross_drive = None;
+        let (data, restart) = if bytes.starts_with(b"ODL3") {
+            let (body, item) = moves::MoveReview::decode(bytes)?;
+            if body.first() != Some(&(Action::Move as u8)) {
+                return None;
+            }
+            handle.release().ok()?;
+            cross_drive = Some(item);
+            (body, None)
+        } else if let Some(data) = bytes.strip_prefix(b"ODL2") {
             let (body, proof) = data.split_at_checked(data.len().checked_sub(restart::SIZE)?)?;
             (body, Some(Restart::decode(proof)?))
         } else {
@@ -62,6 +77,7 @@ impl Review {
         }
         let operation = match action {
             1 => "Copy",
+            2 if cross_drive.is_some() => mark("Cross-drive move"),
             2 => "Move",
             3 => "Rename",
             4 => "Move to Trash",
@@ -101,6 +117,7 @@ impl Review {
         });
         Some(Self {
             handle,
+            cross_drive,
             restart,
             operation,
             source,

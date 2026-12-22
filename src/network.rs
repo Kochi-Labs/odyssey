@@ -80,7 +80,37 @@ pub(crate) fn unwatch(dir: &Directory) {
     });
 }
 
+// A sibling folder can share the drive even when its own listing is unchanged.
+// Avoid stat calls on GTK to identify native mounts. Only visible panes read space.
+pub(crate) fn refresh_local_space() {
+    DIRECTORIES.with_borrow(|dirs| {
+        for dir in dirs.iter().filter_map(glib::WeakRef::upgrade) {
+            if dir.is_local() {
+                dir.refresh_space();
+            }
+        }
+    });
+}
+
+fn refresh_space_at(file: &gio::File) {
+    if file.is_native() {
+        return refresh_local_space();
+    }
+    let mount = crate::places::mount_key(file);
+    DIRECTORIES.with_borrow(|dirs| {
+        for dir in dirs.iter().filter_map(glib::WeakRef::upgrade) {
+            if let Some(current) = dir.file()
+                && !current.is_native()
+                && crate::places::mount_key(&current) == mount
+            {
+                dir.refresh_space();
+            }
+        }
+    });
+}
+
 fn refresh(folder: &gio::File) {
+    refresh_space_at(folder);
     DIRECTORIES.with_borrow(|dirs| {
         for dir in dirs.iter().filter_map(glib::WeakRef::upgrade) {
             if dir.file().is_some_and(|f| f.equal(folder)) {
@@ -465,6 +495,7 @@ async fn run(job: Rc<Job>) {
     let cancel = job.cancel.borrow().clone();
     // All items in a submission share a destination. Refresh it once on
     // completion or interruption, including a stop at a name conflict.
+    let target = job.items.borrow().front().map(|item| item.target.clone());
     let mut destination = None;
     let mut moved_from = None;
     let mut buffer = Vec::new();
@@ -580,6 +611,13 @@ async fn run(job: Rc<Job>) {
             }
         }
         break;
+    }
+    // An interrupted first item may have written partial data even though
+    // there is no published destination to reveal in the listing yet.
+    if destination.is_none()
+        && let Some(target) = target
+    {
+        refresh_space_at(&target);
     }
     for folder in destination.iter().chain(moved_from.iter()) {
         refresh(folder);

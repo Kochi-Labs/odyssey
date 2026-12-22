@@ -18,18 +18,47 @@ use zip::{ZipWriter, write::SimpleFileOptions};
 
 use super::{Format, Transfer, validate};
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Level {
+    #[default]
+    Default,
+    Fast,
+    Balanced,
+}
+pub(super) struct Settings<'a> {
+    pub(super) sources: &'a [(PathBuf, super::request::Version)],
+    pub(super) level: Level,
+}
+impl Transfer<'_> {
+    pub(super) fn level(&self) -> Level {
+        self.creation.as_ref().map(|s| s.level).unwrap_or_default()
+    }
+    pub(super) fn lzma_level(&self) -> u32 {
+        if self.level() == Level::Balanced {
+            3
+        } else {
+            1
+        }
+    }
+}
+
 pub(super) fn compress(
     sources: impl Iterator<Item = PathBuf>,
     output: &Path,
     transfer: &mut Transfer<'_>,
 ) -> io::Result<()> {
     transfer.checkpoint()?;
+    let format = Format::of(output)?;
+    if !format.can_create(output) {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
     let (parent, name) = super::destination(output)?;
     let destination = parent.metadata()?;
     let (file, stage) =
         crate::job_copy::Stage::create(&crate::job_copy::fd_path(&parent), name, 0o600)?;
     let mut buffered = BufWriter::with_capacity(128 * 1024, &file);
-    match Format::of(output)? {
+    match format {
+        Format::Seven => super::seven::create(sources, &destination, transfer, &mut buffered)?,
         Format::Zip => {
             let mut zip = ZipWriter::new(&mut buffered);
             walk(sources, &destination, transfer, |path, input, meta, t| {
@@ -43,7 +72,13 @@ pub(super) fn compress(
                 } else {
                     zip.start_file(
                         name,
-                        SimpleFileOptions::default().large_file(meta.len() >= u32::MAX as u64),
+                        SimpleFileOptions::default()
+                            .compression_level(match t.level() {
+                                Level::Default => None,
+                                Level::Fast => Some(1),
+                                Level::Balanced => Some(6),
+                            })
+                            .large_file(meta.len() >= u32::MAX as u64),
                     )?;
                     t.copy(input, &mut zip, meta.len())?;
                 }
@@ -52,8 +87,24 @@ pub(super) fn compress(
             zip.finish()?;
         }
         Format::Tar => write_tar(sources, &destination, transfer, &mut buffered)?,
+        Format::TarXz => {
+            let mut xz = lzma_rust2::XzWriter::new(
+                &mut buffered,
+                lzma_rust2::XzOptions::with_preset(transfer.lzma_level()),
+            )?;
+            write_tar(sources, &destination, transfer, &mut xz)?;
+            xz.finish()?;
+        }
+        Format::TarZst | Format::Rar => return Err(io::ErrorKind::Unsupported.into()),
         Format::TarGz => {
-            let mut gzip = GzEncoder::new(&mut buffered, Compression::fast());
+            let mut gzip = GzEncoder::new(
+                &mut buffered,
+                if transfer.level() == Level::Balanced {
+                    Compression::default()
+                } else {
+                    Compression::fast()
+                },
+            );
             write_tar(sources, &destination, transfer, &mut gzip)?;
             gzip.finish()?;
         }
@@ -63,19 +114,32 @@ pub(super) fn compress(
     transfer.checkpoint()?;
     file.sync_all()?;
     transfer.checkpoint()?;
+    if let Some(settings) = &transfer.creation {
+        for (path, version) in settings.sources {
+            transfer.checkpoint()?;
+            version.check(path)?;
+        }
+    }
     stage.publish(&file, &parent, &CString::new(name.as_bytes())?)
 }
 
-fn walk(
+pub(super) fn walk(
     sources: impl Iterator<Item = PathBuf>,
     destination: &Metadata,
     transfer: &mut Transfer<'_>,
     mut append: impl FnMut(&Path, &File, &Metadata, &mut Transfer<'_>) -> io::Result<()>,
 ) -> io::Result<()> {
     let mut stack: Vec<Dir> = Vec::new();
-    for source in sources {
+    for (i, source) in sources.enumerate() {
         let mut name = PathBuf::from(source.file_name().ok_or(io::ErrorKind::InvalidInput)?);
         let (mut input, mut meta) = open(CWD, &source)?;
+        if let Some(settings) = &transfer.creation {
+            let (path, version) = settings.sources.get(i).ok_or(io::ErrorKind::InvalidInput)?;
+            if path != &source {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+            version.check_open(&source, &meta)?;
+        }
         'subtree: loop {
             transfer.checkpoint()?;
             validate(&name)?;
@@ -85,6 +149,9 @@ fn walk(
                 ));
             }
             append(&name, &input, &meta, transfer)?;
+            if meta.is_dir() || meta.len() == 0 {
+                (transfer.progress)(0, 0);
+            }
             if meta.is_dir() {
                 stack.push(Dir::new(input)?);
             } else {

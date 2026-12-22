@@ -1,0 +1,659 @@
+# Spanish translation of Odyssey.
+# This file is distributed under the same license as the odyssey package.
+msgid ""
+msgstr ""
+"Project-Id-Version: odyssey\n"
+"Report-Msgid-Bugs-To: \n"
+"PO-Revision-Date: 2026-12-22 20:27+0530\n"
+"Last-Translator: Odyssey contributors\n"
+"Language-Team: Spanish\n"
+"Language: es\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#, rust-format
+msgid "Search cancelled · {count} found"
+msgstr "Búsqueda cancelada · Resultados: {count}"
+
+msgid "Choose Files or All items to search file contents"
+msgstr "Para buscar en el contenido, elija «Archivos» o «Todos los elementos»"
+
+msgid "Use at most 4 KiB of search text"
+msgstr "El texto de búsqueda no puede superar los 4 KiB"
+
+msgid "Enter a name, text or type"
+msgstr "Introduzca un nombre, un texto o un tipo"
+
+msgid "Enter a name or choose a type"
+msgstr "Introduzca un nombre o elija un tipo"
+
+msgid "Searching…"
+msgstr "Buscando…"
+
+#, rust-format
+msgid "Searching… {count} found"
+msgstr "Buscando… Resultados: {count}"
+
+msgid "No matches"
+msgstr "Sin coincidencias"
+
+#, rust-format
+msgid "{count} found"
+msgstr "Resultados: {count}"
+
+#, rust-format
+msgid "{count} found · {skipped} skipped"
+msgstr "Resultados: {count} · Omitidos: {skipped}"
+
+#, rust-format
+msgid "{count} found, {skipped} inaccessible item skipped"
+msgid_plural "{count} found, {skipped} inaccessible items skipped"
+msgstr[0] "Resultados: {count} · Se omitió {skipped} elemento inaccesible"
+msgstr[1] "Resultados: {count} · Se omitieron {skipped} elementos inaccesibles"
+
+msgid "Search failed"
+msgstr "Falló la búsqueda"
+
+msgid "_Containing text"
+msgstr "_Contiene el texto"
+
+msgid "Copy Location (URI)"
+msgstr "Copiar ubicación (URI)"
+
+msgid "Show in Folder"
+msgstr "Mostrar en la carpeta"
+
+msgid "Cancel"
+msgstr "Cancelar"
+
+msgid "Search by name"
+msgstr "Buscar por nombre"
+
+msgid "Search this folder (Ctrl+F)"
+msgstr "Buscar en esta carpeta (Ctrl+F)"
+
+msgid "Subfolders"
+msgstr "Subcarpetas"
+
+msgid "Include subfolders (Ctrl+Shift+F)"
+msgstr "Incluir subcarpetas (Ctrl+Mayús+F)"
+
+msgid "Search (Ctrl+F)"
+msgstr "Buscar (Ctrl+F)"
+
+msgid "Optional · local UTF-8 files up to 8 MiB"
+msgstr "Opcional · Archivos locales UTF-8 de hasta 8 MiB"
+
+msgid "Literal text in local UTF-8 files up to 8 MiB. Match case applies to both fields. Skips links, nested mounts, binary and unreadable files."
+msgstr "Busca el texto literal en archivos locales UTF-8 de hasta 8 MiB. «Distinguir mayúsculas y minúsculas» se aplica a ambos campos. Se omiten los enlaces, los puntos de montaje anidados y los archivos binarios o ilegibles."
+
+msgid "Contains"
+msgstr "Contiene"
+
+msgid "Starts with"
+msgstr "Empieza por"
+
+msgid "Name starts with"
+msgstr "El nombre empieza por"
+
+msgid "Ends with"
+msgstr "Termina en"
+
+msgid "Name ends with"
+msgstr "El nombre termina en"
+
+msgid "Exact name"
+msgstr "Nombre exacto"
+
+msgid "Enter the full name"
+msgstr "Introduzca el nombre completo"
+
+msgid "Wildcard pattern"
+msgstr "Patrón con comodines"
+
+msgid "Pattern, e.g. photo-??.png"
+msgstr "Patrón, p. ej. foto-??.png"
+
+msgid "Extension"
+msgstr "Extensión"
+
+msgid "Extensions, e.g. jpg, png"
+msgstr "Extensiones, p. ej. jpg, png"
+
+msgid "All items"
+msgstr "Todos los elementos"
+
+msgid "Files"
+msgstr "Archivos"
+
+msgid "Folders"
+msgstr "Carpetas"
+
+msgid "Symbolic links"
+msgstr "Enlaces simbólicos"
+
+msgid "Search options"
+msgstr "Opciones de búsqueda"
+
+msgid "_Name"
+msgstr "_Nombre"
+
+msgid "_Type"
+msgstr "_Tipo"
+
+msgid "Match case"
+msgstr "Distinguir mayúsculas y minúsculas"
+
+msgid "Reset options"
+msgstr "Restablecer opciones"
+
+msgid "Match the full name. Use * for any number of characters or ? for one."
+msgstr "El patrón debe coincidir con el nombre completo. Use * para cualquier cantidad de caracteres o ? para uno solo."
+
+msgid "Separate extensions with commas, e.g. jpg, png. Leading dots are optional."
+msgstr "Separe las extensiones con comas, p. ej. jpg, png. Los puntos iniciales son opcionales."
+
+msgid "Leave the name blank to filter by type alone."
+msgstr "Deje el nombre en blanco para filtrar solo por tipo."
+
+msgid "Enter folder location"
+msgstr "Introducir la ubicación de la carpeta"
+
+msgid "Filter current folder"
+msgstr "Filtrar la carpeta actual"
+
+msgid "Search subfolders"
+msgstr "Buscar en subcarpetas"
+
+msgid "Search open tabs and panes"
+msgstr "Buscar en pestañas y paneles abiertos"
+
+msgid "Toggle hidden files"
+msgstr "Mostrar u ocultar archivos ocultos"
+
+msgid "Toggle Places sidebar"
+msgstr "Mostrar u ocultar la barra lateral de lugares"
+
+msgid "Open in Terminal"
+msgstr "Abrir en la terminal"
+
+msgid "New tab"
+msgstr "Nueva pestaña"
+
+msgid "Next tab"
+msgstr "Pestaña siguiente"
+
+msgid "Previous tab"
+msgstr "Pestaña anterior"
+
+msgid "Reopen closed tab"
+msgstr "Volver a abrir la pestaña cerrada"
+
+msgid "New window"
+msgstr "Nueva ventana"
+
+msgid "Toggle split view"
+msgstr "Activar o desactivar la vista dividida"
+
+msgid "Toggle column view"
+msgstr "Activar o desactivar la vista en columnas"
+
+msgid "Switch to other pane"
+msgstr "Cambiar al otro panel"
+
+msgid "Refresh folder"
+msgstr "Actualizar carpeta"
+
+msgid "Go back"
+msgstr "Atrás"
+
+msgid "Go forward"
+msgstr "Adelante"
+
+msgid "Go to parent folder"
+msgstr "Ir a la carpeta superior"
+
+msgid "Recent files"
+msgstr "Archivos recientes"
+
+msgid "Starred files"
+msgstr "Archivos destacados"
+
+msgid "New folder…"
+msgstr "Nueva carpeta…"
+
+msgid "Select by pattern…"
+msgstr "Seleccionar por patrón…"
+
+msgid "Invert selection"
+msgstr "Invertir selección"
+
+msgid "Find identical files…"
+msgstr "Buscar archivos idénticos…"
+
+msgid "File operations and transfer recovery"
+msgstr "Operaciones con archivos y recuperación de transferencias"
+
+msgid "Details columns…"
+msgstr "Columnas de la vista de detalles…"
+
+msgid "Toggle local image thumbnails"
+msgstr "Mostrar u ocultar miniaturas de imágenes locales"
+
+msgid "Zoom in"
+msgstr "Ampliar"
+
+msgid "Zoom out"
+msgstr "Reducir"
+
+msgid "Reset zoom"
+msgstr "Restablecer el zoom"
+
+msgid "Appearance…"
+msgstr "Apariencia…"
+
+msgid "Icon Layout…"
+msgstr "Disposición de los iconos…"
+
+msgid "Customize Toolbar…"
+msgstr "Personalizar la barra de herramientas…"
+
+msgid "Customize Sidebar…"
+msgstr "Personalizar la barra lateral…"
+
+msgid "Desktop Integration…"
+msgstr "Integración con el escritorio…"
+
+msgid "Keyboard shortcuts"
+msgstr "Atajos de teclado"
+
+msgid "About Odyssey and support"
+msgstr "Acerca de Odyssey y asistencia"
+
+msgid "Find a Command"
+msgstr "Buscar un comando"
+
+msgctxt "command"
+msgid "Run"
+msgstr "Ejecutar"
+
+msgid "Search commands and shortcuts"
+msgstr "Buscar comandos y atajos"
+
+msgid "No matching commands"
+msgstr "No hay comandos que coincidan"
+
+msgid "Preview PDF"
+msgstr "Vista previa del PDF"
+
+msgid "Show video poster"
+msgstr "Mostrar la portada del vídeo"
+
+msgid "Previous page"
+msgstr "Página anterior"
+
+msgid "Next page"
+msgstr "Página siguiente"
+
+msgid "Earlier frame"
+msgstr "Fotograma anterior"
+
+msgid "Later frame"
+msgstr "Fotograma posterior"
+
+msgid "Loading preview…"
+msgstr "Cargando vista previa…"
+
+msgid "Open With…"
+msgstr "Abrir con…"
+
+msgid "Isolated preview unavailable. Try Open With."
+msgstr "Vista previa aislada no disponible. Pruebe «Abrir con»."
+
+msgid "Page"
+msgstr "Página"
+
+msgid "Video poster"
+msgstr "Portada del vídeo"
+
+msgid "The file changed. Refresh and try again."
+msgstr "El archivo ha cambiado. Actualice y vuelva a intentarlo."
+
+msgid "Text index"
+msgstr "Índice de texto"
+
+msgid "Store a private search index of visible local text files in this folder and its subfolders. The cache contains sensitive text fragments. Rebuild to refresh it."
+msgstr "Guarde un índice de búsqueda privado de los archivos de texto locales visibles en esta carpeta y sus subcarpetas. La caché contiene fragmentos de texto confidenciales. Vuelva a crear el índice para actualizarlo."
+
+msgid "Build or refresh index"
+msgstr "Crear o actualizar el índice"
+
+msgid "Delete index"
+msgstr "Eliminar el índice"
+
+msgid "Updating text index…"
+msgstr "Actualizando el índice de texto…"
+
+#, rust-format
+msgid "Indexed {files} · Skipped {skipped} · {size}"
+msgstr "Archivos indexados: {files} · Omitidos: {skipped} · {size}"
+
+msgid "Index deleted"
+msgstr "Índice eliminado"
+
+msgid "Cannot delete the index. Check for a running build and try again."
+msgstr "No se puede eliminar el índice. Compruebe si se está creando y vuelva a intentarlo."
+
+msgid "Index unavailable. You can still search by scanning files."
+msgstr "Índice no disponible. Puede seguir buscando directamente en los archivos."
+
+msgid "Terminal Panel"
+msgstr "Panel de terminal"
+
+msgid "Shell unavailable. Check SHELL or use Open in Terminal."
+msgstr "Intérprete de órdenes no disponible. Compruebe SHELL o use «Abrir en la terminal»."
+
+msgid "Shell exited"
+msgstr "El intérprete de órdenes se ha cerrado"
+
+msgid "Terminal"
+msgstr "Terminal"
+
+msgid "Paste multiple lines into the terminal?"
+msgstr "¿Pegar varias líneas en la terminal?"
+
+msgid "Pasted lines may run commands immediately."
+msgstr "Las líneas pegadas pueden ejecutar comandos de inmediato."
+
+msgid "Paste"
+msgstr "Pegar"
+
+msgid "Terminal Panel requires a local folder."
+msgstr "El panel de terminal requiere una carpeta local."
+
+msgid "Starting shell…"
+msgstr "Iniciando el intérprete de órdenes…"
+
+msgid "Focus Files (Ctrl+Shift+F6)"
+msgstr "Volver a los archivos (Ctrl+Mayús+F6)"
+
+msgid "Copy (Ctrl+Shift+C)"
+msgstr "Copiar (Ctrl+Mayús+C)"
+
+msgid "Paste (Ctrl+Shift+V)"
+msgstr "Pegar (Ctrl+Mayús+V)"
+
+msgid "Restart Here"
+msgstr "Reiniciar aquí"
+
+msgid "Hide Terminal"
+msgstr "Ocultar la terminal"
+
+msgid "Close Terminal"
+msgstr "Cerrar la terminal"
+
+msgid "Terminal • Ctrl+Shift+F6 returns to files"
+msgstr "Terminal • Ctrl+Mayús+F6 para volver a los archivos"
+
+#, rust-format
+msgid "End {count} terminal session?"
+msgid_plural "End {count} terminal sessions?"
+msgstr[0] "¿Finalizar {count} sesión de terminal?"
+msgstr[1] "¿Finalizar {count} sesiones de terminal?"
+
+msgid "Running commands may be interrupted."
+msgstr "Los comandos en ejecución podrían interrumpirse."
+
+msgid "End Sessions"
+msgstr "Finalizar sesiones"
+
+msgid "Action packs"
+msgstr "Paquetes de acciones"
+
+msgid "Import…"
+msgstr "Importar…"
+
+msgid "Enable"
+msgstr "Activar"
+
+msgid "Disable"
+msgstr "Desactivar"
+
+msgid "Remove"
+msgstr "Quitar"
+
+msgid "Close"
+msgstr "Cerrar"
+
+msgid "No action packs installed."
+msgstr "No hay paquetes de acciones instalados."
+
+msgid "Review the command carefully. External programs run with your permissions. Odyssey cannot undo their changes."
+msgstr "Revise el comando con atención. Los programas externos se ejecutan con sus permisos. Odyssey no puede deshacer los cambios que realicen."
+
+msgid "Choose an action pack"
+msgstr "Elegir un paquete de acciones"
+
+msgid "Import"
+msgstr "Importar"
+
+msgid "Action pack unavailable"
+msgstr "Paquete de acciones no disponible"
+
+msgid "Manage Action Packs…"
+msgstr "Gestionar paquetes de acciones…"
+
+msgid "Tags and Rating…"
+msgstr "Etiquetas y valoración…"
+
+msgid "Include unstarred items"
+msgstr "Incluir elementos sin destacar"
+
+msgid "Restore previous"
+msgstr "Restaurar versión anterior"
+
+msgid "Thumbnail unavailable."
+msgstr "Miniatura no disponible."
+
+msgid "Update…"
+msgstr "Actualizar…"
+
+msgid "Pause"
+msgstr "Pausar"
+
+msgid "Paused"
+msgstr "En pausa"
+
+msgid "Play muted"
+msgstr "Reproducir sin sonido"
+
+msgid "Playing muted"
+msgstr "Reproduciendo sin sonido"
+
+msgid "Add tags"
+msgstr "Añadir etiquetas"
+
+msgid "Check the selected notes before retrying."
+msgstr "Revise las notas seleccionadas antes de volver a intentarlo."
+
+msgid "Could not load the selected notes."
+msgstr "No se pudieron cargar las notas seleccionadas."
+
+msgid "Keep each rating"
+msgstr "Conservar cada valoración"
+
+msgid "Rating"
+msgstr "Valoración"
+
+msgid "Remove tags"
+msgstr "Quitar etiquetas"
+
+msgid "Save"
+msgstr "Guardar"
+
+msgid "Unrated"
+msgstr "Sin valorar"
+
+msgid "Resume"
+msgstr "Reanudar"
+
+msgid "GTK4 VTE is unavailable. Use Open in Terminal."
+msgstr "GTK4 VTE no está disponible. Use «Abrir en una terminal»."
+
+msgid "Play"
+msgstr "Reproducir"
+
+msgid "Playing"
+msgstr "Reproduciendo"
+
+msgid "Volume"
+msgstr "Volumen"
+
+msgid "Saved filters"
+msgstr "Filtros guardados"
+
+msgid "Could not load saved filters."
+msgstr "No se pudieron cargar los filtros guardados."
+
+msgid "Apply"
+msgstr "Aplicar"
+
+msgid "Filter name"
+msgstr "Nombre del filtro"
+
+msgid "Exact tag"
+msgstr "Etiqueta exacta"
+
+msgid "Save the current rating and unstarred setting with this tag."
+msgstr "Guardar la valoración y la opción de incluir elementos sin estrella con esta etiqueta."
+
+msgid "Could not update saved filters. Reopen and try again."
+msgstr "No se pudieron actualizar los filtros guardados. Vuelve a abrirlos e inténtalo de nuevo."
+
+msgid "Tags and ratings require a local folder"
+msgstr "Las etiquetas y valoraciones requieren una carpeta local"
+
+msgid "Could not load the annotation filter"
+msgstr "No se pudo cargar el filtro de anotaciones"
+
+msgid "Any rating"
+msgstr "Cualquier valoración"
+
+msgid "_Tag"
+msgstr "_Etiqueta"
+
+msgid "Minimum rating"
+msgstr "Valoración mínima"
+
+msgid "This folder overlaps another index."
+msgstr "Esta carpeta se solapa con otro índice."
+
+msgid "Exclude files or folders (one relative path per line)"
+msgstr "Excluir archivos o carpetas (una ruta relativa por línea)"
+
+msgid "Invalid exclusions. Enter one relative path per line."
+msgstr "Exclusiones no válidas. Introduce una ruta relativa por línea."
+
+msgid "Other text indexes"
+msgstr "Otros índices de texto"
+
+msgid "Use a unique filter name and one tag of up to 64 characters each."
+msgstr "Usa un nombre de filtro único y una etiqueta de hasta 64 caracteres cada uno."
+
+#, rust-format
+msgid "{size} available"
+msgstr "Espacio disponible: {size}"
+
+msgid "Free space unknown"
+msgstr "Espacio libre desconocido"
+
+msgid "Size unknown"
+msgstr "Tamaño desconocido"
+
+msgid "No regular files"
+msgstr "No hay archivos normales"
+
+#, rust-format
+msgid "{size} (partial)"
+msgstr "{size} (parcial)"
+
+#, rust-format
+msgid "{count} item"
+msgid_plural "{count} items"
+msgstr[0] "{count} elemento"
+msgstr[1] "{count} elementos"
+
+#. Translators: agreement depends on the number selected, not the total.
+#, rust-format
+msgid "{selected} of {count} selected"
+msgid_plural "{selected} of {count} selected"
+msgstr[0] "{selected} de {count} seleccionado"
+msgstr[1] "{selected} de {count} seleccionados"
+
+#. Translators: {items} is a count or selection, {space} is a free space status.
+#, rust-format
+msgid "{items}, {space}"
+msgstr "{items}, {space}"
+
+msgid "Checking space…"
+msgstr "Comprobando el espacio…"
+
+msgid "Calculating…"
+msgstr "Calculando…"
+
+#, rust-format
+msgid "Regular files counted: {files}. Total bytes: {bytes}."
+msgstr "Archivos normales contados: {files}. Total de bytes: {bytes}."
+
+msgid "Read only"
+msgstr "Solo lectura"
+
+msgid "Include folder contents"
+msgstr "Incluir el contenido de las carpetas"
+
+#, rust-format
+msgid "Counting… {count} item"
+msgid_plural "Counting… {count} items"
+msgstr[0] "Contando… {count} elemento"
+msgstr[1] "Contando… {count} elementos"
+
+msgid "Show Status Bar"
+msgstr "Mostrar barra de estado"
+
+msgid "Could not resolve this record. Check both locations and try again."
+msgstr "No se pudo resolver este registro. Compruebe ambas ubicaciones e inténtelo de nuevo."
+
+msgid "Could not read interrupted operations."
+msgstr "No se pudieron leer las operaciones interrumpidas."
+
+msgid "Staging folder"
+msgstr "Carpeta temporal"
+
+msgid "The copy was published. Some originals may be missing. Inspect both locations before dismissing."
+msgstr "La copia se guardó en el destino. Es posible que falten algunos originales. Revise ambas ubicaciones antes de descartar el registro."
+
+msgid "Publication may have been interrupted. Inspect both locations and the staging folder. Recovery leaves your files unchanged."
+msgstr "Es posible que se interrumpiera el traslado de la copia al destino. Revise ambas ubicaciones y la carpeta temporal. La recuperación no modifica sus archivos."
+
+msgid "Check locations"
+msgstr "Comprobar ubicaciones"
+
+msgid "Keep Both"
+msgstr "Conservar ambos"
+
+msgid "Decide Later"
+msgstr "Decidir más tarde"
+
+msgid "Both locations match. Contents were not verified. Inspect both copies manually."
+msgstr "Ambas ubicaciones coinciden con el registro. No se comprobó el contenido. Revise ambas copias manualmente."
+
+msgid "A location changed or is unavailable. Nothing was removed."
+msgstr "Una ubicación ha cambiado o no está disponible. No se eliminó nada."
+
+msgid "Cross-drive move"
+msgstr "Traslado entre unidades"
+
+msgid "Cannot save a cross-drive move record. The original was kept."
+msgstr "No se pudo guardar el registro del traslado entre unidades. Se conservó el original."

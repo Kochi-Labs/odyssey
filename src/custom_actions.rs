@@ -1,6 +1,10 @@
 //! Opt-in local tools. Snapshot the selection at menu creation and the command
 //! at review time. Never discover executables or configuration in the selection.
 mod config;
+mod manage;
+mod manifest;
+use crate::i18n::tr;
+pub(crate) use manage::manage;
 
 use std::{
     fmt::Write,
@@ -78,6 +82,7 @@ fn alert(parent: &gtk::Window, title: &str, message: &str) {
 #[derive(PartialEq, Eq)]
 struct Target {
     path: PathBuf,
+    folder: bool,
     dev: u64,
     ino: u64,
     changed: (i64, i64),
@@ -93,6 +98,7 @@ impl Target {
         }
         Ok(Self {
             path,
+            folder: meta.is_dir(),
             dev: meta.dev(),
             ino: meta.ino(),
             changed: (meta.ctime(), meta.ctime_nsec()),
@@ -104,7 +110,11 @@ fn command(action: &Action, targets: &[Target]) -> io::Result<Command> {
     let mut cmd = Command::new(&action.program);
     // Use a neutral working directory. Tools receive absolute filenames even
     // when the name begins with '-' or contains invalid UTF-8.
-    cmd.current_dir("/").stdin(Stdio::null()).args(&action.args);
+    cmd.current_dir("/")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .args(&action.args);
     for target in targets {
         if Target::read(target.path.clone())? != *target {
             return Err(io::Error::other(
@@ -116,16 +126,74 @@ fn command(action: &Action, targets: &[Target]) -> io::Result<Command> {
     Ok(cmd)
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct Candidate {
+    action: Action,
+    pack: Option<manifest::Pack>,
+    executable: Option<(u64, u64, i64, i64)>,
+}
+
+impl Candidate {
+    fn new(action: Action, pack: Option<manifest::Pack>) -> Self {
+        let executable = fs::metadata(&action.program)
+            .ok()
+            .filter(|m| m.is_file() && m.mode() & 0o111 != 0)
+            .map(|m| (m.dev(), m.ino(), m.ctime(), m.ctime_nsec()));
+        Self {
+            action,
+            pack,
+            executable,
+        }
+    }
+}
+
+fn catalog(root: &Path, targets: &[Target]) -> Result<Vec<Candidate>, String> {
+    let mut items: Vec<_> = config::load(root)?
+        .into_iter()
+        .map(|a| Candidate::new(a, None))
+        .collect();
+    let packs = match manifest::list(root) {
+        Ok(p) => p,
+        Err(e) if items.is_empty() => return Err(e.to_string()),
+        Err(_) => return Ok(items),
+    };
+    for pack in packs {
+        if items.len() == config::MAX_ACTIONS {
+            break;
+        }
+        if pack.enabled && pack.matches(targets) {
+            items.push(Candidate::new(pack.action.clone(), Some(pack)));
+        }
+    }
+    Ok(items)
+}
+
+fn recheck(root: &Path, reviewed: &Candidate, targets: &[Target]) -> io::Result<Command> {
+    if reviewed.executable.is_none() {
+        return Err(io::Error::other(
+            "Program unavailable. Check its path and execute permissions.",
+        ));
+    }
+    if !catalog(root, targets)
+        .map_err(io::Error::other)?
+        .contains(reviewed)
+    {
+        return Err(io::Error::other(
+            "The program or action changed. Review it again.",
+        ));
+    }
+    command(&reviewed.action, targets)
+}
+
 async fn run(parent: &gtk::Window, paths: crate::directory::SelectedPaths) -> Result<(), String> {
     let root = glib::user_config_dir();
     let config_path = root.join("odyssey/actions.conf");
     let (items, targets) = gio::spawn_blocking(move || {
-        let items = config::load(&root)?;
         let targets = paths
             .map(Target::read)
             .collect::<io::Result<Vec<_>>>()
             .map_err(|e| e.to_string())?;
-        Ok::<_, String>((items, targets))
+        Ok::<_, String>((catalog(&root, &targets)?, targets))
     })
     .await
     .map_err(|_| "Could not read the action settings.")??;
@@ -149,10 +217,11 @@ async fn run(parent: &gtk::Window, paths: crate::directory::SelectedPaths) -> Re
     if !parent.is_visible() {
         return Ok(());
     }
-    let child = gio::spawn_blocking(move || command(&action, &targets)?.spawn())
-        .await
-        .map_err(|_| "Could not launch the program.")?
-        .map_err(|e| e.to_string())?;
+    let child =
+        gio::spawn_blocking(move || recheck(&glib::user_config_dir(), &action, &targets)?.spawn())
+            .await
+            .map_err(|_| "Could not launch the program.")?
+            .map_err(|e| e.to_string())?;
     watch(parent, child);
     Ok(())
 }
@@ -190,10 +259,10 @@ fn describe(action: &Action, paths: &str) -> String {
 
 async fn review(
     parent: &gtk::Window,
-    items: Vec<Action>,
+    items: Vec<Candidate>,
     targets: &[Target],
     file: &Path,
-) -> Option<Action> {
+) -> Option<Candidate> {
     let dialog = gtk::Dialog::builder()
         .title("Custom Actions")
         .transient_for(parent)
@@ -209,13 +278,13 @@ async fn review(
     }
     let caption = gtk::Label::with_mnemonic("_Action");
     caption.set_xalign(0.);
-    let names: Vec<_> = items.iter().map(|a| a.label.as_str()).collect();
+    let names: Vec<_> = items.iter().map(|a| a.action.label.as_str()).collect();
     let choices = gtk::DropDown::from_strings(&names);
     caption.set_mnemonic_widget(Some(&choices));
     content.append(&caption);
     content.append(&choices);
     let hint = gtk::Label::builder()
-        .label("Review each argument. Only run trusted programs. Changes made by external tools cannot be undone in Odyssey.")
+        .label(tr("Review the command carefully. External programs run with your permissions. Odyssey cannot undo their changes."))
         .wrap(true)
         .xalign(0.)
         .build();
@@ -244,13 +313,22 @@ async fn review(
     for target in targets {
         writeln!(paths, "{:?}", target.path).unwrap();
     }
+    let file = file.to_owned();
     let items = Rc::new(items);
     let refresh = glib::clone!(
         #[strong]
         items,
         move |choices: &gtk::DropDown| {
             if let Some(action) = items.get(choices.selected() as usize) {
-                text.buffer().set_text(&describe(action, &paths));
+                let location = action.pack.as_ref().map_or_else(
+                    || file.clone(),
+                    |p| {
+                        file.with_file_name("actions.d")
+                            .join(format!("{}.action", p.id))
+                    },
+                );
+                source.set_label(&location.to_string_lossy());
+                text.buffer().set_text(&describe(&action.action, &paths));
                 text.scroll_to_iter(&mut text.buffer().start_iter(), 0., true, 0., 0.);
             }
         }
@@ -271,4 +349,4 @@ async fn review(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

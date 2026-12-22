@@ -25,6 +25,7 @@ fn heading(list: &impl IsA<gtk::Widget>, text: &str) -> bool {
 
 // Drag preparation and folder drop resolution share the same row lookup.
 fn check_heading_hits(list: &gtk::Widget, model: &gtk::SelectionModel) {
+    assert!(list.property::<bool>("enable-rubberband"));
     let drag = list
         .observe_controllers()
         .iter::<glib::Object>()
@@ -41,9 +42,31 @@ fn check_heading_hits(list: &gtk::Widget, model: &gtk::SelectionModel) {
     for (text, file) in [("Folders", false), ("folder.jpg", true)] {
         let label = find(list, &|l: &gtk::Label| l.is_mapped() && l.text() == text).unwrap();
         wait_for(|| label.width() > 0 && label.height() > 0);
-        let b = label.compute_bounds(list).unwrap();
-        let x = f64::from(b.x() + b.width() / 2.);
-        let y = f64::from(b.y() + b.height() / 2.);
+        let (left, top) = label.layout_offsets();
+        let (width, height) = label.layout().pixel_size();
+        let point = |x: i32| {
+            label
+                .compute_point(
+                    list,
+                    &gtk::graphene::Point::new(x as f32, (top + height / 2) as f32),
+                )
+                .unwrap()
+        };
+        if file && label.width() > left + width + 12 {
+            // Empty space in a full-width name column must remain available
+            // for marquee selection without changing the previous selection.
+            let blank = point(left + width + 8);
+            let before = model.selection();
+            let offer = drag.emit_by_name::<Option<gtk::gdk::ContentProvider>>(
+                "prepare",
+                &[&f64::from(blank.x()), &f64::from(blank.y())],
+            );
+            assert!(offer.is_none());
+            assert!(before.equals(&model.selection()));
+        }
+        let center = point(left + width / 2);
+        let x = f64::from(center.x());
+        let y = f64::from(center.y());
         let provider = drag.emit_by_name::<Option<gtk::gdk::ContentProvider>>("prepare", &[&x, &y]);
         assert_eq!(provider.is_some(), file, "{text} drag target");
         assert_eq!(model.is_selected(0), file);

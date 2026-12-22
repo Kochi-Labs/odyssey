@@ -1,0 +1,189 @@
+use super::{
+    alert, describe,
+    manifest::{self, Change, Pack},
+    tr,
+};
+use gtk::{gio, glib, prelude::*};
+use std::{io, rc::Rc};
+
+pub(crate) fn manage(parent: &gtk::Window) {
+    let window = parent.clone();
+    glib::spawn_future_local(async move {
+        if let Err(e) = run(&window).await {
+            alert(&window, &tr("Action pack unavailable"), &e.to_string())
+        }
+    });
+}
+
+async fn worker<T: Send + 'static>(
+    f: impl FnOnce() -> io::Result<T> + Send + 'static,
+) -> io::Result<T> {
+    gio::spawn_blocking(f)
+        .await
+        .map_err(|_| io::Error::other(tr("Action pack unavailable").to_string()))?
+}
+
+fn local_source(file: gio::File) -> Option<std::path::PathBuf> {
+    if file.is_native() && file.has_uri_scheme("file") {
+        file.path()
+    } else {
+        None
+    }
+}
+
+#[test]
+fn only_native_file_sources_can_be_imported() {
+    let path = std::path::Path::new("/tmp/a pack.action");
+    assert_eq!(
+        local_source(gio::File::for_path(path)).as_deref(),
+        Some(path)
+    );
+    for uri in [
+        "sftp://example.invalid/test.action",
+        "trash:///test.action",
+        "https://example.invalid/pack",
+    ] {
+        assert!(local_source(gio::File::for_uri(uri)).is_none());
+    }
+}
+
+async fn run(parent: &gtk::Window) -> io::Result<()> {
+    while parent.is_visible() {
+        let packs = worker(|| manifest::list(&glib::user_config_dir())).await?;
+        if !parent.is_visible() {
+            break;
+        }
+        let (response, pack) = choose(parent, packs).await;
+        if !parent.is_visible() {
+            break;
+        }
+        match (response, pack) {
+            (gtk::ResponseType::Accept | gtk::ResponseType::Other(3), pack) => {
+                let chooser = gtk::FileChooserNative::new(
+                    Some(&tr("Choose an action pack")),
+                    Some(parent),
+                    gtk::FileChooserAction::Open,
+                    Some(&tr("Import")),
+                    Some(&tr("Cancel")),
+                );
+                if chooser.run_future().await == gtk::ResponseType::Accept && parent.is_visible() {
+                    let path = chooser
+                        .file()
+                        .and_then(local_source)
+                        .ok_or(io::ErrorKind::Unsupported)?;
+                    worker(move || {
+                        let root = glib::user_config_dir();
+                        if response == gtk::ResponseType::Other(3) {
+                            manifest::change(
+                                &root,
+                                &pack.ok_or(io::ErrorKind::InvalidInput)?,
+                                Change::Update(path),
+                            )
+                        } else {
+                            manifest::import(&root, &path)
+                        }
+                    })
+                    .await?;
+                }
+            }
+            (gtk::ResponseType::Other(id), Some(pack)) => {
+                let change = if id == 4 {
+                    Change::Restore
+                } else if id == 2 {
+                    Change::Remove
+                } else if pack.enabled {
+                    Change::Disable
+                } else {
+                    Change::Enable
+                };
+                worker(move || manifest::change(&glib::user_config_dir(), &pack, change)).await?;
+            }
+            _ => break,
+        }
+    }
+    Ok(())
+}
+
+async fn choose(parent: &gtk::Window, packs: Vec<Pack>) -> (gtk::ResponseType, Option<Pack>) {
+    let dialog = gtk::Dialog::builder()
+        .title(tr("Action packs"))
+        .transient_for(parent)
+        .destroy_with_parent(true)
+        .modal(true)
+        .default_width(if packs.is_empty() { 360 } else { 520 })
+        .default_height(if packs.is_empty() { -1 } else { 360 })
+        .build();
+    let area = dialog.content_area();
+    area.set_spacing(10);
+    for edge in ["margin-start", "margin-end", "margin-top", "margin-bottom"] {
+        area.set_property(edge, 12);
+    }
+    let packs = Rc::new(packs);
+    let choices = gtk::DropDown::from_strings(
+        &packs
+            .iter()
+            .map(|p| p.action.label.as_str())
+            .collect::<Vec<_>>(),
+    );
+    dialog.add_button(&tr("Import…"), gtk::ResponseType::Accept);
+    if packs.is_empty() {
+        let empty = gtk::Label::new(Some(&tr("No action packs installed.")));
+        empty.set_margin_top(10);
+        empty.set_margin_bottom(10);
+        empty.set_wrap(true);
+        area.append(&empty);
+    } else {
+        let toggle = dialog
+            .add_button(&tr("Enable"), gtk::ResponseType::Other(1))
+            .downcast::<gtk::Button>()
+            .unwrap();
+        dialog.add_button(&tr("Remove"), gtk::ResponseType::Other(2));
+        let options = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let update = gtk::Button::with_label(&tr("Update…"));
+        let restore = gtk::Button::with_label(&tr("Restore previous"));
+        for (button, code) in [(&update, 3), (&restore, 4)] {
+            let dialog = dialog.downgrade();
+            button.connect_clicked(move |_| {
+                if let Some(d) = dialog.upgrade() {
+                    d.response(gtk::ResponseType::Other(code))
+                }
+            });
+            options.append(button);
+        }
+        area.append(&choices);
+        area.append(&options);
+        area.append(&gtk::Label::builder().label(tr("Review the command carefully. External programs run with your permissions. Odyssey cannot undo their changes.")).wrap(true).xalign(0.).build());
+        let text = gtk::TextView::builder()
+            .editable(false)
+            .monospace(true)
+            .wrap_mode(gtk::WrapMode::Char)
+            .build();
+        area.append(
+            &gtk::ScrolledWindow::builder()
+                .vexpand(true)
+                .child(&text)
+                .build(),
+        );
+        let items = packs.clone();
+        let refresh = move |choices: &gtk::DropDown| {
+            if let Some(p) = items.get(choices.selected() as usize) {
+                restore.set_sensitive(p.previous);
+                toggle.set_label(&if p.enabled {
+                    tr("Disable")
+                } else {
+                    tr("Enable")
+                });
+                text.buffer()
+                    .set_text(&format!("{}{}", p.summary(), describe(&p.action, "")));
+            }
+        };
+        refresh(&choices);
+        choices.connect_selected_notify(refresh);
+    }
+    dialog.add_button(&tr("Close"), gtk::ResponseType::Close);
+    dialog.set_default_response(gtk::ResponseType::Close);
+    let response = dialog.run_future().await;
+    let pack = packs.get(choices.selected() as usize).cloned();
+    dialog.close();
+    (response, pack)
+}

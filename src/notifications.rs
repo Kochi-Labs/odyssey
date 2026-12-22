@@ -114,9 +114,14 @@ pub(crate) fn install(app: &gtk::Application, jobs: &Jobs) {
     let weak = app.downgrade();
     let task = glib::spawn_future_local(async move {
         let mut seen = Results::default();
+        let mut finished_runs = 0;
         while updates.next().await.is_some() {
             let Some(app) = weak.upgrade() else { break };
-            let snapshots = queue.snapshots();
+            let (snapshots, runs) = queue.snapshots_with_finished_runs();
+            if runs != finished_runs {
+                finished_runs = runs;
+                crate::network::refresh_local_space();
+            }
             let mut finished = HashSet::new();
             for job in snapshots.iter().filter(|j| j.phase == Phase::Finished) {
                 finished.insert(job.id);

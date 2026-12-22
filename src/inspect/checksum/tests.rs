@@ -136,7 +136,11 @@ fn properties_hashes_only_on_request_and_rechecks_before_comparing() {
                 )
                 .unwrap();
             let grid = gtk::Grid::new();
-            let window = gtk::Window::builder().child(&grid).build();
+            // Exercise wrapping digests inside the actual Properties viewport.
+            let window = gtk::Window::builder()
+                .default_width(460)
+                .child(&crate::inspect::properties_scroll(&grid))
+                .build();
             install(&grid, 0, &file, &info);
             window.present();
             let button = |name: &str| {

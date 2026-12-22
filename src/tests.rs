@@ -1,4 +1,4 @@
-mod scroll;
+pub(crate) mod scroll;
 mod transfer_failures;
 
 use std::path::Path;
@@ -106,6 +106,14 @@ pub(super) fn find<T: IsA<gtk::Widget>>(
     None
 }
 
+pub(crate) fn summary(widget: &gtk::Widget) -> String {
+    find(widget, &|label: &gtk::Label| {
+        label.is_mapped() && label.widget_name() == "odyssey-summary"
+    })
+    .map(|label| label.text().to_string())
+    .unwrap_or_default()
+}
+
 #[track_caller]
 pub(super) fn wait_for(ready: impl Fn() -> bool) {
     use std::time::{Duration, Instant};
@@ -142,9 +150,60 @@ fn toolbar_menus_open_on_demand_and_follow_tab_actions() {
                 })
             };
             wait_for(|| button("View").is_some());
+            let visible_controls = || {
+                find(widget, &|group: &gtk::Box| {
+                    group.is_mapped() && group.has_css_class("od-window-buttons")
+                })
+                .expect("active window controls")
+            };
+            let controls = visible_controls();
+            let search = find(widget, &|_: &gtk::SearchEntry| true).unwrap();
+            assert!(
+                !search.is_mapped(),
+                "search takes space before it is requested"
+            );
+            let sidebar = find(widget, &|w: &gtk::Box| w.has_css_class("odyssey-sidebar")).unwrap();
+            window.set_default_size(600, 500);
+            wait_for(|| window.width() < 700 && !sidebar.is_mapped());
+            assert!(window.measure(gtk::Orientation::Horizontal, -1).0 <= 600);
+            widget.activate_action("win.filter", None).unwrap();
+            wait_for(|| search.is_mapped());
+            assert!(
+                gtk::prelude::RootExt::focus(&window)
+                    .unwrap()
+                    .is_ancestor(&search)
+            );
+            search.emit_stop_search();
+            assert!(!search.is_mapped());
+            window.set_default_size(960, 620);
+            wait_for(|| window.width() >= 900 && sidebar.is_mapped());
+            widget.activate_action("win.toggle-places", None).unwrap();
+            assert!(!sidebar.is_mapped());
+            window.set_default_size(600, 500);
+            wait_for(|| window.width() <= 600);
+            window.set_default_size(960, 620);
+            wait_for(|| window.width() >= 900);
+            assert!(!sidebar.is_mapped(), "resizing undid the user's F9 choice");
+            widget.activate_action("win.toggle-places", None).unwrap();
+            window.set_default_size(600, 500);
+            wait_for(|| window.width() < 700 && !sidebar.is_mapped());
+            for expected in [true, false] {
+                widget.activate_action("win.toggle-places", None).unwrap();
+                assert_eq!(sidebar.is_mapped(), expected);
+                assert_eq!(visible_controls(), controls);
+            }
+            window.set_default_size(960, 620);
+            wait_for(|| window.width() >= 900);
+            assert!(!sidebar.is_mapped(), "compact F9 choice was lost");
+            widget
+                .activate_action("win.search-subfolders", None)
+                .unwrap();
+            wait_for(|| search.is_mapped());
+            search.emit_stop_search();
+            assert!(!search.is_mapped());
             let view = button("View").unwrap();
             let select = button("Select").unwrap();
-            let tabs = button("Tabs").unwrap();
+            let tabs = button("More Actions").unwrap();
             assert!(
                 [&view, &select, &tabs]
                     .iter()
@@ -166,18 +225,60 @@ fn toolbar_menus_open_on_demand_and_follow_tab_actions() {
                 button.popdown();
                 wait_for(|| !button.popover().unwrap().is_mapped());
             };
-            widget
-                .activate_action("win.view", Some(&"icons".to_variant()))
-                .unwrap();
-            assert!(open(&view, "Image Thumbnails").is_sensitive());
+            let icons = find(widget, &|b: &gtk::ToggleButton| {
+                b.is_mapped() && b.action_target_value().as_ref() == Some(&"icons".to_variant())
+            })
+            .expect("direct icon view switch at desktop width");
+            icons.emit_clicked();
+            assert!(icons.is_active());
+            assert!(open(&view, "File Thumbnails").is_sensitive());
             let first_popup = view.popover().unwrap();
             close(&view);
             widget
                 .activate_action("win.view", Some(&"details".to_variant()))
                 .unwrap();
-            assert!(!open(&view, "Image Thumbnails").is_sensitive());
+            assert!(!open(&view, "File Thumbnails").is_sensitive());
             assert_eq!(view.popover().unwrap(), first_popup);
             close(&view);
+            let share = button("Share").unwrap();
+            assert!(open(&share, "Copy Path").is_sensitive());
+            let model = share
+                .popover()
+                .unwrap()
+                .downcast::<gtk::PopoverMenu>()
+                .unwrap()
+                .menu_model()
+                .unwrap();
+            assert_eq!(model.n_items(), 2);
+            for (i, action) in ["win.copy-location", "win.copy-files-to"]
+                .iter()
+                .enumerate()
+            {
+                assert_eq!(
+                    model
+                        .item_attribute_value(i as i32, "action", None)
+                        .unwrap()
+                        .str(),
+                    Some(*action)
+                );
+            }
+            close(&share);
+            let tags = button("Tags").unwrap();
+            assert!(!open(&tags, "Add to Starred").is_sensitive());
+            close(&tags);
+            let switch = |name: &str| {
+                find(widget, &|b: &gtk::ToggleButton| {
+                    b.is_mapped() && b.tooltip_text().as_deref() == Some(name)
+                })
+                .unwrap()
+            };
+            let columns = switch("Column View (F4)");
+            columns.emit_clicked();
+            wait_for(|| columns.is_active());
+            let gallery = switch("Gallery");
+            gallery.emit_clicked();
+            wait_for(|| gallery.is_active() && !columns.is_active());
+            switch("Details").emit_clicked();
             open(&select, "Invert Selection");
             close(&select);
             open(&tabs, "New Tab");
@@ -218,6 +319,7 @@ fn browser_navigates_filters_and_preserves_filename_bytes() {
     inotify::add_watch(&reads, root.join(raw), inotify::WatchFlags::ACCESS).unwrap();
     let mut events = [0u8; 512];
 
+    glib::set_application_name("Odyssey");
     gtk::init().unwrap();
     let app = gtk::Application::builder()
         .application_id("io.github.kochi_labs.Odyssey.Test")
@@ -470,10 +572,7 @@ fn browser_navigates_filters_and_preserves_filename_bytes() {
     assert!(find(widget, &|label: &gtk::Label| label.text() == "Odyssey").is_none());
     assert!(up.is_sensitive());
     up.emit_clicked();
-    wait_for(|| {
-        names() == initial
-            && find(widget, &|label: &gtk::Label| label.text() == "2 items").is_some()
-    });
+    wait_for(|| names() == initial && summary(widget).starts_with("2 items,"));
     assert!(filter.text().is_empty());
     assert!(
         app.actions_for_accel("<Control>f")
@@ -595,19 +694,8 @@ fn browser_navigates_filters_and_preserves_filename_bytes() {
     assert_eq!(model.selection().size(), 2);
     let chosen_paths = directory.selected_paths(&model.selection()).unwrap();
     assert_eq!(chosen_paths.len(), 2);
-    assert!(
-        find(widget, &|label: &gtk::Label| {
-            label.is_visible() && label.text() == "2 selected"
-        })
-        .is_some()
-    );
-
-    wait_for(|| {
-        find(widget, &|label: &gtk::Label| {
-            label.is_mapped() && label.text().ends_with(" free")
-        })
-        .is_some()
-    });
+    assert!(summary(widget).starts_with("2 of 2 selected,"));
+    wait_for(|| summary(widget).ends_with(" available"));
     let partial = format!("{} (partial)", glib::format_size(0));
     let subtotal = || {
         find(widget, &|label: &gtk::Label| {
@@ -987,16 +1075,12 @@ fn browser_navigates_filters_and_preserves_filename_bytes() {
     directory.open(&gio::File::for_path(&child));
     wait_for(|| !scope.is_active() && filter.text().is_empty() && results().is_none());
     up.emit_clicked();
-    wait_for(|| {
-        find(widget, &|l: &gtk::Label| l.text() == "2 items").is_some() && names() == initial
-    });
+    wait_for(|| summary(widget).starts_with("1 of 2 selected,") && names() == initial);
     filter.set_text("WITH SPACES");
     assert_eq!(names(), [folder]);
     list.emit_by_name::<()>("activate", &[&0u32]);
     assert!(filter.text().is_empty());
-    wait_for(|| {
-        names().len() == 250 && find(widget, &|l: &gtk::Label| l.text() == "250 items").is_some()
-    });
+    wait_for(|| names().len() == 250 && summary(widget).starts_with("250 items,"));
     let nested = child.join("nested");
     fs::create_dir(&nested).unwrap();
     fs::write(nested.join("leaf"), b"").unwrap();

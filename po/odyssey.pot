@@ -1,0 +1,663 @@
+# SOME DESCRIPTIVE TITLE.
+# Copyright (C) YEAR THE PACKAGE'S COPYRIGHT HOLDER
+# This file is distributed under the same license as the odyssey package.
+# FIRST AUTHOR <EMAIL@ADDRESS>, YEAR.
+#
+#, fuzzy
+msgid ""
+msgstr ""
+"Project-Id-Version: odyssey\n"
+"Report-Msgid-Bugs-To: \n"
+"PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
+"Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
+"Language-Team: LANGUAGE <LL@li.org>\n"
+"Language: \n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=INTEGER; plural=EXPRESSION;\n"
+
+msgid "Tags and Rating…"
+msgstr ""
+
+msgid "Review the command carefully. External programs run with your permissions. Odyssey cannot undo their changes."
+msgstr ""
+
+msgid "Action pack unavailable"
+msgstr ""
+
+msgid "Choose an action pack"
+msgstr ""
+
+msgid "Import"
+msgstr ""
+
+msgid "Cancel"
+msgstr ""
+
+msgid "Action packs"
+msgstr ""
+
+msgid "Import…"
+msgstr ""
+
+msgid "No action packs installed."
+msgstr ""
+
+msgid "Enable"
+msgstr ""
+
+msgid "Remove"
+msgstr ""
+
+msgid "Update…"
+msgstr ""
+
+msgid "Restore previous"
+msgstr ""
+
+msgid "Disable"
+msgstr ""
+
+msgid "Close"
+msgstr ""
+
+msgid "Show Status Bar"
+msgstr ""
+
+msgid "Manage Action Packs…"
+msgstr ""
+
+#, rust-format
+msgid "{size} available"
+msgstr ""
+
+msgid "Free space unknown"
+msgstr ""
+
+msgid "Size unknown"
+msgstr ""
+
+msgid "No regular files"
+msgstr ""
+
+#, rust-format
+msgid "{size} (partial)"
+msgstr ""
+
+#, rust-format
+msgid "{count} item"
+msgid_plural "{count} items"
+msgstr[0] ""
+msgstr[1] ""
+
+#. Translators: agreement depends on the number selected, not the total.
+#, rust-format
+msgid "{selected} of {count} selected"
+msgid_plural "{selected} of {count} selected"
+msgstr[0] ""
+msgstr[1] ""
+
+#. Translators: {items} is a count or selection, {space} is a free space status.
+#, rust-format
+msgid "{items}, {space}"
+msgstr ""
+
+msgid "Checking space…"
+msgstr ""
+
+msgid "Calculating…"
+msgstr ""
+
+#, rust-format
+msgid "Regular files counted: {files}. Total bytes: {bytes}."
+msgstr ""
+
+msgid "Read only"
+msgstr ""
+
+msgid "Include folder contents"
+msgstr ""
+
+#, rust-format
+msgid "Counting… {count} item"
+msgid_plural "Counting… {count} items"
+msgstr[0] ""
+msgstr[1] ""
+
+msgid "Open With…"
+msgstr ""
+
+msgid "Isolated preview unavailable. Try Open With."
+msgstr ""
+
+msgid "Thumbnail unavailable."
+msgstr ""
+
+msgid "Preview PDF"
+msgstr ""
+
+msgid "Show video poster"
+msgstr ""
+
+msgid "Previous page"
+msgstr ""
+
+msgid "Earlier frame"
+msgstr ""
+
+msgid "Next page"
+msgstr ""
+
+msgid "Later frame"
+msgstr ""
+
+msgid "Loading preview…"
+msgstr ""
+
+msgid "The file changed. Refresh and try again."
+msgstr ""
+
+msgid "Page"
+msgstr ""
+
+msgid "Video poster"
+msgstr ""
+
+msgid "Play muted"
+msgstr ""
+
+msgid "Play"
+msgstr ""
+
+msgid "Playing"
+msgstr ""
+
+msgid "Pause"
+msgstr ""
+
+msgid "Playing muted"
+msgstr ""
+
+msgid "Paused"
+msgstr ""
+
+msgid "Volume"
+msgstr ""
+
+msgid "Could not resolve this record. Check both locations and try again."
+msgstr ""
+
+msgid "Could not read interrupted operations."
+msgstr ""
+
+msgid "Staging folder"
+msgstr ""
+
+msgid "The copy was published. Some originals may be missing. Inspect both locations before dismissing."
+msgstr ""
+
+msgid "Publication may have been interrupted. Inspect both locations and the staging folder. Recovery leaves your files unchanged."
+msgstr ""
+
+msgid "Check locations"
+msgstr ""
+
+msgid "Keep Both"
+msgstr ""
+
+msgid "Decide Later"
+msgstr ""
+
+msgid "Both locations match. Contents were not verified. Inspect both copies manually."
+msgstr ""
+
+msgid "A location changed or is unavailable. Nothing was removed."
+msgstr ""
+
+msgid "Cross-drive move"
+msgstr ""
+
+msgid "Cannot save a cross-drive move record. The original was kept."
+msgstr ""
+
+msgid "Could not load the selected notes."
+msgstr ""
+
+msgid "Save"
+msgstr ""
+
+msgid "Keep each rating"
+msgstr ""
+
+msgid "Unrated"
+msgstr ""
+
+msgid "Add tags"
+msgstr ""
+
+msgid "Remove tags"
+msgstr ""
+
+msgid "Rating"
+msgstr ""
+
+msgid "Check the selected notes before retrying."
+msgstr ""
+
+msgid "Include unstarred items"
+msgstr ""
+
+msgid "Saved filters"
+msgstr ""
+
+msgid "Could not load saved filters."
+msgstr ""
+
+msgid "Apply"
+msgstr ""
+
+msgid "Filter name"
+msgstr ""
+
+msgid "Exact tag"
+msgstr ""
+
+msgid "Save the current rating and unstarred setting with this tag."
+msgstr ""
+
+msgid "Use a unique filter name and one tag of up to 64 characters each."
+msgstr ""
+
+msgid "Could not update saved filters. Reopen and try again."
+msgstr ""
+
+#, rust-format
+msgid "Search cancelled · {count} found"
+msgstr ""
+
+msgid "Tags and ratings require a local folder"
+msgstr ""
+
+msgid "Choose Files or All items to search file contents"
+msgstr ""
+
+msgid "Use at most 4 KiB of search text"
+msgstr ""
+
+msgid "Enter a name, text or type"
+msgstr ""
+
+msgid "Enter a name or choose a type"
+msgstr ""
+
+msgid "Searching…"
+msgstr ""
+
+#, rust-format
+msgid "Searching… {count} found"
+msgstr ""
+
+msgid "Could not load the annotation filter"
+msgstr ""
+
+msgid "No matches"
+msgstr ""
+
+#, rust-format
+msgid "{count} found"
+msgstr ""
+
+#, rust-format
+msgid "{count} found · {skipped} skipped"
+msgstr ""
+
+#, rust-format
+msgid "{count} found, {skipped} inaccessible item skipped"
+msgid_plural "{count} found, {skipped} inaccessible items skipped"
+msgstr[0] ""
+msgstr[1] ""
+
+msgid "Search failed"
+msgstr ""
+
+msgid "_Containing text"
+msgstr ""
+
+msgid "Any rating"
+msgstr ""
+
+msgid "_Tag"
+msgstr ""
+
+msgid "Minimum rating"
+msgstr ""
+
+msgid "Copy Location (URI)"
+msgstr ""
+
+msgid "Show in Folder"
+msgstr ""
+
+msgid "Search by name"
+msgstr ""
+
+msgid "Search this folder (Ctrl+F)"
+msgstr ""
+
+msgid "Subfolders"
+msgstr ""
+
+msgid "Include subfolders (Ctrl+Shift+F)"
+msgstr ""
+
+msgid "Search (Ctrl+F)"
+msgstr ""
+
+msgid "Optional · local UTF-8 files up to 8 MiB"
+msgstr ""
+
+msgid "Literal text in local UTF-8 files up to 8 MiB. Match case applies to both fields. Skips links, nested mounts, binary and unreadable files."
+msgstr ""
+
+msgid "Text index"
+msgstr ""
+
+msgid "Index unavailable. You can still search by scanning files."
+msgstr ""
+
+msgid "This folder overlaps another index."
+msgstr ""
+
+msgid "Store a private search index of visible local text files in this folder and its subfolders. The cache contains sensitive text fragments. Rebuild to refresh it."
+msgstr ""
+
+msgid "Exclude files or folders (one relative path per line)"
+msgstr ""
+
+msgid "Build or refresh index"
+msgstr ""
+
+msgid "Invalid exclusions. Enter one relative path per line."
+msgstr ""
+
+msgid "Other text indexes"
+msgstr ""
+
+msgid "Delete index"
+msgstr ""
+
+msgid "Resume"
+msgstr ""
+
+msgid "Updating text index…"
+msgstr ""
+
+#, rust-format
+msgid "Indexed {files} · Skipped {skipped} · {size}"
+msgstr ""
+
+msgid "Index deleted"
+msgstr ""
+
+msgid "Cannot delete the index. Check for a running build and try again."
+msgstr ""
+
+msgid "Contains"
+msgstr ""
+
+msgid "Starts with"
+msgstr ""
+
+msgid "Name starts with"
+msgstr ""
+
+msgid "Ends with"
+msgstr ""
+
+msgid "Name ends with"
+msgstr ""
+
+msgid "Exact name"
+msgstr ""
+
+msgid "Enter the full name"
+msgstr ""
+
+msgid "Wildcard pattern"
+msgstr ""
+
+msgid "Pattern, e.g. photo-??.png"
+msgstr ""
+
+msgid "Extension"
+msgstr ""
+
+msgid "Extensions, e.g. jpg, png"
+msgstr ""
+
+msgid "All items"
+msgstr ""
+
+msgid "Files"
+msgstr ""
+
+msgid "Folders"
+msgstr ""
+
+msgid "Symbolic links"
+msgstr ""
+
+msgid "Search options"
+msgstr ""
+
+msgid "_Name"
+msgstr ""
+
+msgid "_Type"
+msgstr ""
+
+msgid "Match case"
+msgstr ""
+
+msgid "Reset options"
+msgstr ""
+
+msgid "Match the full name. Use * for any number of characters or ? for one."
+msgstr ""
+
+msgid "Separate extensions with commas, e.g. jpg, png. Leading dots are optional."
+msgstr ""
+
+msgid "Leave the name blank to filter by type alone."
+msgstr ""
+
+msgid "Enter folder location"
+msgstr ""
+
+msgid "Filter current folder"
+msgstr ""
+
+msgid "Search subfolders"
+msgstr ""
+
+msgid "Search open tabs and panes"
+msgstr ""
+
+msgid "Toggle hidden files"
+msgstr ""
+
+msgid "Toggle Places sidebar"
+msgstr ""
+
+msgid "Open in Terminal"
+msgstr ""
+
+msgid "Terminal Panel"
+msgstr ""
+
+msgid "New tab"
+msgstr ""
+
+msgid "Next tab"
+msgstr ""
+
+msgid "Previous tab"
+msgstr ""
+
+msgid "Reopen closed tab"
+msgstr ""
+
+msgid "New window"
+msgstr ""
+
+msgid "Toggle split view"
+msgstr ""
+
+msgid "Toggle column view"
+msgstr ""
+
+msgid "Switch to other pane"
+msgstr ""
+
+msgid "Refresh folder"
+msgstr ""
+
+msgid "Go back"
+msgstr ""
+
+msgid "Go forward"
+msgstr ""
+
+msgid "Go to parent folder"
+msgstr ""
+
+msgid "Recent files"
+msgstr ""
+
+msgid "Starred files"
+msgstr ""
+
+msgid "New folder…"
+msgstr ""
+
+msgid "Select by pattern…"
+msgstr ""
+
+msgid "Invert selection"
+msgstr ""
+
+msgid "Find identical files…"
+msgstr ""
+
+msgid "File operations and transfer recovery"
+msgstr ""
+
+msgid "Details columns…"
+msgstr ""
+
+msgid "Toggle local image thumbnails"
+msgstr ""
+
+msgid "Zoom in"
+msgstr ""
+
+msgid "Zoom out"
+msgstr ""
+
+msgid "Reset zoom"
+msgstr ""
+
+msgid "Appearance…"
+msgstr ""
+
+msgid "Icon Layout…"
+msgstr ""
+
+msgid "Customize Toolbar…"
+msgstr ""
+
+msgid "Customize Sidebar…"
+msgstr ""
+
+msgid "Desktop Integration…"
+msgstr ""
+
+msgid "Keyboard shortcuts"
+msgstr ""
+
+msgid "About Odyssey and support"
+msgstr ""
+
+msgid "Find a Command"
+msgstr ""
+
+msgctxt "command"
+msgid "Run"
+msgstr ""
+
+msgid "Search commands and shortcuts"
+msgstr ""
+
+msgid "No matching commands"
+msgstr ""
+
+msgid "Shell unavailable. Check SHELL or use Open in Terminal."
+msgstr ""
+
+msgid "Shell exited"
+msgstr ""
+
+msgid "Terminal"
+msgstr ""
+
+msgid "Paste multiple lines into the terminal?"
+msgstr ""
+
+msgid "Pasted lines may run commands immediately."
+msgstr ""
+
+msgid "Paste"
+msgstr ""
+
+msgid "Terminal Panel requires a local folder."
+msgstr ""
+
+msgid "GTK4 VTE is unavailable. Use Open in Terminal."
+msgstr ""
+
+msgid "Starting shell…"
+msgstr ""
+
+msgid "Focus Files (Ctrl+Shift+F6)"
+msgstr ""
+
+msgid "Copy (Ctrl+Shift+C)"
+msgstr ""
+
+msgid "Paste (Ctrl+Shift+V)"
+msgstr ""
+
+msgid "Restart Here"
+msgstr ""
+
+msgid "Hide Terminal"
+msgstr ""
+
+msgid "Close Terminal"
+msgstr ""
+
+msgid "Terminal • Ctrl+Shift+F6 returns to files"
+msgstr ""
+
+#, rust-format
+msgid "End {count} terminal session?"
+msgid_plural "End {count} terminal sessions?"
+msgstr[0] ""
+msgstr[1] ""
+
+msgid "Running commands may be interrupted."
+msgstr ""
+
+msgid "End Sessions"
+msgstr ""

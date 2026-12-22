@@ -279,51 +279,77 @@ impl TrashItem {
             return Err(io::Error::last_os_error().into());
         }
         let source = CString::new(self.payload.as_os_str().as_bytes()).map_err(io::Error::from)?;
-        let (dirfd, target) = if let Some(folder) = folder {
-            let path = destination
-                .parent()
-                .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
-            let held = folder.metadata()?;
-            let current = fs::metadata(path)?;
-            if (held.dev(), held.ino()) != (current.dev(), current.ino()) {
-                return Err(
-                    io::Error::other("The destination folder changed. Choose it again.").into(),
-                );
-            }
-            let trash_root = self
-                .record
-                .parent()
-                .and_then(Path::parent)
-                .ok_or_else(|| io::Error::other("Unsupported Trash storage layout"))?;
-            let actual = fs::read_link(format!("/proc/self/fd/{}", folder.as_raw_fd()))?;
-            if actual.starts_with(fs::canonicalize(trash_root)?) {
-                return Err(io::Error::other(
-                    "Choose a destination outside the Trash storage folder",
-                )
-                .into());
-            }
-            let name = destination
-                .file_name()
-                .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
-            (folder.as_raw_fd(), name)
-        } else {
-            (libc::AT_FDCWD, destination.as_os_str())
-        };
-        let dest = CString::new(target.as_bytes()).map_err(io::Error::from)?;
         // GVfs restores via GLocalFile's separate existence check and rename.
         // Combine both into one kernel operation, including for symlinks and
         // directories. A filesystem without no-replace rename must fail closed.
-        let result = unsafe {
-            libc::renameat2(
-                libc::AT_FDCWD,
-                source.as_ptr(),
-                dirfd,
-                dest.as_ptr(),
-                libc::RENAME_NOREPLACE,
-            )
+        let rename = || -> io::Result<()> {
+            let (dirfd, target) = if let Some(folder) = folder {
+                let path = destination
+                    .parent()
+                    .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+                let held = folder.metadata()?;
+                let current = fs::metadata(path)?;
+                if (held.dev(), held.ino()) != (current.dev(), current.ino()) {
+                    return Err(io::Error::other(
+                        "The destination folder changed. Choose it again.",
+                    ));
+                }
+                let trash_root = self
+                    .record
+                    .parent()
+                    .and_then(Path::parent)
+                    .ok_or_else(|| io::Error::other("Unsupported Trash storage layout"))?;
+                let actual = fs::read_link(format!("/proc/self/fd/{}", folder.as_raw_fd()))?;
+                if actual.starts_with(fs::canonicalize(trash_root)?) {
+                    return Err(io::Error::other(
+                        "Choose a destination outside the Trash storage folder",
+                    ));
+                }
+                let name = destination
+                    .file_name()
+                    .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+                (folder.as_raw_fd(), name)
+            } else {
+                (libc::AT_FDCWD, destination.as_os_str())
+            };
+            let dest = CString::new(target.as_bytes()).map_err(io::Error::from)?;
+            // Recheck after any annotation scan. A second Trash operation
+            // may have reused the same name, even for the same inode.
+            let current = fs::symlink_metadata(&self.payload)?;
+            if (current.dev(), current.ino()) != (self.identity.device, self.identity.inode)
+                || record_identity(&self.record)? != self.identity.record
+            {
+                return Err(io::Error::other(
+                    "The item in Trash has changed; select it again",
+                ));
+            }
+            // SAFETY: both C strings and the optional pinned folder stay live.
+            if unsafe {
+                libc::renameat2(
+                    libc::AT_FDCWD,
+                    source.as_ptr(),
+                    dirfd,
+                    dest.as_ptr(),
+                    libc::RENAME_NOREPLACE,
+                )
+            } != 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
         };
-        if result != 0 {
-            let error = io::Error::last_os_error();
+        // Undo and ordinary Restore return to the URI already in the note.
+        let result = if key.is_some() && destination != self.original {
+            crate::places::library::track_restore(
+                &self.original,
+                &self.payload,
+                destination,
+                rename,
+            )
+        } else {
+            rename()
+        };
+        if let Err(error) = result {
             if error.kind() == io::ErrorKind::AlreadyExists
                 && let Some(key) = key
             {

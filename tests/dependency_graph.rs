@@ -64,16 +64,26 @@ fn production_dependencies_and_costly_features_are_reviewed() {
                 "futures-util",
                 "gtk4",
                 "libc",
+                "lzma-rust2",
                 "odyssey-core",
                 "png",
+                "rars",
                 "rustix",
+                "ruzstd",
+                "sevenz-rust2",
                 "tar",
                 "tempfile",
                 "zip",
             ][..],
         ),
     ] {
-        let graph = tree(package, "normal,build", &["--depth", "1"]);
+        let full = package == "odyssey"
+            && (cfg!(feature = "terminal-panel") || cfg!(feature = "content-index"));
+        let mut args = vec!["--depth", "1"];
+        if full {
+            args.push("--all-features");
+        }
+        let graph = tree(package, "normal,build", &args);
         let mut direct = BTreeSet::new();
         for line in graph.lines().skip(1) {
             let (id, features) = line.rsplit_once('|').unwrap();
@@ -81,12 +91,15 @@ fn production_dependencies_and_costly_features_are_reviewed() {
             direct.insert(name);
             // Check resolved features, including any enabled through other crates.
             let approved = match name {
-                "gtk4" | "tar" => "",
+                "gtk4" | "tar" | "rars" | "vte4-sys" | "rusqlite" => "",
                 "flate2" => {
                     "any_impl,any_zlib,default,miniz_oxide,runtime_detection,rust_backend,zlib-rs"
                 }
+                "lzma-rust2" => "encoder,optimization,sha2,std,xz",
+                "sevenz-rust2" => "aes256,compress",
+                "ruzstd" => "default,hash,std",
                 "rustix" => "alloc,default,fs,std",
-                "zip" => "_deflate-any,deflate-flate2,deflate-flate2-zlib-rs",
+                "zip" => "_deflate-any,aes-crypto,deflate-flate2,deflate-flate2-zlib-rs",
                 _ => continue,
             };
             for feature in features.split(',').filter(|feature| !feature.is_empty()) {
@@ -96,10 +109,41 @@ fn production_dependencies_and_costly_features_are_reviewed() {
                 );
             }
         }
-        assert_eq!(
-            direct,
-            expected.iter().copied().collect(),
-            "review {package} dependencies"
-        );
+        let mut approved: BTreeSet<_> = expected.iter().copied().collect();
+        if full {
+            approved.extend(["rusqlite", "vte4-sys"]);
+        }
+        assert_eq!(direct, approved, "review {package} dependencies");
+    }
+}
+
+#[test]
+fn archive_decoders_do_not_link_native_codecs() {
+    for codec in [
+        "zip",
+        "flate2",
+        "tar",
+        "lzma-rust2",
+        "rars",
+        "ruzstd",
+        "sevenz-rust2",
+    ] {
+        for line in tree(codec, "normal,build", &[]).lines() {
+            let name = line.split_whitespace().next().unwrap();
+            assert!(
+                !matches!(
+                    name,
+                    "cc" | "cmake"
+                        | "pkg-config"
+                        | "zstd-sys"
+                        | "lzma-sys"
+                        | "bzip2-sys"
+                        | "libz-sys"
+                        | "libz-ng-sys"
+                        | "unrar_sys"
+                ),
+                "Review native dependency of {codec}: {line}"
+            );
+        }
     }
 }

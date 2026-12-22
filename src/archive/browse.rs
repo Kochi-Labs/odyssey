@@ -1,63 +1,45 @@
 //! Read-only archive inspection. Stream headers instead of building a ZIP
 //! extraction index. TAR is sequential, so cap both the raw and decoded stream.
+mod actions;
+#[cfg(test)]
+mod benchmark;
 mod dialog;
+mod index;
+
+pub(in crate::archive) use index::Index;
+use index::{Builder, MAX_ROWS};
+
+pub(crate) use actions::{can_browse, install};
 
 use super::{Format, Transfer, extract, regular};
+#[cfg(test)]
 use crate::Directory;
-use flate2::read::MultiGzDecoder;
+
+#[cfg(test)]
 use gtk::{gio, glib, prelude::*};
 use odyssey_core::backend::{Action, Backend, Capabilities, Identity};
 use std::{
-    collections::BTreeMap,
     io::{self, BufReader, Read, Seek, SeekFrom},
     os::unix::fs::MetadataExt,
-    path::{Path, PathBuf},
+    path::Path,
     sync::atomic::{AtomicBool, Ordering},
 };
 
-const MAX_ROWS: usize = 10_000;
-const MAX_NAMES: usize = 2 * 1024 * 1024;
 const TAR_BUDGET: u64 = 256 * 1024 * 1024;
-const ZIP_BUDGET: u64 = 32 * 1024 * 1024;
-
-fn archive_path(dir: &Directory, pos: u32) -> Option<PathBuf> {
-    if !dir.capabilities().allows(Action::BrowseArchive)
-        || !dir.is_regular_file_at(pos)
-        || !dir.may_open(pos)
-    {
-        return None;
+// Entries are read-only. Editing a draft separately replaces the enclosing file.
+const MEMBER_ACCESS: Capabilities = Backend::Archive.capabilities();
+const STREAM_LIMIT: u64 = 1 << 40;
+struct Controlled<'a, R> {
+    inner: Limited<'a, R>,
+    check: &'a dyn Fn(u64) -> io::Result<()>,
+}
+impl<R: Read> Read for Controlled<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        (self.check)(self.inner.remaining)?;
+        self.inner.read(buf)
     }
-    let path = dir.file_at(pos)?.path()?;
-    Format::of(&path).ok()?;
-    Some(path)
 }
-
-pub(crate) fn can_browse(dir: &Directory, pos: u32) -> bool {
-    archive_path(dir, pos).is_some()
-}
-
-pub(super) fn install(
-    window: &gtk::ApplicationWindow,
-    actions: &gio::SimpleActionGroup,
-    directory: &Directory,
-) {
-    let action = gio::SimpleAction::new("browse-archive", None);
-    action.connect_activate(glib::clone!(
-        #[weak]
-        window,
-        #[weak]
-        directory,
-        move |_, _| {
-            let selection = directory.selection_model().selection();
-            if selection.size() == 1
-                && let Some(source) = archive_path(&directory, selection.minimum())
-            {
-                dialog::show(&window, source);
-            }
-        }
-    ));
-    actions.add_action(&action);
-}
+const ZIP_BUDGET: u64 = 32 * 1024 * 1024;
 
 // A hard error (not EOF or Interrupted) prevents truncated input from being
 // accepted as a complete stream, and keeps read_exact from retrying forever.
@@ -81,7 +63,12 @@ impl<R: Read> Read for Limited<'_, R> {
         self.check()?;
         let len = self.remaining.min(buf.len() as u64) as usize;
         if len == 0 && !buf.is_empty() {
-            return Err(io::Error::other("Archive exceeds the browsing read limit."));
+            // Probe once for EOF at the exact boundary. Never feed an
+            // extra byte to the decoder or turn a truncated stream into EOF.
+            return match self.inner.read(&mut [0])? {
+                0 => Ok(0),
+                _ => Err(io::Error::other("Archive exceeds the browsing read limit.")),
+            };
         }
         let n = self.inner.read(&mut buf[..len])?;
         self.remaining -= n as u64;
@@ -96,6 +83,33 @@ impl<R: Seek> Seek for Limited<'_, R> {
     }
 }
 
+// ZIP central and local headers alternate. Keep the cursor in userspace so
+// random access needs one pread per read and no seek syscall.
+struct Positioned<'a> {
+    file: &'a std::fs::File,
+    position: u64,
+    len: u64,
+}
+impl Read for Positioned<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        use std::os::unix::fs::FileExt;
+        let n = self.file.read_at(buf, self.position)?;
+        self.position += n as u64;
+        Ok(n)
+    }
+}
+impl Seek for Positioned<'_> {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        self.position = match pos {
+            SeekFrom::Start(n) => Some(n),
+            SeekFrom::Current(n) => self.position.checked_add_signed(n),
+            SeekFrom::End(n) => self.len.checked_add_signed(n),
+        }
+        .ok_or(io::ErrorKind::InvalidInput)?;
+        Ok(self.position)
+    }
+}
+
 // ZIP jumps between the central directory and local headers. Buffering
 // below the limiter would read an unaccounted block after every seek.
 fn zip_input(inner: impl Read + Seek, cancel: &AtomicBool) -> impl Read + Seek {
@@ -106,47 +120,30 @@ fn zip_input(inner: impl Read + Seek, cancel: &AtomicBool) -> impl Read + Seek {
     }
 }
 
-#[derive(Default, Debug)]
-struct Listing {
-    entries: BTreeMap<PathBuf, Option<u64>>,
-    total: u64,
-    names: usize,
+#[cfg(test)]
+fn scan(source: &Path, cancel: &AtomicBool) -> io::Result<Index> {
+    scan_progress(source, cancel, |_| Ok(()))
 }
 
-impl Listing {
-    // The container can be writable while every entry in this view is read-only.
-    const ACCESS: Capabilities = Backend::Archive.capabilities();
-
-    fn add(&mut self, path: PathBuf, dir: bool, size: u64) -> io::Result<()> {
-        if dir && size != 0 {
-            return Err(io::Error::other(
-                "An archive folder contains unexpected data.",
-            ));
-        }
-        if self.entries.len() >= MAX_ROWS {
-            return Err(io::Error::other("Browsing is limited to 10,000 entries."));
-        }
-        let len = path.as_os_str().len();
-        if len > 4096 || len > MAX_NAMES - self.names {
-            return Err(io::Error::other("Archive paths exceed the browsing limit."));
-        }
-        let std::collections::btree_map::Entry::Vacant(entry) = self.entries.entry(path) else {
-            return Err(io::Error::other(
-                "Duplicate archive entry names are unsupported.",
-            ));
-        };
-        self.total = self
-            .total
-            .checked_add(size)
-            .ok_or(io::ErrorKind::InvalidData)?;
-        self.names += len;
-        entry.insert((!dir).then_some(size));
-        Ok(())
-    }
+#[cfg(test)]
+pub(in crate::archive) fn scan_progress(
+    source: &Path,
+    cancel: &AtomicBool,
+    progress: impl FnMut(&Index) -> io::Result<()>,
+) -> io::Result<Index> {
+    scan_session(source, cancel, None, None, progress)
 }
 
-fn scan(source: &Path, cancel: &AtomicBool) -> io::Result<Listing> {
+fn scan_session(
+    source: &Path,
+    cancel: &AtomicBool,
+    password: Option<&str>,
+    checkpoint: Option<&dyn Fn(bool) -> io::Result<()>>,
+    mut progress: impl FnMut(&Index) -> io::Result<()>,
+) -> io::Result<Index> {
     let mut transfer = Transfer {
+        creation: None,
+        reviewed: None,
         cancel,
         progress: &mut |_, _| {},
         buffer: Vec::new(),
@@ -155,16 +152,46 @@ fn scan(source: &Path, cancel: &AtomicBool) -> io::Result<Listing> {
     let format = Format::of(source)?;
     let file = regular(source)?;
     let before = file.metadata()?;
-    let mut listing = Listing::default();
+    let mut listing = Builder::new(cancel);
+    let mut report_at = 1;
+    let mut report = |index: &Index| -> io::Result<()> {
+        if index.len() >= report_at {
+            progress(index)?;
+            report_at = (index.len() / 1024 + 1) * 1024;
+        }
+        Ok(())
+    };
     match format {
+        Format::Rar => {
+            super::rar::list(&file, password, cancel, |path, dir, size| {
+                listing.add(path, dir, size)?;
+                report(&listing.index)
+            })?;
+        }
+        Format::Seven => {
+            listing.protected = true;
+            super::seven::list(source, &file, password, cancel, |path, dir, size| {
+                listing.add(path, dir, size)?;
+                report(&listing.index)
+            })?;
+        }
         Format::Zip => {
             // ZIP headers are compared with their local counterparts. No
             // payloads are inflated and no claim is made about their CRCs.
-            let reader = zip_input(&file, cancel);
+            let reader = zip_input(
+                Positioned {
+                    file: &file,
+                    position: 0,
+                    len: before.len(),
+                },
+                cancel,
+            );
             let mut zip = zip::unstable::read::ZipIterable::try_new(reader, Default::default())?
                 .enforce_header_consistency(true);
             if zip.len() > MAX_ROWS {
-                return Err(io::Error::other("Browsing is limited to 10,000 entries."));
+                return Err(io::Error::other(
+                    "Browsing is limited to 200,000 entries including folders.",
+                ));
             }
             for entry in zip.files()? {
                 transfer.checkpoint()?;
@@ -172,35 +199,57 @@ fn scan(source: &Path, cancel: &AtomicBool) -> io::Result<Listing> {
                 let name = entry.name()?;
                 let path = Path::new(name.as_ref());
                 extract::check_zip_entry(path, &entry)?;
-                listing.add(path.to_owned(), entry.is_dir(), entry.size())?;
+                listing.protected |= entry.encrypted();
+                listing.add(path, entry.is_dir(), entry.size())?;
+                report(&listing.index)?;
             }
         }
-        Format::Tar | Format::TarGz => {
-            let input = BufReader::new(Limited {
-                inner: &file,
-                remaining: TAR_BUDGET,
-                cancel,
-            });
-            let reader: Box<dyn Read + '_> = if format == Format::TarGz {
-                Box::new(Limited {
-                    inner: MultiGzDecoder::new(input),
-                    remaining: TAR_BUDGET,
-                    cancel,
-                })
+        Format::Tar | Format::TarGz | Format::TarXz | Format::TarZst => {
+            // Pause once for consent before spending more than the normal
+            // browsing budget on either side of a sequential decoder.
+            let confirmed = std::cell::Cell::new(false);
+            let stream = |remaining: u64| -> io::Result<()> {
+                if let Some(check) = checkpoint {
+                    let ask = remaining <= STREAM_LIMIT - TAR_BUDGET && !confirmed.replace(true);
+                    check(ask)?;
+                }
+                Ok(())
+            };
+            let budget = if checkpoint.is_some() {
+                STREAM_LIMIT
             } else {
-                Box::new(input)
+                TAR_BUDGET
+            };
+            let input = BufReader::new(Controlled {
+                check: &stream,
+                inner: Limited {
+                    inner: &file,
+                    remaining: budget,
+                    cancel,
+                },
+            });
+            let reader = Controlled {
+                check: &stream,
+                inner: Limited {
+                    inner: super::codec::decode(format, input)?,
+                    remaining: budget,
+                    cancel,
+                },
             };
             extract::visit_tar(
                 reader,
                 Path::new(""),
                 &mut transfer,
                 |path, dir, size, transfer, entry| {
-                    listing.add(path, dir, size)?;
+                    listing.add(&path, dir, size)?;
+                    report(&listing.index)?;
                     transfer.copy(entry, io::sink(), size)
                 },
             )?;
         }
     }
+    transfer.checkpoint()?;
+    let listing = listing.finish();
     transfer.checkpoint()?;
     let unchanged = |after: std::fs::Metadata| {
         after.is_file()

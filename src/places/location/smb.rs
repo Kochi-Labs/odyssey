@@ -19,7 +19,7 @@ fn loopback_samba() {
     let location = Location::new(&directory, || {});
     let menu = gtk::Box::new(gtk::Orientation::Vertical, 0);
     let jobs = crate::jobs::Jobs::default();
-    mounts::install(&menu, &location, &jobs);
+    let _watch = mounts::install(&menu, &location, &jobs);
 
     let connect = |share: &str, secret: Option<&str>| {
         let account = if secret.is_none() {
@@ -137,14 +137,13 @@ fn loopback_samba() {
         (initial, tabs, window)
     };
     wait_for(|| crate::network::panes_on(&private).is_empty());
-    drop(retained);
     directory.open(&nested.parent().unwrap());
     wait_for(|| directory.file().unwrap().equal(&first) && directory.is_ready());
 
     // External removal affects only panes on that share, even when another
     // share belongs to the same host. Reconnect through the same sign-in path.
     let other = Location::new(&Directory::for_folder(&local), || {});
-    mounts::install(&menu, &other, &jobs);
+    let _other_watch = mounts::install(&menu, &other, &jobs);
     other.open_file(public.clone());
     wait_for(|| other.directory.file().unwrap().equal(&public));
     let mount = private
@@ -158,6 +157,9 @@ fn loopback_samba() {
         .unwrap();
     wait_for(|| directory.file().unwrap().equal(&local));
     assert!(other.directory.file().unwrap().equal(&public));
+    // A closed pane must not navigate or start a scan on a later unmount.
+    assert!(retained.0.directory.file().unwrap().equal(&nested));
+    drop(retained);
     connect("private", Some(&password));
     assert!(directory.file().unwrap().equal(&private));
     // Keep the guest share open on the same host while two real browser
@@ -192,7 +194,7 @@ fn loopback_samba() {
     };
     wait_for(|| left.directory.is_ready() && window.is_mapped());
     let operations = crate::tests::find(widget, &|b: &gtk::MenuButton| {
-        b.label().as_deref() == Some("Operations")
+        b.tooltip_text().as_deref() == Some("File Operations (Ctrl+J)")
     })
     .unwrap();
     let check_blocked = || {

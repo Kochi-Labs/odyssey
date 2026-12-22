@@ -11,10 +11,6 @@ use std::{
 
 const PNG_LIMIT: usize = 256 * 1024;
 
-pub(super) fn supports(mime: &str) -> bool {
-    mime == "application/pdf" || mime.starts_with("video/")
-}
-
 fn cache_path(root: &Path, uri: &str) -> io::Result<PathBuf> {
     // MD5 is the desktop cache's filename convention. Never accept a hit
     // based on the filename alone.
@@ -38,8 +34,12 @@ fn regular(path: &Path) -> io::Result<(File, Metadata)> {
     Ok((file, meta))
 }
 
-pub(super) fn read(path: &Path, cancel: &gio::Cancellable) -> io::Result<gdk::Texture> {
-    read_at(path, &glib::user_cache_dir(), cancel).map_err(|_| {
+pub(super) fn read(
+    path: &Path,
+    selected: &Metadata,
+    cancel: &gio::Cancellable,
+) -> io::Result<gdk::Texture> {
+    read_at(path, selected, &glib::user_cache_dir(), cancel).map_err(|_| {
         // Missing and stale thumbnails can become available without a
         // source revision change. Do not add them to the rejection cache.
         if cancel.is_cancelled() {
@@ -50,7 +50,12 @@ pub(super) fn read(path: &Path, cancel: &gio::Cancellable) -> io::Result<gdk::Te
     })
 }
 
-fn read_at(path: &Path, root: &Path, cancel: &gio::Cancellable) -> io::Result<gdk::Texture> {
+fn read_at(
+    path: &Path,
+    selected: &Metadata,
+    root: &Path,
+    cancel: &gio::Cancellable,
+) -> io::Result<gdk::Texture> {
     cancel.set_error_if_cancelled().map_err(io::Error::other)?;
     let (source, meta) = regular(path)?;
     let uri = glib::filename_to_uri(path, None).map_err(io::Error::other)?;
@@ -73,7 +78,9 @@ fn read_at(path: &Path, root: &Path, cancel: &gio::Cancellable) -> io::Result<gd
     cancel.set_error_if_cancelled().map_err(io::Error::other)?;
     let texture = decode(&bytes, &uri, &meta)?;
     super::preview::verify_local(&cache, &file, &thumb)?;
-    super::preview::verify_local(path, &source, &meta)?;
+    // A replacement can have a valid thumbnail of its own by the time
+    // regular() opens it. Verify against the revision chosen by the pane.
+    super::preview::verify_local(path, &source, selected)?;
     cancel.set_error_if_cancelled().map_err(io::Error::other)?;
     Ok(texture)
 }
@@ -181,7 +188,18 @@ fn write_fixture(cache: &Path, uri: &str, mtime: i64, width: u32) {
 
 #[cfg(test)]
 fn write_color(cache: &Path, uri: &str, mtime: i64, width: u32, color: png::ColorType) {
-    let mut encoder = png::Encoder::new(File::create(cache).unwrap(), width, 1);
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut encoder = png::Encoder::new(
+        File::options()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .mode(0o600)
+            .open(cache)
+            .unwrap(),
+        width,
+        1,
+    );
     encoder.set_color(color);
     encoder
         .add_text_chunk("Thumb::URI".into(), uri.into())
@@ -202,13 +220,37 @@ mod tests {
     use std::{fs, os::unix::fs::symlink};
 
     #[test]
+    fn replacement_thumbnail_belongs_only_to_the_new_selection() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let source = root.join("sample.pdf");
+        let replacement = root.join("replacement.pdf");
+        fs::write(&source, b"old").unwrap();
+        let selected = source.metadata().unwrap();
+        fs::write(&replacement, b"new").unwrap();
+        File::open(&replacement)
+            .unwrap()
+            .set_modified(selected.modified().unwrap())
+            .unwrap();
+        fs::rename(&replacement, &source).unwrap();
+        let current = source.metadata().unwrap();
+        assert_ne!(selected.ino(), current.ino());
+        assert_eq!(selected.modified().unwrap(), current.modified().unwrap());
+        fixture(&source, root);
+        let cancel = gio::Cancellable::new();
+        assert!(read_at(&source, &selected, root, &cancel).is_err());
+        assert!(read_at(&source, &current, root, &cancel).is_ok());
+    }
+
+    #[test]
     fn desktop_thumbnail_requires_matching_uri_time_and_normal_dimensions() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
         let source = root.join("sample document.pdf");
         fs::write(&source, b"document").unwrap();
         let cancel = gio::Cancellable::new();
-        let get = || read_at(&source, root, &cancel);
+        let selected = source.metadata().unwrap();
+        let get = || read_at(&source, &selected, root, &cancel);
         assert!(get().is_err());
         let cache = fixture(&source, root);
         let texture = get().unwrap();
@@ -250,7 +292,8 @@ mod tests {
         let source = root.join("film.mp4");
         fs::write(&source, b"video").unwrap();
         let cancel = gio::Cancellable::new();
-        let get = || read_at(&source, root, &cancel);
+        let selected = source.metadata().unwrap();
+        let get = || read_at(&source, &selected, root, &cancel);
         let cache = fixture(&source, root);
         assert!(get().is_ok());
         let elsewhere = root.join("elsewhere");
