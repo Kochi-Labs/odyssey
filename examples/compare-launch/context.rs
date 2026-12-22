@@ -91,7 +91,7 @@ fn frozen_settings_round_trip_and_never_replace_evidence() {
     }
     assert!(write(&args[..args.len() - 2], &harness).is_err());
     assert!(!out.exists());
-    write(&args, &harness).unwrap();
+    assert_eq!(write(&args, &harness).unwrap(), ExitCode::SUCCESS);
     let contents = fs::read(&out).unwrap();
     let value: Value = serde_json::from_slice(&contents).unwrap();
     let expected =
