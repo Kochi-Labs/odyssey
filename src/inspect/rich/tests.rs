@@ -319,7 +319,7 @@ fn pdf_fixture(path: &Path) {
 }
 
 #[test]
-#[ignore = "requires ODYSSEY_TEST_BWRAP=1, native bubblewrap namespaces and python3"]
+#[ignore = "requires ODYSSEY_TEST_BWRAP=1, native bubblewrap namespaces"]
 fn isolated_child_cannot_reach_host_and_cancellation_releases_descendants() {
     use std::{fs::TryLockError, net::TcpListener};
     if !native_fixtures_enabled() {
@@ -332,23 +332,12 @@ fn isolated_child_cannot_reach_host_and_cancellation_releases_descendants() {
     fs::write(&sentinel, "private").unwrap();
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let file = File::open(&selected).unwrap();
-    let mut child = sandbox("/usr/bin/python3", &file, true).unwrap();
-    // Only the synthetic test helper binds Python. It spawns a descendant
-    // that holds a lock on a separately opened descriptor until terminated.
-    child.args(["-I", "-S", "-c", r#"
-import fcntl, os, socket, sys, time
-assert os.getpid() > 1 and os.getppid() == 1
-assert all(key not in os.environ for key in ["HOME", "DBUS_SESSION_BUS_ADDRESS", "DISPLAY", "WAYLAND_DISPLAY"])
-assert not os.path.exists(sys.argv[1])
-assert not os.path.exists("/etc/passwd")
-assert socket.socket().connect_ex(("127.0.0.1", int(sys.argv[2]))) != 0
-assert open("/input").read() == "selected"
-if os.fork() == 0:
-    os.setsid()
-    lock = open("/input")
-    fcntl.flock(lock, fcntl.LOCK_EX)
-time.sleep(5)
-"#]).arg(sentinel).arg(listener.local_addr().unwrap().port().to_string());
+    let probe = root.path().join("probe");
+    crate::tests::compile_fixture(&probe);
+    let mut child = sandbox_probe(&probe, &file).unwrap();
+    child
+        .arg(sentinel)
+        .arg(listener.local_addr().unwrap().port().to_string());
     let locked = || match file.try_lock() {
         Ok(()) => {
             file.unlock().unwrap();

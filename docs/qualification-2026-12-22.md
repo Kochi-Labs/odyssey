@@ -31,7 +31,7 @@ The R3 diagnostic used the same fixed directory and a changed toolbar implementa
 
 ### Reproduce the mixed workload
 
-On an isolated Wayland desktop with a private user profile, an available user systemd manager with cgroup v2, working VTE, Bubblewrap, FFmpeg, Python 3 and a local supported filesystem, build and select the exact release test executable printed by Cargo. Use a new output file for each run.
+On an isolated Wayland desktop with a private user profile, an available user systemd manager with cgroup v2, working VTE, Bubblewrap, FFmpeg, rustc and a local supported filesystem, build and select the exact release test executable printed by Cargo. Use a new output file for each run.
 
 ```sh
 cargo test --locked --release --all-features --bin odyssey --no-run

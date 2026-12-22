@@ -18,7 +18,7 @@ in-window review. The catalog counts cover only messages marked in the source.
    Review fuzzy matches before clearing the flag. Preserve each placeholder
    exactly once per occurrence in the source. Reorder placeholders as needed.
    In the selection message, choose the form using `{selected}`.
-4. Run `scripts/check-i18n.sh` with Python 3 and gettext installed. Run
+4. Run `scripts/check-i18n.sh` with rustc and gettext installed. Run
    `cargo test --locked --bin odyssey translated_` with a non-C UTF-8 locale
    available. Inspect the installed application for clipped text and accessible
    labels. Check zero, one and multiple items, unknown and full drives,

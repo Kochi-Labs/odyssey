@@ -5,6 +5,29 @@ use std::path::Path;
 
 use super::*;
 
+// Compile only for the tests that need a real executable. The private
+// terminal benchmark changes HOME, so use Cargo's sibling compiler when
+// available instead of asking a toolchain proxy to read the new profile.
+pub(crate) fn compile_fixture(program: &Path) {
+    let compiler = Path::new(env!("CARGO")).with_file_name("rustc");
+    let rustc = if compiler.is_file() {
+        compiler.as_path()
+    } else {
+        Path::new("rustc")
+    };
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/tests/fixture_process.rs");
+    assert!(
+        std::process::Command::new(rustc)
+            .arg("--edition=2024")
+            .arg(source)
+            .arg("-o")
+            .arg(program)
+            .status()
+            .unwrap()
+            .success()
+    );
+}
+
 // GIO caches home/data paths and GVfs inherits the activating bus's environment.
 // Start both in a fresh process before touching GTK or the desktop Trash.
 pub(crate) fn in_private_trash_session(test_name: &str, check: impl FnOnce(&Path)) {

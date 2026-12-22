@@ -38,7 +38,7 @@ out=$(mktemp -d target/launch.XXXXXXXX)
 settings=(--host lab-01 --session kwin-wayland-cairo --filesystem btrfs-nvme
           --features default --package native --cache generated --thermal-policy lab-protocol-1)
 context() {
-    python3 scripts/launch-context.py "$out/$1.json" "$tools" \
+    "$tools/compare-launch" --write-context "$out/$1.json" \
         "$BASE_MANIFEST" "$BASE" "$2" "$3" "${settings[@]}"
 }
 series() {
