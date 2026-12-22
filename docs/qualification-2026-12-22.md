@@ -78,13 +78,13 @@ git show 5618786:src/files.rs > "$snapshot/src/files.rs"
 | R7 reference | 100k | 128.05 | 109.65 | 334.70 | 150 | 150 | 63.80 | Control |
 | R7 full | 100k | 126.65 | 92.00 | 332.85 | 130 | 140 | 62.89 | Pass |
 
-R7 uses one set of window controls per page, exposes only the active pane's controls, and puts the count directly in the footer. The prior 7.3% slowdown did not recur in this series. The 100k median count improved by 1.1% over the paired control, and launch CPU decreased 13.3%. Back took 3.2 ms longer on 1k. Both sizes still exceed the separate 50 MiB aspiration. The observed wall clock jumped during this series. All 40 launches recorded the same start and end power settings and the harness uses monotonic intervals. Reference times varied substantially between series, so avoid attributing absolute differences between runs to a specific code change. Confirm on a stable release host and repeat on battery.
+R7 uses one set of window controls per page, exposes only the active pane's controls, and puts the count directly in the footer. The prior 7.3% slowdown did not recur in this series. The 100k median count improved by 1.1% over the paired control, and launch CPU decreased 13.3%. Back took 3.2 ms longer on 1k. Both sizes still exceed the separate 50 MiB aspiration. The observed wall clock jumped during this series. All 40 launches recorded the same start and end power settings and the harness uses monotonic intervals. Reference times varied substantially between series, so avoid attributing absolute differences between runs to a specific code change. Confirm on a stable release host. Battery results follow below.
 
 The host rebooted after the launch gate, interrupting the next mixed test after only one completed idle control. The incomplete attempt does not count. After reboot the R7 hashes matched, and five million-entry launches passed. Median time to count was 320.10 ms, worst 344.40 ms, median first paint 255.30 ms, maximum RSS 77.09 MiB and median CPU 350 ms.
 
 ### Mixed workload and reliability
 
-The first post-reboot R7 mixed attempt failed. No mapped picture was available at the end of the video run. Its cgroup exited with 101 and no processes remaining. All 15 isolated media tests and a separate nine-second playback check then passed. No change to the candidate or acceptance limits was made between this failure and the repeat. The failure is unresolved.
+The first post-reboot R7 mixed attempt failed. No mapped picture was available at the end of the video run. Its cgroup exited with 101 and no processes remaining. All 15 isolated media tests and a separate nine-second playback check then passed. No change to the candidate or acceptance limits was made between this failure and the repeat. The same symptom recurred during standalone playback. See the decoder investigation below.
 
 The [complete repeat](benchmarks/2026-12-23-mixed.csv) passed all ten pairs of 60-second runs. Each arm contributed 2,000 page jumps. Values below summarize per-run statistics. The largest paired p95 increase was 14.98 ms, under the 20 ms limit.
 
@@ -118,3 +118,30 @@ The launch stress test completed 1,000 clean exits for each of 1k and 100k files
 | Full Fedora RPM | `90b656e80437d801fce6d6d52ad3ab6043b2b4adcce1c2f27622097a428b8d11` |
 | Full DEB cross-build preview | `ecf8af72090faafd2193c980bb70c3502e513be1e92643f3c319693462b142c0` |
 | Default Flatpak bundle | `9d824dd54583fa129e57a209a7248d9ea1fd62569fd8042154f1c539208d0184` |
+
+### Battery and interaction measurements
+
+The laptop later switched to battery power. The same R7 and reference binaries completed an additional 40 launches on discharge with a balanced platform profile and `balance_power`. The [sample file](benchmarks/2026-12-23-qualification.csv) includes all ten pairs per size. All start and end power readings matched, idle ticks were zero and every comparison passed. Back took longer for both folder sizes.
+
+| Files | Metric | Reference | R7 full |
+| --- | --- | ---: | ---: |
+| 1k | Count / first paint / Back, ms | 243.55 / 174.85 / 385.25 | 213.85 / 155.20 / 408.05 |
+| 1k | Launch / settled CPU, ms | 225 / 225 | 195 / 205 |
+| 1k | Peak and settled RSS, MiB | 62.41 | 61.39 |
+| 100k | Count / first paint / Back, ms | 227.55 / 171.10 / 388.75 | 197.20 / 145.35 / 404.30 |
+| 100k | Launch / settled CPU, ms | 240 / 240 | 200 / 215 |
+| 100k | Peak and settled RSS, MiB | 64.02 | 62.93 |
+
+A separate 50-page run took 809.12 ms with 292.12 ms of CPU and 18.04 ms p95. A 100k sort and navigation run passed with size descending at 497.1 ms, size ascending at 418.9 ms and modified descending at 2,401.6 ms. The host's wall clock advanced discontinuously during this period. Treat these single-run values as diagnostics.
+
+Across [ten ZIP trials per size](benchmarks/2026-12-23-archive.csv), the 100k median and nearest-rank p95 times in ms were 29.42 / 39.15 to first row, 177.28 / 312.86 to completion, 17.50 / 27.68 for search and 117.96 / 126.10 for selected extraction. The maximum peak through extraction was 93.41 MiB. The 10k first-row median and p95 were 25.92 and 55.87 ms. All 20 idle samples showed zero CPU ticks.
+
+### Decoder investigation and retest
+
+A second no-picture failure occurred in an R7 standalone 60-second video run. To isolate the decoder, a diagnostic generated a 60 s MPEG-4 AVI at 1280 × 720 and 15 fps, started FFmpeg repeatedly with the same namespace, resource limits and raw RGB output, and stopped each decoder after reading its first 691,200 bytes. Seven of 40 starts returned zero bytes. FFmpeg reported thread creation or packet buffer allocation failures. With `MALLOC_ARENA_MAX=1` inside the isolated helper, 80 of 80 starts delivered a complete frame. This is evidence of an allocation issue. The failed UI runs did not retain decoder stderr, so the original cause cannot be proven from those logs alone.
+
+The implementation now applies the allocator setting to video helpers as well as Writer. It does not enlarge the address-space, data or CPU limits. The updated optimized test executable had SHA-256 `e5814f0a916e8b4b733a35378fb290723295e97c186a6132916a9079e28bfa69`. This was a later development checkout based on `639c93969d98b5b1a6607bd20c53ff8dce19054c`, with concurrent changes. All 19 focused media tests passed, including 40 fresh application playback sessions to first frame.
+
+- [First paint measurements](benchmarks/2026-12-23-previews.csv) use one initial request and 30 new paths per format in an isolated profile. Each 2 MiB PDF contains ten pages drawing a shared RGB image. The video fixture is a two-second 720p MPEG-4 test pattern. The clock stops on the first GTK paint with an allocated, mapped picture. The earlier optimized build recorded p95 of 46.12 ms for the PDF thumbnail and 110.54 ms for the poster. On battery after the fix, p95 was 62.82 ms and 176.66 ms. These are different power and load conditions. They do not measure full-document browsing or an assortment of real-world codecs.
+- [Two one-minute retests with controls](benchmarks/2026-12-23-decoder-retest.csv) both passed. Standalone video presented 898 of 900 frames with p95 scrolling at 19.34 ms. The combined run presented 898 of 900 frames and completed 33 index rebuilds, 9,924 ZIPs and 6,003 terminal lines. Mixed p95 was 19.41 ms and the longest heartbeat gap was 62.06 ms. The scope consumed 111.49 CPU-seconds, reached 338.63 MiB and left zero processes behind.
+- Reproduce the media check in an isolated GTK session using the release all-feature test executable and `ODYSSEY_TEST_BWRAP=1 ODYSSEY_TEST_WORD=1 ODYSSEY_PREVIEW_BENCH=1 "$TEST_BINARY" inspect::rich:: --include-ignored --test-threads=1 --nocapture`. The latest terminal fixture uses the local Rust compiler. R7 used Python.

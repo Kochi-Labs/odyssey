@@ -297,12 +297,116 @@ fn invalid_and_future_appearance_settings_fall_back() {
         "v2 1",
         "v2 1 other",
         "v2 1 dark extra",
+        "v2 16 dark",
         "v1 16",
         "v1 -1",
         "v1 3 extra",
+        "v3 64 system 0 0 0",
+        "v3 0 night 0 0 0",
+        "v3 0 system 9 0 0",
+        "v3 0 light 0 6 0",
+        "v3 0 dark 0 0 9",
+        "v3 0 dark 0 0",
+        "v3 0 dark 0 0 0 extra",
     ] {
         assert_eq!(Appearance::parse(invalid), None);
     }
+}
+
+#[test]
+fn palette_and_new_flags_round_trip_independently() {
+    assert_eq!(style::ACCENTS.len(), folder_style::COLORS.len());
+    for (index, _) in style::ACCENTS.iter().enumerate() {
+        for (background, _) in style::BACKGROUNDS.iter().enumerate() {
+            let settings = Appearance {
+                flags: 63,
+                scheme: Scheme::Light,
+                palette: Palette {
+                    accent: index as u8,
+                    background: background as u8,
+                },
+                folder: (style::ACCENTS.len() - index - 1) as u8,
+            };
+            let encoded = settings.encode();
+            assert!(encoded.len() + 1 < 64);
+            assert_eq!(Appearance::parse(&encoded), Some(settings));
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires a GTK display and private D-Bus session"]
+fn presets_only_change_saved_colors_after_apply() {
+    use crate::tests::{find, in_private_trash_session, wait_for};
+    in_private_trash_session(
+        "files::view::preferences::appearance::presets_only_change_saved_colors_after_apply",
+        |home| {
+            gtk::init().unwrap();
+            let app = gtk::Application::builder()
+                .application_id("io.github.kochi_labs.Odyssey.PresetTest")
+                .flags(gio::ApplicationFlags::NON_UNIQUE)
+                .build();
+            app.register(gio::Cancellable::NONE).unwrap();
+            let open_window = || {
+                let dir = crate::Directory::for_folder(&gio::File::for_path(home));
+                crate::show_browser(&app, dir, &Default::default());
+                let window = app
+                    .active_window()
+                    .unwrap()
+                    .downcast::<gtk::ApplicationWindow>()
+                    .unwrap();
+                wait_for(|| window.is_mapped() && window.has_css_class("od-loaded"));
+                window
+            };
+            let first = open_window();
+            let open_editor = || {
+                show(&first);
+                let dialog = gtk::Window::list_toplevels()
+                    .into_iter()
+                    .filter_map(|w| w.downcast::<gtk::Dialog>().ok())
+                    .find(|d| d.title().as_deref() == Some("Appearance") && d.is_visible())
+                    .unwrap();
+                wait_for(|| dialog.is_sensitive());
+                dialog
+            };
+            let path = config().join("appearance");
+            for response in [gtk::ResponseType::Cancel, gtk::ResponseType::Accept] {
+                let editor = open_editor();
+                let preset = find(editor.upcast_ref(), &|label: &gtk::Label| {
+                    label.label() == "Lagoon"
+                })
+                .unwrap();
+                preset
+                    .ancestor(gtk::Button::static_type())
+                    .and_downcast::<gtk::Button>()
+                    .unwrap()
+                    .emit_clicked();
+                let toggle = find(editor.upcast_ref(), &|check: &gtk::CheckButton| {
+                    check.label().is_some_and(|s| s.starts_with("Tint"))
+                })
+                .unwrap();
+                toggle.set_active(true);
+                assert_eq!(Appearance::current(&first), Appearance::default());
+                assert!(!path.exists());
+                editor.response(response);
+                wait_for(|| !editor.is_visible());
+            }
+            let saved = read_setting(&path).unwrap();
+            assert_eq!(saved.trim(), "v3 32 system 1 3 1");
+            let second = open_window();
+            for window in [&first, &second] {
+                assert_eq!(Appearance::current(window).encode(), saved.trim());
+            }
+            let reset = open_editor();
+            reset.response(gtk::ResponseType::Other(1));
+            reset.response(gtk::ResponseType::Accept);
+            wait_for(|| !reset.is_visible());
+            assert_eq!(Appearance::current(&second), Appearance::default());
+            assert_eq!(read_setting(&path).unwrap().trim(), "v1 0");
+            second.close();
+            first.close();
+        },
+    );
 }
 
 #[test]
