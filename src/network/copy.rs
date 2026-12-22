@@ -204,7 +204,9 @@ fn copy_tree(
             Target::Native(path, manifest) => {
                 use std::{fs::File, io::Write, os::unix::fs::OpenOptionsExt};
                 let mut file = File::options()
-                    .write(true)
+                    // Never overwrite an unexpected suffix between a metadata
+                    // check and the write. An extra byte also fails the size check.
+                    .append(true)
                     .create_new(true)
                     .mode(0o600)
                     .open(path)
@@ -214,6 +216,14 @@ fn copy_tree(
                 let result = pump(&mut |mut chunk| {
                     // Keep an exact byte count even if the disk fills mid-chunk.
                     while !chunk.is_empty() {
+                        if let Some(previous) = &stamp
+                            && !Staged::same_version(
+                                previous,
+                                &file.metadata().map_err(staging_error)?,
+                            )
+                        {
+                            return Err(error("The downloaded file changed during transfer."));
+                        }
                         let n = match file.write(chunk) {
                             Ok(0) => return Err(error("Short write.")),
                             Ok(n) => n,
@@ -495,9 +505,9 @@ pub(super) fn transfer(
         }
     }
     if parent.is_native() {
-        let (_parent, _stage, base, path) =
-            crate::transfer::Stage::download(&parent.path().unwrap(), None)
-                .map_err(|_| error("Could not create a private local staging folder."))?;
+        let destination = parent.path().unwrap();
+        let (folder, _stage, base, path) = crate::transfer::Stage::download(&destination, None)
+            .map_err(|_| error("Could not create a private local staging folder."))?;
         let mut manifest = Staged::new();
         let result = (|| {
             copy_tree(
@@ -512,6 +522,11 @@ pub(super) fn transfer(
             let checked = manifest.visit(&path, Visit::Download(&|| cancel.is_cancelled()));
             cancel.set_error_if_cancelled()?;
             checked.map_err(staging_error)?;
+            let named = std::fs::metadata(&destination).map_err(staging_error)?;
+            if !crate::transfer::same_file(&named, &folder.metadata().map_err(staging_error)?) {
+                return Err(error("The download destination changed."));
+            }
+            cancel.set_error_if_cancelled()?;
             publish(
                 &gio::File::for_path(&path),
                 &gio::File::for_path(base.join(target.basename().unwrap())),

@@ -153,6 +153,10 @@ fn basename(bytes: &[u8]) -> io::Result<&OsStr> {
 }
 
 impl Staged {
+    pub(crate) fn same_version(previous: &Metadata, current: &Metadata) -> bool {
+        Stamp::from(previous) == Stamp::from(current)
+    }
+
     pub(crate) fn new() -> Self {
         Self(BufWriter::new(tempfile::spooled_tempfile(256 * 1024)))
     }

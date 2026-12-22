@@ -949,15 +949,51 @@ fn transfer_probe() {
 }
 
 #[test]
+fn native_download_rechecks_the_named_parent_before_publication() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let dir = root.join("destination");
+    let previous = root.join("previous");
+    fs::create_dir(&dir).unwrap();
+    let source = root.join("source");
+    fs::write(&source, b"original").unwrap();
+    let mut request = item(
+        gio::File::for_path(source),
+        gio::File::for_path(dir.join("out")),
+    );
+    let result = transfer(&mut request, None, &gio::Cancellable::new(), &mut |_, _| {
+        fs::rename(&dir, &previous).unwrap();
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("keep"), b"mine").unwrap();
+    });
+    assert!(result.is_err());
+    assert_eq!(fs::read(dir.join("keep")).unwrap(), b"mine");
+    assert!(!dir.join("out").exists());
+    assert_eq!(fs::read_dir(previous).unwrap().count(), 0);
+}
+
+#[test]
 fn native_download_only_discards_its_own_outputs() {
     for case in [
-        "cancel", "sibling", "replace", "edited", "append", "extra", "publish",
+        "cancel",
+        "sibling",
+        "replace",
+        "edited",
+        "append",
+        "between writes",
+        "extra",
+        "publish",
     ] {
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path();
         let folder = gio::File::for_path(dir);
         fs::create_dir_all(dir.join("src/sub")).unwrap();
-        fs::write(dir.join("src/sub/file"), b"original").unwrap();
+        let original = if case == "between writes" {
+            vec![b'x'; 128 * 1024 + 32]
+        } else {
+            b"original".to_vec()
+        };
+        fs::write(dir.join("src/sub/file"), &original).unwrap();
         let mut request = item(folder.child("src"), folder.child("out"));
         let cancel = gio::Cancellable::new();
         let mut stage = None;
@@ -984,7 +1020,8 @@ fn native_download_only_discards_its_own_outputs() {
                     fs::remove_file(&file).unwrap();
                     fs::write(&file, b"replaced").unwrap();
                 }
-                "append" => {
+                "between writes" if stage.is_some() => cancel.cancel(),
+                "append" | "between writes" => {
                     use std::io::Write;
                     fs::File::options()
                         .append(true)
@@ -992,7 +1029,9 @@ fn native_download_only_discards_its_own_outputs() {
                         .unwrap()
                         .write_all(b"-mine")
                         .unwrap();
-                    cancel.cancel();
+                    if case == "append" {
+                        cancel.cancel();
+                    }
                 }
                 "edited" => {
                     fs::write(&file, b"changed by someone else").unwrap();
@@ -1007,7 +1046,7 @@ fn native_download_only_discards_its_own_outputs() {
         });
         let stage = stage.unwrap();
         let file = stage.join("payload/sub/file");
-        assert_eq!(fs::read(dir.join("src/sub/file")).unwrap(), b"original");
+        assert_eq!(fs::read(dir.join("src/sub/file")).unwrap(), original);
         if case == "publish" {
             assert!(matches!(result, Ok(Outcome::Done)));
             assert_eq!(fs::read(dir.join("out/sub/file")).unwrap(), b"original");
@@ -1025,6 +1064,14 @@ fn native_download_only_discards_its_own_outputs() {
             "replace" => assert_eq!(fs::read(file).unwrap(), b"replaced"),
             "edited" => assert_eq!(fs::read(file).unwrap(), b"changed by someone else"),
             "append" => assert_eq!(fs::read(file).unwrap(), b"original-mine"),
+            "between writes" => {
+                let data = fs::read(file).unwrap();
+                assert!(data.ends_with(b"-mine"));
+                assert!(
+                    !cancel.is_cancelled(),
+                    "wrote a second chunk after the edit"
+                );
+            }
             "extra" => {
                 assert_eq!(fs::read(stage.join("payload/sub/extra")).unwrap(), b"mine");
                 assert!(!file.exists());
