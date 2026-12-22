@@ -303,3 +303,82 @@ fn failed_destination_is_not_reopened_mid_batch() {
     );
     assert!(!destination.join("source").exists());
 }
+
+#[test]
+fn in_place_source_edits_during_copy_do_not_publish_mixed_bytes() {
+    let f = Fixture::new();
+    let source = f.0.join("file");
+    let destination = f.0.join("out");
+    fs::write(&source, vec![1; COPY_CHUNK as usize + 8]).unwrap();
+    let mut edited = false;
+    let result = CopyBatch::default().copy_file(
+        &source,
+        &destination,
+        &AtomicBool::new(false),
+        &mut |bytes, _| {
+            if bytes == COPY_CHUNK && !edited {
+                fs::write(&source, b"replacement contents").unwrap();
+                edited = true;
+            }
+        },
+    );
+    assert!(edited);
+    assert!(result.is_err(), "published a partial copy after truncation");
+    assert_eq!(fs::read(&source).unwrap(), b"replacement contents");
+    assert_eq!(fs::read_dir(destination).unwrap().count(), 0);
+}
+
+#[test]
+fn same_size_edit_after_last_chunk_prevents_publication() {
+    let f = Fixture::new();
+    let source = f.0.join("file");
+    let destination = f.0.join("out");
+    fs::write(&source, b"before").unwrap();
+    let result = CopyBatch::default().copy_file(
+        &source,
+        &destination,
+        &AtomicBool::new(false),
+        &mut |bytes, _| {
+            if bytes != 0 {
+                fs::write(&source, b"edited").unwrap();
+                File::open(&source)
+                    .unwrap()
+                    .set_modified(std::time::UNIX_EPOCH)
+                    .unwrap();
+            }
+        },
+    );
+    assert!(result.unwrap_err().to_string().contains("Source changed"));
+    assert_eq!(fs::read(&source).unwrap(), b"edited");
+    assert_eq!(fs::read_dir(destination).unwrap().count(), 0);
+}
+
+#[test]
+fn unverified_short_read_fails_even_if_metadata_recovers() {
+    let f = Fixture::new();
+    let source = f.0.join("file");
+    let destination = f.0.join("out");
+    let file = File::create(&source).unwrap();
+    file.set_len(COPY_CHUNK + 8).unwrap();
+    let mtime = file.metadata().unwrap().modified().unwrap();
+    let mut checkpoints = 0;
+    let result = CopyBatch::default().copy_with_checkpoint(
+        &source,
+        &destination,
+        &mut |bytes, _| {
+            if bytes == COPY_CHUNK {
+                file.set_len(COPY_CHUNK).unwrap();
+            }
+        },
+        || {
+            checkpoints += 1;
+            if checkpoints == 4 {
+                file.set_len(COPY_CHUNK + 8).unwrap();
+                file.set_modified(mtime).unwrap();
+            }
+            Ok(())
+        },
+    );
+    assert!(result.is_err());
+    assert_eq!(fs::read_dir(destination).unwrap().count(), 0);
+}

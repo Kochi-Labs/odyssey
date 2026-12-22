@@ -14,7 +14,7 @@ use std::{
     },
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -32,6 +32,40 @@ pub(crate) enum Action {
 #[derive(Default)]
 pub(crate) struct Batch {
     destination: OnceCell<io::Result<Arc<File>>>,
+    guard: Option<DestinationGuard>,
+}
+
+// Share the first opened folder's identity across retries. Do not hold a
+// directory descriptor open while a completed job sits in Operations.
+#[derive(Clone, Default)]
+pub(super) struct DestinationGuard(Arc<OnceLock<FolderIdentity>>);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FolderIdentity {
+    device: u64,
+    inode: u64,
+    created: Option<std::time::SystemTime>,
+}
+
+impl DestinationGuard {
+    pub(super) fn identified(&self) -> bool {
+        self.0.get().is_some()
+    }
+
+    fn verify(&self, folder: &File) -> io::Result<()> {
+        let meta = folder.metadata()?;
+        let current = FolderIdentity {
+            device: meta.dev(),
+            inode: meta.ino(),
+            created: meta.created().ok(),
+        };
+        if *self.0.get_or_init(|| current) != current {
+            return Err(io::Error::other(
+                "Destination folder changed. Select the destination again.",
+            ));
+        }
+        Ok(())
+    }
 }
 
 fn directory(path: &Path, flags: i32) -> io::Result<File> {
@@ -70,6 +104,13 @@ pub(super) enum Request<'a> {
 }
 
 impl Batch {
+    pub(super) fn guarded(guard: DestinationGuard) -> Self {
+        Self {
+            guard: Some(guard),
+            ..Self::default()
+        }
+    }
+
     #[cfg(test)]
     fn transfer(
         &self,
@@ -111,7 +152,13 @@ impl Batch {
         }
         let out = self
             .destination
-            .get_or_init(|| directory(destination, 0).map(Arc::new))
+            .get_or_init(|| {
+                let folder = directory(destination, 0)?;
+                if let Some(guard) = &self.guard {
+                    guard.verify(&folder)?;
+                }
+                Ok(Arc::new(folder))
+            })
             .as_ref()
             .map_err(|e| io::Error::new(e.kind(), e.to_string()))?;
         match statat(out.as_ref(), target_name, AtFlags::SYMLINK_NOFOLLOW) {

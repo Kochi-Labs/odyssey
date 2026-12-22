@@ -17,6 +17,31 @@ use std::{
 
 const COPY_CHUNK: u64 = 1024 * 1024;
 
+// Creation time helps detect inode reuse but survives edits in place.
+// Queue retries also need the version originally selected.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CopyIdentity {
+    device: u64,
+    inode: u64,
+    created: Option<std::time::SystemTime>,
+    changed: (i64, i64),
+    modified: (i64, i64),
+    size: u64,
+}
+
+impl CopyIdentity {
+    pub(crate) fn from_meta(meta: &fs::Metadata) -> Self {
+        Self {
+            device: meta.dev(),
+            inode: meta.ino(),
+            created: meta.created().ok(),
+            changed: (meta.ctime(), meta.ctime_nsec()),
+            modified: (meta.mtime(), meta.mtime_nsec()),
+            size: meta.len(),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct CopyBatch {
     // Open from the worker only once. A failed open stays failed; retargeting
@@ -146,12 +171,19 @@ impl CopyBatch {
             checkpoint()?;
             // io::copy can offload file-to-file transfers to the kernel. Bound
             // each request so large files still have cancellation checkpoints.
-            let n = io::copy(&mut (&mut input).take(COPY_CHUNK), &mut output)?;
+            // Stop at the known end without a second kernel call for EOF.
+            // Virtual files can report zero size and still supply data.
+            let limit = if metadata.len() == 0 {
+                COPY_CHUNK
+            } else {
+                (metadata.len() - copied).min(COPY_CHUNK)
+            };
+            let n = io::copy(&mut (&mut input).take(limit), &mut output)?;
             copied += n;
             if n != 0 {
                 progress(copied, metadata.len());
             }
-            if n < COPY_CHUNK {
+            if n < COPY_CHUNK || copied == metadata.len() {
                 break;
             }
         }
@@ -164,6 +196,18 @@ impl CopyBatch {
                     format!("Could not preserve the file's modification time: {error}"),
                 )
             })?;
+        checkpoint()?;
+        // The descriptor pins the inode even across renames. A rename can
+        // change ctime without changing the bytes or modification time.
+        let final_meta = input.metadata()?;
+        if (metadata.len() != 0 && copied != metadata.len())
+            || final_meta.len() != metadata.len()
+            || final_meta.modified()? != metadata.modified()?
+        {
+            return Err(io::Error::other(
+                "Source changed during the copy. Select it again to copy the current version.",
+            ));
+        }
         checkpoint()?;
         stage.publish(&output, directory, name)
     }

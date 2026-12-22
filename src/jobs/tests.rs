@@ -390,3 +390,94 @@ fn retry_after_cancellation_copies_only_failed_and_identified_interrupted_items(
     );
     assert!(!out.join(raw_name).exists());
 }
+
+#[test]
+fn retry_rejects_in_place_source_edits_even_after_another_failure() {
+    use std::fs;
+    let root = tempfile::tempdir().unwrap();
+    let out = root.path().join("out");
+    let target = out.join("file");
+    let source = root.path().join("file");
+    fs::create_dir(&out).unwrap();
+    fs::write(&source, b"original").unwrap();
+    fs::write(&target, b"occupied").unwrap();
+    let jobs = Jobs::default();
+    let first = jobs
+        .enqueue_transfer([source.clone()], out, crate::transfer::Action::Copy)
+        .unwrap();
+    wait_idle(&jobs);
+    assert_eq!(jobs.snapshots()[0].failed, 1);
+    fs::remove_file(&target).unwrap();
+    fs::write(&source, b"new content").unwrap();
+    let mut previous = first;
+    for _ in 0..2 {
+        previous = jobs.retry_copy(previous).unwrap();
+        wait_idle(&jobs);
+        assert!(
+            !target.exists(),
+            "retry published a different source version"
+        );
+        assert!(jobs.errors(previous, 0, 1)[0].1.contains("Source changed"));
+    }
+}
+
+#[test]
+fn retry_cannot_be_redirected_to_another_destination() {
+    use std::{fs, os::unix::fs::symlink};
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("file");
+    let original = root.path().join("original");
+    let replacement = root.path().join("replacement");
+    let out = root.path().join("out");
+    fs::create_dir(&original).unwrap();
+    fs::create_dir(&replacement).unwrap();
+    fs::write(&source, b"private").unwrap();
+    fs::write(original.join("file"), b"occupied").unwrap();
+    symlink(&original, &out).unwrap();
+    let jobs = Jobs::default();
+    let mut previous = jobs
+        .enqueue_transfer([source], out.clone(), crate::transfer::Action::Copy)
+        .unwrap();
+    wait_idle(&jobs);
+    fs::remove_file(&out).unwrap();
+    symlink(&replacement, &out).unwrap();
+    for _ in 0..2 {
+        previous = jobs.retry_copy(previous).unwrap();
+        wait_idle(&jobs);
+        assert_eq!(fs::read_dir(&replacement).unwrap().count(), 0);
+        assert!(
+            jobs.errors(previous, 0, 1)[0]
+                .1
+                .contains("Destination folder changed")
+        );
+    }
+    fs::remove_file(original.join("file")).unwrap();
+    fs::remove_file(&out).unwrap();
+    symlink(&original, &out).unwrap();
+    jobs.retry_copy(previous).unwrap();
+    wait_idle(&jobs);
+    assert_eq!(fs::read(original.join("file")).unwrap(), b"private");
+}
+
+#[test]
+fn unverified_destination_requires_reselection() {
+    use std::{fs, os::unix::fs::symlink};
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("file");
+    let other = root.path().join("other");
+    let out = root.path().join("out");
+    fs::create_dir(&other).unwrap();
+    fs::write(&source, b"private").unwrap();
+    symlink(root.path().join("missing"), &out).unwrap();
+    let jobs = Jobs::default();
+    let first = jobs
+        .enqueue_transfer([source], out.clone(), crate::transfer::Action::Copy)
+        .unwrap();
+    wait_idle(&jobs);
+    fs::remove_file(&out).unwrap();
+    symlink(&other, &out).unwrap();
+    let retry = jobs.retry_copy(first);
+    wait_idle(&jobs);
+    assert_eq!(fs::read_dir(&other).unwrap().count(), 0);
+    assert!(retry.unwrap_err().to_string().contains("destination"));
+}
