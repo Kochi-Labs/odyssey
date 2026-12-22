@@ -1,4 +1,5 @@
-//! Explicit, session-only support for desktop folder and reveal requests.
+//! Desktop activation and explicit, session-only FileManager1 requests.
+pub(super) mod activation;
 use std::{
     cell::Cell,
     collections::{BTreeMap, HashSet},
@@ -20,6 +21,10 @@ const INTERFACE: &str = r#"
       <arg name="StartupId" type="s" direction="in"/>
     </method>
     <method name="ShowItems">
+      <arg name="URIs" type="as" direction="in"/>
+      <arg name="StartupId" type="s" direction="in"/>
+    </method>
+    <method name="ShowItemProperties">
       <arg name="URIs" type="as" direction="in"/>
       <arg name="StartupId" type="s" direction="in"/>
     </method>
@@ -111,7 +116,7 @@ fn after_load(page: &Rc<Page>, names: HashSet<PathBuf>) {
 }
 
 // Validate the entire batch before opening a window. An empty name set
-// means browse the folder itself. Keep Unix paths byte-exact.
+// means use the URI itself. Keep Unix paths byte-exact.
 type Requests = BTreeMap<PathBuf, HashSet<PathBuf>>;
 type RemoteRequests = BTreeMap<String, HashSet<PathBuf>>;
 
@@ -130,7 +135,7 @@ pub(super) fn local_uri(uri: &str) -> Option<PathBuf> {
 fn requests(method: &str, uris: &[String]) -> Option<(Requests, RemoteRequests)> {
     let reveal = match method {
         "ShowItems" => true,
-        "ShowFolders" => false,
+        "ShowFolders" | "ShowItemProperties" => false,
         _ => return None,
     };
     if uris.is_empty() {
@@ -166,7 +171,17 @@ fn requests(method: &str, uris: &[String]) -> Option<(Requests, RemoteRequests)>
     Some((local, remote))
 }
 
-pub(super) fn confirm_remote(page: &Rc<Page>, uri: &str, names: HashSet<PathBuf>) {
+enum RemoteRequest {
+    Browse,
+    Reveal(HashSet<PathBuf>),
+    Properties,
+}
+
+pub(super) fn confirm_folder(page: &Rc<Page>, uri: &str) {
+    confirm_remote(page, uri, RemoteRequest::Browse);
+}
+
+fn confirm_remote(page: &Rc<Page>, uri: &str, request: RemoteRequest) {
     let Some(window) = page.list.root().and_downcast::<gtk::Window>() else {
         return;
     };
@@ -174,10 +189,12 @@ pub(super) fn confirm_remote(page: &Rc<Page>, uri: &str, names: HashSet<PathBuf>
         .transient_for(&window)
         .destroy_with_parent(true)
         .modal(true)
-        .text(if names.is_empty() {
-            "Connect to a folder requested by another application?"
-        } else {
-            "Connect to reveal files requested by another application?"
+        .text(match request {
+            RemoteRequest::Browse => "Connect to a folder requested by another application?",
+            RemoteRequest::Reveal(_) => "Connect to reveal files requested by another application?",
+            RemoteRequest::Properties => {
+                "Connect to read properties requested by another application?"
+            }
         })
         .secondary_text(uri)
         .build();
@@ -195,14 +212,21 @@ pub(super) fn confirm_remote(page: &Rc<Page>, uri: &str, names: HashSet<PathBuf>
         if response == gtk::ResponseType::Accept
             && let Some(active) = page.upgrade()
         {
-            let folder = gio::File::for_uri(&uri);
-            if names.is_empty() {
-                active.directory.open(&folder);
-                return;
-            }
+            let target = gio::File::for_uri(&uri);
+            let folder = match request {
+                RemoteRequest::Browse => return active.directory.open(&target),
+                RemoteRequest::Reveal(_) => target.clone(),
+                RemoteRequest::Properties => target.parent().unwrap_or_else(|| target.clone()),
+            };
             active.directory.open_then(&folder, move |_| {
                 if let Some(page) = page.upgrade() {
-                    after_load(&page, names);
+                    match request {
+                        RemoteRequest::Reveal(names) => after_load(&page, names),
+                        RemoteRequest::Properties => {
+                            crate::inspect::properties(&page.list, &page.directory, target)
+                        }
+                        RemoteRequest::Browse => unreachable!(),
+                    }
                 }
             });
         }
@@ -212,11 +236,12 @@ pub(super) fn confirm_remote(page: &Rc<Page>, uri: &str, names: HashSet<PathBuf>
 fn register(
     bus: &gio::DBusConnection,
     app: &gtk::Application,
+    jobs: &Jobs,
 ) -> Result<gio::RegistrationId, glib::Error> {
     let interface = gio::DBusNodeInfo::for_xml(INTERFACE)?
         .lookup_interface(NAME)
         .unwrap();
-    let jobs = Jobs::default();
+    let jobs = jobs.clone();
     let app = app.clone();
     bus.register_object(PATH, &interface)
         .method_call(move |_, _, _, _, method, parameters, reply| {
@@ -228,15 +253,24 @@ fn register(
                 );
                 return;
             };
+            let properties = method == "ShowItemProperties";
             for (path, names) in folders {
-                let folder = gio::File::for_path(path);
+                let file = gio::File::for_path(path);
+                let folder = if properties {
+                    file.parent().unwrap_or_else(|| file.clone())
+                } else {
+                    file.clone()
+                };
                 let tabs = crate::show_browser_with_id(
                     &app,
                     Directory::for_folder(&folder),
                     &jobs,
                     &startup_id,
                 );
-                if !names.is_empty() {
+                if properties {
+                    let page = tabs.initial_page();
+                    crate::inspect::properties(&page.list, &page.directory, file);
+                } else if !names.is_empty() {
                     after_load(&tabs.initial_page(), names);
                 }
             }
@@ -247,33 +281,53 @@ fn register(
                     &jobs,
                     &startup_id,
                 );
-                confirm_remote(&tabs.initial_page(), &uri, names);
+                let request = if properties {
+                    RemoteRequest::Properties
+                } else if names.is_empty() {
+                    RemoteRequest::Browse
+                } else {
+                    RemoteRequest::Reveal(names)
+                };
+                confirm_remote(&tabs.initial_page(), &uri, request);
             }
             reply.return_value(None);
         })
         .build()
 }
 
-pub(super) fn run(app: &gtk::Application) -> Result<glib::ExitCode, glib::Error> {
+pub(super) fn run(app: &gtk::Application, on_demand: bool) -> Result<glib::ExitCode, glib::Error> {
     let bus = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE)?;
     app.connect_activate(|_| {});
     app.register(gio::Cancellable::NONE)?;
-    let _hold = app.hold();
-    let registration = register(&bus, app)?;
+    // Allow time for the first D-Bus request. Windows then keep the service
+    // alive until closed. Only an explicitly started provider runs indefinitely.
+    let _hold = if on_demand {
+        app.set_inactivity_timeout(5000);
+        drop(app.hold());
+        None
+    } else {
+        Some(app.hold())
+    };
+    let jobs = Jobs::default();
+    crate::notifications::install(app, &jobs);
+    let registration = register(&bus, app, &jobs)?;
     let lost = Rc::new(Cell::new(false));
     // Never replace an existing owner or wait in line to inherit its name.
-    let owner = gio::bus_own_name_on_connection(
-        &bus,
+    // Use the shared session bus. Its name-lost callback accepts a missing
+    // connection during session shutdown, unlike bus_own_name_on_connection.
+    let owner = gio::bus_own_name(
+        gio::BusType::Session,
         NAME,
         gio::BusNameOwnerFlags::DO_NOT_QUEUE,
+        |_, _| {},
         |_, _| {},
         glib::clone!(
             #[strong]
             app,
             #[strong]
             lost,
-            move |_, _| {
-                lost.set(true);
+            move |connection, _| {
+                lost.set(connection.is_some());
                 app.quit();
             }
         ),

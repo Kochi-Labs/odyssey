@@ -47,6 +47,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ("zoom-out", "Zoom out"),
     ("zoom-reset", "Reset zoom"),
     ("appearance", "Appearance…"),
+    ("desktop-integration", "Desktop Integration…"),
     ("shortcut-guide", "Keyboard shortcuts"),
     ("support", "About Odyssey and support"),
 ];

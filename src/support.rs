@@ -20,6 +20,13 @@ pub(super) fn summary() -> String {
 }
 
 pub(super) fn install(window: &gtk::ApplicationWindow) {
+    let integration = gio::SimpleAction::new("desktop-integration", None);
+    integration.connect_activate(glib::clone!(
+        #[weak]
+        window,
+        move |_, _| crate::desktop::show(window.upcast_ref())
+    ));
+    window.add_action(&integration);
     let action = gio::SimpleAction::new("support", None);
     action.connect_activate(glib::clone!(
         #[weak]

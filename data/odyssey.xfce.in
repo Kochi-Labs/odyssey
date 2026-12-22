@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=X-XFCE-Helper
+Name=Odyssey
+Icon=io.github.kochi_labs.Odyssey
+X-XFCE-Category=FileManager
+X-XFCE-Commands="@BINDIR@/odyssey" --desktop;
+X-XFCE-CommandsWithParameter="@BINDIR@/odyssey" --desktop "%s";

@@ -47,6 +47,8 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: dbus-run-session -- xvfb-run -a cargo +stable test --locked -p odyssey -- --include-ignored --test-threads=1
       - run: cargo +stable build --locked
+      - name: Validate packaging and desktop release reports
+        run: cargo +stable test --locked --example desktop-release --example desktop-install --example package-linux
       - run: cargo +stable clippy --locked --workspace --all-targets -- -D warnings
 
   network:

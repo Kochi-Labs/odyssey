@@ -1,0 +1,118 @@
+use super::*;
+use std::os::unix::fs::symlink;
+
+#[test]
+fn rollback_restores_updated_and_removed_files_after_a_late_conflict() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let create = dir.path().join("create");
+    let replace = dir.path().join("replace");
+    let remove = dir.path().join("remove");
+    let race = dir.path().join("race");
+    fs::write(&replace, b"prior")?;
+    fs::write(&remove, b"keep")?;
+    let mut changes = [
+        Change::new(&create)?,
+        Change::new(&replace)?,
+        Change::new(&remove)?,
+        Change::new(&race)?,
+    ];
+    for i in [0, 1, 3] {
+        changes[i].write(&b"updated"[..], 0o644)?;
+    }
+    fs::write(&race, b"late")?;
+    assert!(publish(&mut changes).is_err());
+    drop(changes);
+    assert!(!create.exists());
+    assert_eq!(fs::read(&replace)?, b"prior");
+    assert_eq!(fs::read(&remove)?, b"keep");
+    assert_eq!(fs::read(&race)?, b"late");
+    assert_eq!(dir.path().read_dir()?.count(), 3);
+    Ok(())
+}
+
+#[test]
+fn symlink_or_unexpected_manifest_cannot_authorize_removal() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let layout = Layout {
+        root: root.to_owned(),
+        data: root.join("share"),
+        prefix: root.to_owned(),
+        local: true,
+        flatpak: false,
+    };
+    let unrelated = root.join("unrelated");
+    fs::write(&unrelated, b"still here")?;
+    let manifest = root.join("share/odyssey/desktop-install.json");
+    fs::create_dir_all(manifest.parent().unwrap())?;
+    symlink(&unrelated, &manifest)?;
+    assert!(layout.apply(Path::new(""), true).is_err());
+    fs::remove_file(&manifest)?;
+    let malicious = Manifest::from([(
+        unrelated.clone(),
+        copy_hash(open_regular(&unrelated)?, io::sink())?,
+    )]);
+    fs::write(&manifest, serde_json::to_vec(&malicious)?)?;
+    assert!(layout.apply(Path::new(""), true).is_err());
+    assert_eq!(fs::read(&unrelated)?, b"still here");
+    Ok(())
+}
+
+#[test]
+fn checksum_is_compatible_with_existing_manifests() -> Result<()> {
+    let mut content = Vec::new();
+    let sha = copy_hash(&b"abc"[..], &mut content)?;
+    assert_eq!(
+        sha,
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+    assert_eq!(content, b"abc");
+    Ok(())
+}
+
+#[test]
+fn staging_never_replaces_existing_files() -> Result<()> {
+    for flatpak in [false, true] {
+        for target in [
+            "bin/odyssey",
+            "share/dbus-1/services/io.github.kochi_labs.Odyssey.service",
+        ] {
+            let dir = tempfile::tempdir()?;
+            let layout = Layout::stage(dir.path().join("stage"), flatpak);
+            let source = dir.path().join("source");
+            fs::write(&source, b"new")?;
+            let existing = layout.root.join(target);
+            fs::create_dir_all(existing.parent().unwrap())?;
+            fs::write(&existing, b"keep")?;
+            let result = layout.apply(&source, false);
+            assert_eq!(
+                fs::read(&existing)?,
+                b"keep",
+                "target {target}, flatpak {flatpak}"
+            );
+            assert!(result.unwrap_err().to_string().contains("unmanaged file"));
+            if target != "bin/odyssey" {
+                assert!(!layout.root.join("bin/odyssey").exists());
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn staged_replacement_is_never_written_published_or_cleaned_up() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("target");
+    let mut change = Change::new(&path)?;
+    let staging = change.staged.path().to_owned();
+    fs::rename(&staging, dir.path().join("displaced"))?;
+    fs::write(&staging, b"sentinel")?;
+    let mode = staging.metadata()?.permissions().mode();
+    change.write(&b"new"[..], 0o755)?;
+    assert_eq!(fs::read(&staging)?, b"sentinel");
+    assert_eq!(staging.metadata()?.permissions().mode(), mode);
+    assert!(publish(&mut [change]).is_err());
+    assert!(!path.exists());
+    assert_eq!(fs::read(staging)?, b"sentinel");
+    Ok(())
+}

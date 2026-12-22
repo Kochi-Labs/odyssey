@@ -61,7 +61,8 @@ fn show_folders_keeps_the_entire_path_and_accepts_roots() {
     }
     assert!(requests("ShowFolders", &[]).is_none());
     assert!(requests("ShowFolders", &["file:///tmp/%2E%2e".into()]).is_none());
-    assert!(requests("ShowItemProperties", &uris).is_none());
+    assert_eq!(requests("ShowItemProperties", &uris), Some((local, remote)));
+    assert!(requests("UnknownMethod", &uris).is_none());
 }
 
 #[test]
@@ -77,7 +78,7 @@ fn show_items_on_private_bus() {
                 .build();
             app.register(gio::Cancellable::NONE).unwrap();
             let bus = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE).unwrap();
-            let registration = register(&bus, &app).unwrap();
+            let registration = register(&bus, &app, &Jobs::default()).unwrap();
             let acquired = Rc::new(Cell::new(false));
             let owner = gio::bus_own_name_on_connection(
                 &bus,
@@ -104,7 +105,7 @@ fn show_items_on_private_bus() {
                 ))
             };
             assert!(call("ShowItems", vec!["file://remote/a".into()]).is_err());
-            for method in ["ShowItems", "ShowFolders"] {
+            for method in ["ShowItems", "ShowFolders", "ShowItemProperties"] {
                 let error = call(
                     method,
                     vec![
@@ -141,6 +142,25 @@ fn show_items_on_private_bus() {
             assert!(model.selection().is_empty());
             browse.close();
 
+            call("ShowItemProperties", vec![uri(&first), uri(&first)]).unwrap();
+            assert_eq!(app.windows().len(), 1);
+            let properties = || {
+                gtk::Window::list_toplevels()
+                    .into_iter()
+                    .filter_map(|widget| widget.downcast::<gtk::Dialog>().ok())
+                    .find(|dialog| dialog.title().as_deref() == Some("Properties"))
+            };
+            wait_for(|| {
+                properties().is_some_and(|dialog| {
+                    find::<gtk::Label>(dialog.upcast_ref(), &|label| {
+                        label.text() == "z Final #1.sh"
+                    })
+                    .is_some()
+                })
+            });
+            properties().unwrap().response(gtk::ResponseType::Close);
+            app.windows().pop().unwrap().close();
+
             // Keep the socket open so any premature connection is observable.
             let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             server.set_nonblocking(true).unwrap();
@@ -162,6 +182,18 @@ fn show_items_on_private_bus() {
             for window in app.windows() {
                 window.close();
             }
+            call("ShowItemProperties", vec![target.clone()]).unwrap();
+            wait_for(|| visible_prompt().is_some());
+            let dialog = visible_prompt().unwrap();
+            assert_eq!(dialog.secondary_text().as_deref(), Some(target.as_str()));
+            dialog.response(gtk::ResponseType::Cancel);
+            wait_for(|| visible_prompt().is_none());
+            assert!(properties().is_none());
+            assert_eq!(
+                server.accept().unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
+            app.windows().pop().unwrap().close();
 
             call(
                 "ShowItems",
@@ -307,7 +339,7 @@ pub(crate) fn check_remote_launches(root: &gio::File) {
     }
 
     let bus = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE).unwrap();
-    let registration = register(&bus, &app).unwrap();
+    let registration = register(&bus, &app, &Jobs::default()).unwrap();
     let item = root.child("Quarter Notes.txt");
     for (method, uri) in [("ShowFolders", root.uri()), ("ShowItems", item.uri())] {
         glib::MainContext::default()

@@ -5,6 +5,7 @@ mod columns;
 mod context_menu;
 mod convert;
 mod custom_actions;
+mod desktop;
 mod directory;
 mod document;
 mod duplicates;
@@ -19,6 +20,7 @@ mod job_copy;
 mod job_ui;
 mod jobs;
 mod network;
+mod notifications;
 mod open_with;
 mod pattern;
 mod places;
@@ -37,7 +39,9 @@ mod trash;
 mod trash_ui;
 mod undo;
 
-use std::{cell::Cell, env, rc::Rc};
+#[cfg(test)]
+use std::cell::Cell;
+use std::{env, rc::Rc};
 
 use browser_page::{browser_page, menu_on_open, tool_button};
 use directory::Directory;
@@ -66,71 +70,58 @@ fn launch_folder(arg: &std::ffi::OsStr) -> Result<gio::File, &'static str> {
 }
 
 fn main() -> glib::ExitCode {
-    const USAGE: &str =
-        "Usage: odyssey [DIRECTORY | URI | --file-manager1 | --version | --diagnostics | --help]";
+    const USAGE: &str = "Usage: odyssey [DIRECTORY | URI | --file-manager1 | --restore-desktop | --version | --diagnostics | --help]";
     let mut args = env::args_os().skip(1);
-    let mut initial = args.next();
-    // Desktop handlers may receive a URI from another application. Never
-    // interpret its argument as a command or contact a server without consent.
-    let desktop = initial.as_deref() == Some(std::ffi::OsStr::new("--desktop"));
-    if desktop {
-        initial = args.next();
+    let first = args.next();
+    let flag = first.as_deref().and_then(std::ffi::OsStr::to_str);
+    // Desktop handlers may receive URIs from another application. Never
+    // interpret any target as an option or contact a server without consent.
+    if flag == Some("--desktop") {
+        let targets = args
+            .map(|arg| launch_folder(&arg))
+            .collect::<Result<Vec<_>, _>>();
+        return file_manager::activation::launch(targets, true);
     }
     if args.next().is_some() {
         eprintln!("{USAGE}");
         return glib::ExitCode::FAILURE;
     }
-    if !desktop && initial.as_deref() == Some(std::ffi::OsStr::new("--diagnostics")) {
-        println!("{}", support::summary());
-        return glib::ExitCode::SUCCESS;
-    }
-    if !desktop && initial.as_deref() == Some(std::ffi::OsStr::new("--version")) {
-        println!("Odyssey {}", env!("CARGO_PKG_VERSION"));
-        return glib::ExitCode::SUCCESS;
-    }
-    if !desktop && initial.as_deref() == Some(std::ffi::OsStr::new("--help")) {
-        println!(
-            "{USAGE}\nOpen a folder, or your home directory by default.\n--file-manager1 serves ShowFolders and ShowItems on the session bus until stopped."
-        );
-        return glib::ExitCode::SUCCESS;
-    }
-    let app = gtk::Application::builder()
-        .application_id("io.github.kochi_labs.Odyssey")
-        .flags(gio::ApplicationFlags::NON_UNIQUE)
-        .build();
-    if !desktop && initial.as_deref() == Some(std::ffi::OsStr::new("--file-manager1")) {
-        return file_manager::run(&app).unwrap_or_else(|error| {
-            eprintln!("Could not start FileManager1: {error}");
-            glib::ExitCode::FAILURE
-        });
-    }
-    let (folder, remote) = match initial.as_deref().map(launch_folder).transpose() {
-        Ok(Some(file)) if file.is_native() => (file, None),
-        Ok(remote) => (gio::File::for_path(glib::home_dir()), remote),
-        Err(message) => {
-            eprintln!("{message}");
-            return glib::ExitCode::FAILURE;
+    match flag {
+        Some("--diagnostics") => println!("{}", support::summary()),
+        Some("--version") => println!("Odyssey {}", env!("CARGO_PKG_VERSION")),
+        Some("--help") => println!(
+            "{USAGE}\nOpen a folder, or your home directory by default.\n--file-manager1 serves ShowFolders, ShowItems and ShowItemProperties on the session bus until stopped.\n--restore-desktop restores the previous folder handler."
+        ),
+        Some("--restore-desktop") => {
+            if let Err(message) = desktop::restore() {
+                eprintln!("{message}");
+                return glib::ExitCode::FAILURE;
+            }
         }
-    };
-    // Establish the monitor before dispatching the scan, then let both run
-    // during GTK startup. A subsequent activation gets its own directory.
-    let initial = Cell::new(Some(Directory::for_folder(&folder)));
-    let jobs = jobs::Jobs::default();
-    app.connect_activate(move |app| {
-        let directory = initial
-            .take()
-            .unwrap_or_else(|| Directory::for_folder(&folder));
-        let tabs = show_browser(app, directory, &jobs);
-        if let Some(target) = &remote {
-            open_launch(&tabs.initial_page(), target, desktop);
+        Some(mode @ ("--file-manager1" | "--file-manager1-service")) => {
+            let app = gtk::Application::new(
+                Some(file_manager::activation::APP_ID),
+                gio::ApplicationFlags::NON_UNIQUE,
+            );
+            return file_manager::run(&app, mode == "--file-manager1-service").unwrap_or_else(
+                |error| {
+                    eprintln!("Could not start FileManager1: {error}");
+                    glib::ExitCode::FAILURE
+                },
+            );
         }
-    });
-    app.run_with_args(&["odyssey"])
+        Some("--gapplication-service") => return file_manager::activation::service(),
+        _ => {
+            let targets = first.as_deref().map(launch_folder).into_iter().collect();
+            return file_manager::activation::launch(targets, false);
+        }
+    }
+    glib::ExitCode::SUCCESS
 }
 
 fn open_launch(page: &Rc<tabs::Page>, target: &gio::File, desktop: bool) {
     if desktop {
-        file_manager::confirm_remote(page, &target.uri(), Default::default());
+        file_manager::confirm_folder(page, &target.uri());
     } else {
         page.directory.open(target);
     }

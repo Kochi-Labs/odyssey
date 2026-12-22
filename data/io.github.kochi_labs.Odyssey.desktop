@@ -16,7 +16,18 @@ Keywords[de]=Dateien;Ordner;Suche;Archive;
 Keywords[es]=archivos;carpetas;explorador;búsqueda;
 Keywords[fr]=fichiers;dossiers;explorateur;recherche;archives;
 Icon=io.github.kochi_labs.Odyssey
-Exec=odyssey --desktop %u
+Exec=odyssey --desktop %U
+DBusActivatable=true
+StartupNotify=true
+Actions=new-window;
 Terminal=false
 Categories=System;FileTools;FileManager;
 MimeType=inode/directory;
+
+[Desktop Action new-window]
+Name=New Window
+Name[de]=Neues Fenster
+Name[es]=Ventana nueva
+Name[fr]=Nouvelle fenêtre
+Name[ml]=പുതിയ ജാലകം
+Exec=odyssey --desktop
