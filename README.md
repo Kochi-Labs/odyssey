@@ -857,6 +857,8 @@ bench=target/release/examples/smoke-linux
 
 The timer starts when the harness launches the file manager on a running desktop. It stops when the complete sorted count is accessible. The `--navigation` flag also records the first populated frame and the time to return with **Back**. Omit `--max-load-ms 450` to record timings regardless of duration.
 
+The Rust probe also reports `settled_memory` at four seconds and `return_memory` after scrolling and two more trips up and back. Linux reports private and shared pages in `smaps_rollup`. Proportional set size (PSS) counts each shared page in proportion to the processes using it. Anonymous, file-backed and shared-memory pages from `status` describe the same process by backing type. These groups overlap. Shared memory can include Wayland buffers, and the probe excludes separate compositor and GPU allocations. Missing counters produce `null`. The RSS target still applies to the full resident set.
+
 To check startup stability, run `"$bench" --stress 1000 --files 1000 target/release/odyssey`. Each fresh process must show the exact visible count, paint the requested folder and exit successfully after closing the only tab. The run stops at the first failure and reports its launch number. The desktop and folder are reused. The JSON keeps count and first-frame samples in launch order and reports the median, nearest-rank p95 and extremes in milliseconds.
 
 On battery, release `c6b320a` (SHA-256 prefix `b4fe8e358381`) ran on a Core Ultra 5 125H with Fedora 44, GTK 4.22.5, Cairo, Adwaita and AT-SPI. Each fixture also contained one hidden file.
