@@ -14,11 +14,15 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "smoke-linux/helpers.rs"]
+mod helpers;
+#[path = "smoke-linux/managers.rs"]
+mod managers;
 #[path = "smoke-linux/stress.rs"]
 mod stress;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
-const HELP: &str = "Usage: smoke-linux [--files N] [--stress N [--energy]] [--ready-desktop] [--existing-folder PATH] [--dolphin | --nautilus] [--max-load-ms N] [--navigation] [--sorting] BINARY\n\nObserve the completed file count on a private Linux desktop and print main-process measurements as JSON.\n\n  BINARY      Path to the file manager executable\n  --dolphin   Measure KDE Dolphin (skip Odyssey navigation checks)\n  --nautilus  Measure GNOME Files (Nautilus, at least one visible file)\n  --files N   Number of visible empty files (default 1000, plus one hidden file)\n  --energy  Measure battery discharge around a stress run (requires a single discharging battery and at least 60 s of launches)\n  --stress N  Require N fresh Odyssey launches, populated frames and clean exits on a ready desktop\n  --ready-desktop  Wait for a Wayland round trip before launching (requires wayland-info)\n  --existing-folder PATH  Measure an existing folder without creating files (Odyssey, requires --files N with the known nonzero visible count)\n  --max-load-ms N  Require launch to observed count in under N milliseconds\n  --navigation  Also measure first populated frames, in-window navigation and post-scroll memory (Odyssey, at least one visible file)\n  --sorting  Measure Size, reversed Size and Modified through the first reordered row (Odyssey, at least three files)\n  -h, --help  Show this help";
+const HELP: &str = "Usage: smoke-linux [--files N] [--compare-managers] [--stress N [--energy]] [--ready-desktop] [--existing-folder PATH] [--dolphin | --nautilus] [--max-load-ms N] [--navigation] [--sorting] BINARY\n\nObserve the completed file count on a private Linux desktop and print main-process measurements as JSON.\n\n  BINARY      Path to the file manager executable\n  --dolphin   Measure KDE Dolphin (skip Odyssey navigation checks)\n  --nautilus  Measure GNOME Files (Nautilus, at least one visible file)\n  --files N   Number of visible empty files (default 1000, plus one hidden file)\n  --compare-managers  Run ten rotated rounds with Dolphin, Nautilus, Thunar and Nemo on PATH (1000 or 100000 files)\n  --energy  Measure battery discharge around a stress run (requires a single discharging battery and at least 60 s of launches)\n  --stress N  Require N fresh Odyssey launches, populated frames and clean exits on a ready desktop\n  --ready-desktop  Wait for a Wayland round trip before launching (requires wayland-info)\n  --existing-folder PATH  Measure an existing folder without creating files (Odyssey, requires --files N with the known nonzero visible count)\n  --max-load-ms N  Require launch to observed count in under N milliseconds\n  --navigation  Also measure first populated frames, in-window navigation and post-scroll memory (Odyssey, at least one visible file)\n  --sorting  Measure Size, reversed Size and Modified through the first reordered row (Odyssey, at least three files)\n  -h, --help  Show this help";
 const REGISTRY: &str = "org.a11y.atspi.Registry";
 const ACCESSIBLE: &str = "org.a11y.atspi.Accessible";
 const DISPLAY: &str = "odyssey-headless";
@@ -37,6 +41,7 @@ struct Options {
     energy: bool,
     stress: Option<NonZeroU64>,
     session: bool,
+    compare: bool,
     ready_desktop: bool,
     application: Application,
     navigation: bool,
@@ -52,6 +57,7 @@ fn options() -> Result<Option<Options>> {
     let mut energy = false;
     let mut stress = None;
     let mut session = false;
+    let mut compare = false;
     let mut ready_desktop = false;
     let mut application = Application::Odyssey;
     let mut navigation = false;
@@ -84,6 +90,10 @@ fn options() -> Result<Option<Options>> {
                 ready_desktop = true;
             }
             Some("--session") => session = true,
+            Some("--compare-managers") => {
+                compare = true;
+                ready_desktop = true;
+            }
             Some("--ready-desktop") => ready_desktop = true,
             Some("--dolphin" | "--nautilus") => {
                 let selected = if arg == "--dolphin" {
@@ -131,6 +141,17 @@ fn options() -> Result<Option<Options>> {
         }
     }
     let files = files.unwrap_or(1000);
+    if compare
+        && (application != Application::Odyssey
+            || stress.is_some()
+            || existing_folder.is_some()
+            || navigation
+            || sorting
+            || max_load_ms.is_some()
+            || !matches!(files, 1000 | 100000))
+    {
+        return Err("--compare-managers requires a generated 1000 or 100000 file fixture and no other measurements".into());
+    }
     if application == Application::Nautilus && files == 0 {
         return Err("--nautilus requires at least one visible file".into());
     }
@@ -155,6 +176,7 @@ fn options() -> Result<Option<Options>> {
         );
     }
     Ok(Some(Options {
+        compare,
         energy,
         stress,
         binary: binary.ok_or("missing executable")?,
@@ -210,6 +232,7 @@ impl Drop for Process {
 
 // Numeric roles are stable in the AT-SPI protocol across translated and renamed role labels.
 const LABEL: u32 = 29;
+const ICON_PANEL: u32 = 30;
 const LIST: u32 = 31;
 const MENU: u32 = 33;
 const MENU_BAR: u32 = 34;
@@ -273,6 +296,15 @@ fn registry_root() -> Result<Accessible> {
 fn find_node(
     bus: &gio::DBusConnection,
     root: Accessible,
+    matches: impl FnMut(u32, &Accessible) -> Result<bool>,
+) -> Result<Option<Accessible>> {
+    find_node_skipping_icons(bus, root, false, matches)
+}
+
+fn find_node_skipping_icons(
+    bus: &gio::DBusConnection,
+    root: Accessible,
+    skip_icons: bool,
     mut matches: impl FnMut(u32, &Accessible) -> Result<bool>,
 ) -> Result<Option<Accessible>> {
     walk_accessibles(root, |node, queue| {
@@ -283,10 +315,14 @@ fn find_node(
             return Ok(true);
         }
         // Avoid enumerating file rows while searching for controls or the file view.
-        if !matches!(
-            current_role,
-            LIST | TABLE | TREE | TREE_TABLE | MENU | MENU_BAR | POPUP_MENU
-        ) {
+        // A layered pane contains individual icons in GTK3 and may wrap the
+        // entire status area in Qt. Only prune it for GTK3 file managers.
+        if !(skip_icons && current_role == ICON_PANEL)
+            && !matches!(
+                current_role,
+                LIST | TABLE | TREE | TREE_TABLE | MENU | MENU_BAR | POPUP_MENU
+            )
+        {
             let (children,) = call(bus, node, ACCESSIBLE, "GetChildren", None)?
                 .get::<(Vec<Accessible>,)>()
                 .ok_or("unexpected AT-SPI children reply")?;
@@ -808,7 +844,9 @@ fn generated_folder(runtime: &Path, opts: &Options) -> Result<PathBuf> {
             )?;
         }
     }
-    fs::File::create_new(folder.join(".hidden"))?;
+    if !opts.compare {
+        fs::File::create_new(folder.join(".hidden"))?;
+    }
     Ok(folder)
 }
 
@@ -876,6 +914,9 @@ fn session(opts: &Options) -> Result<()> {
             return Err("private compositor did not respond to wayland-info".into());
         }
     }
+    if opts.compare {
+        return managers::run(opts, &bus, &address, &folder, &runtime);
+    }
     if let Some(runs) = opts.stress {
         return stress::run(opts, &bus, &address, &folder, &runtime, runs);
     }
@@ -901,6 +942,9 @@ fn isolate(opts: &Options) -> Result<()> {
         .arg(&binary)
         .arg("--files")
         .arg(opts.files.to_string());
+    if opts.compare {
+        command.arg("--compare-managers").env_remove("NO_AT_BRIDGE");
+    }
     if opts.ready_desktop {
         command.arg("--ready-desktop");
     }
