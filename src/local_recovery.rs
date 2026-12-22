@@ -1,10 +1,12 @@
-//! A worker records only its active local item. This is a review hint after a
-//! process exit. Only an explicit user action can submit a guarded copy.
+//! A worker records its active local item and a bounded queue snapshot for
+//! review after process exit. Only the current item can offer a guarded copy.
 mod moves;
 mod restart;
 use restart::Restart;
 pub(crate) use restart::supported;
 mod preference;
+mod queue;
+pub(crate) use queue::Upcoming;
 mod store;
 use crate::i18n::mark;
 pub(crate) use preference::{enabled, set_enabled};
@@ -40,6 +42,7 @@ pub(crate) struct Review {
     pub operation: &'static str,
     pub source: PathBuf,
     pub target: Option<PathBuf>,
+    pub pending: Vec<queue::Pending>,
     pub outcome: Outcome,
     // These counts exclude the recorded item.
     pub completed: usize,
@@ -56,9 +59,11 @@ impl Review {
     }
 
     fn decode(handle: Record, bytes: &[u8]) -> Option<Self> {
+        let revision = bytes;
+        let (pending, bytes) = queue::split(bytes)?;
         let mut cross_drive = None;
         let (data, restart) = if bytes.starts_with(b"ODL3") {
-            let (body, item) = moves::MoveReview::decode(bytes)?;
+            let (body, item) = moves::MoveReview::decode(revision, bytes)?;
             if body.first() != Some(&(Action::Move as u8)) {
                 return None;
             }
@@ -94,6 +99,7 @@ impl Review {
         if completed.checked_add(failed)? >= total {
             return None;
         }
+        let pending = queue::decode(pending, action, total - completed - failed - 1)?;
         let mut paths = remaining.split(|&byte| byte == 0);
         let source = PathBuf::from(OsStr::from_bytes(paths.next()?));
         let target = paths
@@ -122,6 +128,7 @@ impl Review {
             operation,
             source,
             target,
+            pending,
             outcome,
             total,
             completed,
@@ -177,6 +184,7 @@ pub(crate) struct Journal {
     root: Option<PathBuf>,
     record: Option<Record>,
     data: Vec<u8>,
+    body_start: usize,
     total: usize,
     completed: usize,
     failed: usize,
@@ -189,6 +197,7 @@ impl Journal {
             root: enabled.then(root),
             record: None,
             data: Vec::new(),
+            body_start: 0,
             total,
             completed: 0,
             failed: 0,
@@ -225,7 +234,16 @@ impl Journal {
             return;
         }
         let data = &mut self.data;
-        data.clear();
+        // Keep room for the authoritative current item and its proof even
+        // when a very long path leaves no space for the queue snapshot.
+        let reserved = 30
+            + source.as_os_str().len()
+            + target.map_or(0, |path| path.as_os_str().len())
+            + moves::SIZE.max(restart::SIZE);
+        if self.body_start + reserved > store::MAX_BYTES {
+            self.body_start = 0;
+        }
+        data.truncate(self.body_start);
         data.extend_from_slice(b"ODL1");
         data.push(action as u8);
         for value in [self.total, self.completed, self.failed] {
@@ -253,6 +271,7 @@ impl Journal {
     }
 
     pub fn outcome(&mut self, success: bool) {
+        self.body_start = 0;
         if let Some(record) = &mut self.record
             && record.settle(success).is_err()
         {

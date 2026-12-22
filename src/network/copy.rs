@@ -2,6 +2,7 @@
 //! with no overwrite and no copy/delete fallback, even across two servers.
 use super::{Item, Journal};
 use crate::transfer::staged::{Staged, Visit};
+use crate::transfer_ui::conflict::Conflict;
 use gtk::{gio, glib, prelude::*};
 use odyssey_core::backend::{Action, Identity};
 use std::path::Path;
@@ -370,21 +371,11 @@ fn describe(file: &gio::File, meta: &gio::FileInfo) -> String {
     format!("{}\n{:?} · {size} · {date}", file.uri(), meta.file_type())
 }
 
-fn conflict(item: &Item, source: &gio::FileInfo, target: &gio::FileInfo) -> String {
-    use gio::FileType::{Directory, Regular};
-    let message = match (source.file_type(), target.file_type()) {
-        (Directory, Directory) => {
-            "Both are folders. Keep Both copies a separate folder without merging."
-        }
-        (Regular, Regular) => {
-            "This destination cannot guarantee a conditional replacement. Keep Both writes a separate file."
-        }
-        _ => "The item types differ or the target is a link. Keep Both uses a separate name.",
-    };
-    format!(
-        "Source {}\nDestination {}\n{message}",
+fn conflict(item: &Item, source: &gio::FileInfo, target: &gio::FileInfo) -> Conflict {
+    Conflict::new(
+        [source.file_type(), target.file_type()],
         describe(&item.source, source),
-        describe(&item.target, target)
+        describe(&item.target, target),
     )
 }
 
@@ -392,7 +383,7 @@ fn conflict(item: &Item, source: &gio::FileInfo, target: &gio::FileInfo) -> Stri
 pub(super) enum Outcome {
     Done,
     Retained,
-    Conflict(String),
+    Conflict(Conflict),
 }
 
 pub(super) fn transfer(

@@ -164,7 +164,10 @@ fn check_permission_editor() {
                 // The write succeeded but the server's reply was lost.
                 return Err(ApplyError::Unverified);
             }
-            Ok(after)
+            Ok(Saved {
+                mode: after,
+                reversible: false,
+            })
         },
         move || done.set(true),
     );
@@ -202,7 +205,7 @@ fn check_permission_editor() {
     assert!(!saved.get());
     apply.emit_clicked();
     wait_for(|| saved.get());
-    assert!(shows("Permissions saved."));
+    assert!(shows("Permissions saved. Undo is unavailable"));
     assert!(!apply.is_sensitive() && !reset.is_sensitive());
     check.set_active(false);
     reset.emit_clicked();
@@ -220,4 +223,187 @@ fn check_permission_editor() {
     apply.emit_clicked();
     assert!(!apply.is_sensitive() && !shows("Current"));
     assert_eq!(calls.load(Ordering::Relaxed), 3);
+}
+
+fn wait_idle(jobs: &Jobs) {
+    use std::time::{Duration, Instant};
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !jobs.is_idle() {
+        assert!(
+            Instant::now() < deadline,
+            "permissions replay did not finish"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn permission_history_replays_verified_files_and_folders_in_both_directions() {
+    for directory in [false, true] {
+        let root = tempfile::tempdir_in("/dev/shm").unwrap();
+        let path = root.path().join("item\nname");
+        let child = path.join("child");
+        if directory {
+            fs::create_dir(&path).unwrap();
+            fs::write(&child, b"hello").unwrap();
+            fs::set_permissions(&child, Permissions::from_mode(0o640)).unwrap();
+        } else {
+            fs::write(&path, b"file").unwrap();
+        }
+        fs::set_permissions(&path, Permissions::from_mode(0o700)).unwrap();
+        let jobs = Jobs::default();
+        let (item, before) = target(&path);
+        let after = if directory { 0o500 } else { 0 };
+        assert!(
+            item.apply_recorded(&jobs, before, after)
+                .unwrap()
+                .reversible
+        );
+        drop(item);
+        assert_eq!(mode(&path), after);
+        for _ in 0..2 {
+            let undo = jobs.latest_undo().unwrap();
+            assert_eq!(undo.title(), "Undo Permissions");
+            assert!(undo.details().contains(&format!("from {after:03o} to 700")));
+            assert!(undo.details().contains("additional access"));
+            assert!(!undo.details().contains('\n'));
+            jobs.undo(&undo).unwrap();
+            wait_idle(&jobs);
+            assert_eq!(mode(&path), before);
+            if directory {
+                assert_eq!(mode(&child), 0o640);
+            }
+            let redo = jobs.latest_redo().unwrap();
+            assert_eq!(redo.title(), "Redo Permissions");
+            assert!(redo.details().contains(&format!("from 700 to {after:03o}")));
+            jobs.redo(&redo).unwrap();
+            wait_idle(&jobs);
+            assert_eq!(mode(&path), after);
+            assert!(jobs.undo(&undo).is_err());
+        }
+        fs::set_permissions(&path, Permissions::from_mode(before)).unwrap();
+    }
+}
+
+#[test]
+fn permission_history_rejects_changes_and_substitutions_before_undo_or_redo() {
+    for redo in [false, true] {
+        for case in ["mode", "data", "link", "parent", "replacement", "symlink"] {
+            let root = tempfile::tempdir_in("/dev/shm").unwrap();
+            let folder = root.path().join("folder");
+            let parked = root.path().join("parked");
+            fs::create_dir(&folder).unwrap();
+            let path = folder.join("item");
+            fs::write(&path, b"file").unwrap();
+            fs::set_permissions(&path, Permissions::from_mode(0o600)).unwrap();
+            let jobs = Jobs::default();
+            let (item, before) = target(&path);
+            assert!(
+                item.apply_recorded(&jobs, before, 0o700)
+                    .unwrap()
+                    .reversible
+            );
+            if redo {
+                jobs.undo(&jobs.latest_undo().unwrap()).unwrap();
+                wait_idle(&jobs);
+            }
+            let expected = mode(&path);
+            match case {
+                "mode" => fs::set_permissions(&path, Permissions::from_mode(0o640)).unwrap(),
+                "data" => fs::write(&path, b"new contents").unwrap(),
+                "link" => fs::hard_link(&path, &parked).unwrap(),
+                "parent" => {
+                    fs::rename(&folder, &parked).unwrap();
+                    fs::create_dir(&folder).unwrap();
+                    fs::rename(parked.join("item"), &path).unwrap();
+                }
+                "replacement" => {
+                    fs::rename(&path, &parked).unwrap();
+                    fs::write(&path, b"file").unwrap();
+                    fs::set_permissions(&path, Permissions::from_mode(expected)).unwrap();
+                }
+                "symlink" => {
+                    fs::rename(&path, &parked).unwrap();
+                    symlink(&parked, &path).unwrap();
+                }
+                _ => unreachable!(),
+            }
+            let saved = mode(&path);
+            let id = if redo {
+                jobs.redo(&jobs.latest_redo().unwrap()).unwrap()
+            } else {
+                jobs.undo(&jobs.latest_undo().unwrap()).unwrap()
+            };
+            wait_idle(&jobs);
+            assert_eq!(mode(&path), saved, "{case}");
+            if matches!(case, "replacement" | "symlink") {
+                assert_eq!(mode(&parked), expected);
+            }
+            assert_eq!(jobs.errors(id, 0, 1).len(), 1, "{case}");
+            let retry = if redo {
+                jobs.latest_redo()
+            } else {
+                jobs.latest_undo()
+            };
+            assert!(retry.unwrap().retry);
+        }
+    }
+}
+
+#[test]
+fn permission_history_omits_hard_links_special_modes_and_failed_edits() {
+    let root = tempfile::tempdir_in("/dev/shm").unwrap();
+    let path = root.path().join("file");
+    fs::write(&path, b"data").unwrap();
+    fs::hard_link(&path, root.path().join("alias")).unwrap();
+    let (item, before) = target(&path);
+    let jobs = Jobs::default();
+    let saved = item.apply_recorded(&jobs, before, before ^ 0o100).unwrap();
+    assert!(!saved.reversible);
+    assert_eq!(mode(&path), saved.mode);
+    assert!(item.apply_recorded(&jobs, before, saved.mode).is_err());
+    fs::set_permissions(root.path(), Permissions::from_mode(0o1700)).unwrap();
+    let (folder, before) = target(root.path());
+    assert!(
+        !folder
+            .apply_recorded(&jobs, before, 0o1750)
+            .unwrap()
+            .reversible
+    );
+    assert!(jobs.latest_undo().is_none());
+    assert!(jobs.latest_redo().is_none());
+}
+
+#[test]
+fn permission_history_chains_adjacent_edits_without_trusting_external_changes() {
+    let root = tempfile::tempdir_in("/dev/shm").unwrap();
+    let path = root.path().join("item");
+    fs::write(&path, b"data").unwrap();
+    fs::set_permissions(&path, Permissions::from_mode(0o600)).unwrap();
+    let jobs = Jobs::default();
+    let (item, initial) = target(&path);
+    item.apply_recorded(&jobs, initial, 0o640).unwrap();
+    let first = jobs.latest_undo().unwrap();
+    item.apply_recorded(&jobs, 0o640, 0o700).unwrap();
+    jobs.undo(&jobs.latest_undo().unwrap()).unwrap();
+    wait_idle(&jobs);
+    assert_eq!(mode(&path), 0o640);
+    assert!(jobs.undo(&first).is_err(), "stale permission confirmation");
+    jobs.undo(&jobs.latest_undo().unwrap()).unwrap();
+    wait_idle(&jobs);
+    assert_eq!(mode(&path), initial);
+    for expected in [0o640, 0o700] {
+        jobs.redo(&jobs.latest_redo().unwrap()).unwrap();
+        wait_idle(&jobs);
+        assert_eq!(mode(&path), expected);
+    }
+    fs::write(&path, b"external edit").unwrap();
+    item.apply_recorded(&jobs, 0o700, 0o400).unwrap();
+    jobs.undo(&jobs.latest_undo().unwrap()).unwrap();
+    wait_idle(&jobs);
+    assert_eq!(mode(&path), 0o700);
+    let id = jobs.undo(&jobs.latest_undo().unwrap()).unwrap();
+    wait_idle(&jobs);
+    assert_eq!(jobs.errors(id, 0, 1).len(), 1);
+    assert_eq!(mode(&path), 0o700);
 }

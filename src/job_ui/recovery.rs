@@ -226,6 +226,7 @@ fn render(panel: &gtk::Box, queue: &Queue, error: Option<&str>) {
                 add_restart(&body, queue, record);
             }
             add_move_review(&body, record);
+            add_queue_review(&body, record);
             let dismiss = gtk::Button::with_label("Dismiss record");
             let record = Arc::downgrade(record);
             dismiss.connect_clicked(move |_| {
@@ -242,6 +243,47 @@ fn render(panel: &gtk::Box, queue: &Queue, error: Option<&str>) {
             );
         }
     });
+}
+
+fn add_queue_review(body: &gtk::Box, record: &Arc<Review>) {
+    let remaining = record.total - record.completed - record.failed - 1;
+    if remaining == 0 {
+        return;
+    }
+    if record.pending.is_empty() {
+        body.append(&label("No later paths were recorded."));
+        return;
+    }
+    let count = record.pending.len();
+    let heading = format!("Later paths recorded · {count} of {remaining}");
+    let expander = gtk::Expander::new(Some(&heading));
+    // Keep the compact review cheap and construct long labels only on demand.
+    let record = Arc::downgrade(record);
+    expander.connect_expanded_notify(move |expander| {
+        if !expander.is_expanded() || expander.child().is_some() {
+            return;
+        }
+        let Some(record) = record.upgrade() else {
+            return;
+        };
+        let text = label(&queue_details(&record));
+        text.set_selectable(true);
+        expander.set_child(Some(&text));
+    });
+    body.append(&expander);
+}
+
+fn queue_details(record: &Review) -> String {
+    use std::fmt::Write;
+    let mut text = String::from("Queue snapshot only. Check each path before trying again.");
+    for (index, item) in record.pending.iter().enumerate() {
+        let position = record.completed + record.failed + 2 + index;
+        let _ = write!(text, "\n{position}. {:?}", item.source);
+        if let Some(target) = &item.rename_to {
+            let _ = write!(text, " → {target:?}");
+        }
+    }
+    text
 }
 
 fn add_move_review(body: &gtk::Box, record: &Arc<Review>) {
@@ -370,7 +412,7 @@ fn details(
 pub(super) fn preference() -> gtk::Box {
     let row = gtk::Box::new(gtk::Orientation::Vertical, 4);
     let toggle = gtk::CheckButton::with_label("Keep interruption records");
-    toggle.set_tooltip_text(Some("Save the current local item's paths for review after a crash. This adds writes to each job. Turning this off leaves existing records available."));
+    toggle.set_tooltip_text(Some("Save the current local item and up to 32 following paths for review after a crash. This adds writes to each job. Turning this off leaves existing records available."));
     toggle.set_sensitive(false);
     let warning = label("Could not save the recovery preference.");
     warning.set_visible(false);

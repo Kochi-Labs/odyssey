@@ -150,6 +150,10 @@ pub(crate) struct View {
 }
 
 impl View {
+    pub(crate) fn jobs(&self) -> &crate::jobs::Jobs {
+        &self.grid.jobs
+    }
+
     pub fn file_rows<'a>(&'a self, rows: &'a Rc<FileMenu>) -> &'a Rc<FileMenu> {
         self.grid.visible_rows().unwrap_or(rows)
     }
@@ -279,7 +283,7 @@ impl View {
     ) {
         let mode = Mode::action();
         if let Some(directory) = self.directory.upgrade() {
-            crate::inspect::install(body, list, &directory, &mode, actions);
+            crate::inspect::install(body, list, &directory, &mode, actions, self.jobs());
             plugins::install(actions, body, &directory);
         }
         let thumbnails = gio::SimpleAction::new_stateful(
@@ -680,7 +684,7 @@ impl View {
                             }
                             let reads = view.reads.borrow().clone();
                             for row in view.rows.borrow().iter().filter_map(Weak::upgrade) {
-                                row.query.load(&list, &row, &reads, rapid_scroll);
+                                row.query.load(&list, &row, &reads, rapid_scroll, y > 0.);
                             }
                         }
                     }
@@ -816,12 +820,12 @@ pub(crate) fn verify_display(app: &gtk::Application, directory: &Directory) {
         .filter(|row| row.icon.get().is_some())
         .count();
     // Default Details has a 20 px icon and two 7 px margins. Larger fonts
-    // can only reduce the number of rows that fit in two pages.
+    // can only reduce the number of rows that fit in the first page.
     const DETAIL_HEIGHT: u32 = 20 + 2 * 7;
     let initial = (crate::INITIAL_WINDOW_HEIGHT as u32).div_ceil(DETAIL_HEIGHT) as usize;
-    let two_pages = (2. * adjustment.page_size() / f64::from(DETAIL_HEIGHT)).ceil() as usize;
+    let viewport = (adjustment.page_size() / f64::from(DETAIL_HEIGHT)).ceil() as usize;
     assert!(
-        icon_rows <= initial.max(two_pages + 2),
+        icon_rows <= initial.max(viewport + 2),
         "{icon_rows} icons allocated before scrolling"
     );
     // The test folder is ungrouped. Only rows prepared for an icon need

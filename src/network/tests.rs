@@ -1142,6 +1142,30 @@ fn small_transfer_uses_one_page_and_keeps_raw_names() {
 }
 
 #[test]
+fn reviewed_alternate_preserves_network_source_revision() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = gio::File::for_path(temp.path());
+    fs::write(temp.path().join("source"), "one").unwrap();
+    fs::write(temp.path().join("target"), "existing").unwrap();
+    let cancel = gio::Cancellable::new();
+    let mut request = item(root.child("source"), root.child("target"));
+    let Ok(Outcome::Conflict(conflict)) = transfer(&mut request, None, &cancel, &mut |_, _| {})
+    else {
+        panic!("missing conflict")
+    };
+    let job = Job::new(VecDeque::from([request]), Journal::new(), State::Conflict);
+    job.conflict.replace(Some(Rc::new(conflict)));
+    fs::write(temp.path().join("source"), "changed during review").unwrap();
+    job.resolve(Choice::Rename("another".into()));
+    assert!(job.conflict.borrow().is_none());
+    let mut request = job.items.borrow_mut().pop_front().unwrap();
+    assert!(request.target.equal(&root.child("another")));
+    assert!(transfer(&mut request, None, &cancel, &mut |_, _| {}).is_err());
+    assert!(!temp.path().join("another").exists());
+    assert_eq!(fs::read(temp.path().join("target")).unwrap(), b"existing");
+}
+
+#[test]
 fn conflicts_preserve_folders_mixed_types_and_full_length_names() {
     let temp = tempfile::tempdir().unwrap();
     let root = gio::File::for_path(temp.path());
@@ -1157,8 +1181,11 @@ fn conflicts_preserve_folders_mixed_types_and_full_length_names() {
         let Ok(Outcome::Conflict(text)) = transfer(&mut job, None, &cancel, &mut |_, _| {}) else {
             panic!("missing conflict")
         };
+        let description = text.description;
         assert!(
-            text.contains(message) && text.contains("Source ") && text.contains("Destination ")
+            description.contains(message)
+                && description.contains("Source ")
+                && description.contains("Destination ")
         );
         job.target = alternate_target(&job);
         assert!(job.target.basename().unwrap().as_os_str().len() <= 255);
