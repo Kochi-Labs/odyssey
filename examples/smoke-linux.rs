@@ -528,10 +528,39 @@ fn first_row_has(bus: &gio::DBusConnection, view: &Accessible, name: &str) -> Re
     .is_some())
 }
 
+// The sidebar also exposes a list. Identify the file view by its model
+// size without enumerating rows or counting GTK's recycled widgets.
+fn file_list(app: &mut Process, bus: &gio::DBusConnection, files: usize) -> Result<Accessible> {
+    let expected = files.to_string();
+    app.wait_for("file list", || {
+        find_node(bus, registry_root()?, |role, view| {
+            if role != LIST
+                || property(bus, view, ACCESSIBLE, "ChildCount")?.get::<i32>() == Some(0)
+            {
+                return Ok(false);
+            }
+            let (row,) = call(
+                bus,
+                view,
+                ACCESSIBLE,
+                "GetChildAtIndex",
+                Some(&(0_i32,).to_variant()),
+            )?
+            .get::<(Accessible,)>()
+            .ok_or("unexpected file list child")?;
+            if row.0.is_empty() || row.1.as_str() == "/org/a11y/atspi/null" {
+                return Ok(false);
+            }
+            let (attrs,) = call(bus, &row, ACCESSIBLE, "GetAttributes", None)?
+                .get::<(HashMap<String, String>,)>()
+                .ok_or("unexpected file row attributes")?;
+            Ok(attrs.get("setsize") == Some(&expected))
+        })
+    })
+}
+
 fn measure_sorts(app: &mut Process, bus: &gio::DBusConnection, files: usize) -> Result<String> {
-    let view = app.wait_for("file list", || {
-        find_node(bus, registry_root()?, |role, _| Ok(role == LIST))
-    })?;
+    let view = file_list(app, bus, files)?;
     let size = lookup(app, bus, BUTTON, "Size")?;
     let modified = lookup(app, bus, BUTTON, "Modified")?;
     let mut fields = String::new();
@@ -598,9 +627,8 @@ fn first_frame_ms(app: &mut Process, log: &Path, uri: &str, start_us: i64) -> Re
 
 // The list's own scrolled window contains a single vertical scrollbar. Avoid
 // enumerating file rows over AT-SPI, which would change the memory sample.
-fn scroll_to_end(app: &mut Process, bus: &gio::DBusConnection) -> Result<bool> {
-    let list =
-        find_node(bus, registry_root()?, |role, _| Ok(role == LIST))?.ok_or("missing file list")?;
+fn scroll_to_end(app: &mut Process, bus: &gio::DBusConnection, files: usize) -> Result<bool> {
+    let list = file_list(app, bus, files)?;
     let parent = property(bus, &list, ACCESSIBLE, "Parent")?
         .get::<Accessible>()
         .ok_or("invalid list parent")?;
@@ -749,7 +777,7 @@ fn measure(
             "VmRSS:",
         )?;
         let navigation_frame_ms = first_frame_ms(&mut app, &frame_log, &uri, navigation_us)?;
-        let scrolled_rss = if scroll_to_end(&mut app, bus)? {
+        let scrolled_rss = if scroll_to_end(&mut app, bus, opts.files)? {
             thread::sleep(Duration::from_secs(1));
             format!(
                 "{:.2}",
@@ -761,8 +789,30 @@ fn measure(
         } else {
             "null".to_owned()
         };
+        // Repeat the same round trip after scrolling, outside the timed launch.
+        // Compare retained RSS with the same workload on the baseline.
+        let up = lookup(&mut app, bus, BUTTON, "Up")?;
+        let parent = gio::File::for_path(folder.parent().ok_or("missing parent")?).parse_name();
+        for _ in 0..2 {
+            click(bus, &up, "Up")?;
+            lookup(&mut app, bus, LABEL, &parent)?;
+            app.wait_for("parent count", || {
+                Ok(has_name(bus, &count, "1 item")?.then_some(()))
+            })?;
+            click(bus, &back, "Back")?;
+            lookup(&mut app, bus, LABEL, &location)?;
+            app.wait_for(&count_text, || {
+                Ok(has_name(bus, &count, &count_text)?.then_some(()))
+            })?;
+        }
+        thread::sleep(Duration::from_secs(1));
+        let returned_rss = memory_mib(
+            &fs::read_to_string(format!("/proc/{pid}/status"))?,
+            "VmRSS:",
+        )?;
         format!(
             r#",
+  "return_resident_mib": {returned_rss:.2},
   "navigation_to_observed_count_ms": {navigation_ms:.1},
   "navigation_to_first_populated_frame_ms": {navigation_frame_ms:.1},
   "navigation_cpu_s": {navigation_cpu_s:.2},
@@ -777,6 +827,7 @@ fn measure(
     let digest =
         glib::compute_checksum_for_data(glib::ChecksumType::Sha256, &fs::read(&opts.binary)?)
             .ok_or("SHA256 unavailable")?;
+    let binary_bytes = opts.binary.metadata()?.len();
     let files = opts.files;
     let app_name = opts.application;
     let fixture_source = if opts.existing_folder.is_some() {
@@ -791,6 +842,7 @@ fn measure(
   "application": "{app_name:?}",
   "observed_count_label": "{count_text}",
   "binary_sha256": "{digest}",
+  "binary_bytes": {binary_bytes},
   "visible_files": {files},
   "fixture_source": "{fixture_source}",
   "launch_to_observed_count_ms": {elapsed_ms:.1},

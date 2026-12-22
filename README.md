@@ -850,11 +850,13 @@ To compare two releases, save the first executable as `target/odyssey-before` be
 
 ```sh
 target/release/examples/compare-launch target/odyssey-before target/release/odyssey \
-  --ready-desktop --battery --max-load-ms 200 --max-cpu-ms 150 --max-rss-mib 50 \
+  --ready-desktop --battery --pairs 20 --max-p95-ms 200 --max-cpu-ms 150 --max-rss-mib 50 \
   --output target/launch-pairs.jsonl
 ```
 
-The Rust tool alternates launch order in ten pairs per folder size. Use a new output path for each run. It verifies the binaries, counts, idle CPU ticks and power settings. The time limit applies to every candidate launch. The CPU and settled RSS limits apply to the median for each size. Omit `--battery` on AC. The tool still rejects changes to the observed power settings. It also checks the first frame, full count, **Back**, launch and settled CPU, and resident and peak memory against the baseline. The default tolerances are 10% for time and CPU, with at least one clock tick or 10 ms for CPU, and 2% for memory.
+The Rust tool alternates launch order. The command above uses 20 pairs per folder size. Use a new output path for each run. It verifies the binaries, counts, idle CPU ticks and power settings. The p95 limit applies separately to each size using nearest rank. With fewer than 20 pairs, p95 is the slowest launch. Add `--max-load-ms 200` for a strict limit on every candidate launch and a list of missed pairs. The CPU and settled RSS limits apply to the median for each size. Omit `--battery` on AC. The tool still rejects changes to the observed power settings. It also checks the first frame, full count, **Back**, launch and settled CPU, and resident and peak memory against the baseline. The default tolerances are 10% for time and CPU, with at least one clock tick or 10 ms for CPU, and 2% for memory.
+
+The JSON lines include executable size, SHA-256, pair number, power settings and each observation. The harness checks both first frames and measures RAM after navigation, after scrolling to the end and after two more trips up and back. Each RAM median gets its own relative check. The absolute RSS limit uses the original four-second sample. An incomplete sample or power change exits with code 2. A missed target or regression exits with code 1. Save the complete log with the two Git revisions and machine details. CI exercises the checks with synthetic successes and failures. Hardware targets require a controlled run.
 
 To measure whole-laptop energy, unplug the laptop, keep display brightness and background work steady and run `"$bench" --energy --stress 500 --files 100000 target/release/odyssey`. The Rust tool samples a single system battery’s Linux `energy_now` counter during each launch cycle and during 60 seconds of idle time on either side. The desktop and fixture are ready before measurement. A cycle includes the fresh process, count and frame checks, normal shutdown, compositor and test harness.
 

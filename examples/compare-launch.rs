@@ -20,7 +20,7 @@ mod million;
 const HELP: &str = "compare-launch --million BINARY  (five launches, JSON lines to stdout)
 compare-launch BASELINE CANDIDATE --output NEW.jsonl
     [--ready-desktop] [--battery] [--pairs 10] [--max-load-ms N] [--max-cpu-ms N]
-    [--max-rss-mib N] [--time-pct 10] [--cpu-pct 10] [--rss-pct 2]
+    [--max-rss-mib N] [--max-p95-ms N] [--time-pct 10] [--cpu-pct 10] [--rss-pct 2]
 
 Alternate launches of 1,000 and 100,000 files. --battery requires discharge.
 Limits are exclusive for every launch and for median CPU and RSS per folder size.
@@ -30,10 +30,18 @@ const CPU: &str = "launch_cpu_ms";
 const SETTLED: &str = "settled_cpu_ms";
 const RSS: &str = "resident_mib";
 const PEAK: &str = "peak_resident_mib";
-const TIMES: [&str; 3] = [
+const MEMORY: [&str; 5] = [
+    RSS,
+    PEAK,
+    "navigation_resident_mib",
+    "post_scroll_resident_mib",
+    "return_resident_mib",
+];
+const TIMES: [&str; 4] = [
     LOAD,
     "launch_to_first_populated_frame_ms",
     "navigation_to_observed_count_ms",
+    "navigation_to_first_populated_frame_ms",
 ];
 
 struct Options {
@@ -42,6 +50,7 @@ struct Options {
     ready: bool,
     battery: bool,
     pairs: NonZeroU32,
+    max_p95: Option<NonZeroU32>,
     max_load: Option<NonZeroU32>,
     max_cpu: Option<NonZeroU32>,
     max_rss: Option<NonZeroU32>,
@@ -54,6 +63,7 @@ fn options(mut args: impl Iterator<Item = OsString>) -> Result<Option<Options>> 
     let mut binaries = Vec::new();
     let mut output = None;
     let mut ready = false;
+    let mut max_p95 = None;
     let mut battery = false;
     let mut pairs = NonZeroU32::new(10).unwrap();
     let (mut max_load, mut max_cpu, mut max_rss) = (None, None, None);
@@ -71,6 +81,7 @@ fn options(mut args: impl Iterator<Item = OsString>) -> Result<Option<Options>> 
             Some("--ready-desktop") => ready = true,
             Some("--battery") => battery = true,
             Some("--pairs") => pairs = number()?.parse()?,
+            Some("--max-p95-ms") => max_p95 = Some(number()?.parse()?),
             Some("--max-load-ms") => max_load = Some(number()?.parse()?),
             Some("--max-cpu-ms") => max_cpu = Some(number()?.parse()?),
             Some("--max-rss-mib") => max_rss = Some(number()?.parse()?),
@@ -95,6 +106,7 @@ fn options(mut args: impl Iterator<Item = OsString>) -> Result<Option<Options>> 
         ready,
         battery,
         pairs,
+        max_p95,
         max_load,
         max_cpu,
         max_rss,
@@ -131,10 +143,20 @@ fn validate(
     } else {
         &TIMES[..]
     };
-    for key in times
-        .iter()
-        .copied()
-        .chain([CPU, SETTLED, RSS, PEAK, "idle_window_s"])
+    let memory = if fixture == "existing" {
+        &MEMORY[..2]
+    } else {
+        &MEMORY[..]
+    };
+    if row["binary_bytes"].as_u64().is_none_or(|bytes| bytes == 0) {
+        return Err("missing executable size".into());
+    }
+    for key in
+        times
+            .iter()
+            .copied()
+            .chain(memory.iter().copied())
+            .chain([CPU, SETTLED, "idle_window_s"])
     {
         if !row[key].as_f64().is_some_and(|v| v.is_finite() && v > 0.) {
             return Err(format!("invalid {key}={}", row[key]).into());
@@ -154,13 +176,25 @@ fn median(rows: &[Value], key: &str) -> f64 {
     values[(n - 1) / 2].midpoint(values[n / 2])
 }
 
+// Nearest rank. With fewer than 20 observations p95 is the maximum.
+fn p95(rows: &[Value]) -> f64 {
+    let mut values: Vec<_> = rows.iter().map(|r| r[LOAD].as_f64().unwrap()).collect();
+    let index = values.len() - 1 - values.len() / 20;
+    *values.select_nth_unstable_by(index, f64::total_cmp).1
+}
+
 fn compare(opts: &Options, files: u32, [base, new]: &[Vec<Value>; 2], hz: u32) -> bool {
     let mut failed = false;
     let tick = (1000. / f64::from(hz)).max(10.);
-    for key in TIMES.into_iter().chain([CPU, SETTLED, RSS, PEAK]) {
+    println!(
+        "{files} executable bytes {} -> {}",
+        base[0]["binary_bytes"], new[0]["binary_bytes"]
+    );
+    println!("{files} p95 count {:.2} -> {:.2} ms", p95(base), p95(new));
+    for key in TIMES.into_iter().chain([CPU, SETTLED]).chain(MEMORY) {
         let (pct, floor) = match key {
             CPU | SETTLED => (opts.cpu_pct, tick),
-            RSS | PEAK => (opts.rss_pct, 0.),
+            _ if MEMORY.contains(&key) => (opts.rss_pct, 0.),
             _ => (opts.time_pct, 0.),
         };
         let before = median(base, key);
@@ -170,11 +204,23 @@ fn compare(opts: &Options, files: u32, [base, new]: &[Vec<Value>; 2], hz: u32) -
         println!("{files} {key} median {before:.2} -> {after:.2} (limit {limit:.2}){verdict}");
         failed |= after > limit;
     }
+    for (i, row) in new.iter().enumerate() {
+        let elapsed = row[LOAD].as_f64().unwrap();
+        if let Some(max) = opts.max_load
+            && elapsed >= f64::from(max.get())
+        {
+            println!(
+                "{files} candidate pair {} missed load target at {elapsed:.2} ms",
+                i + 1
+            );
+        }
+    }
     let slowest = new
         .iter()
         .map(|r| r[LOAD].as_f64().unwrap())
         .fold(0., f64::max);
     for (label, value, budget, unit) in [
+        ("candidate p95", p95(new), opts.max_p95, "ms"),
         ("slowest candidate", slowest, opts.max_load, "ms"),
         ("candidate median CPU", median(new, CPU), opts.max_cpu, "ms"),
         (
