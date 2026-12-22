@@ -68,12 +68,14 @@ fn bind_file_icon(icon: &gtk::Image, mime: &str) {
 fn file_icon(mime: &str) -> gio::ThemedIcon {
     // Put a recolorable document before GIO's full-color fallbacks.
     let generic = gio::content_type_get_generic_icon_name(mime);
+    let fallback = if mime.starts_with("image/") {
+        "image-x-generic"
+    } else {
+        "text-x-generic"
+    };
     gio::ThemedIcon::from_names(&[
         &format!("{}-symbolic", mime.replace('/', "-")),
-        &format!(
-            "{}-symbolic",
-            generic.as_deref().unwrap_or("text-x-generic")
-        ),
+        &format!("{}-symbolic", generic.as_deref().unwrap_or(fallback)),
         "text-x-generic-symbolic",
     ])
 }
@@ -847,10 +849,28 @@ mod tests {
     fn empty_files_resolve_to_symbolic_type_icons() {
         crate::tests::in_private_trash_session(
             "files::tests::empty_files_resolve_to_symbolic_type_icons",
-            |_| {
+            |home| {
                 gtk::init().unwrap();
+                // Adwaita's MIME icon set varies across distributions. Exercise
+                // GTK lookup with both fallbacks present and no JPEG-specific icon.
+                let root = home.join("TestIcons");
+                let icons = root.join("16x16");
+                std::fs::create_dir_all(&icons).unwrap();
+                std::fs::write(
+                    root.join("index.theme"),
+                    "[Icon Theme]\nName=TestIcons\nDirectories=16x16\n\n[16x16]\nSize=16\nType=Fixed\nContext=MimeTypes\n",
+                )
+                .unwrap();
+                for kind in ["image", "text"] {
+                    std::fs::write(
+                        icons.join(format!("{kind}-x-generic-symbolic.svg")),
+                        r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16"/></svg>"#,
+                    )
+                    .unwrap();
+                }
                 let theme = gtk::IconTheme::new();
-                theme.set_theme_name(Some("Adwaita"));
+                theme.set_search_path(&[home]);
+                theme.set_theme_name(Some("TestIcons"));
                 let icon = gtk::Image::new();
                 let info = gio::FileInfo::new();
                 info.set_file_type(gio::FileType::Regular);
@@ -858,7 +878,10 @@ mod tests {
                     gio::FILE_ATTRIBUTE_STANDARD_FAST_CONTENT_TYPE,
                     "application/x-zerosize",
                 );
-                for name in ["photo.jpg", "unknown"] {
+                for (name, expected) in [
+                    ("photo.jpg", "image-x-generic-symbolic"),
+                    ("unknown", "text-x-generic-symbolic"),
+                ] {
                     Columns::bind_icon(&icon, &info, &gtk::Label::new(Some(name)));
                     let resolved = theme.lookup_by_gicon(
                         &icon.gicon().unwrap(),
@@ -868,15 +891,11 @@ mod tests {
                         gtk::IconLookupFlags::empty(),
                     );
                     assert!(resolved.is_symbolic(), "{name}: {:?}", resolved.icon_name());
-                    if name == "photo.jpg" {
-                        assert!(
-                            resolved
-                                .icon_name()
-                                .unwrap()
-                                .to_string_lossy()
-                                .starts_with("image-")
-                        );
-                    }
+                    assert_eq!(
+                        resolved.icon_name().unwrap().to_string_lossy(),
+                        expected,
+                        "{name}"
+                    );
                 }
             },
         );

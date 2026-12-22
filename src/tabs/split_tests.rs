@@ -49,10 +49,20 @@ pub(super) fn verify(app: &gtk::Application) {
     activate("win.split-view");
     assert!(window.is_action_enabled("switch-pane"));
     assert!(left.content.has_css_class("focused-column"));
+    activate("win.toggle-places");
+    assert!(left.places.is_active());
     activate("win.switch-pane");
     let right = tabs.initial_page();
     assert_ne!(right.directory, left.directory);
     wait_for(|| right.directory.n_items() == 2 && focused(&right));
+    let window_controls =
+        |group: &gtk::Box| group.is_mapped() && group.has_css_class("od-window-buttons");
+    assert!(find(left.content.upcast_ref(), &window_controls).is_none());
+    assert!(find(right.toolbar.upcast_ref(), &window_controls).is_some());
+    activate("win.switch-pane");
+    assert!(find(left.content.upcast_ref(), &window_controls).is_some());
+    activate("win.toggle-places");
+    activate("win.switch-pane");
     assert_eq!(right.directory.file().unwrap().path(), Some(source.clone()));
     assert!(!left.content.has_css_class("focused-column"));
     assert!(right.content.has_css_class("focused-column"));

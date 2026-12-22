@@ -57,6 +57,8 @@ pub(super) fn install_controls(
     lights.set_halign(gtk::Align::Start);
     rail.append(&lights);
     let collapse: gtk::Button = tool_button("Hide sidebar (F9)", "finder-sidebar");
+    collapse.set_hexpand(true);
+    collapse.set_halign(gtk::Align::End);
     collapse.set_action_name(Some("win.toggle-places"));
     rail.append(&collapse);
     sidebar.set_hexpand(false);
@@ -65,6 +67,18 @@ pub(super) fn install_controls(
     // Split panes share a single visible toolbar and don't normally have a rail.
     let compact = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     compact.append(places);
+    // A split pane's sidebar may outlive its turn as the active toolbar.
+    // Do not expose a second set of window controls on the inactive rail.
+    controls.connect_map(glib::clone!(
+        #[weak]
+        lights,
+        move |_| lights.set_visible(true)
+    ));
+    controls.connect_unmap(glib::clone!(
+        #[weak]
+        lights,
+        move |_| lights.set_visible(false)
+    ));
     // Reuse the same accessible buttons when the sidebar is collapsed.
     places.connect_toggled(glib::clone!(
         #[weak]
