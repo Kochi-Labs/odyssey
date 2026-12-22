@@ -1,6 +1,7 @@
 //! One bounded history per application. Keep descriptors for at most MAX_ITEMS
 //! entries across both stacks, even through partial failures and retries.
-use super::{Arc, Batch, Item, MAX_BATCHES, MAX_ITEMS, VecDeque};
+use super::{Arc, Batch, Item, MAX_BATCHES, MAX_ITEMS, MAX_PINS, VecDeque};
+use std::collections::HashSet;
 
 #[derive(Default)]
 pub(crate) struct History {
@@ -39,7 +40,10 @@ impl History {
     }
 
     fn trim(&mut self, newest_redo: bool) {
-        while self.actions.len() + self.redos.len() > MAX_BATCHES || self.items > MAX_ITEMS {
+        while self.actions.len() + self.redos.len() > MAX_BATCHES
+            || self.items > MAX_ITEMS
+            || self.items > MAX_PINS / 2 && self.pin_count() > MAX_PINS
+        {
             // A partially successful replay can split one batch into two.
             // Preserve both immediate choices and drop the most distant one.
             let drop_redo = self.redos.len() > self.actions.len()
@@ -47,6 +51,17 @@ impl History {
             let stack = self.stack(drop_redo);
             self.items -= stack.pop_front().unwrap().len();
         }
+    }
+
+    pub(super) fn pin_count(&self) -> usize {
+        // A partial replay can leave the same parent on both stacks.
+        let parents: HashSet<_> = self
+            .actions
+            .iter()
+            .chain(&self.redos)
+            .flat_map(|batch| batch.parents.keys())
+            .collect();
+        self.items + parents.len()
     }
 
     fn stack(&mut self, redo: bool) -> &mut VecDeque<Arc<Batch>> {
@@ -74,10 +89,9 @@ impl History {
     pub fn begin(&mut self, redo: bool) {
         let receipt = self.stack(redo).back_mut().unwrap();
         *receipt = Arc::new(Batch {
-            items: receipt.items.clone(),
             retry: true,
             redo,
-            omitted: receipt.omitted,
+            ..(**receipt).clone()
         });
         self.replay = Some(Batch {
             redo: !redo,
@@ -97,7 +111,7 @@ impl History {
                 .is_some_and(|item| Arc::ptr_eq(item, &original.items[index]))
         }) {
             let batch = Arc::make_mut(&mut stack[position]);
-            batch.items.remove(index);
+            batch.remove(index);
             if batch.items.is_empty() {
                 stack.remove(position);
             }
@@ -107,7 +121,7 @@ impl History {
             if let Some(item) = inverse {
                 // Both directions run in reverse order. Appending here restores
                 // dependency order for overlapping bulk rename chains.
-                batch.items.push_back(item);
+                batch.append(item);
             } else {
                 batch.omitted += 1;
             }

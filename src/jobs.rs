@@ -388,7 +388,15 @@ impl Jobs {
 
     pub fn enqueue_trash(
         &self,
+        items: impl ExactSizeIterator<Item = PathBuf> + Send + 'static,
+    ) -> io::Result<JobId> {
+        self.enqueue_reviewed_trash(items, None)
+    }
+
+    pub fn enqueue_reviewed_trash(
+        &self,
         mut items: impl ExactSizeIterator<Item = PathBuf> + Send + 'static,
+        mut review: Option<crate::trash::review::Review>,
     ) -> io::Result<JobId> {
         self.submit(
             Operation::Trash,
@@ -399,7 +407,10 @@ impl Jobs {
                     return None;
                 }
                 journal.begin(Action::Trash, &path, None);
-                let result = batch.trash(&path);
+                let result = review
+                    .as_mut()
+                    .map_or(Ok(()), |check| check.verify_next(&path))
+                    .and_then(|()| batch.trash(&path));
                 Some((path, result, None))
             }),
         )

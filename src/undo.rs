@@ -1,10 +1,10 @@
 //! A short, process-local history of operations we can safely reverse.
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     fs::{self, File},
     io,
     os::{
-        fd::AsRawFd,
+        fd::{AsRawFd, RawFd},
         unix::fs::{MetadataExt, OpenOptionsExt},
     },
     path::{Path, PathBuf},
@@ -16,7 +16,10 @@ use rustix::fs::{CWD, RenameFlags, renameat_with};
 use crate::trash::{self, TrashItem};
 
 const MAX_BATCHES: usize = 16;
-pub(crate) const MAX_ITEMS: usize = 64;
+pub(crate) const MAX_ITEMS: usize = 100;
+// Each active batch and the combined history retain at most the old 64
+// pairs of item and parent descriptors. Moves also share a destination.
+const MAX_PINS: usize = 128;
 
 mod folder;
 mod history;
@@ -24,10 +27,10 @@ pub(crate) use history::History;
 
 // O_PATH keeps the inode allocated even if the user deletes the item and
 // creates another with the same name. Never follow the final symlink.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Pins {
-    item: File,
-    parent: File,
+    item: Arc<File>,
+    parent: Arc<File>,
 }
 
 fn same_object(pin: &File, at: fs::Metadata) -> io::Result<bool> {
@@ -40,11 +43,11 @@ fn fd_path(file: &File) -> PathBuf {
 }
 
 impl Pins {
-    fn duplicate(&self) -> io::Result<Self> {
-        Ok(Self {
-            item: self.item.try_clone()?,
-            parent: self.parent.try_clone()?,
-        })
+    fn new(item: File, parent: File) -> Self {
+        Self {
+            item: Arc::new(item),
+            parent: Arc::new(parent),
+        }
     }
 
     fn open(path: &Path) -> io::Result<Self> {
@@ -52,11 +55,18 @@ impl Pins {
             .read(true)
             .custom_flags(libc::O_PATH | libc::O_DIRECTORY)
             .open(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+        Self::open_with_parent(path, Arc::new(parent))
+    }
+
+    fn open_with_parent(path: &Path, parent: Arc<File>) -> io::Result<Self> {
         let item = File::options()
             .read(true)
             .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
             .open(path)?;
-        Ok(Self { item, parent })
+        Ok(Self {
+            item: Arc::new(item),
+            parent,
+        })
     }
 
     fn verify(&self, original: &Path, current: &Path) -> io::Result<()> {
@@ -151,7 +161,7 @@ impl Item {
         committed: impl FnOnce(Option<Arc<Item>>),
     ) -> io::Result<()> {
         let name = self.original.file_name().unwrap();
-        let parent = &self.pins.parent;
+        let parent = self.pins.parent.as_ref();
         match &self.change {
             Change::NewFolder => self.undo_folder(committed)?,
             Change::RestoreNewFolder(item) => self.redo_folder(item, committed)?,
@@ -190,9 +200,8 @@ impl Item {
                 // A new Trash operation gets a different payload and record.
                 // Reuse neither the old Trash key nor an unverified replacement.
                 self.pins.verify(&self.original, &self.original)?;
-                let pins = self.pins.duplicate()?;
                 trash::move_to_trash(&self.original)?;
-                let inverse = Self::trashed(&self.original, pins, Change::Trash);
+                let inverse = Self::trashed(&self.original, self.pins.clone(), Change::Trash);
                 let recorded = inverse.is_some();
                 committed(inverse.map(Arc::new));
                 if !recorded {
@@ -233,18 +242,57 @@ pub(crate) struct Batch {
     // Share the original descriptors with the retry receipt without opening
     // the paths again or pinning another pair of descriptors per item.
     items: VecDeque<Arc<Item>>,
+    // Each key lives only as long as its owning entries. Count parents
+    // incrementally so enforcing the descriptor budget is constant time.
+    parents: HashMap<RawFd, usize>,
     pub(crate) retry: bool,
     redo: bool,
     omitted: usize,
 }
 
 impl Batch {
-    fn remember(&mut self, item: Item) {
-        if self.items.len() == MAX_ITEMS {
-            self.items.pop_front();
+    fn remember(&mut self, mut item: Item) {
+        // Interleaved moves may revisit an earlier folder. Search at most
+        // MAX_ITEMS paths, then verify just the most recent matching pin
+        // in case the directory was replaced mid-batch.
+        let parent = item.original.parent();
+        if let Some(last) = self
+            .items
+            .iter()
+            .rfind(|entry| entry.original.parent() == parent)
+            && !Arc::ptr_eq(&last.pins.parent, &item.pins.parent)
+            && item
+                .pins
+                .parent
+                .metadata()
+                .and_then(|at| same_object(&last.pins.parent, at))
+                .unwrap_or(false)
+        {
+            item.pins.parent = last.pins.parent.clone();
+        }
+        self.append(Arc::new(item));
+        while self.len() > MAX_ITEMS || self.len() + self.parents.len() > MAX_PINS {
+            self.remove(0);
             self.omitted += 1;
         }
-        self.items.push_back(Arc::new(item));
+    }
+
+    fn append(&mut self, item: Arc<Item>) {
+        *self
+            .parents
+            .entry(item.pins.parent.as_raw_fd())
+            .or_default() += 1;
+        self.items.push_back(item);
+    }
+
+    fn remove(&mut self, index: usize) {
+        let item = self.items.remove(index).unwrap();
+        let fd = item.pins.parent.as_raw_fd();
+        let count = self.parents.get_mut(&fd).unwrap();
+        *count -= 1;
+        if *count == 0 {
+            self.parents.remove(&fd);
+        }
     }
 
     pub fn rename_checked(&mut self, source: &RenameSource, target: PathBuf) -> io::Result<()> {
@@ -252,13 +300,28 @@ impl Batch {
         if target.parent() != original.parent() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        let pins = Pins::open(original)?;
+        // Same-folder previews already know the expected parent. Reuse the
+        // last open directory only after checking that identity. The normal
+        // source and live path checks still run before renameat.
+        let shared = self
+            .items
+            .back()
+            .filter(|last| last.original.parent() == original.parent())
+            .map(|last| &last.pins.parent)
+            .filter(|pin| {
+                pin.metadata()
+                    .is_ok_and(|meta| (meta.dev(), meta.ino()) == source.parent)
+            });
+        let pins = match shared {
+            Some(folder) => Pins::open_with_parent(original, folder.clone())?,
+            None => Pins::open(original)?,
+        };
         source.check()?;
         pins.verify(original, original)?;
         renameat_with(
-            &pins.parent,
+            pins.parent.as_ref(),
             original.file_name().ok_or(io::ErrorKind::InvalidInput)?,
-            &pins.parent,
+            pins.parent.as_ref(),
             target.file_name().ok_or(io::ErrorKind::InvalidInput)?,
             RenameFlags::NOREPLACE,
         )?;
@@ -319,7 +382,7 @@ impl Batch {
         destination: &Arc<File>,
         item: File,
     ) {
-        let pins = Pins { parent, item };
+        let pins = Pins::new(item, parent);
         self.remember(Item {
             original: original.into(),
             pins,
@@ -449,3 +512,6 @@ pub(crate) use ui::{button, install, redo_button};
 
 #[cfg(test)]
 mod replay_tests;
+
+#[cfg(test)]
+mod capacity_tests;

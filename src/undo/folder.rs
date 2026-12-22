@@ -41,7 +41,7 @@ impl Batch {
                 });
             }
         };
-        let pins = Pins { item, parent };
+        let pins = Pins::new(item, parent);
         pins.verify(&original, &original).map_err(|e| {
             io::Error::other(format!(
                 "Folder creation outcome uncertain. Check {original:?} before continuing. {e}"
@@ -101,11 +101,12 @@ impl Item {
     }
 
     pub(super) fn undo_folder(&self, committed: impl FnOnce(Option<Arc<Item>>)) -> io::Result<()> {
-        let pins = self.pins.duplicate()?;
         self.check_empty()?;
         self.pins.verify(&self.original, &self.original)?;
         trash::move_to_trash(&self.original)?;
-        let Some(inverse) = Self::trashed(&self.original, pins, Change::RestoreNewFolder) else {
+        let Some(inverse) =
+            Self::trashed(&self.original, self.pins.clone(), Change::RestoreNewFolder)
+        else {
             committed(None);
             return Err(io::Error::other(
                 "The move to Trash could not be verified. Check both the original folder and Trash.",
@@ -144,11 +145,10 @@ impl Item {
         item: &TrashItem,
         committed: impl FnOnce(Option<Arc<Item>>),
     ) -> io::Result<()> {
-        let pins = self.pins.duplicate()?;
         self.check_empty()?;
         self.restore_folder(item, || {
             committed(Some(Arc::new(Self {
-                pins,
+                pins: self.pins.clone(),
                 original: self.original.clone(),
                 change: Change::NewFolder,
             })));
