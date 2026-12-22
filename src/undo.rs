@@ -16,7 +16,7 @@ use rustix::fs::{CWD, RenameFlags, renameat_with};
 use crate::trash::{self, TrashItem};
 
 const MAX_BATCHES: usize = 16;
-const MAX_ITEMS: usize = 64;
+pub(crate) const MAX_ITEMS: usize = 64;
 
 #[derive(Default)]
 pub(crate) struct History {
