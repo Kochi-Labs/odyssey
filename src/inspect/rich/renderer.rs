@@ -297,7 +297,13 @@ impl Drop for Slot {
 }
 
 pub(super) fn sandbox(tool: &'static str, file: &File, video: bool) -> io::Result<Command> {
-    isolated(tool, file, video, None)
+    isolated((tool.as_ref(), tool), file, video, None)
+}
+
+#[cfg(test)]
+pub(super) fn sandbox_probe(helper: &std::path::Path, file: &File) -> io::Result<Command> {
+    // Mount the fixture outside /tmp, which is replaced by a private tmpfs.
+    isolated((helper, "/probe"), file, true, None)
 }
 
 // Writer needs a disposable profile. Only its first page leaves the namespace,
@@ -319,7 +325,12 @@ fn word_page(
     let output = tempfile::Builder::new()
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir()?;
-    let mut command = isolated(tool, file, false, Some((input_name, output.path())))?;
+    let mut command = isolated(
+        (tool.as_ref(), tool),
+        file,
+        false,
+        Some((input_name, output.path())),
+    )?;
     command.args([
         "-env:UserInstallation=file:///tmp/profile",
         "--headless",
@@ -366,7 +377,7 @@ pub(super) fn converted_pdf(path: PathBuf) -> io::Result<File> {
 }
 
 fn isolated(
-    tool: &'static str,
+    (executable, tool): (&std::path::Path, &'static str),
     file: &File,
     video: bool,
     word: Option<(&str, &std::path::Path)>,
@@ -434,7 +445,9 @@ fn isolated(
                 "C.UTF-8",
             ]);
     } else {
-        cmd.args(["--ro-bind", tool, tool, "--ro-bind-fd", "0", "/input"]);
+        cmd.arg("--ro-bind")
+            .arg(executable)
+            .args([tool, "--ro-bind-fd", "0", "/input"]);
     }
     if !video {
         for path in [

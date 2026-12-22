@@ -36,6 +36,10 @@ pub(crate) fn run(mode: &str, seconds: u64, build: Build) {
         |home| {
             let folder = home.join("browse");
             fixture(home, &folder, seconds, enabled("video"));
+            #[cfg(feature = "terminal-panel")]
+            if enabled("terminal") {
+                crate::tests::compile_fixture(&home.join("producer"));
+            }
             browse_for(&folder, true, 200, Duration::from_secs(seconds), || {
                 start(home, mode, seconds, build)
             });
@@ -288,25 +292,7 @@ fn io_bytes() -> (u64, u64) {
 
 #[cfg(feature = "terminal-panel")]
 fn terminal(home: &Path, exited: Rc<Cell<bool>>) -> gtk::Widget {
-    use std::os::unix::fs::PermissionsExt;
-    let program = home.join("producer");
-    fs::write(
-        &program,
-        r#"#!/usr/bin/python3 -I
-import os, time
-start = time.monotonic()
-n = 0
-while not os.path.exists("stop") and time.monotonic() - start < 90:
-    print("Odyssey terminal output", n, flush=True)
-    n += 1
-    time.sleep(max(0, start + n / 100 - time.monotonic()))
-with open("lines", "x") as f:
-    f.write(str(n))
-"#,
-    )
-    .unwrap();
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
-    let widget = crate::terminal::panel::benchmark_terminal(home, &program);
+    let widget = crate::terminal::panel::benchmark_terminal(home, &home.join("producer"));
     widget.connect_local("child-exited", false, move |_| {
         exited.set(true);
         None

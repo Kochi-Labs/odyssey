@@ -295,18 +295,7 @@ fn child_receives_literal_path_bytes_and_exit_status() {
     let path = fixture(root);
     let recorder = root.join("recorder");
     let captured = root.join("argv");
-    fs::write(
-        &recorder,
-        r#"#!/usr/bin/python3
-import os, sys
-with open(sys.argv[1], 'wb') as f:
-    for arg in sys.argv[2:]:
-        b = os.fsencode(arg)
-        f.write(len(b).to_bytes(4, 'little') + b)
-sys.exit(7)
-"#,
-    )
-    .unwrap();
+    crate::tests::compile_fixture(&recorder);
     fs::set_permissions(&recorder, fs::Permissions::from_mode(0o700)).unwrap();
     fs::write(
         path,
