@@ -86,16 +86,22 @@ fn filename_mime(name: &str) -> glib::GString {
 }
 
 fn file_icon(mime: &str) -> gio::ThemedIcon {
+    // Keep every symbolic fallback for photos in the image family. GTK
+    // versions differ in which available alternative they resolve first.
+    if mime.starts_with("image/") {
+        return gio::ThemedIcon::from_names(&[
+            "image-x-generic-symbolic",
+            "folder-pictures-symbolic",
+        ]);
+    }
     // Put a recolorable document before GIO's full-color fallbacks.
     let generic = gio::content_type_get_generic_icon_name(mime);
-    let fallback = if mime.starts_with("image/") {
-        "image-x-generic"
-    } else {
-        "text-x-generic"
-    };
     gio::ThemedIcon::from_names(&[
         &format!("{}-symbolic", mime.replace('/', "-")),
-        &format!("{}-symbolic", generic.as_deref().unwrap_or(fallback)),
+        &format!(
+            "{}-symbolic",
+            generic.as_deref().unwrap_or("text-x-generic")
+        ),
         "text-x-generic-symbolic",
     ])
 }
@@ -904,8 +910,11 @@ mod tests {
                     ("unknown", "text-x-generic-symbolic"),
                 ] {
                     Columns::bind_icon(&icon, &info, &gtk::Label::new(Some(name)));
+                    let requested = icon.gicon().and_downcast::<gio::ThemedIcon>().unwrap();
+                    let names = requested.names();
+                    assert!(names.iter().any(|n| n == expected), "{name}: {names:?}");
                     let resolved = theme.lookup_by_gicon(
-                        &icon.gicon().unwrap(),
+                        &requested,
                         20,
                         1,
                         gtk::TextDirection::Ltr,
@@ -915,7 +924,7 @@ mod tests {
                     assert_eq!(
                         resolved.icon_name().unwrap().to_string_lossy(),
                         expected,
-                        "{name}"
+                        "{name}: {names:?}"
                     );
                 }
             },
