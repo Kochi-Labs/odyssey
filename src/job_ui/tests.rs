@@ -405,3 +405,61 @@ fn interrupted_local_record_is_reviewed_without_touching_either_path() {
         },
     );
 }
+
+#[test]
+#[ignore = "requires a display and a private session bus"]
+fn restart_button_queues_one_copy_only_on_explicit_click() {
+    crate::tests::in_private_trash_session(
+        "job_ui::tests::restart_button_queues_one_copy_only_on_explicit_click",
+        |_| {
+            use crate::local_recovery::{Action, Journal, available};
+            use std::fs::{self, File};
+            gtk::init().unwrap();
+            let fixture = tempfile::tempdir_in("/dev/shm").unwrap();
+            let source = fixture.path().join("sample");
+            let folder = fixture.path().join("dest");
+            let target = folder.join("sample");
+            fs::create_dir(&folder).unwrap();
+            fs::write(&source, b"entire original").unwrap();
+            let file = File::open(&source).unwrap();
+            let mut journal = Journal::new(true, 1);
+            journal.begin(Action::Copy, &source, Some(&target));
+            let meta = file.metadata().unwrap();
+            journal.allow_restart(&file, &meta, &File::open(&folder).unwrap());
+            drop(journal);
+            assert!(available());
+            let jobs = Jobs::default();
+            let button = gtk::MenuButton::builder().label("Operations").build();
+            recovery::install(&button);
+            let popover = panel(&jobs, &Rc::new(Cell::new(false)));
+            button.set_popover(Some(&popover));
+            let window = gtk::Window::builder()
+                .child(&button)
+                .default_width(540)
+                .build();
+            window.present();
+            button.popup();
+            let row = || find(popover.upcast_ref(), &|_: &gtk::Expander| true);
+            wait_for(|| row().is_some());
+            let entry = row().unwrap();
+            entry.set_expanded(true);
+            let restart = find(entry.upcast_ref(), &|button: &gtk::Button| {
+                button.label().as_deref() == Some("Restart copy from beginning")
+            });
+            assert!(jobs.snapshots().is_empty());
+            assert!(!target.exists());
+            if meta.created().is_ok() {
+                let restart = restart.unwrap();
+                restart.emit_clicked();
+                wait_for(|| jobs.is_idle() && jobs.snapshots().len() == 1);
+                assert!(!restart.is_sensitive());
+                assert_eq!(fs::read(&target).unwrap(), b"entire original");
+            } else {
+                assert!(restart.is_none());
+            }
+            button.popdown();
+            wait_for(available);
+            window.close();
+        },
+    );
+}

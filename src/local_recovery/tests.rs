@@ -209,3 +209,98 @@ fn unsupported_versions_do_not_hide_older_records() {
     }
     assert_eq!(load_at(&state).unwrap().len(), 1);
 }
+
+#[test]
+fn restart_revalidates_both_endpoints_and_never_replaces_targets() {
+    use crate::{
+        jobs::Jobs,
+        transfer::{Batch, Request},
+    };
+    use std::{
+        os::unix::fs::symlink,
+        sync::atomic::AtomicBool,
+        time::{Duration, Instant},
+    };
+    for case in [
+        "unchanged",
+        "edited",
+        "reused",
+        "redirected",
+        "present",
+        "dangling",
+        "stale retry",
+    ] {
+        let fixture = tempfile::tempdir_in("/dev/shm").unwrap();
+        let root = fixture.path();
+        let state = root.join("state");
+        let source = root.join("source");
+        let folder = root.join("out");
+        let target = folder.join("source");
+        fs::create_dir(&folder).unwrap();
+        fs::write(&source, b"old version").unwrap();
+        let mut journal = Journal::new(false, 1);
+        journal.root = Some(state.clone());
+        journal.begin(Action::Copy, &source, Some(&target));
+        let cancel = AtomicBool::new(false);
+        // Stop the real worker at first progress, after its descriptor checks.
+        let result = Batch::default().transfer_checked(
+            &source,
+            (&folder, "source".as_ref()),
+            &cancel,
+            &mut |_, _| cancel.store(true, std::sync::atomic::Ordering::Relaxed),
+            Request::TrackedCopy(
+                &mut |_| {
+                    if case == "stale retry" {
+                        Err(io::Error::other("source changed"))
+                    } else {
+                        Ok(())
+                    }
+                },
+                &mut journal,
+            ),
+        );
+        assert!(result.is_err());
+        assert!(!target.exists());
+        drop(journal);
+        let record = load_at(&state).unwrap().pop().unwrap();
+        let jobs = Jobs::default();
+        if case == "stale retry" || fs::metadata(&source).unwrap().created().is_err() {
+            assert!(!record.can_restart());
+            assert!(jobs.restart_copy(&record).is_err());
+            continue;
+        }
+        assert!(record.can_restart());
+        match case {
+            "edited" => fs::write(&source, b"new version").unwrap(),
+            "reused" => {
+                fs::rename(&source, root.join("previous")).unwrap();
+                fs::write(&source, b"old version").unwrap();
+            }
+            "redirected" => {
+                fs::rename(&folder, root.join("previous")).unwrap();
+                let replacement = root.join("replacement");
+                fs::create_dir(&replacement).unwrap();
+                symlink(replacement, &folder).unwrap();
+            }
+            "present" => fs::write(&target, b"somebody else's").unwrap(),
+            "dangling" => symlink("missing", &target).unwrap(),
+            _ => {}
+        }
+        jobs.restart_copy(&record).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !jobs.is_idle() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let snapshot = jobs.snapshots().pop().unwrap();
+        assert_eq!(snapshot.failed, usize::from(case != "unchanged"), "{case}");
+        assert_eq!(snapshot.completed, usize::from(case == "unchanged"));
+        match case {
+            "unchanged" => assert_eq!(fs::read(&target).unwrap(), b"old version"),
+            "present" => assert_eq!(fs::read(&target).unwrap(), b"somebody else's"),
+            "dangling" => assert_eq!(fs::read_link(&target).unwrap(), Path::new("missing")),
+            _ => assert!(fs::symlink_metadata(&target).is_err()),
+        }
+        assert!(source.is_file());
+    }
+}

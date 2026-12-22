@@ -164,7 +164,7 @@ fn panel(jobs: &Jobs, holding: &Rc<Cell<bool>>) -> gtk::Popover {
     let list = gtk::Box::new(gtk::Orientation::Vertical, 12);
     let empty = gtk::Label::new(Some("No local jobs to show"));
     list.append(&crate::network::panel());
-    list.append(&recovery::panel());
+    list.append(&recovery::panel(jobs, holding));
     list.append(&empty);
     let scroll = gtk::ScrolledWindow::builder()
         .child(&list)

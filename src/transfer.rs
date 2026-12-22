@@ -40,7 +40,13 @@ pub(crate) struct Batch {
 // Share the first opened folder's identity across retries. Do not hold a
 // directory descriptor open while a completed job sits in Operations.
 #[derive(Clone, Default)]
-pub(super) struct DestinationGuard(Arc<OnceLock<FolderIdentity>>);
+pub(super) struct DestinationGuard(Arc<GuardState>);
+
+#[derive(Default)]
+struct GuardState {
+    identity: OnceLock<FolderIdentity>,
+    checkpoint: bool,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct FolderIdentity {
@@ -50,8 +56,19 @@ struct FolderIdentity {
 }
 
 impl DestinationGuard {
+    pub(super) fn from_checkpoint(device: u64, inode: u64, created: std::time::SystemTime) -> Self {
+        Self(Arc::new(GuardState {
+            identity: OnceLock::from(FolderIdentity {
+                device,
+                inode,
+                created: Some(created),
+            }),
+            checkpoint: true,
+        }))
+    }
+
     pub(super) fn identified(&self) -> bool {
-        self.0.get().is_some()
+        self.0.identity.get().is_some()
     }
 
     fn verify(&self, folder: &File) -> io::Result<()> {
@@ -61,7 +78,7 @@ impl DestinationGuard {
             inode: meta.ino(),
             created: meta.created().ok(),
         };
-        if *self.0.get_or_init(|| current) != current {
+        if *self.0.identity.get_or_init(|| current) != current {
             return Err(io::Error::other(
                 "Destination folder changed. Select the destination again.",
             ));
@@ -102,6 +119,7 @@ type VerifySource<'a> = &'a mut dyn FnMut(&Metadata) -> io::Result<()>;
 
 pub(super) enum Request<'a> {
     Copy(Option<VerifySource<'a>>),
+    TrackedCopy(VerifySource<'a>, &'a mut crate::local_recovery::Journal),
     Move(&'a mut crate::undo::Batch),
 }
 
@@ -141,9 +159,10 @@ impl Batch {
     ) -> io::Result<()> {
         check(cancel)?;
         let original = source;
-        let (mut verify, mut history) = match request {
-            Request::Copy(check) => (check, None),
-            Request::Move(undo) => (None, Some(undo)),
+        let (mut verify, mut history, journal) = match request {
+            Request::Copy(check) => (check, None, None),
+            Request::TrackedCopy(check, journal) => (Some(check), None, Some(journal)),
+            Request::Move(undo) => (None, Some(undo), None),
         };
         let name = source.file_name().ok_or(io::ErrorKind::InvalidInput)?;
         let parent = directory(source.parent().ok_or(io::ErrorKind::InvalidInput)?, 0)?;
@@ -151,6 +170,12 @@ impl Batch {
         let meta = fs::symlink_metadata(&source)?;
         if let Some(check_source) = &mut verify {
             check_source(&meta)?;
+        }
+        // A checkpoint authorizes only a regular file. Repeat these checks on
+        // subsequent in-session retries, even if the record was malformed.
+        let restarting = self.guard.as_ref().is_some_and(|guard| guard.0.checkpoint);
+        if restarting && !meta.is_file() {
+            return Err(io::Error::other("Only a regular file can be restarted."));
         }
         let out = self
             .destination
@@ -181,6 +206,17 @@ impl Batch {
                 Path::new(name),
                 verify.unwrap_or(&mut |_| Ok(())),
             )?;
+            if restarting
+                && !(crate::local_recovery::supported(&input)
+                    && crate::local_recovery::supported(out))
+            {
+                return Err(io::Error::other(
+                    "Cannot restart a copy on this filesystem.",
+                ));
+            }
+            if let Some(log) = journal {
+                log.allow_restart(&input, &opened, out);
+            }
             return CopyBatch::copy_opened(
                 input,
                 &opened,
