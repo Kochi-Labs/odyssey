@@ -1,4 +1,5 @@
 mod disposal;
+pub(crate) mod review;
 
 use std::{
     ffi::{CStr, CString, OsStr},

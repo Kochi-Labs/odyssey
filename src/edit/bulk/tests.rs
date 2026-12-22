@@ -265,7 +265,7 @@ fn cancelled_scans_stop_before_the_next_file() {
 #[test]
 fn undo_warning_counts_changes_only() {
     let root = tempfile::tempdir().unwrap();
-    let sources = (0..65)
+    let sources = (0..=crate::undo::MAX_ITEMS)
         .map(|n| {
             let path = root.path().join(format!("file-{n}"));
             fs::write(&path, []).unwrap();
@@ -273,7 +273,10 @@ fn undo_warning_counts_changes_only() {
         })
         .collect::<Vec<_>>();
     let plan = replace(&sources, "file", "sample");
-    assert!(plan.summary().contains("last 64"));
+    assert!(
+        plan.summary()
+            .contains(&format!("last {}", crate::undo::MAX_ITEMS))
+    );
     let mut mixed = sources.clone();
     mixed[0] = selected(root.path(), &["unchanged"]).pop().unwrap();
     assert!(!replace(&mixed, "file", "sample").summary().contains("Undo"));

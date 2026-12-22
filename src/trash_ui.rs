@@ -282,7 +282,66 @@ pub(super) fn install(
                 )));
                 return;
             };
-            actions.submitted(actions.jobs.enqueue_trash(paths));
+            let limit = crate::undo::MAX_ITEMS;
+            if paths.len() <= limit {
+                actions.submitted(actions.jobs.enqueue_trash(paths));
+                return;
+            }
+            let Some(window) = actions.window.upgrade() else { return };
+            let dialog = gtk::MessageDialog::builder()
+                .transient_for(&window)
+                .destroy_with_parent(true)
+                .modal(true)
+                .text(format!("Move {} items to Trash?", paths.len()))
+                .secondary_text(format!(
+                    "Undo can keep at most the last {limit} verified items. You can restore the others from Trash until it is emptied."
+                ))
+                .build();
+            dialog.add_button("Cancel", gtk::ResponseType::Cancel);
+            dialog.set_default_response(gtk::ResponseType::Cancel);
+            let actions = actions.clone();
+            glib::spawn_future_local(async move {
+                use std::sync::{Arc,atomic::{AtomicBool,Ordering}};
+                let cancelled=Arc::new(AtomicBool::new(false));
+                let stop=cancelled.clone();
+                let handler=dialog.connect_response(move |dialog,_| {
+                    stop.store(true, Ordering::Relaxed);
+                    dialog.hide();
+                });
+                dialog.present();
+                let signal=cancelled.clone();
+                let capture=gio::spawn_blocking(move || {
+                    let (folder,names)=paths.basenames();
+                    let review=trash::review::Review::capture(folder,names,&signal);
+                    (paths,review)
+                }).await;
+                dialog.disconnect(handler);
+                if cancelled.load(Ordering::Relaxed) || !window.is_visible() {
+                    dialog.close();
+                    return;
+                }
+                let (paths,review)=match capture {
+                    Ok((paths,Ok(review)))=>(paths,review),
+                    _=>{
+                        dialog.close();
+                        actions.submitted(Err(io::Error::other("Could not verify the selected items. Review the selection and try again.")));
+                        return;
+                    }
+                };
+                dialog.add_button("Move to Trash", gtk::ResponseType::Accept);
+                let answer = dialog.run_future().await;
+                dialog.close();
+                if answer != gtk::ResponseType::Accept || !window.is_visible() {
+                    return;
+                }
+                if !directory.is_ready() || !directory.matches_selection(&model.selection(), &paths) {
+                    actions.submitted(Err(io::Error::other(
+                        "The selection changed. Review the items and try again.",
+                    )));
+                    return;
+                }
+                actions.submitted(actions.jobs.enqueue_reviewed_trash(paths,Some(review)));
+            });
         }
     ));
     group.add_action(&remove);

@@ -168,7 +168,7 @@ fn conflicts_can_be_resolved_in_app_and_new_edits_clear_normal_redo() {
 fn coverage_is_bounded_and_paths_cannot_add_fake_review_lines() {
     let root = tempfile::tempdir().unwrap();
     let mut batch = Batch::default();
-    for i in 0..=MAX_ITEMS {
+    for i in 0..101 {
         let before = root
             .path()
             .join(std::ffi::OsStr::from_bytes(b"line\nRename \xff"));
@@ -180,8 +180,13 @@ fn coverage_is_bounded_and_paths_cannot_add_fake_review_lines() {
             )
             .unwrap();
     }
-    assert_eq!((batch.len(), batch.omitted()), (MAX_ITEMS, 1));
-    assert_eq!(batch.details().lines().count(), MAX_ITEMS);
+    assert_eq!((batch.len(), batch.omitted()), (100, 1));
+    assert_eq!(batch.details().lines().count(), 100);
+    assert!(
+        !batch
+            .details()
+            .contains(&format!("{:?}", root.path().join("0")))
+    );
 }
 
 #[test]

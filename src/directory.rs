@@ -578,6 +578,26 @@ impl Directory {
         self.snapshot_names(selected, self.local_path()?, |_| {})
     }
 
+    // A large Trash confirmation can outlive a selection or a folder change.
+    // Compare the packed names without allocating a second copy of the list.
+    pub(super) fn matches_selection(&self, selected: &gtk::Bitset, paths: &SelectedPaths) -> bool {
+        let (folder, mut names) = paths.basenames();
+        if self.local_path().as_deref() != Some(folder) || selected.size() != paths.len() as u64 {
+            return false;
+        }
+        let Some((iter, first)) = gtk::BitsetIter::init_first(selected) else {
+            return false;
+        };
+        let rows = self.imp().rows.borrow();
+        std::iter::once(first).chain(iter).all(|position| {
+            rows.at(position as usize).is_some_and(|entry| {
+                names
+                    .next()
+                    .is_some_and(|name| name.to_bytes() == entry.name().as_os_str().as_bytes())
+            })
+        })
+    }
+
     // Always consult the current listing. A delayed read or dialog may have
     // outlived the share's availability or a filesystem read-only update.
     pub(crate) fn capabilities(&self) -> Capabilities {

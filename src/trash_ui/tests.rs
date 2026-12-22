@@ -402,3 +402,93 @@ fn check_round_trip(home: &Path) {
     assert_eq!(directory.file().unwrap().path().as_deref(), Some(home));
     window.close();
 }
+
+#[test]
+#[ignore = "requires a GTK display and private D-Bus session"]
+fn large_trash_selection_requires_current_confirmation() {
+    crate::tests::in_private_trash_session(
+        "trash_ui::tests::large_trash_selection_requires_current_confirmation",
+        |home| {
+            use std::fs;
+            gtk::init().unwrap();
+            let app = gtk::Application::builder()
+                .application_id("io.github.kochi_labs.Odyssey.LargeTrashTest")
+                .flags(gio::ApplicationFlags::NON_UNIQUE)
+                .build();
+            app.register(None::<&gio::Cancellable>).unwrap();
+            let source = home.join("selection");
+            fs::create_dir(&source).unwrap();
+            let count = crate::undo::MAX_ITEMS + 2;
+            for n in 0..count {
+                fs::write(source.join(format!("entry-{n}")), b"keep").unwrap();
+            }
+            let directory = Directory::for_folder(&gio::File::for_path(&source));
+            let jobs = Jobs::default();
+            crate::show_browser(&app, directory.clone(), &jobs);
+            let window = app.active_window().unwrap();
+            let view = find(window.upcast_ref(), &|_: &gtk::ListView| true).unwrap();
+            let model = view.model().unwrap();
+            wait_for(|| directory.is_ready() && model.n_items() == count as u32);
+            let dialog = || {
+                gtk::Window::list_toplevels()
+                    .into_iter()
+                    .filter_map(|w| w.downcast::<gtk::MessageDialog>().ok())
+                    .find(|d| d.is_visible())
+            };
+            for change in [false, true] {
+                model.select_all();
+                WidgetExt::activate_action(&window, "win.move-to-trash", None).unwrap();
+                wait_for(|| dialog().is_some());
+                let prompt = dialog().unwrap();
+                assert!(
+                    prompt
+                        .secondary_text()
+                        .unwrap()
+                        .contains(&format!("last {}", crate::undo::MAX_ITEMS))
+                );
+                assert!(jobs.snapshots().is_empty());
+                if change {
+                    wait_for(|| {
+                        prompt
+                            .widget_for_response(gtk::ResponseType::Accept)
+                            .is_some()
+                    });
+                    model.unselect_item(0);
+                    prompt.response(gtk::ResponseType::Accept);
+                    wait_for(|| dialog().is_some_and(|d| d != prompt));
+                    dialog().unwrap().response(gtk::ResponseType::Close);
+                } else {
+                    prompt.response(gtk::ResponseType::Cancel);
+                }
+                wait_for(|| dialog().is_none());
+                assert!(jobs.snapshots().is_empty());
+                assert_eq!(fs::read_dir(&source).unwrap().count(), count);
+            }
+
+            model.select_all();
+            WidgetExt::activate_action(&window, "win.move-to-trash", None).unwrap();
+            wait_for(|| {
+                dialog().is_some_and(|prompt| {
+                    prompt
+                        .widget_for_response(gtk::ResponseType::Accept)
+                        .is_some()
+                })
+            });
+            // A new inode at the same name is not part of the confirmed selection.
+            let replacement = home.join("replacement");
+            fs::write(&replacement, b"replacement").unwrap();
+            fs::rename(replacement, source.join("entry-0")).unwrap();
+            dialog().unwrap().response(gtk::ResponseType::Accept);
+            wait_for(|| !jobs.snapshots().is_empty() && jobs.is_idle());
+            let report = jobs.snapshots().pop().unwrap();
+            assert_eq!(
+                (report.completed, report.failed, report.undo_omitted),
+                (count - 1, 1, 1)
+            );
+            assert_eq!(jobs.latest_undo().unwrap().len(), crate::undo::MAX_ITEMS);
+            assert_eq!(fs::read_dir(&source).unwrap().count(), 1);
+            assert_eq!(fs::read(source.join("entry-0")).unwrap(), b"replacement");
+            window.close();
+        },
+    );
+}
