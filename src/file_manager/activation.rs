@@ -54,7 +54,7 @@ fn filter_open(bus: &gio::DBusConnection) -> gio::FilterId {
 
 fn application(flags: gio::ApplicationFlags, initial: Option<Directory>) -> gtk::Application {
     let app = gtk::Application::new(Some(APP_ID), flags | gio::ApplicationFlags::HANDLES_OPEN);
-    let jobs = Jobs::default();
+    let jobs = Jobs::with_user_preferences();
     app.connect_startup(glib::clone!(
         #[strong]
         jobs,
@@ -146,7 +146,7 @@ pub(crate) fn launch(
     // exception process-local so other apps cannot request it via D-Bus.
     if !desktop && !targets[0].is_native() {
         let app = gtk::Application::new(Some(APP_ID), gio::ApplicationFlags::NON_UNIQUE);
-        let jobs = Jobs::default();
+        let jobs = Jobs::with_user_preferences();
         app.connect_startup(glib::clone!(
             #[strong]
             jobs,

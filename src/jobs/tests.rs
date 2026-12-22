@@ -337,8 +337,8 @@ fn retry_after_cancellation_copies_only_failed_and_identified_interrupted_items(
     {
         let mut state = jobs.0.lock().unwrap();
         let work = state.pending.iter_mut().find(|work| work.id == id).unwrap();
-        let mut next = std::mem::replace(&mut work.next, Box::new(|_, _, _| unreachable!()));
-        work.next = Box::new(move |cancel, progress, batch| {
+        let mut next = std::mem::replace(&mut work.next, Box::new(|_, _, _, _| unreachable!()));
+        work.next = Box::new(move |cancel, progress, batch, journal| {
             next(
                 cancel,
                 &mut |bytes, size| {
@@ -349,6 +349,7 @@ fn retry_after_cancellation_copies_only_failed_and_identified_interrupted_items(
                     }
                 },
                 batch,
+                journal,
             )
         });
     }

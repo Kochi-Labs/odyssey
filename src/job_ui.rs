@@ -1,3 +1,5 @@
+mod recovery;
+
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -40,6 +42,7 @@ pub(super) fn install(
         .label("Operations")
         .tooltip_text("File Operations (Ctrl+J)")
         .build();
+    recovery::install(&button);
     controls.append(&button);
     let holding = Rc::new(Cell::new(false));
     let panel_hold = holding.clone();
@@ -157,9 +160,11 @@ fn panel(jobs: &Jobs, holding: &Rc<Cell<bool>>) -> gtk::Popover {
     history.append(&undo.widget);
     history.append(&redo.widget);
     content.append(&history);
+    content.append(&recovery::preference());
     let list = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    let empty = gtk::Label::new(Some("No local operations"));
+    let empty = gtk::Label::new(Some("No local jobs to show"));
     list.append(&crate::network::panel());
+    list.append(&recovery::panel());
     list.append(&empty);
     let scroll = gtk::ScrolledWindow::builder()
         .child(&list)
@@ -372,6 +377,9 @@ impl JobRow {
         if snapshot.undo_omitted > 0 {
             use std::fmt::Write;
             let _ = write!(message, "\nExcluded from Undo: {}", snapshot.undo_omitted);
+        }
+        if snapshot.recovery_unavailable {
+            message.push_str("\nInterruption record unavailable");
         }
         if snapshot.cancelled && matches!(snapshot.operation, Operation::CopyTo(_)) {
             let skipped = snapshot.total.saturating_sub(

@@ -14,6 +14,7 @@ use futures_channel::mpsc;
 use futures_util::StreamExt;
 
 use crate::job_copy::CopyIdentity;
+use crate::local_recovery::{Action, Journal};
 use crate::transfer::DestinationGuard;
 use crate::undo::{Batch, History};
 
@@ -55,6 +56,7 @@ pub(crate) struct JobSnapshot {
     pub failed: usize,
     pub interrupted_copy: bool,
     pub undo_omitted: usize,
+    pub recovery_unavailable: bool,
     pub current_bytes: Option<(u64, u64)>,
 }
 
@@ -71,7 +73,7 @@ enum CopyAttempt {
 
 enum Publication {
     Progress(Option<(u64, u64)>),
-    Finished(Option<(PathBuf, CopyIdentity)>, usize),
+    Finished(Option<(PathBuf, CopyIdentity)>, usize, bool),
 }
 
 struct Job {
@@ -88,6 +90,7 @@ type NextItem = dyn FnMut(
         &AtomicBool,
         &mut dyn FnMut(u64, u64),
         &mut Batch,
+        &mut Journal,
     ) -> Option<(PathBuf, io::Result<()>, Option<CopyIdentity>)>
     + Send;
 
@@ -133,7 +136,7 @@ impl State {
 }
 
 #[derive(Clone, Default)]
-pub(crate) struct Jobs(Arc<Mutex<State>>);
+pub(crate) struct Jobs(Arc<Mutex<State>>, bool);
 
 pub(crate) struct Updates(mpsc::Receiver<()>);
 
@@ -144,6 +147,10 @@ impl Updates {
 }
 
 impl Jobs {
+    pub fn with_user_preferences() -> Self {
+        Self(Default::default(), true)
+    }
+
     pub fn subscribe(&self) -> Updates {
         // A zero-buffer futures channel grants its single sender exactly one slot.
         let (mut sender, receiver) = mpsc::channel(0);
@@ -204,19 +211,22 @@ impl Jobs {
         self.submit(
             Operation::MoveTo(destination.clone()),
             items.len(),
-            Box::new(move |cancel, progress, undo| {
+            Box::new(move |cancel, progress, undo, journal| {
                 let path = items.next()?;
                 if cancel.load(Ordering::Relaxed) {
                     return None;
                 }
                 let result = match path.file_name() {
-                    Some(name) => batch.transfer_checked(
-                        &path,
-                        (&destination, name),
-                        cancel,
-                        progress,
-                        crate::transfer::Request::Move(undo),
-                    ),
+                    Some(name) => {
+                        journal.transfer(Action::Move, &path, &destination, name);
+                        batch.transfer_checked(
+                            &path,
+                            (&destination, name),
+                            cancel,
+                            progress,
+                            crate::transfer::Request::Move(undo),
+                        )
+                    }
                     None => Err(io::ErrorKind::InvalidInput.into()),
                 };
                 Some((path, result, None))
@@ -277,7 +287,7 @@ impl Jobs {
         let batch = crate::transfer::Batch::guarded(guard.clone());
         let job_destination = destination.clone();
         let total = items.len();
-        let next: Box<NextItem> = Box::new(move |cancel, progress, _| {
+        let next: Box<NextItem> = Box::new(move |cancel, progress, _, journal| {
             let (path, previous) = items.next()?;
             if cancel.load(Ordering::Relaxed) {
                 return None;
@@ -300,13 +310,16 @@ impl Jobs {
                 }
             };
             let result = match path.file_name() {
-                Some(name) => batch.transfer_checked(
-                    &path,
-                    (&destination, name),
-                    cancel,
-                    progress,
-                    crate::transfer::Request::Copy(Some(&mut verify)),
-                ),
+                Some(name) => {
+                    journal.transfer(Action::Copy, &path, &destination, name);
+                    batch.transfer_checked(
+                        &path,
+                        (&destination, name),
+                        cancel,
+                        progress,
+                        crate::transfer::Request::Copy(Some(&mut verify)),
+                    )
+                }
                 None => Err(io::ErrorKind::InvalidInput.into()),
             };
             Some((path, result, expected))
@@ -332,7 +345,7 @@ impl Jobs {
         self.submit(
             operation,
             items.len(),
-            Box::new(move |cancel, progress, _| {
+            Box::new(move |cancel, progress, _, _| {
                 let path = items.next()?;
                 if cancel.load(Ordering::Relaxed) {
                     return None;
@@ -350,11 +363,12 @@ impl Jobs {
         self.submit(
             Operation::Rename,
             items.len(),
-            Box::new(move |cancel, _, batch| {
+            Box::new(move |cancel, _, batch, journal| {
                 let (source, target) = items.next()?;
                 if cancel.load(Ordering::Relaxed) {
                     return None;
                 }
+                journal.begin(Action::Rename, &source.path, Some(&target));
                 let result = batch.rename_checked(&source, target);
                 Some((source.path, result, None))
             }),
@@ -368,11 +382,12 @@ impl Jobs {
         self.submit(
             Operation::Trash,
             items.len(),
-            Box::new(move |cancel, _, batch| {
+            Box::new(move |cancel, _, batch, journal| {
                 let path = items.next()?;
                 if cancel.load(Ordering::Relaxed) {
                     return None;
                 }
+                journal.begin(Action::Trash, &path, None);
                 let result = batch.trash(&path);
                 Some((path, result, None))
             }),
@@ -433,7 +448,7 @@ impl Jobs {
         let queue = Arc::downgrade(&self.0);
         let batch = expected.clone();
         let mut indices = (0..batch.len()).rev();
-        let next: Box<NextItem> = Box::new(move |cancel, _, _| {
+        let next: Box<NextItem> = Box::new(move |cancel, _, _, _| {
             if cancel.load(Ordering::Relaxed) {
                 return None;
             }
@@ -489,6 +504,7 @@ impl Jobs {
                     failed: 0,
                     interrupted_copy: false,
                     undo_omitted: 0,
+                    recovery_unavailable: false,
                     current_bytes: None,
                     cancelled: false,
                 },
@@ -540,7 +556,7 @@ impl Jobs {
 
     fn drain(self) {
         loop {
-            let (work, cancel) = {
+            let (work, cancel, total, supports_review) = {
                 let mut state = self.0.lock().unwrap();
                 let Some(work) = state.pending.pop_front() else {
                     state.worker_live = false;
@@ -550,14 +566,24 @@ impl Jobs {
                 let job = state.jobs.get_mut(&work.id).unwrap();
                 job.view.phase = Phase::Running;
                 let cancel = job.cancel.clone();
+                let total = job.view.total;
+                let supports_review = matches!(
+                    job.view.operation,
+                    Operation::CopyTo(_)
+                        | Operation::MoveTo(_)
+                        | Operation::Trash
+                        | Operation::Rename
+                );
                 state.notify();
-                (work, cancel)
+                (work, cancel, total, supports_review)
             };
-            self.run(work, &cancel);
+            // Read the preference once, off GTK and outside the queue lock.
+            let record = self.1 && supports_review && crate::local_recovery::enabled();
+            self.run(work, &cancel, Journal::new(record, total));
         }
     }
 
-    fn run(&self, mut work: Work, cancel: &AtomicBool) {
+    fn run(&self, mut work: Work, cancel: &AtomicBool, mut journal: Journal) {
         let id = work.id;
         let mut batch = Batch::default();
         let mut completed = 0;
@@ -579,7 +605,9 @@ impl Jobs {
                 publish_if_due(&mut completed, &mut errors, Some((bytes, total)));
             },
             &mut batch,
+            &mut journal,
         ) {
+            journal.outcome(result.is_ok());
             match result {
                 Ok(()) => completed += 1,
                 Err(e)
@@ -602,7 +630,7 @@ impl Jobs {
             id,
             &mut completed,
             &mut errors,
-            Publication::Finished(interrupted, omitted),
+            Publication::Finished(interrupted, omitted, journal.finish()),
         );
     }
 
@@ -620,7 +648,8 @@ impl Jobs {
         job.view.failed = job.errors.len();
         match publication {
             Publication::Progress(bytes) => job.view.current_bytes = bytes,
-            Publication::Finished(interrupted, omitted) => {
+            Publication::Finished(interrupted, omitted, recovery_unavailable) => {
+                job.view.recovery_unavailable = recovery_unavailable;
                 job.view.undo_omitted = omitted;
                 job.view.current_bytes = None;
                 job.view.interrupted_copy = interrupted.is_some();

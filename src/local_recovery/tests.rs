@@ -1,0 +1,211 @@
+use super::*;
+use std::{fs, process::Command};
+
+#[test]
+fn crash_preserves_current_item_and_previous_counts_without_replaying() {
+    const NAME: &str =
+        "local_recovery::tests::crash_preserves_current_item_and_previous_counts_without_replaying";
+    if let Some(phase) = std::env::var_os("ODYSSEY_REVIEW_EXIT") {
+        let dir = std::env::current_dir().unwrap();
+        assert!(dir.join("fixture").is_file());
+        assert_eq!(root(), dir.join("state/odyssey/local"));
+        let from = dir.join(OsStr::from_bytes(b"a\xff\nb"));
+        let to = dir.join("moved");
+        let mut log = Journal::new(true, 5);
+        log.begin(Action::Move, &dir.join("prior"), Some(&to));
+        log.outcome(true);
+        log.begin(Action::Move, &dir.join("absent"), Some(&to));
+        log.outcome(false);
+        log.begin(Action::Move, &from, Some(&to));
+        assert!(!available());
+        if phase == "after" {
+            fs::rename(from, to).unwrap();
+        }
+        std::process::exit(73);
+    }
+
+    for phase in ["before", "after"] {
+        let fixture = tempfile::tempdir().unwrap();
+        let dir = fixture.path();
+        fs::write(dir.join("fixture"), []).unwrap();
+        let source = dir.join(OsStr::from_bytes(b"a\xff\nb"));
+        let dest = dir.join("moved");
+        fs::write(&source, b"original").unwrap();
+        let result = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", NAME])
+            .current_dir(dir)
+            .env("XDG_STATE_HOME", dir.join("state"))
+            .env("ODYSSEY_REVIEW_EXIT", phase)
+            .status()
+            .unwrap();
+        assert_eq!(result.code(), Some(73));
+        let state = dir.join("state/odyssey/local");
+        let mut records = load_at(&state).unwrap();
+        assert_eq!(records.len(), 1);
+        let record = records.pop().unwrap();
+        assert_eq!((record.total, record.completed, record.failed), (5, 1, 1));
+        assert_eq!(record.operation, "Move");
+        assert_eq!(record.source, source);
+        assert_eq!(record.target.as_ref(), Some(&dest));
+        assert!(load_at(&state).unwrap().is_empty());
+        let (original, other) = if phase == "before" {
+            (&source, &dest)
+        } else {
+            (&dest, &source)
+        };
+        fs::write(other, b"new owner").unwrap();
+        record.discard().unwrap();
+        assert!(load_at(&state).unwrap().is_empty());
+        assert_eq!(fs::read(original).unwrap(), b"original");
+        assert_eq!(fs::read(other).unwrap(), b"new owner");
+    }
+}
+
+#[test]
+fn rejects_unknown_versions_paths_and_counts_and_handles_clean_exit() {
+    let fixture = tempfile::tempdir().unwrap();
+    let state = fixture.path().join("records");
+    for payload in [&b"ODL2"[..], b"ODL1\x01", b"ODL1\x05"] {
+        drop(Record::create(&state, payload).unwrap());
+    }
+    assert!(load_at(&state).unwrap().is_empty());
+    for action in [Action::Trash, Action::Rename, Action::Copy] {
+        let mut journal = Journal::new(false, 1);
+        journal.root = Some(state.clone());
+        let target = (!matches!(action, Action::Trash)).then_some(Path::new("/target"));
+        journal.begin(action, Path::new("/a"), target);
+        assert!(journal.record.is_some());
+        let mut corrupted = journal.data.clone();
+        corrupted[5..13].fill(0);
+        drop(Record::create(&state, &corrupted).unwrap());
+        corrupted.clone_from(&journal.data);
+        corrupted[29] = b'.';
+        drop(Record::create(&state, &corrupted).unwrap());
+        assert!(!journal.finish());
+    }
+    assert!(load_at(&state).unwrap().is_empty());
+}
+
+#[test]
+fn unavailable_state_gets_reported() {
+    let fixture = tempfile::tempdir().unwrap();
+    let invalid = fixture.path().join("file");
+    fs::write(&invalid, b"keep").unwrap();
+    let mut journal = Journal::new(false, 1);
+    journal.root = Some(invalid.clone());
+    journal.begin(Action::Trash, Path::new("/a"), None);
+    assert!(journal.finish());
+    assert_eq!(fs::read(invalid).unwrap(), b"keep");
+}
+
+#[test]
+fn queue_exit_after_publication_never_replays_completed_moves() {
+    const NAME: &str =
+        "local_recovery::tests::queue_exit_after_publication_never_replays_completed_moves";
+    if std::env::var_os("ODYSSEY_QUEUE_EXIT").is_some() {
+        let dir = std::env::current_dir().unwrap();
+        assert!(dir.join("fixture").is_file());
+        assert_eq!(root(), dir.join("state/odyssey/local"));
+        assert_eq!(gtk::glib::user_config_dir(), dir.join("config"));
+        assert!(!enabled());
+        set_enabled(true).unwrap();
+        let jobs = crate::jobs::Jobs::with_user_preferences();
+        let paths = ["one", "conflict", "last", "unvisited"].map(|name| dir.join(name));
+        let queue = paths.into_iter().inspect(|path| {
+            if path.ends_with("unvisited") {
+                std::process::exit(73);
+            }
+        });
+        jobs.enqueue_transfer(queue, dir.join("out"), crate::transfer::Action::Move)
+            .unwrap();
+        let limit = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !jobs.is_idle() && std::time::Instant::now() < limit {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("expected the worker to interrupt the process");
+    }
+    let fixture = tempfile::tempdir().unwrap();
+    let dir = fixture.path();
+    fs::create_dir(dir.join("out")).unwrap();
+    for name in [
+        "fixture",
+        "one",
+        "conflict",
+        "last",
+        "unvisited",
+        "out/conflict",
+    ] {
+        fs::write(dir.join(name), name).unwrap();
+    }
+    let result = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", NAME])
+        .current_dir(dir)
+        .env("ODYSSEY_QUEUE_EXIT", "1")
+        .env("XDG_STATE_HOME", dir.join("state"))
+        .env("XDG_CONFIG_HOME", dir.join("config"))
+        .status()
+        .unwrap();
+    assert_eq!(result.code(), Some(73));
+    let state = dir.join("state/odyssey/local");
+    let record = load_at(&state).unwrap().pop().unwrap();
+    assert_eq!(record.operation, "Move");
+    assert_eq!((record.completed, record.failed, record.total), (1, 1, 4));
+    assert_eq!(record.source, dir.join("last"));
+    assert_eq!(record.target, Some(dir.join("out/last")));
+    fs::write(dir.join("last"), b"replacement").unwrap();
+    record.discard().unwrap();
+    assert_eq!(fs::read(dir.join("last")).unwrap(), b"replacement");
+    assert_eq!(fs::read(dir.join("out/last")).unwrap(), b"last");
+    assert_eq!(fs::read(dir.join("out/one")).unwrap(), b"one");
+    for name in ["unvisited", "conflict", "out/conflict"] {
+        assert_eq!(fs::read(dir.join(name)).unwrap(), name.as_bytes());
+    }
+}
+
+#[test]
+fn source_tree_never_receives_its_own_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source");
+    let alias = dir.path().join("alias");
+    fs::create_dir(&source).unwrap();
+    std::os::unix::fs::symlink(&source, &alias).unwrap();
+    for parent in [&source, &alias] {
+        let mut journal = Journal::new(false, 1);
+        journal.root = Some(parent.join("missing/odyssey/local"));
+        journal.begin(Action::Copy, &source, Some(&dir.path().join("out")));
+        assert!(!source.join("missing").exists());
+        assert!(journal.finish());
+    }
+}
+
+#[test]
+fn invalid_next_item_retires_prior_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    let mut journal = Journal::new(false, 2);
+    journal.root = Some(state.clone());
+    journal.begin(Action::Trash, &dir.path().join("first"), None);
+    assert!(journal.record.is_some());
+    journal.begin(Action::Trash, Path::new("invalid"), None);
+    drop(journal);
+    assert!(load_at(&state).unwrap().is_empty());
+}
+
+#[test]
+fn unsupported_versions_do_not_hide_older_records() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    let mut log = Journal::new(false, 1);
+    log.root = Some(state.clone());
+    log.begin(Action::Trash, &dir.path().join("source"), None);
+    let payload = log.data.clone();
+    drop(log);
+    for _ in 0..32 {
+        drop(Record::create(&state, &payload).unwrap());
+    }
+    let entries = store::load(&state).unwrap();
+    for (mut record, _) in entries {
+        record.replace(b"ODL2").unwrap();
+    }
+    assert_eq!(load_at(&state).unwrap().len(), 1);
+}

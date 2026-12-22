@@ -445,6 +445,16 @@ When cleanup cannot verify an item, it can leave a hidden staging folder behind.
 
 The Rust queue starts a single worker on demand and releases it when the queue drains. Selected files share one buffer of raw filenames until the worker needs their paths. The progress panel is created on first use and subscribes to changes only while visible. The design draws on Arke’s operation queue, KDE’s separation of jobs from progress views, and Nautilus’s coalesced progress signals. [Arke](https://github.com/Koimsurai/Arke#features) · [KDE KJob](https://api.kde.org/kjob.html) · [Nautilus progress implementation](https://github.com/GNOME/nautilus/blob/main/src/nautilus-progress-info.c)
 
+### Review an interrupted local job
+
+Open **Operations** with **Ctrl+J** and enable **Keep interruption records** to save the active item of a queued local copy, move, bulk rename or move to Trash. The setting is off by default. It takes effect when the next supported job starts. It adds writes for each item and saves local paths. The network transfer checkpoints described above work independently.
+
+After an unexpected exit, **Operations · Review** indicates that there are records to check. Expand a row to see the source, requested destination, total item count and the number of earlier successes and failures. The current item may already have finished. Inspect both locations and Trash where applicable. Only retry items you have verified still need work. **Dismiss record** removes the record and leaves your files alone. Disabling the preference leaves existing records available.
+
+The worker uses a private file under `$XDG_STATE_HOME/odyssey/local` (default `~/.local/state/odyssey/local`). Its two alternating slots hold up to 16 KiB each. They may retain bytes from previous paths in the same job. They contain no file contents. Another instance skips locked files. Normal completion or cancellation removes the record. Operations shows up to 32 unlocked records at a time. Dismissing an entry refreshes the list. If a record cannot be kept, the job can continue and Operations reports the problem. This includes copying a folder that holds the state directory. Previously saved state files already in that folder remain part of the copy.
+
+This covers a process exit. A power failure can lose the last writes. The record does not contain the remaining queue, a resumable byte offset or persistent Undo history. Odyssey never automatically repeats a local action from a record.
+
 ### Find identical files
 
 In a local folder, right-click the background and choose **Find Identical Files…**. Select **Include subfolders** to scan descendants, then choose **Scan**. The scan includes hidden regular files, skips symbolic links and counts hard links to the same file once. Groups show each path and file size. Choose **Reveal in Folder** to select a result. **Cancel Scan** stops the worker.
