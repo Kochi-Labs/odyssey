@@ -345,3 +345,145 @@ fn new_folder_undo_keeps_the_same_inode_and_redo_recovers_from_conflicts() {
         },
     );
 }
+
+#[test]
+fn queued_copy_bounds_receipts_and_drops_writable_descriptors() {
+    let root = tempfile::tempdir().unwrap();
+    let out = root.path().join("out");
+    fs::create_dir(&out).unwrap();
+    let mut paths = Vec::new();
+    for n in 0..=MAX_ITEMS {
+        let path = root.path().join(format!("item{n}"));
+        fs::write(&path, b"original").unwrap();
+        paths.push(path);
+    }
+    let folder = root.path().join("folder");
+    fs::create_dir(&folder).unwrap();
+    let link = root.path().join("link");
+    symlink("item0", &link).unwrap();
+    paths.extend([folder, link]);
+    let jobs = Jobs::default();
+    jobs.enqueue_transfer(paths, out.clone(), Action::Copy)
+        .unwrap();
+    wait_idle(&jobs);
+    let batch = jobs.latest_undo().unwrap();
+    assert_eq!((batch.len(), batch.omitted()), (MAX_ITEMS, 3));
+    assert_eq!(batch.parents.len(), 1);
+    assert_eq!(batch.items.front().unwrap().original, out.join("item1"));
+    for item in &batch.items {
+        let flags = rustix::fs::fcntl_getfl(item.pins.item.as_ref()).unwrap();
+        assert!(flags.contains(rustix::fs::OFlags::PATH));
+    }
+    assert!(out.join("folder").is_dir());
+    assert!(out.join("link").is_symlink());
+}
+
+#[test]
+#[ignore = "requires a private D-Bus session and GVfs"]
+fn copy_undo_checks_versions_and_redo_restores_only_the_recorded_payload() {
+    crate::tests::in_private_trash_session(
+        "undo::replay_tests::copy_undo_checks_versions_and_redo_restores_only_the_recorded_payload",
+        |home| {
+            let source = home.join("file");
+            let out = home.join("copies");
+            let copy = out.join("file");
+            fs::create_dir(&out).unwrap();
+            fs::write(&source, b"original").unwrap();
+            let jobs = Jobs::default();
+            jobs.enqueue_transfer([source.clone()], out, Action::Copy)
+                .unwrap();
+            wait_idle(&jobs);
+            let initial = copy.metadata().unwrap();
+            fs::write(&source, b"new version").unwrap();
+            for round in 0..2 {
+                let undo = jobs.latest_undo().unwrap();
+                assert_eq!(undo.title(), "Undo Copy");
+                assert!(undo.details().contains("to Trash"));
+                jobs.undo(&undo).unwrap();
+                wait_idle(&jobs);
+                assert!(!copy.exists());
+                let redo = jobs.latest_redo().unwrap();
+                assert_eq!(redo.title(), "Redo Copy");
+                let Change::RestoreCopy(receipt) = &redo.items[0].change else {
+                    panic!("missing copy receipt");
+                };
+                let payload = &receipt.0.payload;
+                assert_eq!(payload.metadata().unwrap().ino(), initial.ino());
+                if round == 1 {
+                    fs::write(payload, b"modified after Undo").unwrap();
+                    jobs.redo(&redo).unwrap();
+                    wait_idle(&jobs);
+                    assert!(!copy.exists());
+                    assert_eq!(fs::read(payload).unwrap(), b"modified after Undo");
+                    assert_eq!(jobs.latest_redo().unwrap().title(), "Retry Redo");
+                    break;
+                }
+                fs::write(&copy, b"occupied").unwrap();
+                jobs.redo(&redo).unwrap();
+                wait_idle(&jobs);
+                assert_eq!(fs::read(&copy).unwrap(), b"occupied");
+                fs::remove_file(&copy).unwrap();
+                let retry = jobs.latest_redo().unwrap();
+                assert_eq!(retry.title(), "Retry Redo");
+                jobs.redo(&retry).unwrap();
+                wait_idle(&jobs);
+                assert_eq!(copy.metadata().unwrap().ino(), initial.ino());
+                assert_eq!(fs::read(&copy).unwrap(), b"original");
+                assert_eq!(fs::read(&source).unwrap(), b"new version");
+            }
+        },
+    );
+}
+
+#[test]
+fn copy_receipts_reject_edits_links_and_replaced_names_or_folders() {
+    use std::os::unix::fs::PermissionsExt;
+    for case in ["edit", "mode", "link", "name", "folder"] {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("file");
+        let out = root.path().join("out");
+        let copy = out.join("file");
+        let moved = root.path().join("moved");
+        fs::create_dir(&out).unwrap();
+        fs::write(&source, b"original").unwrap();
+        let jobs = Jobs::default();
+        jobs.enqueue_transfer([source], out.clone(), Action::Copy)
+            .unwrap();
+        wait_idle(&jobs);
+        let undo = jobs.latest_undo().unwrap();
+        let item = &undo.items[0];
+        let Change::Copy(version) = &item.change else {
+            panic!("expected copy")
+        };
+        version.verify(&item.pins, &copy, &copy, false).unwrap();
+        match case {
+            "edit" => {
+                fs::write(&copy, b"modified").unwrap();
+                fs::File::open(&copy)
+                    .unwrap()
+                    .set_modified(std::time::UNIX_EPOCH)
+                    .unwrap();
+            }
+            "mode" => {
+                let mode = copy.metadata().unwrap().mode() ^ 0o100;
+                fs::set_permissions(&copy, fs::Permissions::from_mode(mode)).unwrap();
+            }
+            "link" => fs::hard_link(&copy, moved).unwrap(),
+            "name" => {
+                fs::rename(&copy, moved).unwrap();
+                fs::write(&copy, b"original").unwrap();
+            }
+            "folder" => {
+                fs::rename(&out, &moved).unwrap();
+                fs::create_dir(&out).unwrap();
+                fs::rename(moved.join("file"), &copy).unwrap();
+            }
+            _ => unreachable!(),
+        }
+        assert!(
+            version.verify(&item.pins, &copy, &copy, false).is_err(),
+            "{case}"
+        );
+        assert!(copy.exists());
+    }
+}

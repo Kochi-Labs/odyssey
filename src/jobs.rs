@@ -301,7 +301,7 @@ impl Jobs {
         let batch = crate::transfer::Batch::guarded(guard.clone());
         let job_destination = destination.clone();
         let total = items.len();
-        let next: Box<NextItem> = Box::new(move |cancel, progress, _, journal| {
+        let next: Box<NextItem> = Box::new(move |cancel, progress, undo, journal| {
             let (path, previous) = items.next()?;
             if cancel.load(Ordering::Relaxed) {
                 return None;
@@ -331,7 +331,7 @@ impl Jobs {
                         (&destination, name),
                         cancel,
                         progress,
-                        crate::transfer::Request::TrackedCopy(&mut verify, journal),
+                        crate::transfer::Request::TrackedCopy(&mut verify, journal, undo),
                     )
                 }
                 None => Err(io::ErrorKind::InvalidInput.into()),

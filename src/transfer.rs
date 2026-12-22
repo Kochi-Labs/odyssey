@@ -119,7 +119,11 @@ type VerifySource<'a> = &'a mut dyn FnMut(&Metadata) -> io::Result<()>;
 
 pub(super) enum Request<'a> {
     Copy(Option<VerifySource<'a>>),
-    TrackedCopy(VerifySource<'a>, &'a mut crate::local_recovery::Journal),
+    TrackedCopy(
+        VerifySource<'a>,
+        &'a mut crate::local_recovery::Journal,
+        &'a mut crate::undo::Batch,
+    ),
     Move(&'a mut crate::undo::Batch),
 }
 
@@ -159,9 +163,11 @@ impl Batch {
     ) -> io::Result<()> {
         check(cancel)?;
         let original = source;
-        let (mut verify, mut history, journal) = match request {
+        let (mut verify, mut history, tracked) = match request {
             Request::Copy(check) => (check, None, None),
-            Request::TrackedCopy(check, journal) => (Some(check), None, Some(journal)),
+            Request::TrackedCopy(check, journal, undo) => {
+                (Some(check), None, Some((journal, undo)))
+            }
             Request::Move(undo) => (None, Some(undo), None),
         };
         let name = source.file_name().ok_or(io::ErrorKind::InvalidInput)?;
@@ -214,18 +220,28 @@ impl Batch {
                     "Cannot restart a copy on this filesystem.",
                 ));
             }
-            if let Some(log) = journal {
+            let undo = tracked.map(|(log, undo)| {
                 log.allow_restart(&input, &opened, out);
-            }
-            return CopyBatch::copy_opened(
+                undo
+            });
+            let mut staged = None;
+            let output = CopyBatch::copy_opened(
                 input,
                 &opened,
                 out,
                 &CString::new(target_name.as_bytes())?,
                 progress,
                 || check(cancel),
-            )
-            .map(drop);
+                |file| {
+                    if undo.is_some() {
+                        staged = file.metadata().ok();
+                    }
+                },
+            )?;
+            if let Some(undo) = undo {
+                undo.copied(destination.join(target_name), out, output, staged);
+            }
+            return Ok(());
         }
 
         let base = pinned(out);
@@ -313,6 +329,9 @@ impl Batch {
         // EXDEV moves are copy-and-remove operations. Their new inodes must
         // never be replayed as renames of the originals.
         if let Some(undo) = history {
+            undo.omit();
+        } else if let Some((_, undo)) = tracked {
+            // A folder or symlink has no single regular-file receipt.
             undo.omit();
         }
         Ok(())
@@ -588,6 +607,7 @@ impl TreeCopy<'_> {
                 &CString::new(name.as_bytes())?,
                 self.progress,
                 || check(self.cancel),
+                |_| {},
             )?
         } else {
             return Err(io::Error::new(

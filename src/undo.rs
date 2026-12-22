@@ -21,6 +21,7 @@ pub(crate) const MAX_ITEMS: usize = 100;
 // pairs of item and parent descriptors. Moves also share a destination.
 const MAX_PINS: usize = 128;
 
+mod copied;
 mod folder;
 mod history;
 pub(crate) use history::History;
@@ -137,6 +138,8 @@ impl RenameSource {
 
 #[derive(Debug)]
 enum Change {
+    Copy(copied::Version),
+    RestoreCopy(Box<(TrashItem, copied::Version)>),
     NewFolder,
     RestoreNewFolder(TrashItem),
     Rename(PathBuf),
@@ -163,6 +166,8 @@ impl Item {
         let name = self.original.file_name().unwrap();
         let parent = self.pins.parent.as_ref();
         match &self.change {
+            Change::Copy(version) => self.undo_copy(version, committed)?,
+            Change::RestoreCopy(receipt) => self.redo_copy(&receipt.0, &receipt.1, committed)?,
             Change::NewFolder => self.undo_folder(committed)?,
             Change::RestoreNewFolder(item) => self.redo_folder(item, committed)?,
             Change::Rename(current) | Change::Move { current, .. } => {
@@ -220,7 +225,7 @@ impl Item {
         Ok(())
     }
 
-    fn trashed(original: &Path, pins: Pins, change: fn(TrashItem) -> Change) -> Option<Self> {
+    fn trash_receipt(original: &Path, pins: &Pins) -> Option<TrashItem> {
         // GIO does not return the generated Trash key. Follow the original
         // descriptor to distinguish entries with duplicate basenames.
         let payload = fs::read_link(fd_path(&pins.item)).ok()?;
@@ -228,7 +233,11 @@ impl Item {
             return None;
         }
         pins.verify(original, &payload).ok()?;
-        let item = TrashItem::from_payload(original.into(), payload).ok()?;
+        TrashItem::from_payload(original.into(), payload).ok()
+    }
+
+    fn trashed(original: &Path, pins: Pins, change: fn(TrashItem) -> Change) -> Option<Self> {
+        let item = Self::trash_receipt(original, &pins)?;
         Some(Self {
             original: original.into(),
             pins,
@@ -418,6 +427,8 @@ impl Batch {
             };
         }
         match (&self.items[0].change, self.redo) {
+            (Change::Copy(_), _) => "Undo Copy",
+            (Change::RestoreCopy(_), _) => "Redo Copy",
             (Change::NewFolder, _) => "Undo New Folder",
             (Change::RestoreNewFolder(_), _) => "Redo New Folder",
             (Change::Rename(_), false) => "Undo Rename",
@@ -438,6 +449,8 @@ impl Batch {
             .map(|item| {
                 let original = &item.original;
                 match &item.change {
+                    Change::Copy(_) => format!("Move the unchanged copy {original:?} to Trash"),
+                    Change::RestoreCopy(_) => format!("Restore the copy {original:?} from Trash"),
                     Change::NewFolder => format!("Move the empty folder {original:?} to Trash"),
                     Change::RestoreNewFolder(_) => {
                         format!("Restore the empty folder {original:?} from Trash")
@@ -480,6 +493,8 @@ impl Batch {
                     return error;
                 }
                 let recovery = match (&item.change, self.redo) {
+                    (Change::Copy(_), _) => "Check the copy and its folder. Only unchanged copies can be moved to Trash.",
+                    (Change::RestoreCopy(_), _) => "Check the copy in Trash and free the destination name before retrying Redo.",
                     (Change::NewFolder, _) => {
                         "Only an empty original folder can be moved to Trash. Check it before retrying."
                     }

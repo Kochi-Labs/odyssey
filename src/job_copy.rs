@@ -134,7 +134,16 @@ impl CopyBatch {
             Err(rustix::io::Errno::NOENT) => {}
             Err(error) => return Err(error.into()),
         }
-        Self::copy_opened(input, &metadata, pinned, &name, progress, checkpoint).map(drop)
+        Self::copy_opened(
+            input,
+            &metadata,
+            pinned,
+            &name,
+            progress,
+            checkpoint,
+            |_| {},
+        )
+        .map(drop)
     }
 
     // Check the actual opened file again after an earlier lookup. A
@@ -170,6 +179,7 @@ impl CopyBatch {
         name: &CStr,
         progress: &mut dyn FnMut(u64, u64),
         mut checkpoint: impl FnMut() -> io::Result<()>,
+        before_publish: impl FnOnce(&File),
     ) -> io::Result<File> {
         let mode = metadata.mode() & 0o777;
         let anonymous = openat(
@@ -231,6 +241,7 @@ impl CopyBatch {
             ));
         }
         checkpoint()?;
+        before_publish(&output);
         stage.publish_copy(&output, directory, name, copied)?;
         Ok(output)
     }
