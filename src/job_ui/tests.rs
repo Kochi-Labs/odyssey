@@ -355,6 +355,7 @@ fn interrupted_local_record_is_reviewed_without_touching_either_path() {
             std::fs::write(&target, b"second").unwrap();
             let mut journal = Journal::new(true, 1);
             journal.begin(Action::Copy, &source, Some(&target));
+            journal.outcome(true);
             assert!(!available());
             drop(journal);
             assert!(available());
@@ -388,6 +389,13 @@ fn interrupted_local_record_is_reviewed_without_touching_either_path() {
             wait_for(|| row().is_some());
             let entry = row().unwrap();
             entry.set_expanded(true);
+            assert!(
+                find(entry.upcast_ref(), &|label: &gtk::Label| {
+                    label.text().contains("Current item completed")
+                        && label.text().contains("Remaining after this item  0")
+                })
+                .is_some()
+            );
             let dismiss = find(entry.upcast_ref(), &|b: &gtk::Button| {
                 b.label().as_deref() == Some("Dismiss record")
             })

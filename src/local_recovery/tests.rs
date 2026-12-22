@@ -18,13 +18,24 @@ fn crash_preserves_current_item_and_previous_counts_without_replaying() {
         log.outcome(false);
         log.begin(Action::Move, &from, Some(&to));
         assert!(!available());
-        if phase == "after" {
+        if phase != "before" {
             fs::rename(from, to).unwrap();
+        }
+        if phase == "completed" {
+            log.outcome(true);
+        } else if phase == "failed" {
+            // A move can fail after publishing its destination.
+            log.outcome(false);
         }
         std::process::exit(73);
     }
 
-    for phase in ["before", "after"] {
+    for (phase, outcome) in [
+        ("before", Outcome::Unknown),
+        ("after", Outcome::Unknown),
+        ("completed", Outcome::Completed),
+        ("failed", Outcome::FailedOrInterrupted),
+    ] {
         let fixture = tempfile::tempdir().unwrap();
         let dir = fixture.path();
         fs::write(dir.join("fixture"), []).unwrap();
@@ -43,6 +54,7 @@ fn crash_preserves_current_item_and_previous_counts_without_replaying() {
         let mut records = load_at(&state).unwrap();
         assert_eq!(records.len(), 1);
         let record = records.pop().unwrap();
+        assert_eq!(record.outcome, outcome);
         assert_eq!((record.total, record.completed, record.failed), (5, 1, 1));
         assert_eq!(record.operation, "Move");
         assert_eq!(record.source, source);
@@ -150,6 +162,7 @@ fn queue_exit_after_publication_never_replays_completed_moves() {
     let record = load_at(&state).unwrap().pop().unwrap();
     assert_eq!(record.operation, "Move");
     assert_eq!((record.completed, record.failed, record.total), (1, 1, 4));
+    assert_eq!(record.outcome, Outcome::Completed);
     assert_eq!(record.source, dir.join("last"));
     assert_eq!(record.target, Some(dir.join("out/last")));
     fs::write(dir.join("last"), b"replacement").unwrap();
@@ -160,6 +173,22 @@ fn queue_exit_after_publication_never_replays_completed_moves() {
     for name in ["unvisited", "conflict", "out/conflict"] {
         assert_eq!(fs::read(dir.join(name)).unwrap(), name.as_bytes());
     }
+}
+
+#[test]
+fn outcome_without_begin_does_not_relabel_previous_item() {
+    let fixture = tempfile::tempdir().unwrap();
+    let state = fixture.path().join("state");
+    let mut journal = Journal::new(false, 2);
+    journal.root = Some(state.clone());
+    journal.begin(Action::Trash, Path::new("/first"), None);
+    journal.outcome(true);
+    // An invalid next source with no file name fails before begin.
+    journal.outcome(false);
+    drop(journal);
+    let record = load_at(&state).unwrap().pop().unwrap();
+    assert_eq!(record.source, Path::new("/first"));
+    assert_eq!(record.outcome, Outcome::Completed);
 }
 
 #[test]
@@ -229,6 +258,8 @@ fn restart_revalidates_both_endpoints_and_never_replaces_targets() {
         "present",
         "dangling",
         "stale retry",
+        "completed",
+        "failed",
     ] {
         let fixture = tempfile::tempdir_in("/dev/shm").unwrap();
         let root = fixture.path();
@@ -242,12 +273,13 @@ fn restart_revalidates_both_endpoints_and_never_replaces_targets() {
         journal.root = Some(state.clone());
         journal.begin(Action::Copy, &source, Some(&target));
         let cancel = AtomicBool::new(false);
-        // Stop the real worker at first progress, after its descriptor checks.
+        // Stop at first progress after descriptor checks, except when
+        // exercising the actual publication and subsequent removal.
         let result = Batch::default().transfer_checked(
             &source,
             (&folder, "source".as_ref()),
             &cancel,
-            &mut |_, _| cancel.store(true, std::sync::atomic::Ordering::Relaxed),
+            &mut |_, _| cancel.store(case != "completed", std::sync::atomic::Ordering::Relaxed),
             Request::TrackedCopy(
                 &mut |_| {
                     if case == "stale retry" {
@@ -259,14 +291,26 @@ fn restart_revalidates_both_endpoints_and_never_replaces_targets() {
                 &mut journal,
             ),
         );
-        assert!(result.is_err());
+        if case == "completed" {
+            result.unwrap();
+            journal.outcome(true);
+            fs::remove_file(&target).unwrap();
+        } else {
+            assert!(result.is_err());
+            if case == "failed" {
+                journal.outcome(false);
+            }
+        }
         assert!(!target.exists());
         drop(journal);
         let record = load_at(&state).unwrap().pop().unwrap();
         let jobs = Jobs::default();
-        if case == "stale retry" || fs::metadata(&source).unwrap().created().is_err() {
+        if matches!(case, "stale retry" | "completed" | "failed")
+            || fs::metadata(&source).unwrap().created().is_err()
+        {
             assert!(!record.can_restart());
             assert!(jobs.restart_copy(&record).is_err());
+            assert!(jobs.snapshots().is_empty());
             continue;
         }
         assert!(record.can_restart());

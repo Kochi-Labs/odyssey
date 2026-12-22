@@ -19,12 +19,20 @@ const MAX_RECORDS: usize = 32;
 
 // One selector byte followed by two slots, each a u16 length and the bytes.
 // Zero (including a sparse hole in an unfinished new file) is never committed.
-const FIRST: u8 = 0xa0;
-const SECOND: u8 = 0xa1;
 const SLOT: u64 = 2 + MAX_BYTES as u64;
 
-fn offset(selector: u8) -> u64 {
-    1 + u64::from(selector - FIRST) * SLOT
+// Bit zero selects the slot. Older writers used 0xa0/0xa1 without
+// recording the worker's result, so both still mean unknown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum Outcome {
+    Unknown = 0xa0,
+    Completed = 0xb0,
+    FailedOrInterrupted = 0xc0,
+}
+
+fn offset(slot: u8) -> u64 {
+    1 + u64::from(slot) * SLOT
 }
 
 fn private(meta: &Metadata) -> bool {
@@ -53,6 +61,7 @@ pub(super) struct Record {
     path: PathBuf,
     file: File,
     active: u8,
+    pub(super) outcome: Outcome,
 }
 
 impl Record {
@@ -75,7 +84,8 @@ impl Record {
             dir,
             path,
             file,
-            active: SECOND,
+            active: 1,
+            outcome: Outcome::Unknown,
         };
         if let Err(error) = record.replace(bytes) {
             let _ = record.discard();
@@ -112,9 +122,29 @@ impl Record {
             return Err(io::ErrorKind::WriteZero.into());
         }
         // A partial write above can only affect the inactive slot. Commit last.
-        self.file.write_all_at(&[next], 0)?;
-        self.active = next;
+        self.select(next, Outcome::Unknown)
+    }
+
+    fn select(&mut self, slot: u8, outcome: Outcome) -> io::Result<()> {
+        self.file.write_all_at(&[outcome as u8 | slot], 0)?;
+        self.active = slot;
+        self.outcome = outcome;
         Ok(())
+    }
+
+    pub(super) fn settle(&mut self, success: bool) -> io::Result<()> {
+        // A subsequent item can fail validation before begin(). Only a
+        // freshly selected payload is eligible for an outcome.
+        if self.outcome != Outcome::Unknown {
+            return Ok(());
+        }
+        self.verify(&self.path)?;
+        let outcome = if success {
+            Outcome::Completed
+        } else {
+            Outcome::FailedOrInterrupted
+        };
+        self.select(self.active, outcome)
     }
 
     pub(super) fn discard(&self) -> io::Result<()> {
@@ -149,14 +179,18 @@ impl Record {
             path,
             file,
             active: 0,
+            outcome: Outcome::Unknown,
         };
         record.verify(&record.path)?;
-        record
-            .file
-            .read_exact_at(std::slice::from_mut(&mut record.active), 0)?;
-        if !matches!(record.active, FIRST | SECOND) {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
+        let mut selector = [0];
+        record.file.read_exact_at(&mut selector, 0)?;
+        record.active = selector[0] & 1;
+        record.outcome = match selector[0] & !1 {
+            0xa0 => Outcome::Unknown,
+            0xb0 => Outcome::Completed,
+            0xc0 => Outcome::FailedOrInterrupted,
+            _ => return Err(io::ErrorKind::InvalidData.into()),
+        };
         let start = offset(record.active);
         let mut length = [0; 2];
         record.file.read_exact_at(&mut length, start)?;
@@ -209,23 +243,51 @@ mod tests {
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     #[test]
+    fn legacy_slots_are_unknown_and_invalid_selectors_are_ignored() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("state");
+        for selector in [0xa0, 0xa1, 0xa2, 0xb2, 0xc2, 0xff] {
+            let record = Record::create(&root, b"")?;
+            // Use the original wire layout independently of the current writer.
+            record.file.write_all_at(b"\x03\x00one", 1)?;
+            record
+                .file
+                .write_all_at(b"\x03\x00two", 1 + 2 + 16 * 1024)?;
+            record.file.write_all_at(&[selector], 0)?;
+            drop(record);
+            let mut records = load(&root)?;
+            if selector <= 0xa1 {
+                let (handle, payload) = records.pop().unwrap();
+                assert_eq!(handle.outcome, Outcome::Unknown);
+                assert_eq!(payload, if selector == 0xa0 { b"one" } else { b"two" });
+                handle.discard()?;
+            }
+            assert!(records.is_empty());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn interrupted_replace_preserves_last_commit_and_lock() -> io::Result<()> {
         let temp = tempfile::tempdir()?;
         let root = temp.path().join("state");
         assert!(load(&root)?.is_empty());
         let mut record = Record::create(&root, b"first")?;
         record.replace(b"\xff\0")?;
+        record.settle(true)?;
         // Simulate process exit during the next, incomplete payload write.
-        record.file.write_all_at(b"\x0a\0torn", offset(FIRST))?;
+        record.file.write_all_at(b"\x0a\0torn", offset(0))?;
         assert!(load(&root)?.is_empty());
         drop(record);
         let (mut recovered, bytes) = load(&root)?.pop().unwrap();
         assert_eq!(bytes, b"\xff\0");
+        assert_eq!(recovered.outcome, Outcome::Completed);
         assert!(load(&root)?.is_empty());
         recovered.replace(b"")?;
         drop(recovered);
         let (record, bytes) = load(&root)?.pop().unwrap();
         assert!(bytes.is_empty());
+        assert_eq!(record.outcome, Outcome::Unknown);
         record.discard()?;
         drop(record);
         assert_eq!(fs::read_dir(root)?.count(), 0);
@@ -265,6 +327,7 @@ mod tests {
         fs::rename(&record.path, moved.join("old"))?;
         fs::write(&record.path, b"swapped")?;
         assert!(record.replace(b"third").is_err());
+        assert!(record.settle(true).is_err());
         assert!(record.discard().is_err());
         assert_eq!(fs::read(&record.path)?, b"swapped");
         fs::set_permissions(&moved, fs::Permissions::from_mode(0o755))?;
@@ -287,16 +350,17 @@ mod tests {
         let target = temp.path().join("target");
         fs::rename(&path, &target)?;
         symlink(&target, path)?;
-        fs::write(create()?, [FIRST, 2, 0, 1])?;
-        fs::write(create()?, [SECOND, 0, 0])?;
-        fs::write(create()?, [FIRST, 255, 255])?;
+        fs::write(create()?, [0xa0, 2, 0, 1])?;
+        fs::write(create()?, [0xa1, 0, 0])?;
+        fs::write(create()?, [0xa0, 255, 255])?;
+        fs::write(create()?, [0xb2, 1, 0, 1])?;
         fs::write(create()?, [0, 0, 0])?;
         File::options()
             .write(true)
             .open(create()?)?
             .set_len(2 + 2 * SLOT)?;
         assert!(load(&root)?.is_empty());
-        assert_eq!(fs::read_dir(root)?.count(), 8);
+        assert_eq!(fs::read_dir(root)?.count(), 9);
         Ok(())
     }
 }
