@@ -1,3 +1,4 @@
+mod history;
 mod recovery;
 
 use std::{
@@ -159,6 +160,7 @@ fn panel(jobs: &Jobs, holding: &Rc<Cell<bool>>) -> gtk::Popover {
     let history = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     history.append(&undo.widget);
     history.append(&redo.widget);
+    history.append(&history::button(jobs));
     content.append(&history);
     content.append(&recovery::preference());
     let list = gtk::Box::new(gtk::Orientation::Vertical, 12);

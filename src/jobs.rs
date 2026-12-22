@@ -18,6 +18,9 @@ use crate::local_recovery::{Action, Journal};
 use crate::transfer::DestinationGuard;
 use crate::undo::{Batch, History};
 
+mod history;
+pub(crate) use history::HistoryReview;
+
 pub(crate) type JobId = u64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -418,7 +421,7 @@ impl Jobs {
 
     pub fn remember(&self, batch: Batch) {
         if batch.len() > 0 {
-            let mut state = self.0.lock().unwrap();
+            let mut state = self.history_state();
             state.undo.push(batch);
             state.notify();
         }
