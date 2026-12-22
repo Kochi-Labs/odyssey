@@ -120,7 +120,11 @@ type VerifySource<'a> = &'a mut dyn FnMut(&Metadata) -> io::Result<()>;
 
 pub(super) enum Request<'a> {
     Copy(Option<VerifySource<'a>>),
-    TrackedCopy(VerifySource<'a>, &'a mut crate::local_recovery::Journal),
+    TrackedCopy(
+        VerifySource<'a>,
+        &'a mut crate::local_recovery::Journal,
+        &'a mut crate::undo::Batch,
+    ),
     Move(
         &'a mut crate::undo::Batch,
         &'a mut crate::local_recovery::Journal,
@@ -164,10 +168,12 @@ impl Batch {
     ) -> io::Result<()> {
         check(cancel)?;
         let original = source;
-        let (mut verify, mut history, journal) = match request {
+        let (mut verify, mut move_request, tracked) = match request {
             Request::Copy(check) => (check, None, None),
-            Request::TrackedCopy(check, journal) => (Some(check), None, Some(journal)),
-            Request::Move(undo, journal) => (None, Some(undo), Some(journal)),
+            Request::TrackedCopy(check, journal, undo) => {
+                (Some(check), None, Some((journal, undo)))
+            }
+            Request::Move(undo, journal) => (None, Some((undo, journal)), None),
         };
         let name = source.file_name().ok_or(io::ErrorKind::InvalidInput)?;
         let parent = directory(source.parent().ok_or(io::ErrorKind::InvalidInput)?, 0)?;
@@ -204,7 +210,7 @@ impl Batch {
             Err(error) => return Err(error.into()),
         }
 
-        if history.is_none() && meta.is_file() {
+        if move_request.is_none() && meta.is_file() {
             check(cancel)?;
             let (input, opened) = CopyBatch::open_source(
                 &parent,
@@ -219,18 +225,28 @@ impl Batch {
                     "Cannot restart a copy on this filesystem.",
                 ));
             }
-            if let Some(log) = journal {
+            let undo = tracked.map(|(log, undo)| {
                 log.allow_restart(&input, &opened, out);
-            }
-            return CopyBatch::copy_opened(
+                undo
+            });
+            let mut staged = None;
+            let output = CopyBatch::copy_opened(
                 input,
                 &opened,
                 out,
                 &CString::new(target_name.as_bytes())?,
                 progress,
                 || check(cancel),
-            )
-            .map(drop);
+                |file| {
+                    if undo.is_some() {
+                        staged = file.metadata().ok();
+                    }
+                },
+            )?;
+            if let Some(undo) = undo {
+                undo.copied(destination.join(target_name), out, output, staged);
+            }
+            return Ok(());
         }
 
         let base = pinned(out);
@@ -242,7 +258,7 @@ impl Batch {
             ));
         }
         let mut move_input = None;
-        if let Some(undo) = history.as_deref_mut() {
+        if let Some((undo, journal)) = move_request.as_mut() {
             // Pin the source before publication, including dangling symlinks.
             // Hand off this exact parent and the batch's shared destination,
             // never freshly opened paths that another process could replace.
@@ -273,7 +289,7 @@ impl Batch {
                     publish(&source, &target)
                 }) {
                 Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {
-                    journal.as_ref().unwrap().preflight_move()?;
+                    journal.preflight_move()?;
                     move_input = Some(item);
                     #[cfg(test)]
                     if let Some(change) = tests::BEFORE_STAGING.take() {
@@ -304,7 +320,7 @@ impl Batch {
         let mut copy = TreeCopy {
             cancel,
             progress,
-            moving: history.is_some(),
+            moving: move_request.is_some(),
             destination: out.metadata()?,
             outputs: &mut outputs,
         };
@@ -332,13 +348,11 @@ impl Batch {
             if let Some(node) = &manifest {
                 File::open(pinned(&stage.directory))?.sync_all()?;
                 File::open(&base)?.sync_all()?;
-                pending = journal.unwrap().ready_to_publish(
-                    stage.id(),
-                    &parent,
-                    &node.metadata,
-                    out,
-                    &root,
-                )?;
+                let (_, journal) = move_request
+                    .as_mut()
+                    .expect("only moves create a source manifest");
+                pending =
+                    journal.ready_to_publish(stage.id(), &parent, &node.metadata, out, &root)?;
             }
             check(cancel)?;
             verify_name(&staged, &root)?;
@@ -404,7 +418,10 @@ impl Batch {
         }
         // EXDEV moves are copy-and-remove operations. Their new inodes must
         // never be replayed as renames of the originals.
-        if let Some(undo) = history {
+        if let Some((undo, _)) = move_request {
+            undo.omit();
+        } else if let Some((_, undo)) = tracked {
+            // A folder or symlink has no single regular-file receipt.
             undo.omit();
         }
         Ok(())
@@ -685,6 +702,7 @@ impl TreeCopy<'_> {
                 &CString::new(name.as_bytes())?,
                 self.progress,
                 || check(self.cancel),
+                |_| {},
             )?
         } else {
             return Err(io::Error::new(

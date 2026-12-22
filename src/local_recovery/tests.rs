@@ -289,6 +289,7 @@ fn restart_revalidates_both_endpoints_and_never_replaces_targets() {
                     }
                 },
                 &mut journal,
+                &mut crate::undo::Batch::default(),
             ),
         );
         if case == "completed" {
