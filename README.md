@@ -149,7 +149,17 @@ Press **Ctrl+Shift+N** to create a folder or **F2** to rename one selected local
 
 For a regular file, choose **Change only the extension** to preview the full name. **Rename original** replaces the name, while **Save a copy** keeps both files. Both preserve the bytes. The extension can change which app opens a file. Use **Convert Image** ([#53](https://github.com/Kochi-Labs/odyssey/issues/53)) for image format conversion.
 
-For several local items, press **F2** or choose **Bulk Rename…**. **Find and replace** matches literal, case-sensitive text anywhere in each filename. **Number in list order** uses a prefix and starting number, keeping each file’s final extension. Choose **Preview** to review every name. Changing a field requires another preview.
+#### Bulk Rename
+
+Select several local items and press **F2** or choose **Bulk Rename…**. The preview updates as you type. Compare **Current name** with **New name** and check **Status**. Choose **Conflicts only** to see blocked rows or **Preview** to recheck immediately.
+
+1. **Find and case** controls whether literal, case-sensitive replacement and case conversion affect the full name, the name without its final extension, or just the extension. Leave **Find** empty to skip replacement. Case conversion runs next.
+2. **Number** adds a sequence before or after the name, or replaces the name. The sequence follows the selected rows in list order. Set the starting number, step, minimum digits and separator.
+3. **Prefix** and **Suffix** surround the numbered name before its final extension. Dotted folder names stay together. Changing an extension leaves file contents intact.
+
+For example, to turn `IMG_42.JPG` into `Trip-001-img_42.JPG`, choose **Name only**, **lowercase**, the prefix `Trip-`, **Before name**, and **3** digits. Keep the default start, step and separator.
+
+If more than 64 names will change, the preview warns that Undo keeps only the last 64 successful renames. Use batches of 64 or fewer to keep every change in the latest batch undoable.
 
 **Rename** is available once all proposed names are valid and free. Swaps and chains that reuse a selected name require separate batches. Odyssey checks again before queuing. In **Operations**, cancel remaining items or open **View Errors** to see individual failures. Completed renames survive cancellation.
 
