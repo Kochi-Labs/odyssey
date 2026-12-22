@@ -361,6 +361,9 @@ msgstr "ഷെൽ അടച്ചു"
 msgid "Terminal"
 msgstr "ടെർമിനൽ"
 
+msgid "Paste cancelled. Use up to 64 KiB of text."
+msgstr "ഒട്ടിക്കൽ റദ്ദാക്കി. പരമാവധി 64 KiB വാചകം ഉപയോഗിക്കുക."
+
 msgid "Paste multiple lines into the terminal?"
 msgstr "ടെർമിനലിൽ ഒന്നിലധികം വരികൾ ഒട്ടിക്കണോ?"
 

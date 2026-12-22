@@ -361,6 +361,9 @@ msgstr "Interpréteur de commandes fermé"
 msgid "Terminal"
 msgstr "Terminal"
 
+msgid "Paste cancelled. Use up to 64 KiB of text."
+msgstr "Collage annulé. Utilisez au maximum 64 Kio de texte."
+
 msgid "Paste multiple lines into the terminal?"
 msgstr "Coller plusieurs lignes dans le terminal ?"
 

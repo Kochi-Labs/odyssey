@@ -63,6 +63,35 @@ impl Zoom {
     }
 }
 
+const PASTE_LIMIT: usize = 64 * 1024;
+
+#[derive(Debug, PartialEq, Eq)]
+enum PasteError {
+    Unavailable,
+    TooLarge,
+}
+
+async fn read_paste(input: &gio::InputStream) -> Result<glib::GString, PasteError> {
+    // Probe one byte beyond the limit. Never paste a truncated command, or
+    // expand an unbounded clipboard into a still larger escaped review.
+    let mut bytes = Vec::new();
+    loop {
+        let remaining = PASTE_LIMIT - bytes.len();
+        let chunk = input
+            .read_bytes_future((remaining + 1).min(8192), glib::Priority::DEFAULT)
+            .await
+            .map_err(|_| PasteError::Unavailable)?;
+        if chunk.len() > remaining {
+            return Err(PasteError::TooLarge);
+        }
+        if chunk.is_empty() {
+            // Decode only after EOF, as a multibyte character may span chunks.
+            return glib::GString::from_utf8_checked(bytes).map_err(|_| PasteError::Unavailable);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+}
+
 fn paste_review(text: &str) -> Option<String> {
     // Control keys can accept a command or change the current input.
     // Make invisible characters visible only in the review, never rewrite
@@ -289,13 +318,33 @@ impl Session {
         }
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
-            let Ok(Some(text)) = clipboard.read_text_future().await else {
+            let Ok((input, _)) = clipboard
+                .read_future(
+                    &["text/plain;charset=utf-8", "text/plain"],
+                    glib::Priority::DEFAULT,
+                )
+                .await
+            else {
                 return;
             };
+            let paste = read_paste(&input).await;
+            drop(input);
             let ready = |s: &Rc<Session>| s.state.get() == State::Running && s.widget().is_mapped();
             let Some(session) = weak.upgrade().filter(ready) else {
                 return;
             };
+            let text = match paste {
+                Ok(text) => text,
+                Err(PasteError::Unavailable) => return,
+                Err(PasteError::TooLarge) => {
+                    let message = tr("Paste cancelled. Use up to 64 KiB of text.");
+                    session.status.set_label(&message);
+                    session.status.set_tooltip_text(Some(&message));
+                    return;
+                }
+            };
+            session.status.set_label(&tr("Terminal"));
+            session.status.set_tooltip_text(None);
             if let Some(preview) = paste_review(&text) {
                 let Some(window) = session.widget().root().and_downcast::<gtk::Window>() else {
                     return;
@@ -698,6 +747,37 @@ mod tests {
         assert_eq!(Zoom::Out.scale(0.6), 0.6);
         assert_eq!(Zoom::Reset.scale(1.4), 1.);
         assert_eq!(Zoom::Out.scale(Zoom::In.scale(1.)), 1.);
+    }
+
+    #[test]
+    fn paste_stream_is_bounded_before_expanding_controls() {
+        glib::MainContext::new().block_on(async {
+            let read = |bytes| gio::MemoryInputStream::from_bytes(&glib::Bytes::from_owned(bytes));
+            let exact = read(vec![0x1b; PASTE_LIMIT]);
+            let accepted = read_paste(exact.upcast_ref()).await.unwrap();
+            assert_eq!(accepted.len(), PASTE_LIMIT);
+            assert!(paste_review(&accepted).unwrap().len() > PASTE_LIMIT);
+            for length in [PASTE_LIMIT + 1, PASTE_LIMIT * 3] {
+                let oversized = read(vec![0x1b; length]);
+                assert_eq!(
+                    read_paste(oversized.upcast_ref()).await,
+                    Err(PasteError::TooLarge)
+                );
+                assert_eq!(oversized.tell(), (PASTE_LIMIT + 1) as i64);
+            }
+            let unicode = format!("{}🌎", "a".repeat(8191));
+            let split = read(unicode.clone().into_bytes());
+            assert_eq!(
+                read_paste(split.upcast_ref()).await.unwrap().as_str(),
+                unicode
+            );
+            for invalid in [vec![0xff], b"one\0two".to_vec()] {
+                assert_eq!(
+                    read_paste(read(invalid).upcast_ref()).await,
+                    Err(PasteError::Unavailable)
+                );
+            }
+        });
     }
 
     #[test]

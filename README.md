@@ -16,9 +16,9 @@ Each time measures launch until the app reports the full file count on a running
 
 These are medians from ten warm launches per app and folder size **on AC power**. CPU covers the main process through the count. RAM is its resident memory four seconds later. See the [test conditions and limitations](#five-manager-measurements), [raw results](https://github.com/Kochi-Labs/odyssey/pull/246) and [separate battery measurements](#launch-on-ac-and-battery).
 
-[Current AC and battery results](#launch-on-ac-and-battery) · [Earlier battery results](#battery-performance) · [Browsing 100,000 files](#browsing-100000-files-on-battery) · [Reproduce the measurements](#reproduce-the-measurements)
+[Battery screening](#battery-screening) · [Earlier AC and battery results](#launch-on-ac-and-battery) · [Earlier battery results](#battery-performance) · [Browsing 100,000 files](#browsing-100000-files-on-battery) · [Reproduce the measurements](#reproduce-the-measurements)
 
-The [implementation plan](docs/superpowers/plans/2026-12-23-file-manager.md) tracks recovery, performance, desktop workflows and independent testing. See [release evidence](docs/quality-evidence.md) for qualification limits.
+The [implementation plan](docs/superpowers/plans/2026-12-23-file-manager.md) tracks recovery, performance, desktop workflows and independent testing. See [release evidence](docs/quality-evidence.md) for qualification limits and the [independent test worksheets](docs/quality-gate.md#prepare-independent-sessions) for study preparation.
 
 ## Run locally
 
@@ -168,7 +168,7 @@ The UTF-8 configuration file is limited to 64 KiB and 64 actions. Each action ac
 
 In a build with `terminal-panel`, press **Ctrl+Shift+P** and choose **Terminal Panel** in a local folder. Each tab can run its own shell. Hiding it keeps the session alive. **Restart Here** starts a fresh shell in the active folder. **Ctrl+Shift+F6** returns focus to files.
 
-Use **Ctrl++**, **Ctrl+-** and **Ctrl+0** or the panel controls to zoom the current terminal from 60% to 240% or reset its size. Paste review displays control and directional characters so you can inspect them before sending the original text to the shell.
+Use **Ctrl++**, **Ctrl+-** and **Ctrl+0** or the panel controls to zoom the current terminal from 60% to 240% or reset its size. Paste review displays control and directional characters so you can inspect them before sending the original text to the shell. Terminal pastes above 64 KiB are rejected in full.
 
 Right-click empty space in a local folder or a single folder row and choose **Open in Terminal**. Odyssey sets the working directory directly. Set `TERMINAL` to an executable name or path to override the desktop choice. Otherwise Odyssey looks for `xdg-terminal-exec`, then `x-terminal-emulator`, then common installed terminals.
 
@@ -662,6 +662,15 @@ The same binary completed **10,000 consecutive launches with zero failures** on 
 
 Both smaller folders missed the 50 MiB RSS goal. The 10 ms CPU counter resolution and run-to-run timing variation limit conclusions about small differences. This build still needs a separate battery comparison.
 
+### Battery screening
+
+The 23 December screening compared the default Rust release at `eaf0313` with a staged build at `71a0860`. Each folder size had two alternating pairs. The laptop was discharging under the balanced profile. Times below are medians from a fresh process to the full sorted count. These short runs cannot qualify a release.
+
+- **1,000 files** took 221.30 ms, up from 207.55 ms. CPU through the count rose from 170 to 210 ms. Four-second CPU rose from 180 to 215 ms, crossing the relative CPU regression limit. Settled RSS fell from 60.84 to 60.60 MiB.
+- **100,000 files** took 182.60 ms, down from 200.25 ms. Both CPU measurements fell from 245 to 230 ms. Settled and peak RSS went from 62.32 to 62.40 MiB.
+
+Both workloads missed the 150 ms CPU and 50 MiB RSS targets. All eight launches had zero idle CPU ticks. A separate smaller-shadow experiment also missed both targets and was removed. The later network safeguards and new desktop workflows require another battery series. See the [screening notes and raw samples](docs/benchmarks/2026-12-23-screening.md).
+
 ### Launch on AC and battery
 
 We compared `7961e5f` with `ccdc0b2` (release binary SHA-256 prefix `0a15ec61bd98`) on a Core Ultra 5 125H with Fedora 44, Btrfs on NVMe, GTK 4.22.5, Cairo, Adwaita and AT-SPI. Each pair started two fresh processes in alternating order on a running desktop. Load time ends at the full sorted count. RSS and settled CPU were sampled four seconds later. CPU counters advance in 10 ms steps. [Paired measurements](https://github.com/Kochi-Labs/odyssey/pull/203)
@@ -1027,6 +1036,8 @@ The timer starts when the harness launches the file manager on a running desktop
 The Rust probe also reports `settled_memory` at four seconds and `return_memory` after scrolling and two more trips up and back. Linux reports private and shared pages in `smaps_rollup`. Proportional set size (PSS) counts each shared page in proportion to the processes using it. Anonymous, file-backed and shared-memory pages from `status` describe the same process by backing type. These groups overlap. Shared memory can include Wayland buffers, and the probe excludes separate compositor and GPU allocations. Missing counters produce `null`. The RSS target still applies to the full resident set.
 
 To check startup stability, run `"$bench" --stress 1000 --files 1000 target/release/odyssey`. Each fresh process must show the exact visible count, paint the requested folder and exit successfully after closing the only tab. The run stops at the first failure and reports its launch number. The desktop and folder are reused. The JSON keeps count and first-frame samples in launch order and reports the median, nearest-rank p95 and extremes in milliseconds.
+
+On AC, the staged default release at `962cc6b` (SHA-256 prefix `1960d02c1a4f`) passed [1,000 consecutive launches](docs/benchmarks/2026-12-23-stress.json) with 1,000 visible files on the Fedora 44 host. The full count took 154.32 ms by median, 260.65 ms at p95 and 604.29 ms at worst. The first populated frame took 115.72 ms by median and 189.55 ms at p95. Other builds ran during part of the test. This checks reliability on a private Wayland desktop and leaves battery performance and system integration open.
 
 On battery, release `c6b320a` (SHA-256 prefix `b4fe8e358381`) ran on a Core Ultra 5 125H with Fedora 44, GTK 4.22.5, Cairo, Adwaita and AT-SPI. Each fixture also contained one hidden file.
 

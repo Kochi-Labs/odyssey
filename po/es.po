@@ -361,6 +361,9 @@ msgstr "El intérprete de órdenes se ha cerrado"
 msgid "Terminal"
 msgstr "Terminal"
 
+msgid "Paste cancelled. Use up to 64 KiB of text."
+msgstr "Pegado cancelado. Use un máximo de 64 KiB de texto."
+
 msgid "Paste multiple lines into the terminal?"
 msgstr "¿Pegar varias líneas en la terminal?"
 

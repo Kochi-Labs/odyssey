@@ -708,6 +708,9 @@ msgstr ""
 msgid "Terminal"
 msgstr ""
 
+msgid "Paste cancelled. Use up to 64 KiB of text."
+msgstr ""
+
 msgid "Paste multiple lines into the terminal?"
 msgstr ""
 

@@ -359,6 +359,9 @@ msgstr "Shell beendet"
 msgid "Terminal"
 msgstr "Terminal"
 
+msgid "Paste cancelled. Use up to 64 KiB of text."
+msgstr "Einfügen abgebrochen. Verwenden Sie höchstens 64 KiB Text."
+
 msgid "Paste multiple lines into the terminal?"
 msgstr "Mehrere Zeilen ins Terminal einfügen?"
 
