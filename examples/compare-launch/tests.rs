@@ -15,7 +15,10 @@ fn sample(files: u32, arm: usize) -> Value {
         "ticks_per_second": 100, "idle_cpu_ticks": 0, "idle_window_s": 3.,
         "launch_to_observed_count_ms": 200, "navigation_to_observed_count_ms": 300,
         "launch_to_first_populated_frame_ms": 120, "launch_cpu_ms": 100,
-        "settled_cpu_ms": 110, "resident_mib": 60, "peak_resident_mib": 61
+        "settled_cpu_ms": 110, "resident_mib": 60, "peak_resident_mib": 61,
+        "binary_bytes": 4000000, "navigation_to_first_populated_frame_ms": 145,
+        "navigation_resident_mib": 62, "post_scroll_resident_mib": 63,
+        "return_resident_mib": 64
     })
 }
 
@@ -68,7 +71,7 @@ fn tolerates_one_cpu_tick_and_flags_each_regression() {
         .0,
         ExitCode::SUCCESS
     );
-    for key in TIMES.into_iter().chain([CPU, SETTLED, RSS, PEAK]) {
+    for key in TIMES.into_iter().chain([CPU, SETTLED]).chain(MEMORY) {
         let opts = parse("--pairs 1");
         let base = sample(1000, 0);
         let mut new = sample(1000, 1);
@@ -127,6 +130,11 @@ fn rejects_incomplete_or_mismatched_observations() {
         ("binary_sha256", json!("wrong")),
         ("ready_desktop", json!(false)),
         ("idle_cpu_ticks", json!(1)),
+        ("navigation_resident_mib", Value::Null),
+        ("post_scroll_resident_mib", Value::Null),
+        ("return_resident_mib", json!(0)),
+        ("navigation_to_first_populated_frame_ms", json!(-1)),
+        ("binary_bytes", json!(0)),
         (RSS, Value::Null),
         (CPU, json!(false)),
         ("idle_window_s", json!(2.9)),
@@ -138,6 +146,36 @@ fn rejects_incomplete_or_mismatched_observations() {
         assert!(
             validate(&row, 1000, "before", true, 100, "generated").is_err(),
             "{key}"
+        );
+    }
+}
+
+#[test]
+fn p95_uses_nearest_rank_and_an_exclusive_boundary() {
+    for (pairs, outliers, failed) in [(19, 1, true), (20, 1, false), (20, 2, true), (40, 2, false)]
+    {
+        let mut i = 0;
+        let (code, _) = run(&format!("--pairs {pairs} --max-p95-ms 200"), |_, row| {
+            row[LOAD] = json!(if i % pairs < outliers { 200 } else { 199 });
+            i += 1;
+        });
+        assert_eq!(code, ExitCode::from(u8::from(failed)));
+    }
+}
+
+#[test]
+fn invalid_budgets_are_rejected() {
+    for flag in [
+        "--max-p95-ms 0",
+        "--max-cpu-ms -1",
+        "--rss-pct NaN",
+        "--time-pct inf",
+        "--pairs 0",
+    ] {
+        let args = format!("base new --output pairs.jsonl {flag}");
+        assert!(
+            options(args.split_whitespace().map(OsString::from)).is_err(),
+            "{flag}"
         );
     }
 }
