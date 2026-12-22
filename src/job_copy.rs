@@ -8,7 +8,7 @@ use std::{
         fd::{AsFd, AsRawFd},
         unix::{
             ffi::OsStrExt,
-            fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+            fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
         },
     },
     path::{Path, PathBuf},
@@ -178,6 +178,39 @@ fn open_stage_directory(path: &Path) -> io::Result<File> {
 
 pub(crate) fn fd_path(file: &File) -> PathBuf {
     PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()))
+}
+
+// Directory-producing operations need a pinned private parent. Their public
+// name is only created at commit, never while files are being prepared.
+pub(crate) struct PrivateStage {
+    path: PathBuf,
+    pub(crate) dir: File,
+}
+
+impl PrivateStage {
+    pub(crate) fn new(parent: &File, prefix: &str) -> io::Result<Self> {
+        let path = tempfile::Builder::new()
+            .prefix(prefix)
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir_in(fd_path(parent))?
+            .keep();
+        let dir = open_stage_directory(&path)?;
+        let stage = Self { path, dir };
+        let meta = stage.dir.metadata()?;
+        // SAFETY: geteuid takes no arguments.
+        if meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o022 != 0 {
+            return Err(io::Error::other(
+                "Destination cannot protect a private staging folder.",
+            ));
+        }
+        Ok(stage)
+    }
+}
+
+impl Drop for PrivateStage {
+    fn drop(&mut self) {
+        remove_empty_stage(&self.path, &self.dir);
+    }
 }
 
 pub(crate) enum Stage {

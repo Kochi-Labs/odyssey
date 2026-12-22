@@ -19,9 +19,9 @@ fn queued_and_running_cancellation_preserve_exactly_unfinished_items() {
     // Drive drain ourselves so cancellation cannot race a real worker.
     let submit = |batch: &Arc<Batch>| {
         let mut state = jobs.0.lock().unwrap();
-        state.check_undo(batch).unwrap();
+        state.check_history(batch, batch.is_redo()).unwrap();
         state.worker_live = true;
-        jobs.submit_undo(&mut state, batch).unwrap()
+        jobs.submit_history(&mut state, batch).unwrap()
     };
     let initial = jobs.latest_undo().unwrap();
     let queued = submit(&initial);
@@ -61,4 +61,60 @@ fn queued_and_running_cancellation_preserve_exactly_unfinished_items() {
     assert_eq!(fs::read(file("a")).unwrap(), b"a");
     assert_eq!(fs::read(file("c")).unwrap(), b"c");
     assert_eq!(jobs.snapshots()[2].completed, 1);
+}
+
+#[test]
+fn concurrent_rename_does_not_absorb_or_erase_an_in_progress_redo() {
+    let root = tempfile::tempdir().unwrap();
+    let file = |name: &str| root.path().join(name);
+    let jobs = Jobs::default();
+    let mut batch = Batch::default();
+    for (from, to) in [("a", "b"), ("c", "d")] {
+        fs::write(file(from), from).unwrap();
+        batch
+            .rename_checked(&RenameSource::read(file(from)).unwrap(), file(to))
+            .unwrap();
+    }
+    jobs.remember(batch);
+    let prepare = |batch: &Arc<Batch>| {
+        let mut state = jobs.0.lock().unwrap();
+        state.worker_live = true;
+        jobs.submit_history(&mut state, batch).unwrap()
+    };
+    prepare(&jobs.latest_undo().unwrap());
+    jobs.clone().drain();
+    let redo = jobs.latest_redo().unwrap();
+    let queued = prepare(&redo);
+    jobs.cancel(queued);
+    jobs.clone().drain();
+    assert!(jobs.latest_undo().is_none());
+    assert!(jobs.redo(&redo).is_err());
+    prepare(&jobs.latest_redo().unwrap());
+    {
+        let mut state = jobs.0.lock().unwrap();
+        let mut work = state.pending.pop_front().unwrap();
+        let mut next = work.next;
+        let queue = jobs.clone();
+        let x = file("x");
+        let y = file("y");
+        fs::write(&x, "concurrent").unwrap();
+        work.next = Box::new(move |cancel, progress, batch| {
+            let result = next(cancel, progress, batch);
+            if x.exists() {
+                queue.remember(Batch::rename(x.clone(), y.clone()).unwrap());
+            }
+            result
+        });
+        state.pending.push_back(work);
+    }
+    jobs.clone().drain();
+    assert!(jobs.latest_redo().is_none());
+    let inverse = jobs.latest_undo().unwrap();
+    assert_eq!(inverse.len(), 2);
+    prepare(&inverse);
+    jobs.clone().drain();
+    assert_eq!(fs::read(file("a")).unwrap(), b"a");
+    assert_eq!(fs::read(file("c")).unwrap(), b"c");
+    assert_eq!(fs::read(file("y")).unwrap(), b"concurrent");
+    assert_eq!(jobs.latest_undo().unwrap().len(), 1);
 }

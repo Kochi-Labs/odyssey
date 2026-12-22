@@ -182,6 +182,16 @@ impl Grid {
             None
         };
         if let Some(pos) = previewed.or(focus) {
+            // A cached preview can appear before the next frame clock tick.
+            // Focus an already mapped tile now so the first arrow key starts
+            // there. Unbound tiles still need the scroll and tick fallback.
+            if strip
+                && let Some(row) = active.rows.bound_row(pos)
+                && row.is_mapped()
+                && row.grab_focus()
+            {
+                return;
+            }
             active.rows.focus_position(&active.grid, pos);
         } else {
             active.grid.grab_focus();
@@ -376,7 +386,8 @@ impl Tile {
         });
         if !visible {
             if self.request.take().is_some() {
-                self.icon.set_icon_name(Some("image-x-generic"));
+                let (mime, _) = gio::content_type_guess(Some(info.display_name().as_str()), None);
+                self.icon.set_from_gicon(&gio::content_type_get_icon(&mime));
             }
         } else if self.request.borrow().is_none() {
             let Some(request) = thumbnails::request(info, file, &self.icon) else {
@@ -411,13 +422,17 @@ impl Tile {
         let (mime, _) = gio::content_type_guess(Some(name.as_str()), None);
         self.icon.set_from_gicon(&gio::content_type_get_icon(&mime));
         if (thumbnails || remote)
-            && matches!(mime.as_str(), "image/png" | "image/jpeg")
+            && !info.boolean(gio::FILE_ATTRIBUTE_STANDARD_IS_SYMLINK)
+            && !crate::read_denied(&info)
             && info.file_type() == gio::FileType::Regular
             && let Some(file) = info
                 .attribute_object("standard::file")
                 .and_downcast::<gio::File>()
-            && ((thumbnails && file.is_native())
+            && ((thumbnails
+                && file.is_native()
+                && (crate::inspect::image_mime(&mime) || crate::inspect::desktop_thumbnail(&mime)))
                 || (remote
+                    && crate::inspect::image_mime(&mime)
                     && crate::inspect::thumbnail_candidate(&info)
                     && crate::inspect::remote(&file)))
         {

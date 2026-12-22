@@ -87,6 +87,15 @@ listview.odyssey-list > row:selected {
 .odyssey-file-detail { color: alpha(@od_ink, 0.72); }
 .odyssey-file-icon { color: alpha(@od_ink, 0.72); }
 .odyssey-folder-icon { color: @od_accent; }
+.od-large listview.odyssey-list, .od-large gridview { font-size: 115%; }
+.od-roomy listview.odyssey-list > row { padding: 4px 0; }
+.od-lines listview.odyssey-list > row { border-bottom: 1px solid alpha(@od_ink,0.24); }
+.od-contrast .odyssey-path, .od-contrast .odyssey-file-detail, .od-contrast .odyssey-status,
+.od-contrast .odyssey-file-headings, .od-contrast .odyssey-section-label { color: @od_ink; }
+.od-contrast listview.odyssey-list > row:selected, .od-contrast gridview > child:selected {
+    outline: 2px solid currentColor;
+    outline-offset: -2px;
+}
 "#;
 
 pub(super) fn install() {

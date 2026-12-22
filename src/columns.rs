@@ -97,6 +97,7 @@ pub(super) struct Tab {
     columns: gio::SimpleAction,
     split: gio::SimpleAction,
     switch: gio::SimpleAction,
+    open_other: gio::SimpleAction,
     wide: Cell<bool>,
     jobs: Jobs,
 }
@@ -107,14 +108,9 @@ impl Tab {
         window: &gtk::ApplicationWindow,
         directory: Directory,
         jobs: &Jobs,
+        history: FolderHistory,
     ) -> Rc<Self> {
-        let page = Rc::new(crate::browser_page(
-            app,
-            window,
-            directory,
-            jobs,
-            FolderHistory::default(),
-        ));
+        let page = Rc::new(crate::browser_page(app, window, directory, jobs, history));
         let tab = Rc::new(Self {
             content: gtk::Box::new(gtk::Orientation::Vertical, 0),
             title: gtk::Label::builder()
@@ -128,6 +124,7 @@ impl Tab {
             columns: gio::SimpleAction::new_stateful("column-view", None, &false.to_variant()),
             split: gio::SimpleAction::new_stateful("split-view", None, &false.to_variant()),
             switch: gio::SimpleAction::new("switch-pane", None),
+            open_other: gio::SimpleAction::new("open-folder-other-pane", None),
             wide: Cell::new(true),
             jobs: jobs.clone(),
         });
@@ -146,6 +143,11 @@ impl Tab {
             #[weak]
             tab,
             move |_, _| tab.switch_pane()
+        ));
+        tab.open_other.connect_activate(glib::clone!(
+            #[weak]
+            tab,
+            move |_, _| tab.open_in_other_pane()
         ));
         tab
     }
@@ -175,6 +177,7 @@ impl Tab {
         window.add_action(&self.columns);
         window.add_action(&self.split);
         window.add_action(&self.switch);
+        window.add_action(&self.open_other);
         let page = self.active();
         for name in page.actions.list_actions() {
             if let Some(action) = page.actions.lookup_action(&name) {
@@ -186,7 +189,12 @@ impl Tab {
     fn update_title(&self, page: &Page) {
         self.title.set_label(&page.title.label());
         if let Some(folder) = page.directory.file() {
-            self.title.set_tooltip_text(Some(&folder.parse_name()));
+            let location = if folder.is_native() {
+                folder.parse_name()
+            } else {
+                crate::places::library::label_for_uri(&folder.uri()).into()
+            };
+            self.title.set_tooltip_text(Some(&location));
         }
     }
 
@@ -195,19 +203,27 @@ impl Tab {
     }
 
     fn toggle_view(self: &Rc<Self>, mode: Mode) {
+        if self.mode() == Some(mode) {
+            self.set_view(None, None);
+        } else if mode == Mode::Columns {
+            self.set_view(Some(Mode::Columns), None);
+        } else if let Some(folder) = self.active().directory.file() {
+            self.restore_split(&folder, FolderHistory::default());
+        }
+    }
+
+    pub(super) fn restore_split(
+        self: &Rc<Self>,
+        folder: &gio::File,
+        history: FolderHistory,
+    ) -> Option<Rc<Page>> {
+        let right = self.new_page(folder, history)?;
+        self.set_view(Some(Mode::Split), Some(right.clone()));
+        Some(right)
+    }
+
+    fn set_view(self: &Rc<Self>, mode: Option<Mode>, second: Option<Rc<Page>>) {
         let page = self.active();
-        let enable = self.mode() != Some(mode);
-        let second = if enable && mode == Mode::Split {
-            let Some(folder) = page.directory.file() else {
-                return;
-            };
-            let Some(second) = self.new_page(&folder, FolderHistory::default()) else {
-                return;
-            };
-            Some(second)
-        } else {
-            None
-        };
         // Switching layouts always keeps the active page and its history.
         if let Some(mut strip) = self.strip.take() {
             strip.remove(strip.index(&page).unwrap());
@@ -219,7 +235,7 @@ impl Tab {
             self.content.remove(&page.content);
             self.wide.set(page.places.is_active());
         }
-        if enable {
+        if let Some(mode) = mode {
             page.content.add_css_class("focused-column");
             let mut strip = Strip::new(mode);
             strip.append(self, page.clone());
@@ -236,24 +252,65 @@ impl Tab {
             self.content.append(&page.content);
         }
         self.columns
-            .set_state(&(enable && mode == Mode::Columns).to_variant());
-        let split = enable && mode == Mode::Split;
+            .set_state(&(mode == Some(Mode::Columns)).to_variant());
+        let split = mode == Some(Mode::Split);
         self.split.set_state(&split.to_variant());
         self.switch.set_enabled(split);
         page.focus_files();
     }
 
-    fn switch_pane(&self) {
-        let other = {
-            let state = self.strip.borrow();
-            let Some(strip) = state.as_ref() else { return };
-            strip
-                .pages
-                .iter()
-                .find(|p| !Rc::ptr_eq(p, &self.active()))
-                .cloned()
+    // Resolve a pointer press against its own pane, even when a different
+    // pane or column currently owns the selection and keyboard shortcuts.
+    pub(super) fn folder_at(&self, widget: &gtk::Widget) -> Option<gio::File> {
+        let find = |page: &Rc<Page>| {
+            if !widget.is_ancestor(page.file_widget()) {
+                return None;
+            }
+            let (pos, _) = page.view.file_rows(&page.rows).row_at(widget)?;
+            crate::tabs::folder_at(page, pos)
         };
-        if let Some(other) = other {
+        match self.strip.borrow().as_ref() {
+            Some(strip) => strip.pages.iter().find_map(find),
+            None => find(&self.active()),
+        }
+    }
+
+    pub(super) fn split_pages(&self) -> Option<[Rc<Page>; 2]> {
+        let state = self.strip.borrow();
+        let strip = state.as_ref().filter(|strip| strip.mode == Mode::Split)?;
+        let [left, right] = strip.pages.as_slice() else {
+            return None;
+        };
+        Some([left.clone(), right.clone()])
+    }
+
+    fn other_pane(&self) -> Option<Rc<Page>> {
+        let [left, right] = self.split_pages()?;
+        Some(if Rc::ptr_eq(&left, &self.active()) {
+            right
+        } else {
+            left
+        })
+    }
+
+    fn switch_pane(&self) {
+        if let Some(other) = self.other_pane() {
+            self.focus(&other);
+        }
+    }
+
+    fn open_in_other_pane(self: &Rc<Self>) {
+        // An action retained by a menu must never navigate a background tab.
+        if !self.content.is_mapped() {
+            return;
+        }
+        let Some(folder) = crate::tabs::selected_folder(&self.active()) else {
+            return;
+        };
+        if let Some(other) = self.other_pane() {
+            self.focus(&other);
+            other.directory.open(&folder);
+        } else if let Some(other) = self.restore_split(&folder, FolderHistory::default()) {
             self.focus(&other);
         }
     }
@@ -278,7 +335,18 @@ impl Tab {
         }
     }
 
-    fn focus(&self, page: &Rc<Page>) {
+    pub(super) fn focus(&self, page: &Rc<Page>) {
+        // A pane can disappear while a switcher is open. Never install its
+        // actions on a tab to which it no longer belongs.
+        if !Rc::ptr_eq(&self.active(), page)
+            && self
+                .strip
+                .borrow()
+                .as_ref()
+                .is_none_or(|s| s.index(page).is_none())
+        {
+            return;
+        }
         self.activate(page);
         if !self.content.is_mapped() {
             return;

@@ -18,7 +18,7 @@ fn same(a: char, b: char, case_sensitive: bool) -> bool {
 // Remember only the most recent star. If the next literal fails, consume one
 // more Unicode character with that star and retry its suffix. This avoids
 // recursive backtracking and allocating a lowercase copy of every filename.
-fn matches(pattern: &str, name: &str, case_sensitive: bool) -> bool {
+pub(crate) fn matches(pattern: &str, name: &str, case_sensitive: bool) -> bool {
     let mut tokens = pattern.chars();
     let mut text = name.chars();
     let mut star = None;

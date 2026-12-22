@@ -54,6 +54,21 @@ fn gallery_follows_selection_and_releases_images() {
             model.select_item(1, true);
             switch("gallery");
             assert_eq!(window.action_state("view"), Some("gallery".to_variant()));
+            // If GTK has already mapped the selected tile, a key press can
+            // arrive before the next tick or the asynchronous image decode.
+            if let Some(grid) = strip()
+                && find(grid.upcast_ref(), &|l: &gtk::Label| {
+                    l.is_mapped() && l.text() == "b.png"
+                })
+                .is_some()
+            {
+                assert!(
+                    grid.focus_child().is_some_and(|row| {
+                        find(&row, &|l: &gtk::Label| l.text() == "b.png").is_some()
+                    }),
+                    "mapped gallery row must receive keyboard focus immediately"
+                );
+            }
             wait_for(|| preview().is_some_and(|p| p.intrinsic_width() == 400));
             let grid = strip().unwrap();
             assert_eq!(grid.orientation(), gtk::Orientation::Horizontal);
@@ -77,7 +92,14 @@ fn gallery_follows_selection_and_releases_images() {
                 })
                 .is_some()
             });
+            // A sibling monitor event must preserve zoom and the original texture.
             let first = preview().unwrap().downgrade();
+            fs::write(folder.join("d.txt"), "unrelated").unwrap();
+            wait_for(|| model.n_items() == 4);
+            fs::remove_file(folder.join("d.txt")).unwrap();
+            wait_for(|| model.n_items() == 3);
+            glib::MainContext::default().block_on(glib::timeout_future(Duration::from_millis(155)));
+            assert!(first.upgrade().is_some() && preview() == first.upgrade());
             for pos in [0, 1, 2, 1, 0] {
                 model.select_item(pos, true);
             }

@@ -188,6 +188,20 @@ fn grouping_preserves_file_actions_and_folder_choices() {
             assert_eq!(model.selection().size(), 6);
             directory.show_hidden(true);
             assert_eq!(names(&directory)[5], Path::new(".env"));
+            directory.set_filter(
+                "jpg",
+                crate::directory::SearchOptions {
+                    mode: crate::directory::NameMode::Extension,
+                    kind: crate::directory::ItemKind::Files,
+                    ..Default::default()
+                },
+            );
+            assert_eq!(
+                names(&directory),
+                [Path::new("cover.JPG"), Path::new("other.jpg")]
+            );
+            assert_eq!(model.selection().size(), 2);
+            wait_for(|| heading(list, "JPG") && !heading(list, "PNG"));
             directory.set_filter_text("cover");
             assert_eq!(model.n_items(), 2);
             wait_for(|| heading(list, "JPG") && heading(list, "PNG"));

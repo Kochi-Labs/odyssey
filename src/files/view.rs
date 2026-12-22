@@ -1,5 +1,6 @@
 //! Display changes update only GTK's bounded set of recycled rows.
 mod preferences;
+pub(crate) use preferences::appearance;
 
 use std::{
     cell::{Cell, RefCell},
@@ -27,6 +28,10 @@ pub(super) enum Mode {
     Compact,
     Icons,
     Gallery,
+}
+
+pub(crate) fn view_modes() -> impl Iterator<Item = (&'static str, &'static str)> {
+    Mode::ALL.into_iter().map(Mode::definition)
 }
 
 impl Mode {
@@ -317,9 +322,7 @@ impl View {
                         && view
                             .directory
                             .upgrade()
-                            .and_then(|dir| dir.file())
-                            .as_ref()
-                            .is_some_and(crate::inspect::remote),
+                            .is_some_and(|dir| crate::network::remote(&dir)),
                 );
                 thumbnails.set_enabled(
                     visible
@@ -467,7 +470,11 @@ impl View {
             .append(Some("Details Columns…"), Some("win.columns"));
         let navigation = gio::Menu::new();
         navigation.append(Some("Refresh Folder"), Some("win.refresh"));
+        navigation.append(Some("Toggle Places"), Some("win.toggle-places"));
+        navigation.append(Some("Appearance…"), Some("win.appearance"));
+        navigation.append(Some("Find a Command…"), Some("win.commands"));
         navigation.append(Some("Keyboard Shortcuts"), Some("win.shortcut-guide"));
+        navigation.append(Some("About Odyssey"), Some("win.support"));
         self.menu.append_section(None, &navigation);
         let button = gtk::MenuButton::builder().label("View").build();
         let menu = self.menu.clone();
@@ -501,6 +508,29 @@ impl View {
                 #[strong]
                 update,
                 move |_| update(&body)
+            ));
+        }
+        if let Some(directory) = self.directory.upgrade() {
+            directory.connect_status_notify(glib::clone!(
+                #[weak(rename_to = view)]
+                self,
+                #[weak]
+                remote,
+                #[weak]
+                body,
+                move |dir| {
+                    if dir.is_local() {
+                        return;
+                    }
+                    let available = crate::network::remote(dir);
+                    if !available && remote.state().is_some_and(|s| s == true.to_variant()) {
+                        remote.set_state(&false.to_variant());
+                        view.grid.remote_thumbnails(false);
+                    }
+                    remote.set_enabled(
+                        available && body.get_visible() && view.layout.get().mode.uses_grid(),
+                    );
+                }
             ));
         }
         body.connect_visible_notify(update);

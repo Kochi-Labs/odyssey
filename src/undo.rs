@@ -18,63 +18,9 @@ use crate::trash::{self, TrashItem};
 const MAX_BATCHES: usize = 16;
 pub(crate) const MAX_ITEMS: usize = 64;
 
-#[derive(Default)]
-pub(crate) struct History {
-    actions: VecDeque<Arc<Batch>>,
-    items: usize,
-}
-
-impl History {
-    pub fn push(&mut self, batch: Batch) {
-        if batch.items.is_empty() {
-            return;
-        }
-        self.items += batch.items.len();
-        self.actions.push_back(Arc::new(batch));
-        while self.actions.len() > MAX_BATCHES || self.items > MAX_ITEMS {
-            self.items -= self.actions.pop_front().unwrap().items.len();
-        }
-    }
-
-    pub fn latest(&self) -> Option<&Arc<Batch>> {
-        self.actions.back()
-    }
-
-    pub fn pop(&mut self) {
-        self.items -= self.actions.pop_back().unwrap().items.len();
-    }
-
-    // Reserve a fresh receipt before the worker can start. Cancelling a queued
-    // job simply drops the work. A dialog in another window keeps its old,
-    // immutable snapshot and cannot submit again without a fresh review.
-    pub fn begin(&mut self) {
-        let receipt = self.actions.back_mut().unwrap();
-        *receipt = Arc::new(Batch {
-            items: receipt.items.clone(),
-            retry: true,
-        });
-    }
-
-    pub fn completed(&mut self, original: &Batch, index: usize) {
-        // Single renames can add newer history while a batch is running.
-        // Never reorder history or resurrect an entry evicted by the limits.
-        // Reverse iteration keeps lower indices stable as items are removed.
-        let Some(position) = self.actions.iter().rposition(|batch| {
-            batch
-                .items
-                .get(index)
-                .is_some_and(|item| Arc::ptr_eq(item, &original.items[index]))
-        }) else {
-            return;
-        };
-        let batch = Arc::make_mut(&mut self.actions[position]);
-        batch.items.remove(index);
-        self.items -= 1;
-        if batch.items.is_empty() {
-            self.actions.remove(position);
-        }
-    }
-}
+mod folder;
+mod history;
+pub(crate) use history::History;
 
 // O_PATH keeps the inode allocated even if the user deletes the item and
 // creates another with the same name. Never follow the final symlink.
@@ -94,6 +40,13 @@ fn fd_path(file: &File) -> PathBuf {
 }
 
 impl Pins {
+    fn duplicate(&self) -> io::Result<Self> {
+        Ok(Self {
+            item: self.item.try_clone()?,
+            parent: self.parent.try_clone()?,
+        })
+    }
+
     fn open(path: &Path) -> io::Result<Self> {
         let parent = File::options()
             .read(true)
@@ -174,39 +127,104 @@ impl RenameSource {
 
 #[derive(Debug)]
 enum Change {
+    NewFolder,
+    RestoreNewFolder(TrashItem),
     Rename(PathBuf),
+    Move {
+        current: PathBuf,
+        destination: Arc<File>,
+    },
     Trash(TrashItem),
 }
 
 #[derive(Debug)]
-struct Item {
+pub(crate) struct Item {
     original: PathBuf,
     pins: Pins,
     change: Change,
 }
 
 impl Item {
-    fn reverse(&self, committed: impl FnOnce()) -> io::Result<()> {
+    fn apply(
+        self: &Arc<Self>,
+        redo: bool,
+        committed: impl FnOnce(Option<Arc<Item>>),
+    ) -> io::Result<()> {
         let name = self.original.file_name().unwrap();
         let parent = &self.pins.parent;
         match &self.change {
-            Change::Rename(current) => {
-                self.pins.verify(&self.original, current)?;
-                renameat_with(
-                    parent,
-                    current.file_name().unwrap(),
-                    parent,
-                    name,
-                    RenameFlags::NOREPLACE,
-                )?;
-                committed();
+            Change::NewFolder => self.undo_folder(committed)?,
+            Change::RestoreNewFolder(item) => self.redo_folder(item, committed)?,
+            Change::Rename(current) | Change::Move { current, .. } => {
+                let other = match &self.change {
+                    Change::Move { destination, .. } => {
+                        if !same_object(destination, fs::metadata(current.parent().unwrap())?)? {
+                            return Err(io::Error::other("The destination folder has changed"));
+                        }
+                        destination.as_ref()
+                    }
+                    _ => parent,
+                };
+                let original = (parent, name);
+                let changed = (other, current.file_name().unwrap());
+                let (from, to) = if redo {
+                    (original, changed)
+                } else {
+                    (changed, original)
+                };
+                self.pins
+                    .verify(&self.original, &fd_path(from.0).join(from.1))?;
+                renameat_with(from.0, from.1, to.0, to.1, RenameFlags::NOREPLACE)?;
+                if !fs::symlink_metadata(fd_path(to.0).join(to.1))
+                    .is_ok_and(|meta| same_object(&self.pins.item, meta).unwrap_or(false))
+                {
+                    committed(None);
+                    return Err(io::Error::other(format!(
+                        "Outcome uncertain. Check both {:?} and {current:?} before continuing.",
+                        self.original
+                    )));
+                }
+                committed(Some(self.clone()));
+            }
+            Change::Trash(_) if redo => {
+                // A new Trash operation gets a different payload and record.
+                // Reuse neither the old Trash key nor an unverified replacement.
+                self.pins.verify(&self.original, &self.original)?;
+                let pins = self.pins.duplicate()?;
+                trash::move_to_trash(&self.original)?;
+                let inverse = Self::trashed(&self.original, pins, Change::Trash);
+                let recorded = inverse.is_some();
+                committed(inverse.map(Arc::new));
+                if !recorded {
+                    return Err(io::Error::other(
+                        "Moved to Trash but could not verify the new record. Use Restore in Trash.",
+                    ));
+                }
             }
             Change::Trash(item) => {
                 self.pins.verify(&self.original, &item.payload)?;
-                item.undo(&fd_path(parent).join(name), committed)?;
+                item.undo(&fd_path(parent).join(name), || {
+                    committed(Some(self.clone()))
+                })?;
             }
         }
         Ok(())
+    }
+
+    fn trashed(original: &Path, pins: Pins, change: fn(TrashItem) -> Change) -> Option<Self> {
+        // GIO does not return the generated Trash key. Follow the original
+        // descriptor to distinguish entries with duplicate basenames.
+        let payload = fs::read_link(fd_path(&pins.item)).ok()?;
+        if payload == original {
+            return None;
+        }
+        pins.verify(original, &payload).ok()?;
+        let item = TrashItem::from_payload(original.into(), payload).ok()?;
+        Some(Self {
+            original: original.into(),
+            pins,
+            change: change(item),
+        })
     }
 }
 
@@ -215,13 +233,16 @@ pub(crate) struct Batch {
     // Share the original descriptors with the retry receipt without opening
     // the paths again or pinning another pair of descriptors per item.
     items: VecDeque<Arc<Item>>,
-    retry: bool,
+    pub(crate) retry: bool,
+    redo: bool,
+    omitted: usize,
 }
 
 impl Batch {
     fn remember(&mut self, item: Item) {
         if self.items.len() == MAX_ITEMS {
             self.items.pop_front();
+            self.omitted += 1;
         }
         self.items.push_back(Arc::new(item));
     }
@@ -259,6 +280,9 @@ impl Batch {
     }
 
     pub fn rename(original: PathBuf, target: PathBuf) -> io::Result<Self> {
+        if original.parent() != target.parent() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
         // A filesystem operation can still succeed if recording identity
         // fails. In that case do not advertise an unsafe Undo.
         let pins = Pins::open(&original).ok();
@@ -279,21 +303,43 @@ impl Batch {
     pub fn trash(&mut self, original: &Path) -> io::Result<()> {
         let pins = Pins::open(original).ok();
         trash::move_to_trash(original)?;
-        // Follow the open descriptor across the move. GIO does not return
-        // the generated Trash key and several entries can share a basename.
-        if let Some(pins) = pins
-            && let Ok(payload) = fs::read_link(fd_path(&pins.item))
-            && payload != original
-            && pins.verify(original, &payload).is_ok()
-            && let Ok(item) = TrashItem::from_payload(original.into(), payload)
-        {
-            self.remember(Item {
-                original: original.into(),
-                pins,
-                change: Change::Trash(item),
-            });
+        if let Some(receipt) = pins.and_then(|pins| Item::trashed(original, pins, Change::Trash)) {
+            self.remember(receipt);
+        } else {
+            self.omitted += 1;
         }
         Ok(())
+    }
+
+    pub fn moved(
+        &mut self,
+        original: &Path,
+        current: PathBuf,
+        parent: File,
+        destination: &Arc<File>,
+        item: File,
+    ) {
+        let pins = Pins { parent, item };
+        self.remember(Item {
+            original: original.into(),
+            pins,
+            change: Change::Move {
+                current,
+                destination: destination.clone(),
+            },
+        });
+    }
+
+    pub fn omit(&mut self) {
+        self.omitted += 1;
+    }
+
+    pub fn omitted(&self) -> usize {
+        self.omitted
+    }
+
+    pub fn is_redo(&self) -> bool {
+        self.redo
     }
 
     pub fn len(&self) -> usize {
@@ -302,53 +348,93 @@ impl Batch {
 
     pub fn title(&self) -> &'static str {
         if self.retry {
-            return "Retry Undo";
+            return if self.redo {
+                "Retry Redo"
+            } else {
+                "Retry Undo"
+            };
         }
-        match self.items[0].change {
-            Change::Rename(_) => "Undo Rename",
-            Change::Trash(_) => "Undo Move to Trash",
+        match (&self.items[0].change, self.redo) {
+            (Change::NewFolder, _) => "Undo New Folder",
+            (Change::RestoreNewFolder(_), _) => "Redo New Folder",
+            (Change::Rename(_), false) => "Undo Rename",
+            (Change::Move { .. }, false) => "Undo Move",
+            (Change::Trash(_), false) => "Undo Move to Trash",
+            (Change::Rename(_), true) => "Redo Rename",
+            (Change::Move { .. }, true) => "Redo Move",
+            (Change::Trash(_), true) => "Redo Move to Trash",
         }
     }
 
     pub fn details(&self) -> String {
-        use gtk::{gio, prelude::*};
-        let display = |path: &Path| gio::File::for_path(path).parse_name();
+        // Escape control characters and invalid bytes so one filename cannot
+        // masquerade as a second operation in the confirmation dialog.
         self.items
             .iter()
             .rev()
-            .map(|item| match &item.change {
-                Change::Rename(current) => {
-                    format!("Rename {} to {}", display(current), display(&item.original))
+            .map(|item| {
+                let original = &item.original;
+                match &item.change {
+                    Change::NewFolder => format!("Move the empty folder {original:?} to Trash"),
+                    Change::RestoreNewFolder(_) => {
+                        format!("Restore the empty folder {original:?} from Trash")
+                    }
+                    Change::Rename(current) | Change::Move { current, .. } => {
+                        let verb = if matches!(item.change, Change::Rename(_)) {
+                            "Rename"
+                        } else {
+                            "Move"
+                        };
+                        let (from, to) = if self.redo {
+                            (original, current)
+                        } else {
+                            (current, original)
+                        };
+                        format!("{verb} {from:?} to {to:?}")
+                    }
+                    Change::Trash(_) if self.redo => format!("Move {original:?} to Trash"),
+                    Change::Trash(_) => format!("Restore {original:?}"),
                 }
-                Change::Trash(_) => format!("Restore {}", display(&item.original)),
             })
             .collect::<Vec<_>>()
             .join("\n")
     }
 
-    pub fn reverse(&self, index: usize, committed: impl FnOnce()) -> (PathBuf, io::Result<()>) {
+    pub fn reverse(
+        &self,
+        index: usize,
+        committed: impl FnOnce(Option<Arc<Item>>),
+    ) -> (PathBuf, io::Result<()>) {
         let item = &self.items[index];
-        let mut restored = false;
+        let mut applied = false;
         let result = item
-            .reverse(|| {
-                restored = true;
-                committed();
+            .apply(self.redo, |inverse| {
+                applied = true;
+                committed(inverse);
             })
             .map_err(|error| {
-                if restored {
+                if applied {
                     return error;
                 }
-                let recovery = match item.change {
-                    Change::Rename(_) => {
-                        "If the original name is occupied, free it with F2, then choose Retry Undo."
+                let recovery = match (&item.change, self.redo) {
+                    (Change::NewFolder, _) => {
+                        "Only an empty original folder can be moved to Trash. Check it before retrying."
                     }
-                    Change::Trash(_) => {
+                    (Change::RestoreNewFolder(_), _) => {
+                        "Check the original name and the empty folder in Trash, then choose Retry Redo."
+                    }
+                    (Change::Trash(_), false) => {
                         "Free the original name and choose Retry Undo, or use Restore in Trash."
                     }
+                    (_, false) => {
+                        "If the original name is occupied, free it with F2, then choose Retry Undo."
+                    }
+                    (_, true) => "Check the source and destination, then choose Retry Redo.",
                 };
+                let action = if self.redo { "redo" } else { "undo" };
                 io::Error::new(
                     error.kind(),
-                    format!("Could not undo this item. {error}. {recovery}"),
+                    format!("Could not {action} this item. {error}. {recovery}"),
                 )
             });
         (item.original.clone(), result)
@@ -359,4 +445,7 @@ impl Batch {
 mod tests;
 
 mod ui;
-pub(crate) use ui::button;
+pub(crate) use ui::{button, install, redo_button};
+
+#[cfg(test)]
+mod replay_tests;

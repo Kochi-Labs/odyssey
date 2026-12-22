@@ -4,6 +4,8 @@ mod grouping;
 mod grouping_tests;
 mod listing;
 mod matcher;
+mod query;
+pub(crate) use query::{ItemKind, NameMode, SearchOptions, SearchQuery};
 mod monitor;
 #[cfg(test)]
 mod sort_tests;
@@ -198,7 +200,8 @@ mod imp {
         pub(super) hidden: Cell<bool>,
         #[property(get, set = Self::set_filter_text)]
         pub(super) filter_text: RefCell<String>,
-        pub(super) matcher: RefCell<Option<Box<FilenameMatcher>>>,
+        pub(super) filter_options: Cell<SearchOptions>,
+        pub(super) matcher: RefCell<Option<Box<SearchQuery>>>,
         pub(super) sort: Cell<SortOrder>,
         pub(super) group: Cell<GroupBy>,
         pub(super) sort_requested: Cell<bool>,
@@ -214,18 +217,29 @@ mod imp {
 
     impl Directory {
         fn set_filter_text(&self, text: String) {
-            if *self.filter_text.borrow() != text {
-                let next = (!text.is_empty()).then(|| Box::new(FilenameMatcher::new(&text)));
-                let narrows = self
-                    .matcher
-                    .borrow()
-                    .as_ref()
-                    .zip(next.as_ref())
-                    .is_some_and(|(previous, next)| next.refines(previous));
-                self.matcher.replace(next);
-                self.filter_text.replace(text);
+            self.apply(&text, SearchOptions::default());
+        }
+
+        pub(super) fn apply(&self, text: &str, options: SearchOptions) -> bool {
+            if *self.filter_text.borrow() == text && self.filter_options.get() == options {
+                return false;
+            }
+            let next = options
+                .active(text)
+                .then(|| Box::new(SearchQuery::new(text, options)));
+            let narrows = self
+                .matcher
+                .borrow()
+                .as_ref()
+                .zip(next.as_ref())
+                .is_some_and(|(previous, next)| next.refines(previous));
+            let previous = self.matcher.replace(next);
+            self.filter_options.set(options);
+            text.clone_into(&mut self.filter_text.borrow_mut());
+            if previous.is_some() || options.active(text) {
                 self.obj().refilter(narrows);
             }
+            true
         }
     }
 
@@ -272,6 +286,8 @@ mod imp {
             if let Some(info) = objects.get(entry.name()).and_then(glib::WeakRef::upgrade)
                 && entry.file_type() == info.file_type()
                 && info.is_hidden() == entry.hidden()
+                && info.boolean(gio::FILE_ATTRIBUTE_STANDARD_IS_SYMLINK) == entry.is_symlink()
+                && crate::read_denied(&info) == entry.read_denied()
                 && info.display_name().as_str() == entry.display_name()
                 && info.attribute_string(GROUP_HEADING).as_deref() == heading
             {
@@ -282,6 +298,12 @@ mod imp {
             info.set_display_name(entry.display_name());
             info.set_file_type(entry.file_type());
             info.set_is_hidden(entry.hidden());
+            if entry.is_symlink() {
+                info.set_is_symlink(true);
+            }
+            if entry.read_denied() {
+                info.set_attribute_boolean("access::can-read", false);
+            }
             if self.remote.get() {
                 // Presence marks a remote row. The value records whether
                 // the detail view has requested this row's fields yet.
@@ -312,6 +334,20 @@ glib::wrapper! {
 }
 
 impl Directory {
+    pub(crate) fn filter_options(&self) -> SearchOptions {
+        self.imp().filter_options.get()
+    }
+
+    pub(crate) fn is_filtered(&self) -> bool {
+        self.imp().matcher.borrow().is_some()
+    }
+
+    pub(crate) fn set_filter(&self, text: &str, options: SearchOptions) {
+        if self.imp().apply(text, options) {
+            self.notify_filter_text();
+        }
+    }
+
     pub fn for_folder(folder: &gio::File) -> Self {
         let directory: Self = glib::Object::new();
         if Self::network_folder(folder) {
@@ -1034,9 +1070,7 @@ impl Directory {
         let include = |i: usize| {
             let entry = &entries[i];
             (show_hidden || !entry.hidden())
-                && query
-                    .as_ref()
-                    .is_none_or(|q| q.matches(entry.display_name()))
+                && query.as_ref().is_none_or(|q| q.matches_entry(entry))
         };
         let visible = if let Some(groups) = &snapshot.groups {
             groups.visible(entries.len(), include)
@@ -1059,7 +1093,7 @@ impl Directory {
                 let matcher = matcher.as_ref().expect("nonempty refined query");
                 let positions = (0..old.visible.len())
                     .filter_map(|pos| old.visible.entry_index(pos))
-                    .filter(|&i| matcher.matches(snapshot.entries[i].display_name()));
+                    .filter(|&i| matcher.matches_entry(&snapshot.entries[i]));
                 Rows {
                     visible: VisibleRows::from_positions(positions),
                     snapshot,
@@ -1090,7 +1124,7 @@ impl Directory {
         let count = self.n_items();
         match count {
             0 if self.imp().rows.borrow().snapshot.entries.is_empty() => "Empty folder".into(),
-            0 if !self.imp().filter_text.borrow().is_empty() => "No matches".into(),
+            0 if self.is_filtered() => "No matches".into(),
             0 => "Only hidden items".into(),
             1 => "1 item".into(),
             _ => format!("{count} items"),

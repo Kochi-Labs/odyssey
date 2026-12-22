@@ -1,7 +1,7 @@
 //! Decode into a private directory. Only ordinary files and directories are
 //! created, with no permission bits, owners or links inherited from headers.
 use super::{Format, Transfer, regular, validate};
-use crate::job_copy::fd_path;
+use crate::job_copy::{PrivateStage, fd_path};
 use flate2::read::MultiGzDecoder;
 use rustix::fs::{CWD, RenameFlags, renameat_with, statvfs};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -9,7 +9,7 @@ use std::{
     cell::Cell,
     fs::{self, File},
     io::{self, BufReader, Read, Seek, SeekFrom},
-    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
+    os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
 };
 use zip::ZipArchive;
@@ -20,7 +20,7 @@ pub(super) fn extract(source: &Path, output: &Path, transfer: &mut Transfer<'_>)
     let input = regular(source)?;
     let before = input.metadata()?;
     let (parent, name) = super::destination(output)?;
-    let private = PrivateStage::new(&parent)?;
+    let private = PrivateStage::new(&parent, ".odyssey-extract-")?;
     let stage = tempfile::Builder::new()
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir_in(fd_path(&private.dir))?;
@@ -43,46 +43,6 @@ pub(super) fn extract(source: &Path, output: &Path, transfer: &mut Transfer<'_>)
     renameat_with(CWD, root, &parent, name, RenameFlags::NOREPLACE)?;
     let _ = stage.keep();
     Ok(())
-}
-
-// The destination may be shared. Pin a private outer directory so moving
-// or substituting its name cannot redirect writes, publication or cleanup.
-struct PrivateStage {
-    path: PathBuf,
-    dir: File,
-}
-
-impl PrivateStage {
-    fn new(parent: &File) -> io::Result<Self> {
-        let path = tempfile::Builder::new()
-            .prefix(".odyssey-extract-")
-            .permissions(fs::Permissions::from_mode(0o700))
-            .tempdir_in(fd_path(parent))?
-            .keep();
-        let dir = File::options()
-            .read(true)
-            .custom_flags(libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW)
-            .open(&path)?;
-        let stage = Self { path, dir };
-        let meta = stage.dir.metadata()?;
-        // SAFETY: geteuid takes no arguments.
-        if meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o022 != 0 {
-            return Err(io::Error::other(
-                "Destination cannot protect a private extraction folder.",
-            ));
-        }
-        Ok(stage)
-    }
-}
-
-impl Drop for PrivateStage {
-    fn drop(&mut self) {
-        if let (Ok(named), Ok(held)) = (self.path.symlink_metadata(), self.dir.metadata())
-            && (named.dev(), named.ino()) == (held.dev(), held.ino())
-        {
-            let _ = fs::remove_dir(&self.path);
-        }
-    }
 }
 
 // A single filesystem query per job. Quotas, other writers and block rounding
@@ -192,19 +152,26 @@ fn unzip_entries(
         let mut entry = zip.by_index(i)?;
         let name = entry.name()?;
         let path = Path::new(name.as_ref());
-        validate(path)?;
-        let kind = entry.unix_mode().unwrap_or_default() & libc::S_IFMT;
+        check_zip_entry(path, &entry.entry())?;
         let dir = entry.is_dir();
-        if entry.is_symlink()
-            || entry.enclosed_name().is_none()
-            || (kind != 0 && kind != if dir { libc::S_IFDIR } else { libc::S_IFREG })
-        {
-            return Err(io::Error::other(
-                "Archive links and special files are unsupported.",
-            ));
-        }
         let size = entry.size();
         write_entry(root.join(path), dir, size, space, transfer, &mut entry)?;
+    }
+    Ok(())
+}
+
+pub(super) fn check_zip_entry(path: &Path, entry: &zip::read::ZipFileEntry<'_>) -> io::Result<()> {
+    validate(path)?;
+    let kind = entry.unix_mode().unwrap_or_default() & libc::S_IFMT;
+    let expected = if entry.is_dir() {
+        libc::S_IFDIR
+    } else {
+        libc::S_IFREG
+    };
+    if entry.is_symlink() || entry.enclosed_name().is_none() || (kind != 0 && kind != expected) {
+        return Err(io::Error::other(
+            "Archive links and special files are unsupported.",
+        ));
     }
     Ok(())
 }
@@ -297,6 +264,19 @@ fn untar(
     transfer: &mut Transfer<'_>,
     space: &mut Space,
 ) -> io::Result<()> {
+    visit_tar(input, root, transfer, |path, dir, size, transfer, entry| {
+        write_entry(path, dir, size, space, transfer, entry)
+    })
+}
+
+// Keep the read-only browser and extraction on the same validation path.
+// The visitor consumes each entry before the parser reads another header.
+pub(super) fn visit_tar(
+    input: impl Read,
+    root: &Path,
+    transfer: &mut Transfer<'_>,
+    mut visit: impl FnMut(PathBuf, bool, u64, &mut Transfer<'_>, &mut dyn Read) -> io::Result<()>,
+) -> io::Result<()> {
     let budget = Cell::new(METADATA_LIMIT);
     let mut tar = tar::Archive::new(Limited {
         reader: input,
@@ -331,14 +311,7 @@ fn untar(
         if !path.as_os_str().is_empty() || !kind.is_dir() || size != 0 {
             validate(path)?;
             budget.set(size);
-            write_entry(
-                root.join(path),
-                kind.is_dir(),
-                size,
-                space,
-                transfer,
-                &mut entry,
-            )?;
+            visit(root.join(path), kind.is_dir(), size, transfer, &mut entry)?;
         }
         budget.set(METADATA_LIMIT);
     }

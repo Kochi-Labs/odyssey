@@ -38,6 +38,12 @@ impl PageSetup<'_> {
             recursive,
             move |dir: &Directory| {
                 let enabled = dir.is_local() || network::remote(dir);
+                // An offline share can still have an old result selected.
+                // Leave recursive mode before disabling it, so Enter cannot
+                // reveal a stale hit and F5 retries the actual listing.
+                if !enabled && search.scope.is_active() {
+                    search.scope.set_active(false);
+                }
                 search.scope.set_sensitive(enabled);
                 recursive.set_enabled(enabled);
             }
@@ -86,11 +92,9 @@ impl PageSetup<'_> {
             directory,
             #[weak]
             search,
-            #[weak]
-            hidden,
             move |_, _| {
                 if search.scope.is_active() {
-                    search.update(&directory, &hidden);
+                    search.update(&directory);
                 } else {
                     directory.refresh();
                 }
@@ -113,9 +117,7 @@ impl PageSetup<'_> {
             #[upgrade_or]
             glib::Propagation::Proceed,
             move |_, key, _, _| {
-                if key == gtk::gdk::Key::Escape
-                    && (search.scope.is_active() || !search.entry.text().is_empty())
-                {
+                if key == gtk::gdk::Key::Escape && search.has_query() {
                     search.entry.emit_stop_search();
                     return glib::Propagation::Stop;
                 }
@@ -140,6 +142,29 @@ impl PageSetup<'_> {
         self.app
             .set_accels_for_action("win.location", &["<Control>l"]);
         actions.add_action(&controls.address.action());
+        let sidebar = gio::SimpleAction::new("toggle-places", None);
+        sidebar.connect_activate(glib::clone!(
+            #[weak(rename_to = places)]
+            controls.places,
+            move |_, _| places.set_active(!places.is_active())
+        ));
+        actions.add_action(&sidebar);
+        self.app.set_accels_for_action("win.toggle-places", &["F9"]);
+        let terminal = gio::SimpleAction::new("open-terminal", None);
+        terminal.connect_activate(glib::clone!(
+            #[weak]
+            directory,
+            #[weak]
+            list,
+            move |_, _| {
+                if let Some(folder) = directory.file().filter(|file| file.is_native()) {
+                    crate::terminal::open(list.upcast_ref(), &folder);
+                }
+            }
+        ));
+        actions.add_action(&terminal);
+        self.app
+            .set_accels_for_action("win.open-terminal", &["<Control><Shift>o"]);
         edit::install(
             self.window,
             actions,
@@ -251,7 +276,14 @@ impl PageSetup<'_> {
                         local || (visible && network::remote(directory)),
                     ),
                     (
-                        &["move-to-trash", "compress", "extract", "find-duplicates"][..],
+                        &[
+                            "move-to-trash",
+                            "compress",
+                            "extract",
+                            "browse-archive",
+                            "find-duplicates",
+                            "open-terminal",
+                        ][..],
                         local,
                     ),
                     (

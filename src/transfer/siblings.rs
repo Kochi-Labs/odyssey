@@ -109,9 +109,13 @@ impl Plan {
             }
             check(cancel)?;
             match self.kind {
-                Kind::Duplicate => {
-                    batch.transfer_as(Action::Copy, &source, &base, &item.output, cancel, progress)
-                }
+                Kind::Duplicate => batch.transfer_checked(
+                    &source,
+                    (&base, &item.output),
+                    cancel,
+                    progress,
+                    Request::Copy(None),
+                ),
                 // A relative link names the entry itself, including a broken
                 // symlink. symlink(2) never replaces an existing directory entry.
                 Kind::Link => symlink(name, base.join(item.output)),

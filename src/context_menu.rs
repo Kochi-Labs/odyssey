@@ -21,7 +21,7 @@ impl FileMenu {
         self.rows.borrow().len()
     }
 
-    fn row_at(&self, widget: &gtk::Widget) -> Option<(u32, gtk::Widget)> {
+    pub(super) fn row_at(&self, widget: &gtk::Widget) -> Option<(u32, gtk::Widget)> {
         // Treat a heading like the background for context menus and transfers.
         if widget.has_css_class("odyssey-group-heading") {
             return None;
@@ -222,6 +222,14 @@ impl FileMenu {
                 if kind == Some(gio::FileType::Directory) {
                     menu.append(Some("Open in New Tab"), Some("win.open-folder-tab"));
                     menu.append(
+                        Some("Open in Background Tab"),
+                        Some("win.open-background-tab"),
+                    );
+                    menu.append(
+                        Some("Open Folder in Other Pane"),
+                        Some("win.open-folder-other-pane"),
+                    );
+                    menu.append(
                         Some("Open Folder in New Window"),
                         Some("win.open-folder-window"),
                     );
@@ -346,8 +354,12 @@ impl FileMenu {
                     if selected.size() > 1 || directory.is_regular_file_at(selected.minimum()) {
                         menu.append(Some("Copy Files To…"), Some("win.copy-files-to"));
                     }
+                    crate::custom_actions::offer(&actions, &menu, list, directory, &selected);
                     menu.append(Some("Compress Selection…"), Some("win.compress"));
                     if selected.size() == 1 && directory.is_regular_file_at(selected.minimum()) {
+                        if crate::archive::can_browse(directory, selected.minimum()) {
+                            menu.append(Some("Browse Archive…"), Some("win.browse-archive"));
+                        }
                         menu.append(Some("Extract to Folder…"), Some("win.extract"));
                     }
                     menu.append(Some("Move to Trash"), Some("win.move-to-trash"));
@@ -659,7 +671,10 @@ pub(super) fn install(
             {
                 return glib::Propagation::Proceed;
             }
-            if key == gdk::Key::Escape && directory.filter_text().is_empty() {
+            if key == gdk::Key::Escape
+                && !directory.is_filtered()
+                && directory.filter_options() == Default::default()
+            {
                 directory.selection_model().unselect_all();
                 return glib::Propagation::Stop;
             }

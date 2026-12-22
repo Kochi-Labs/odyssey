@@ -3,7 +3,7 @@ mod bulk;
 
 use std::{
     cell::RefCell,
-    fs, io,
+    io,
     path::{Path, PathBuf},
     rc::Rc,
     time::Duration,
@@ -32,10 +32,11 @@ fn result_name(original: &Path, text: &str, extension_only: bool) -> Option<Path
 }
 
 fn apply(folder: &Path, original: &Path, name: &Path, copy: bool) -> io::Result<Batch> {
-    let target = folder.join(name);
     if original.as_os_str().is_empty() {
-        fs::create_dir(target)?;
-    } else if copy {
+        return Batch::create_folder(folder, name);
+    }
+    let target = folder.join(name);
+    if copy {
         CopyBatch::copy_as(&folder.join(original), &target)?;
     } else {
         return Batch::rename(folder.join(original), target);
@@ -99,7 +100,7 @@ pub(super) fn reveal_with_focus<W: IsA<gtk::Widget>>(
                                 hidden.set_active(true);
                                 position = dir.find_child(&name).and_then(|(_, pos)| pos);
                             }
-                            if position.is_none() && !dir.filter_text().is_empty() {
+                            if position.is_none() && dir.is_filtered() {
                                 dir.set_filter_text("");
                                 position = dir.find_child(&name).and_then(|(_, pos)| pos);
                             }
@@ -277,8 +278,8 @@ async fn edit_name(
             .expect("name edit worker panicked");
         let error = match result {
             Ok(batch) => {
-                jobs.remember(batch);
                 dialog.close();
+                remember_edit(window.upcast_ref(), jobs, batch, creating);
                 return Some(name);
             }
             Err(_) if !dialog.is_visible() => return None,
@@ -296,6 +297,25 @@ async fn edit_name(
             format!("Could not save the name: {error}")
         });
         entry.grab_focus();
+    }
+}
+
+fn remember_edit(parent: &gtk::Window, jobs: &Jobs, batch: Batch, creating: bool) {
+    if creating && batch.len() == 0 && batch.omitted() != 0 {
+        if parent.is_visible() {
+            let notice = gtk::MessageDialog::builder()
+                .transient_for(parent)
+                .destroy_with_parent(true)
+                .modal(true)
+                .text("Folder created without Undo support")
+                .secondary_text("Odyssey could not safely record this folder. Ctrl+Z still refers to an earlier action, if available.")
+                .buttons(gtk::ButtonsType::Close)
+                .build();
+            notice.connect_response(|notice, _| notice.close());
+            notice.present();
+        }
+    } else {
+        jobs.remember(batch);
     }
 }
 
@@ -386,7 +406,74 @@ pub(super) fn install(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
+    use std::{
+        fs,
+        os::unix::fs::{MetadataExt, PermissionsExt},
+    };
+
+    #[test]
+    #[ignore = "requires a private GTK display and D-Bus"]
+    fn new_folder_fallback_notifies_without_replacing_older_history() {
+        use crate::tests::{in_private_trash_session, wait_for};
+        in_private_trash_session(
+            "edit::tests::new_folder_fallback_notifies_without_replacing_older_history",
+            |home| {
+                gtk::init().unwrap();
+                let parent = gtk::Window::new();
+                parent.present();
+                wait_for(|| parent.is_mapped());
+                let jobs = Jobs::default();
+                let old = home.join("old");
+                fs::write(&old, "item").unwrap();
+                jobs.remember(Batch::rename(old, home.join("new")).unwrap());
+                let mut omitted = Batch::default();
+                omitted.omit();
+                remember_edit(&parent, &jobs, omitted, true);
+                let notice = || {
+                    gtk::Window::list_toplevels()
+                        .into_iter()
+                        .filter_map(|w| w.downcast::<gtk::MessageDialog>().ok())
+                        .find(|d| d.is_visible() && d.transient_for().as_ref() == Some(&parent))
+                };
+                wait_for(|| notice().is_some());
+                let notice = notice().unwrap();
+                assert_eq!(
+                    notice.text().as_deref(),
+                    Some("Folder created without Undo support")
+                );
+                assert_eq!(jobs.latest_undo().unwrap().title(), "Undo Rename");
+                notice.response(gtk::ResponseType::Close);
+                parent.close();
+            },
+        );
+    }
+
+    #[test]
+    fn new_folder_preserves_mode_and_never_overwrites_or_leaks_staging() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path();
+        let reference = folder.join("reference");
+        fs::create_dir(&reference).unwrap();
+        let create = |name: &str| apply(folder, Path::new(""), Path::new(name), false);
+        let name = "Résumé 1";
+        let batch = create(name).unwrap();
+        assert_eq!(batch.title(), "Undo New Folder");
+        let path = folder.join(name);
+        assert_eq!(
+            path.metadata().unwrap().mode(),
+            reference.metadata().unwrap().mode()
+        );
+        fs::write(path.join("existing"), b"retain").unwrap();
+        assert_eq!(
+            create(name).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(fs::read(path.join("existing")).unwrap(), b"retain");
+        assert_eq!(fs::read_dir(folder).unwrap().count(), 2);
+        for invalid in ["", ".", "..", "one/two", "../other"] {
+            assert!(create(invalid).is_err());
+        }
+    }
 
     #[test]
     fn suffix_keeps_the_stem_and_rejects_invalid_components() {

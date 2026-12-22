@@ -83,3 +83,121 @@ fn preview_rejects_invalid_text_large_images_and_cancelled_reads() {
     assert!(read().is_err());
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn local_large_text_stops_on_a_character_boundary_and_rejects_binary_data() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("report.txt");
+    let request = gio::Cancellable::new();
+    let content = "x".repeat(65535);
+    fs::write(&path, format!("{content}日")).unwrap();
+    assert!(matches!(preview::read(&path,&request),Ok(Content::TextPrefix(s)) if s==content));
+    assert!(preview::thumbnail(&path, &request).is_err());
+    fs::write(&path, vec![0; 65538]).unwrap();
+    assert!(preview::read(&path, &request).is_err());
+}
+
+#[test]
+fn preview_and_thumbnails_apply_exif_and_detect_images_by_content() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("image");
+    let request = gio::Cancellable::new();
+    let pixels = Pixbuf::new(Colorspace::Rgb, false, 8, 512, 300).unwrap();
+    pixels.fill(0x00ff00ff);
+    let mut data = pixels.save_to_bufferv("jpeg", &[]).unwrap();
+    // EXIF orientation 6 rotates the image clockwise.
+    let exif = b"\xff\xe1\x00\x22Exif\x00\x00II*\x00\x08\x00\x00\x00\x01\x00\x12\x01\x03\x00\x01\x00\x00\x00\x06\x00\x00\x00\x00\x00\x00\x00";
+    data.splice(2..2, exif.iter().copied());
+    fs::write(&path, data).unwrap();
+    assert!(
+        matches!(preview::read(&path,&request),Ok(Content::Image(t)) if (t.width(),t.height())==(300,512))
+    );
+    let thumb = preview::thumbnail(&path, &request).unwrap();
+    assert_eq!((thumb.width(), thumb.height()), (75, 128));
+
+    let bmp = pixels.save_to_bufferv("bmp", &[]).unwrap();
+    fs::write(&path, &bmp).unwrap();
+    let disguised = root.path().join("photo.txt");
+    fs::write(&disguised, &bmp).unwrap();
+    assert!(matches!(
+        preview::read(&disguised, &request),
+        Ok(Content::Image(_))
+    ));
+    let thumb = preview::thumbnail(&path, &request).unwrap();
+    assert_eq!((thumb.width(), thumb.height()), (128, 75));
+    assert!(
+        matches!(preview::read(&path,&request),Ok(Content::Image(t)) if (t.width(),t.height())==(512,300))
+    );
+
+    let gif=b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;";
+    fs::write(&path, gif).unwrap();
+    assert_eq!(preview::thumbnail(&path, &request).unwrap().width(), 1);
+    let webp = glib::base64_decode("UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==");
+    fs::write(&path, webp).unwrap();
+    match preview::thumbnail(&path, &request) {
+        Err(e) if e.kind() == std::io::ErrorKind::Unsupported => (),
+        result => assert_eq!(result.unwrap().width(), 1),
+    }
+}
+
+#[test]
+#[ignore = "requires a GTK display and private D-Bus session"]
+fn local_document_cache_is_opt_in_and_identified_as_a_thumbnail() {
+    crate::tests::in_private_trash_session(
+        "inspect::tests::local_document_cache_is_opt_in_and_identified_as_a_thumbnail",
+        |home| {
+            use crate::tests::{find, wait_for};
+            use rustix::fs::inotify;
+            gtk::init().unwrap();
+            let folder = home.join("documents");
+            fs::create_dir(&folder).unwrap();
+            let path = folder.join("sample.pdf");
+            fs::write(&path, b"not a real PDF").unwrap();
+            let cache = thumbnail_cache::fixture(&path, &glib::user_cache_dir());
+            let reads = inotify::init(inotify::CreateFlags::NONBLOCK).unwrap();
+            inotify::add_watch(&reads, &cache, inotify::WatchFlags::ACCESS).unwrap();
+            let app = gtk::Application::builder()
+                .application_id("io.github.kochi_labs.Odyssey.ThumbnailTests")
+                .flags(gio::ApplicationFlags::NON_UNIQUE)
+                .build();
+            app.register(gio::Cancellable::NONE).unwrap();
+            let dir = Directory::for_folder(&gio::File::for_path(&folder));
+            let page = crate::show_browser(&app, dir.clone(), &Default::default()).initial_page();
+            let win = app.active_window().unwrap();
+            let root = win.upcast_ref::<gtk::Widget>();
+            wait_for(|| dir.n_items() == 1 && page.list.is_mapped());
+            dir.selection_model().select_item(0, true);
+            let mut events = [0; 128];
+            assert_eq!(
+                rustix::io::read(&reads, &mut events),
+                Err(rustix::io::Errno::WOULDBLOCK)
+            );
+            page.list.activate_action("inspect.preview", None).unwrap();
+            wait_for(|| {
+                find(root, &|p: &gtk::Picture| {
+                    p.is_mapped()
+                        && p.alternative_text().as_deref() == Some("Desktop thumbnail · sample.pdf")
+                })
+                .is_some()
+            });
+            assert!(rustix::io::read(&reads, &mut events).unwrap() > 0);
+            page.list.activate_action("inspect.preview", None).unwrap();
+            root.activate_action("win.view", Some(&"icons".to_variant()))
+                .unwrap();
+            wait_for(|| find(root, &|v: &gtk::GridView| v.is_mapped()).is_some());
+            assert_eq!(
+                rustix::io::read(&reads, &mut events),
+                Err(rustix::io::Errno::WOULDBLOCK)
+            );
+            root.activate_action("win.thumbnails", None).unwrap();
+            wait_for(|| {
+                find(root, &|p: &gtk::Image| {
+                    p.is_mapped() && p.paintable().is_some_and(|t| t.intrinsic_width() == 2)
+                })
+                .is_some()
+            });
+            assert!(rustix::io::read(&reads, &mut events).unwrap() > 0);
+            win.close();
+        },
+    );
+}

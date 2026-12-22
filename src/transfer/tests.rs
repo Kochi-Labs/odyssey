@@ -135,7 +135,6 @@ fn checked_copy_rejects_a_replaced_directory_before_traversing_it() {
     let expected = fs::metadata(&source).unwrap();
     let mut first_check = true;
     let result = Batch::default().transfer_checked(
-        Action::Copy,
         &source,
         (&destination, OsStr::new("source")),
         &AtomicBool::new(false),
@@ -145,7 +144,7 @@ fn checked_copy_rejects_a_replaced_directory_before_traversing_it() {
                 fs::rename(&parked, &source).unwrap();
             }
         },
-        Some(&mut |actual| {
+        Request::Copy(Some(&mut |actual| {
             if !same_file(&expected, actual) {
                 return Err(io::Error::other("source changed"));
             }
@@ -155,7 +154,7 @@ fn checked_copy_rejects_a_replaced_directory_before_traversing_it() {
                 fs::rename(&other, &source).unwrap();
             }
             Ok(())
-        }),
+        })),
     );
     assert!(result.is_err());
     assert_eq!(fs::read_dir(&destination).unwrap().count(), 0);
@@ -174,12 +173,11 @@ fn checked_copy_reads_the_verified_symlink_even_if_renamed() {
     let mut checks = 0;
     Batch::default()
         .transfer_checked(
-            Action::Copy,
             &source,
             (&destination, OsStr::new("copied")),
             &AtomicBool::new(false),
             &mut |_, _| {},
-            Some(&mut |metadata| {
+            Request::Copy(Some(&mut |metadata| {
                 assert!(same_file(&expected, metadata));
                 checks += 1;
                 if checks == 2 {
@@ -187,7 +185,7 @@ fn checked_copy_reads_the_verified_symlink_even_if_renamed() {
                     symlink("replacement", &source).unwrap();
                 }
                 Ok(())
-            }),
+            })),
         )
         .unwrap();
     assert_eq!(checks, 2);

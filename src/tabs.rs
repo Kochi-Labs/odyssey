@@ -58,16 +58,32 @@ impl Drop for Page {
     }
 }
 
-#[derive(Default)]
-struct Closed(VecDeque<gio::File>);
+mod closed;
+mod switcher;
+use closed::Closed;
 
-impl Closed {
-    fn remember(&mut self, folder: gio::File) {
-        if self.0.len() == CLOSED_LIMIT {
-            self.0.pop_front();
-        }
-        self.0.push_back(folder);
+pub(super) fn selected_folder(page: &Page) -> Option<gio::File> {
+    let selected = page.list.model()?.selection();
+    if selected.size() != 1 {
+        return None;
     }
+    folder_at(page, selected.minimum())
+}
+
+pub(super) fn folder_at(page: &Page, pos: u32) -> Option<gio::File> {
+    if page.directory.is_trash() || page.directory.is_library() || page.search.scope.is_active() {
+        return None;
+    }
+    let info = page
+        .list
+        .model()?
+        .item(pos)?
+        .downcast::<gio::FileInfo>()
+        .ok()?;
+    if info.file_type() != gio::FileType::Directory || !page.directory.may_open(pos) {
+        return None;
+    }
+    page.directory.file_at(pos)
 }
 
 pub(super) struct Tabs {
@@ -89,12 +105,16 @@ pub(super) fn menu() -> gtk::MenuButton {
         for (title, action) in [
             ("Split View", "win.split-view"),
             ("Switch Pane", "win.switch-pane"),
+            ("Open Folder in Other Pane", "win.open-folder-other-pane"),
             ("Column View", "win.column-view"),
             ("New Window", "win.new-window"),
             ("New Tab", "win.new-tab"),
             ("Reopen Closed Tab", "win.reopen-tab"),
+            ("Search Open Tabs…", "win.search-tabs"),
             ("Previous Tab", "win.previous-tab"),
             ("Next Tab", "win.next-tab"),
+            ("Move Tab Left", "win.move-tab-left"),
+            ("Move Tab Right", "win.move-tab-right"),
             ("Close Tab", "win.close-tab"),
         ] {
             items.append(Some(title), Some(action));
@@ -135,6 +155,35 @@ pub(super) fn install(
                 tab.stop();
             }
             glib::Propagation::Proceed
+        }
+    ));
+    // One controller per window, independent of list length and tab count.
+    let middle = gtk::GestureClick::new();
+    middle.set_button(gtk::gdk::BUTTON_MIDDLE);
+    middle.set_propagation_phase(gtk::PropagationPhase::Capture);
+    middle.connect_pressed(glib::clone!(
+        #[weak]
+        tabs,
+        move |gesture, _, x, y| {
+            if let Some(target) = tabs.book.pick(x, y, gtk::PickFlags::DEFAULT)
+                && tabs.middle_click(&target)
+            {
+                gesture.set_state(gtk::EventSequenceState::Claimed);
+            }
+        }
+    ));
+    tabs.book.add_controller(middle);
+    // GtkNotebook owns the visual order, including mouse drags. Keep
+    // shortcut dispatch and close operations in that same order.
+    tabs.book.connect_page_reordered(glib::clone!(
+        #[weak]
+        tabs,
+        move |_, child, index| {
+            let mut pages = tabs.pages.borrow_mut();
+            if let Some(old) = pages.iter().position(|tab| tab.content == *child) {
+                let tab = pages.remove(old);
+                pages.insert(index as usize, tab);
+            }
         }
     ));
     tabs.book.connect_switch_page(glib::clone!(
@@ -186,14 +235,45 @@ pub(super) fn install(
     app.set_accels_for_action("win.split-view", &["F3"]);
     app.set_accels_for_action("win.column-view", &["F4"]);
     app.set_accels_for_action("win.switch-pane", &["F6"]);
+    app.set_accels_for_action("win.open-folder-other-pane", &["<Control><Alt>Return"]);
+    let jump = gio::SimpleAction::new("jump-to-tab", Some(&i32::static_variant_type()));
+    jump.connect_activate(glib::clone!(
+        #[weak]
+        tabs,
+        move |_, param| {
+            let count = tabs.book.n_pages();
+            let Some(number @ 1..=9) = param.and_then(|p| p.get::<i32>()) else {
+                return;
+            };
+            let index = if number == 9 {
+                count.saturating_sub(1)
+            } else {
+                number as u32 - 1
+            };
+            if index < count {
+                tabs.switch(index);
+            }
+        }
+    ));
+    window.add_action(&jump);
+    for number in 1..=9 {
+        app.set_accels_for_action(
+            &format!("win.jump-to-tab({number})"),
+            &[&format!("<Alt>{number}")],
+        );
+    }
     for (name, shortcuts) in [
         ("new-window", &["<Control>n"][..]),
         ("open-folder-window", &["<Control><Shift>Return"]),
         ("new-tab", &["<Control>t"]),
         ("reopen-tab", &["<Control><Shift>t"]),
         ("open-folder-tab", &["<Control>Return"]),
+        ("open-background-tab", &[]),
         ("next-tab", &["<Control>Page_Down", "<Control>Tab"]),
         ("previous-tab", &["<Control>Page_Up", "<Control><Shift>Tab"]),
+        ("move-tab-left", &["<Control><Shift>Page_Up"]),
+        ("move-tab-right", &["<Control><Shift>Page_Down"]),
+        ("search-tabs", &["<Control><Shift>a"]),
         ("close-tab", &["<Control>w"]),
     ] {
         let action = gio::SimpleAction::new(name, None);
@@ -207,37 +287,38 @@ pub(super) fn install(
                 "close-tab" => tabs.close(index),
                 "next-tab" => tabs.cycle(index, 1),
                 "previous-tab" => tabs.cycle(index, -1),
+                "move-tab-left" => tabs.move_tab(index, -1),
+                "move-tab-right" => tabs.move_tab(index, 1),
+                "search-tabs" => {
+                    if let Some(window) = tabs.book.root().and_downcast::<gtk::ApplicationWindow>()
+                    {
+                        switcher::show(&tabs, &window);
+                    }
+                }
+                "reopen-tab" => tabs.reopen(),
                 _ => {
+                    let page = tabs.pages.borrow()[index as usize].active();
                     let folder = match name {
-                        "new-tab" | "new-window" => tabs.pages.borrow()[index as usize]
-                            .active()
-                            .directory
-                            .file(),
-                        "open-folder-tab" | "open-folder-window" => tabs.selected_folder(index),
-                        _ => tabs.closed.borrow_mut().0.pop_back(),
-                    };
-                    if let Some(folder) = folder {
-                        if matches!(name, "new-window" | "open-folder-window") {
-                            if let Some(app) = tabs
-                                .book
-                                .root()
-                                .and_downcast::<gtk::ApplicationWindow>()
-                                .and_then(|window| window.application())
-                            {
-                                // Each window gets a new model and navigation history.
-                                // The operation queue belongs to the application.
-                                crate::show_browser(
-                                    &app,
-                                    Directory::for_folder(&folder),
-                                    &tabs.jobs,
-                                );
-                            }
-                            return;
+                        "new-tab" | "new-window" => page.directory.file(),
+                        "open-folder-tab" | "open-folder-window" | "open-background-tab" => {
+                            selected_folder(&page)
                         }
-                        // A removed location gets the ordinary read-error view,
-                        // leaving Up, Places and the surviving tab usable.
+                        _ => None,
+                    };
+                    let Some(folder) = folder else { return };
+                    if matches!(name, "new-window" | "open-folder-window") {
+                        if let Some(app) = tabs
+                            .book
+                            .root()
+                            .and_downcast::<gtk::ApplicationWindow>()
+                            .and_then(|window| window.application())
+                        {
+                            crate::show_browser(&app, Directory::for_folder(&folder), &tabs.jobs);
+                        }
+                    } else if name == "open-background-tab" {
+                        tabs.background(&folder);
+                    } else {
                         tabs.add(Directory::for_folder(&folder));
-                        tabs.update_reopen();
                     }
                 }
             }
@@ -254,30 +335,55 @@ impl Tabs {
         self.pages.borrow()[0].active()
     }
 
-    fn selected_folder(&self, index: u32) -> Option<gio::File> {
-        let pages = self.pages.borrow();
-        let page = pages[index as usize].active();
-        let model = page.list.model()?;
-        let selected = model.selection();
-        if selected.size() != 1 || page.directory.is_trash() || page.search.scope.is_active() {
-            return None;
+    fn middle_click(self: &Rc<Self>, target: &gtk::Widget) -> bool {
+        let Some(current) = self.book.current_page() else {
+            return false;
+        };
+        let tab = self.pages.borrow()[current as usize].clone();
+        if let Some(folder) = tab.folder_at(target) {
+            self.background(&folder);
+            return true;
         }
-        let pos = selected.minimum();
-        let info = model.item(pos)?.downcast::<gio::FileInfo>().ok()?;
-        if info.file_type() != gio::FileType::Directory || !page.directory.may_open(pos) {
-            return None;
+        let index = self.pages.borrow().iter().position(|tab| {
+            self.book
+                .tab_label(&tab.content)
+                .is_some_and(|label| target == &label || target.is_ancestor(&label))
+        });
+        if let Some(index) = index {
+            self.close(index as u32);
+            return true;
         }
-        page.directory.file_at(pos)
+        false
+    }
+
+    fn background(self: &Rc<Self>, folder: &gio::File) {
+        self.insert(
+            Directory::for_folder(folder),
+            FolderHistory::default(),
+            self.book.n_pages(),
+            false,
+        );
     }
 
     fn add(self: &Rc<Self>, directory: Directory) {
-        let Some(window) = self.book.root().and_downcast::<gtk::ApplicationWindow>() else {
-            return;
-        };
-        let Some(app) = window.application() else {
-            return;
-        };
-        let page = Tab::new(&app, &window, directory, &self.jobs);
+        self.insert(
+            directory,
+            FolderHistory::default(),
+            self.book.n_pages(),
+            true,
+        );
+    }
+
+    fn insert(
+        self: &Rc<Self>,
+        directory: Directory,
+        history: FolderHistory,
+        position: u32,
+        activate: bool,
+    ) -> Option<Rc<Tab>> {
+        let window = self.book.root().and_downcast::<gtk::ApplicationWindow>()?;
+        let app = window.application()?;
+        let page = Tab::new(&app, &window, directory, &self.jobs, history);
         if let Some(wide) = self.wide.get() {
             page.layout(wide);
         }
@@ -297,11 +403,27 @@ impl Tabs {
             }
         ));
         tab.append(&close);
-        self.pages.borrow_mut().push(page);
-        let index = self.book.append_page(&content, Some(&tab));
-        if index > 0 {
+        let position = position.min(self.book.n_pages());
+        self.pages
+            .borrow_mut()
+            .insert(position as usize, page.clone());
+        let index = self.book.insert_page(&content, Some(&tab), Some(position));
+        self.book.set_tab_reorderable(&content, true);
+        if self.book.n_pages() > 1 {
             self.book.set_show_tabs(true);
-            self.switch(index);
+            if activate {
+                self.switch(index);
+            }
+        }
+        Some(page)
+    }
+
+    fn move_tab(&self, index: u32, step: i32) {
+        if let Some(target) = index.checked_add_signed(step)
+            && target < self.book.n_pages()
+            && let Some(child) = self.book.nth_page(Some(index))
+        {
+            self.book.reorder_child(&child, Some(target));
         }
     }
 
@@ -313,7 +435,7 @@ impl Tabs {
             .and_then(|window| window.lookup_action("reopen-tab"))
             .and_downcast::<gio::SimpleAction>()
         {
-            action.set_enabled(!self.closed.borrow().0.is_empty());
+            action.set_enabled(self.closed.borrow().len() != 0);
         }
     }
 
@@ -335,14 +457,10 @@ impl Tabs {
             }
             return;
         }
-        if let Some(folder) = self.pages.borrow()[index as usize]
-            .active()
-            .directory
-            .file()
-        {
-            self.closed.borrow_mut().remember(folder);
-            self.update_reopen();
-        }
+        self.closed
+            .borrow_mut()
+            .remember(index, &self.pages.borrow()[index as usize]);
+        self.update_reopen();
         if self.book.current_page() == Some(index) {
             // Prefer the right neighbor. Closing the last tab selects the left.
             self.switch(if index + 1 < count {
@@ -439,6 +557,37 @@ pub(super) fn verify_tabs(
     activate("win.show-hidden");
     assert!(!first.shows_hidden() && !second.shows_hidden());
 
+    // A mouse reorder and keyboard moves must update the same tab order.
+    // Switching never replaces the models, their selections or histories.
+    let content = tabs.pages.borrow()[1].content.clone();
+    tabs.book.reorder_child(&content, Some(0));
+    assert_eq!(tabs.book.current_page(), Some(0));
+    assert_eq!(active(), second);
+    activate("win.move-tab-right");
+    assert_eq!(active(), second);
+    assert_eq!(tabs.book.current_page(), Some(1));
+    activate("win.move-tab-right");
+    assert_eq!(tabs.book.current_page(), Some(1));
+    activate("win.move-tab-left");
+    assert_eq!(tabs.book.current_page(), Some(0));
+    activate("win.move-tab-right");
+    let jump = |number: i32| {
+        gtk::prelude::WidgetExt::activate_action(
+            &window,
+            "win.jump-to-tab",
+            Some(&number.to_variant()),
+        )
+        .unwrap()
+    };
+    jump(1);
+    assert_eq!(active(), first);
+    jump(8);
+    assert_eq!(active(), first);
+    jump(9);
+    assert_eq!(active(), second);
+    assert!(second.selection_model().is_selected(249));
+    assert!(window.is_action_enabled("forward"));
+
     // Close before the worker's completion is dispatched, even on a fast disk.
     for _ in 0..=CLOSED_LIMIT {
         activate("win.new-tab");
@@ -450,7 +599,7 @@ pub(super) fn verify_tabs(
         wait_for(|| weak.upgrade().is_none());
         assert_eq!(active(), second);
     }
-    assert_eq!(tabs.closed.borrow().0.len(), CLOSED_LIMIT);
+    assert_eq!(tabs.closed.borrow().len(), CLOSED_LIMIT);
     assert!(
         app.actions_for_accel("<Control><Shift>t")
             .iter()
@@ -481,5 +630,7 @@ pub(super) fn verify_tabs(
     split_tests::verify(app);
 }
 
+#[cfg(test)]
+mod navigation_tests;
 #[cfg(test)]
 mod split_tests;

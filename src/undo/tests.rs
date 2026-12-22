@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn wait_idle(jobs: &Jobs) {
+pub(super) fn wait_idle(jobs: &Jobs) {
     let deadline = Instant::now() + Duration::from_secs(8);
     while !jobs.is_idle() {
         assert!(Instant::now() < deadline, "operations queue did not drain");
@@ -51,7 +51,7 @@ fn rename_receipts_follow_the_same_object_and_reject_replacements_and_conflicts(
     let stale = Batch::rename(b.clone(), c.clone()).unwrap();
     fs::remove_file(&c).unwrap();
     fs::write(&c, b"same name").unwrap();
-    assert!(stale.reverse(0, || panic!("unexpected commit")).1.is_err());
+    assert!(stale.reverse(0, |_| panic!("unexpected commit")).1.is_err());
     assert!(!b.exists());
     assert_eq!(fs::read(&c).unwrap(), b"same name");
 
@@ -64,14 +64,14 @@ fn rename_receipts_follow_the_same_object_and_reject_replacements_and_conflicts(
     fs::create_dir(&folder).unwrap();
     fs::hard_link(moved.join("new"), folder.join("new")).unwrap();
     assert!(
-        stale.reverse(0, || panic!("unexpected commit")).1.is_err(),
+        stale.reverse(0, |_| panic!("unexpected commit")).1.is_err(),
         "parent was replaced"
     );
 
     let link = dir.join("link");
     symlink("missing", &link).unwrap();
     let link_action = Batch::rename(link.clone(), b).unwrap();
-    link_action.reverse(0, || {}).1.unwrap();
+    link_action.reverse(0, |_| {}).1.unwrap();
     assert_eq!(fs::read_link(&link).unwrap(), Path::new("missing"));
     fs::remove_dir_all(dir).unwrap();
 }
@@ -98,9 +98,9 @@ fn restored_payload_leaves_history_even_if_record_cleanup_fails() {
     let mut history = History::default();
     history.push(batch);
     let receipt = history.latest().unwrap().clone();
-    history.begin();
-    let (_, result) = receipt.reverse(0, || {
-        history.completed(&receipt, 0);
+    history.begin(false);
+    let (_, result) = receipt.reverse(0, |inverse| {
+        history.completed(&receipt, 0, inverse);
         // Force ENOTDIR between publication and the cleanup identity check.
         fs::rename(&info, root.join("old-info")).unwrap();
         fs::write(&info, []).unwrap();
@@ -249,7 +249,7 @@ fn history_drops_old_actions_and_ignores_empty_results() {
     assert_eq!(history.actions.len(), MAX_BATCHES);
     assert_eq!(history.items, MAX_BATCHES);
     for _ in 0..MAX_BATCHES {
-        history.pop();
+        history.pop(false);
     }
     assert!(history.latest().is_none());
     fs::remove_dir_all(dir).unwrap();

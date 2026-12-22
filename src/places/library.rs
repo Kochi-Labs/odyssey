@@ -1,3 +1,4 @@
+mod organize;
 mod stars;
 #[cfg(test)]
 mod tests;
@@ -261,7 +262,21 @@ fn copyable_location(uri: &str) -> Option<glib::GString> {
     Some(super::location::remote_uri(uri).ok()?.to_str())
 }
 
-fn label_for_uri(uri: &str) -> String {
+pub(crate) fn display_component(last: &str) -> String {
+    // A remote filename can contain bytes that GTK cannot display.
+    // In that case keep its escaped spelling, including encoded NULs.
+    glib::Uri::unescape_bytes(last, Some("/"))
+        .ok()
+        .and_then(|bytes| {
+            std::str::from_utf8(&bytes)
+                .ok()
+                .filter(|text| !text.contains('\0'))
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| last.into())
+}
+
+pub(crate) fn label_for_uri(uri: &str) -> String {
     let Some(parsed) = parsed_location(uri) else {
         return "Private file location".into();
     };
@@ -319,7 +334,8 @@ struct View {
     status: gtk::Label,
     star_read: Cell<StarRead>,
     recent_watch: RefCell<Option<(gtk::RecentManager, glib::SignalHandlerId)>>,
-    confirmation: RefCell<Option<gtk::MessageDialog>>,
+    confirmation: RefCell<Option<gtk::Dialog>>,
+    filters: Option<organize::Filters>,
 }
 
 impl View {
@@ -338,7 +354,7 @@ impl View {
                     ));
                     self.recent_watch.replace(Some((manager, id)));
                 }
-                self.fill(recent());
+                self.fill(recent().into_iter().map(stars::Item::recent).collect());
             } else {
                 self.disconnect_recent();
                 self.fill(Vec::new());
@@ -351,7 +367,7 @@ impl View {
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
             loop {
-                let result = gio::spawn_blocking(|| stars::list(&stars_dir())).await;
+                let result = gio::spawn_blocking(|| stars::load(&stars_dir())).await;
                 let Some(view) = weak.upgrade() else {
                     break;
                 };
@@ -362,7 +378,7 @@ impl View {
                     continue;
                 }
                 match result {
-                    Ok(Ok(uris)) => view.fill(uris),
+                    Ok(Ok(items)) => view.fill(items),
                     Ok(Err(e)) => view
                         .status
                         .set_label(&format!("Could not load Starred: {e}")),
@@ -379,13 +395,29 @@ impl View {
         }
     }
 
-    fn fill(&self, uris: Vec<String>) {
+    fn fill(&self, items: Vec<stars::Item>) {
+        let rows: Vec<_> = items.into_iter().map(glib::BoxedAnyObject::new).collect();
+        if let Some(filters) = &self.filters {
+            filters.load(rows);
+            self.refilter();
+        } else {
+            self.show_rows(&rows, false);
+        }
+    }
+
+    fn refilter(&self) {
+        if let Some(filters) = &self.filters {
+            filters.show(self);
+        }
+    }
+
+    fn show_rows(&self, rows: &[glib::BoxedAnyObject], filtered: bool) {
         let previous = self.selected();
-        let position = uris
-            .iter()
-            .position(|uri| Some(uri.as_str()) == previous.as_deref());
-        let rows: Vec<_> = uris.into_iter().map(glib::BoxedAnyObject::new).collect();
-        self.items.splice(0, self.items.n_items(), &rows);
+        let position = previous.and_then(|uri| {
+            rows.iter()
+                .position(|row| row.borrow::<stars::Item>().uri == uri)
+        });
+        self.items.splice(0, self.items.n_items(), rows);
         if let Some(position) = position {
             self.selection.set_selected(position as u32);
         }
@@ -394,6 +426,7 @@ impl View {
         } else if rows.is_empty() {
             match self.place {
                 Place::Recent => "No recent files",
+                Place::Starred if filtered => "No starred files match these filters",
                 Place::Starred => "No starred files",
             }
         } else {
@@ -402,15 +435,19 @@ impl View {
         self.status.set_label(text);
     }
 
-    fn selected(&self) -> Option<String> {
+    fn selected_item(&self) -> Option<stars::Item> {
         Some(
             self.selection
                 .selected_item()?
                 .downcast::<glib::BoxedAnyObject>()
                 .ok()?
-                .borrow::<String>()
+                .borrow::<stars::Item>()
                 .clone(),
         )
+    }
+
+    fn selected(&self) -> Option<String> {
+        self.selected_item().map(|item| item.uri)
     }
 }
 
@@ -468,12 +505,13 @@ fn open_view(
     factory.connect_bind(|_, item| {
         let row = item.item().and_downcast::<glib::BoxedAnyObject>().unwrap();
         let label = item.child().and_downcast::<gtk::Label>().unwrap();
-        let display = label_for_uri(&row.borrow::<String>());
+        let display = row.borrow::<stars::Item>().label();
         label.set_label(&display);
         label.set_tooltip_text(Some(&display));
     });
     let list = gtk::ListView::new(Some(selection.clone()), Some(factory));
     list.add_css_class("odyssey-list");
+    list.set_widget_name("odyssey-library-list");
     content.append(
         &gtk::ScrolledWindow::builder()
             .child(&list)
@@ -490,7 +528,11 @@ fn open_view(
         star_read: Cell::new(StarRead::Idle),
         recent_watch: RefCell::default(),
         confirmation: RefCell::default(),
+        filters: (place == Place::Starred).then(organize::Filters::new),
     });
+    if let Some(filters) = &view.filters {
+        filters.install(parent, &view, &content);
+    }
     let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     content.append(&buttons);
     let open = gtk::Button::with_label("Open");
@@ -509,7 +551,7 @@ fn open_view(
         .transform_to(|_, item: Option<glib::Object>| {
             Some(
                 item.and_downcast::<glib::BoxedAnyObject>()
-                    .and_then(|row| copyable_location(&row.borrow::<String>()))
+                    .and_then(|row| copyable_location(&row.borrow::<stars::Item>().uri))
                     .is_some(),
             )
         })
@@ -579,7 +621,11 @@ fn open_view(
         view,
         move |_| {
             if view.star_read.get() != StarRead::Closed {
-                glib::spawn_future_local(forget_selected(parent, view.clone()));
+                glib::spawn_future_local(forget_selected(
+                    parent,
+                    view.clone(),
+                    view.selected_item(),
+                ));
             }
         }
     ));
@@ -703,39 +749,71 @@ async fn visit(
     }
 }
 
-async fn forget_selected(parent: gtk::ApplicationWindow, view: Rc<View>) {
+async fn forget_selected(
+    parent: gtk::ApplicationWindow,
+    view: Rc<View>,
+    selected: Option<stars::Item>,
+) {
     if view.star_read.get() == StarRead::Closed {
         return;
     }
-    if view.place == Place::Recent {
-        if let Some(confirm) = view.confirmation.borrow().as_ref() {
-            confirm.present();
-            return;
-        }
+    if let Some(confirm) = view.confirmation.borrow().as_ref() {
+        confirm.present();
+        return;
+    }
+    let prompt = if view.place == Place::Recent {
+        Some((
+            "Clear desktop recent-file history?",
+            "This removes all entries from the shared GTK recent-file list for all applications."
+                .to_owned(),
+            "Clear History",
+        ))
+    } else {
+        selected
+            .as_ref()
+            .filter(|item| item.annotation != stars::Annotation::default())
+            .map(|item| {
+                let location = label_for_uri(&item.uri);
+                (
+                    "Unstar and erase tags and rating?",
+                    format!(
+                        "{location}\n\nThis permanently removes the tags and rating. The file stays in place."
+                    ),
+                    "Unstar",
+                )
+            })
+    };
+    if let Some((title, details, action)) = prompt {
         let confirm = gtk::MessageDialog::builder()
-            .text("Clear desktop recent-file history?")
-            .secondary_text("This removes all entries from the shared GTK recent-file list for all applications.")
+            .text(title)
+            .secondary_text(details)
             .modal(true)
             .transient_for(&parent)
             .destroy_with_parent(true)
             .build();
         confirm.add_button("Cancel", gtk::ResponseType::Cancel);
-        confirm.add_button("Clear History", gtk::ResponseType::Accept);
+        confirm
+            .add_button(action, gtk::ResponseType::Accept)
+            .add_css_class("destructive-action");
         confirm.set_default_response(gtk::ResponseType::Cancel);
-        view.confirmation.replace(Some(confirm.clone()));
+        view.confirmation.replace(Some(confirm.clone().upcast()));
         let answer = confirm.run_future().await;
         view.confirmation.take();
         confirm.close();
         if answer != gtk::ResponseType::Accept || view.star_read.get() == StarRead::Closed {
             return;
         }
+    }
+    if view.place == Place::Recent {
         if let Err(error) = gtk::RecentManager::default().purge_items() {
             view.status
                 .set_label(&format!("Could not clear history: {error}"));
             return;
         }
-    } else if let Some(uri) = view.selected() {
-        match gio::spawn_blocking(move || stars::remove(&stars_dir(), &uri)).await {
+    } else if let Some(item) = selected {
+        // The selection can change while the dialog is open. Compare the
+        // exact record shown to the user under the store lock before removal.
+        match gio::spawn_blocking(move || stars::update(&stars_dir(), &item, None)).await {
             Ok(Ok(())) => (),
             Ok(Err(error)) => {
                 view.status

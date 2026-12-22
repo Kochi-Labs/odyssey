@@ -581,3 +581,245 @@ fn failed_remote_sort_retains_rows_with_a_stale_warning() {
         })
         .unwrap();
 }
+
+#[test]
+fn changes_to_search_options_reuse_the_snapshot_and_can_broaden_results() {
+    let model: Directory = glib::Object::new();
+    let entries = [
+        ("a", gio::FileType::Regular, false),
+        ("archive.zip", gio::FileType::Regular, false),
+        ("A.jpg", gio::FileType::Regular, false),
+        ("ab", gio::FileType::Directory, false),
+        ("alias", gio::FileType::Directory, true),
+    ]
+    .map(|(name, kind, link)| {
+        let info = gio::FileInfo::new();
+        info.set_file_type(kind);
+        info.set_is_symlink(link);
+        info.set_is_hidden(false);
+        info.set_name(name);
+        info.set_display_name(name);
+        Entry::from_info(&info)
+    });
+    let snapshot = Snapshot::names(entries.into());
+    model.imp().ready.set(true);
+    model.publish(model.rows_for(snapshot.clone()), &HashSet::new());
+    let pattern = SearchOptions {
+        mode: NameMode::Pattern,
+        ..Default::default()
+    };
+    model.set_filter("a", pattern);
+    assert_eq!(model.n_items(), 1);
+    model.set_filter("a*", pattern);
+    assert_eq!(model.n_items(), 5);
+    model.set_filter(
+        "a*",
+        SearchOptions {
+            case_sensitive: true,
+            ..pattern
+        },
+    );
+    assert_eq!(model.n_items(), 4);
+    model.set_filter(
+        "a*",
+        SearchOptions {
+            kind: ItemKind::Files,
+            ..pattern
+        },
+    );
+    assert_eq!(model.n_items(), 3);
+    for (kind, expected) in [(ItemKind::Folders, "ab"), (ItemKind::Links, "alias")] {
+        model.set_filter(
+            "",
+            SearchOptions {
+                kind,
+                ..Default::default()
+            },
+        );
+        assert!(model.is_filtered());
+        assert_eq!(model.n_items(), 1);
+        assert_eq!(
+            model.imp().rows.borrow().at(0).unwrap().display_name(),
+            expected
+        );
+    }
+    let extensions = SearchOptions {
+        mode: NameMode::Extension,
+        ..Default::default()
+    };
+    model.set_filter("zip", extensions);
+    assert_eq!(model.n_items(), 1);
+    model.set_filter("zip, jpg", extensions);
+    assert_eq!(model.n_items(), 2);
+    model.set_filter_text("");
+    assert!(!model.is_filtered());
+    assert_eq!(model.n_items(), 5);
+    assert!(Arc::ptr_eq(&snapshot, &model.imp().rows.borrow().snapshot));
+    assert!(model.imp().scan.borrow().is_none());
+    assert!(model.imp().objects.borrow().is_empty());
+}
+
+#[test]
+fn extension_and_wildcard_ignore_encoding_annotations_on_raw_filenames() {
+    let context = glib::MainContext::new();
+    context
+        .with_thread_default(|| {
+            let local = tempfile::tempdir().unwrap();
+            let path = local.path().join(OsStr::from_bytes(b"bad-\xff.PDF"));
+            std::fs::write(&path, []).unwrap();
+            let directory = Directory::for_folder(&gio::File::for_path(local.path()));
+            wait_for_scan(&context, &directory);
+            for (mode, text) in [(NameMode::Extension, "pdf"), (NameMode::Pattern, "*.pdf")] {
+                directory.set_filter(
+                    text,
+                    SearchOptions {
+                        mode,
+                        ..Default::default()
+                    },
+                );
+                assert_eq!(directory.n_items(), 1);
+                assert_eq!(directory.file_at(0).unwrap().path().as_ref(), Some(&path));
+            }
+        })
+        .unwrap();
+}
+
+#[test]
+#[ignore = "requires a private GTK display and D-Bus"]
+fn stale_share_exits_recursive_search_and_drops_selected_hits() {
+    crate::tests::in_private_trash_session(
+        "directory::tests::stale_share_exits_recursive_search_and_drops_selected_hits",
+        |home| {
+            use crate::tests::wait_for;
+            gtk::init().unwrap();
+            let app = gtk::Application::builder()
+                .application_id("io.github.kochi_labs.Odyssey.StaleSearchTest")
+                .flags(gio::ApplicationFlags::NON_UNIQUE)
+                .build();
+            app.register(gio::Cancellable::NONE).unwrap();
+            std::fs::write(home.join("report.pdf"), []).unwrap();
+            let directory = Directory::for_folder(&gio::File::for_path(home));
+            let tabs = crate::show_browser(&app, directory.clone(), &crate::jobs::Jobs::default());
+            let window = app.active_window().unwrap();
+            let page = tabs.initial_page();
+            wait_for(|| directory.is_ready() && page.search.entry.is_mapped());
+            page.search.focus(true);
+            page.search.entry.set_text("report.pdf");
+            wait_for(|| {
+                page.search
+                    .result_list()
+                    .is_some_and(|l| l.model().unwrap().n_items() == 1)
+            });
+            directory.stop();
+            directory.imp().remote.set(true);
+            let remote = gio::File::for_uri("sftp://private.invalid/folder");
+            directory.imp().file.replace(Some(remote.clone()));
+            directory.mark_stale();
+            assert!(page.search.result_list().is_none());
+            assert!(!page.search.scope.is_active());
+            assert!(!page.search.scope.is_sensitive());
+            page.search.entry.emit_activate();
+            assert!(directory.file().unwrap().equal(&remote));
+            assert!(directory.status().contains("stale"));
+            window.close();
+        },
+    );
+}
+
+#[test]
+fn preview_candidates_exclude_linked_and_denied_regular_rows() {
+    let dir: Directory = glib::Object::new();
+    dir.imp()
+        .file
+        .replace(Some(gio::File::for_uri("sftp://private.invalid/album")));
+    let entries = [("link.png", true), ("private.jpg", false)].map(|(name, link)| {
+        let info = gio::FileInfo::new();
+        info.set_file_type(gio::FileType::Regular);
+        info.set_is_symlink(link);
+        info.set_attribute_boolean("access::can-read", link);
+        info.set_name(name);
+        Entry::from_info(&info)
+    });
+    dir.publish(
+        dir.rows_for(Snapshot::names(entries.into())),
+        &HashSet::new(),
+    );
+    for i in 0..2 {
+        let info = dir.item(i).and_downcast::<gio::FileInfo>().unwrap();
+        assert!(!crate::inspect::thumbnail_candidate(&info));
+    }
+}
+
+#[test]
+#[ignore = "requires a private GTK display and D-Bus"]
+fn large_text_scrolls_and_stale_shares_release_previews() {
+    crate::tests::in_private_trash_session(
+        "directory::tests::large_text_scrolls_and_stale_shares_release_previews",
+        |home| {
+            use crate::tests::{find, wait_for};
+            gtk::init().unwrap();
+            let app = gtk::Application::builder()
+                .application_id("io.github.kochi_labs.Odyssey.PreviewTest")
+                .flags(gio::ApplicationFlags::NON_UNIQUE)
+                .build();
+            app.register(gio::Cancellable::NONE).unwrap();
+            let folder = home.join("folder");
+            std::fs::create_dir(&folder).unwrap();
+            std::fs::write(folder.join("notes.txt"), "12345678\n".repeat(8192)).unwrap();
+            let dir = Directory::for_folder(&gio::File::for_path(&folder));
+            let page = crate::show_browser(&app, dir.clone(), &crate::jobs::Jobs::default())
+                .initial_page();
+            let win = app.active_window().unwrap();
+            let widget = win.upcast_ref::<gtk::Widget>();
+            wait_for(|| dir.is_ready() && page.list.is_mapped());
+            dir.selection_model().select_item(0, true);
+            let toggle = || page.list.activate_action("inspect.preview", None).unwrap();
+            toggle();
+            let text = || find(widget, &|t: &gtk::TextView| t.is_mapped());
+            wait_for(|| {
+                text().is_some_and(|t| {
+                    t.height() > 0 && t.vadjustment().is_some_and(|a| a.upper() > a.page_size())
+                })
+            });
+            assert!(
+                find(widget, &|l: &gtk::Label| l
+                    .text()
+                    .contains("Partial preview"))
+                .is_some()
+            );
+            dir.stop();
+            dir.imp().remote.set(true);
+            dir.imp()
+                .file
+                .replace(Some(gio::File::for_uri("sftp://private.invalid/folder")));
+            dir.update_count();
+            widget
+                .activate_action("win.view", Some(&"icons".to_variant()))
+                .unwrap();
+            let action = win
+                .clone()
+                .downcast::<gtk::ApplicationWindow>()
+                .unwrap()
+                .lookup_action("remote-thumbnails")
+                .unwrap();
+            assert!(action.is_enabled());
+            action.activate(None);
+            assert_eq!(action.state(), Some(true.to_variant()));
+            dir.mark_stale();
+            assert!(!action.is_enabled());
+            assert_eq!(action.state(), Some(false.to_variant()));
+            assert!(text().is_none());
+            let close = || {
+                find(widget, &|b: &gtk::Button| {
+                    b.label().as_deref() == Some("Close Preview")
+                })
+            };
+            assert!(close().unwrap().is_sensitive());
+            toggle();
+            assert!(close().is_none());
+            let _ = page.list.activate_action("inspect.preview", None);
+            assert!(close().is_none());
+            win.close();
+        },
+    );
+}

@@ -31,13 +31,21 @@ pub(super) fn verify(app: &gtk::Application) {
         gtk::prelude::RootExt::focus(&window)
             .is_some_and(|w| w == *page.file_widget() || w.is_ancestor(page.file_widget()))
     };
-    for (key, name) in [("F3", "win.split-view"), ("F6", "win.switch-pane")] {
+    for (key, name) in [
+        ("F3", "win.split-view"),
+        ("F6", "win.switch-pane"),
+        ("<Control><Alt>Return", "win.open-folder-other-pane"),
+    ] {
         assert!(app.actions_for_accel(key).iter().any(|a| a == name));
     }
     assert!(!window.is_action_enabled("switch-pane"));
     let left = tabs.initial_page();
     wait_for(|| left.directory.n_items() == 2);
+    activate("win.open-folder-other-pane");
+    assert!(!window.is_action_enabled("switch-pane"));
     left.directory.selection_model().select_item(0, true);
+    activate("win.open-folder-other-pane");
+    assert!(!window.is_action_enabled("switch-pane"));
     activate("win.split-view");
     assert!(window.is_action_enabled("switch-pane"));
     assert!(left.content.has_css_class("focused-column"));
@@ -121,7 +129,7 @@ pub(super) fn verify(app: &gtk::Application) {
     gate.send(()).unwrap();
     wait_for(|| jobs.is_idle() && right.directory.n_items() == 2);
     assert_eq!(fs::read(target.join("b")).unwrap(), b"second");
-    assert_eq!(right.directory.file().unwrap().path(), Some(target));
+    assert_eq!(right.directory.file().unwrap().path(), Some(target.clone()));
     assert!(focused(&right));
     assert!(window.is_action_enabled("back"));
 
@@ -135,6 +143,48 @@ pub(super) fn verify(app: &gtk::Application) {
         assert!(Rc::ptr_eq(&tabs.initial_page(), &right));
     }
     assert!(!window.is_action_enabled("switch-pane"));
+
+    // A folder opens directly in a new split. Reusing the opposite pane
+    // retains its history and never changes the source selection.
+    let tab = tabs.pages.borrow()[0].clone();
+    let source_page = tab.active();
+    source_page.directory.open(&gio::File::for_path(&root));
+    wait_for(|| source_page.directory.n_items() == 2);
+    let selection = source_page.directory.selection_model();
+    selection.select_all();
+    activate("win.open-folder-other-pane");
+    assert!(tab.split_pages().is_none());
+    selection.select_item(0, true);
+    activate("win.open-folder-other-pane");
+    let [a, b] = tab.split_pages().unwrap();
+    assert!(Rc::ptr_eq(&a, &source_page));
+    wait_for(|| b.directory.n_items() == 2 && focused(&b));
+    assert_eq!(b.directory.file().unwrap().path(), Some(source));
+    assert!(!window.is_action_enabled("back"));
+    assert!(selection.is_selected(0));
+
+    activate("win.switch-pane");
+    selection.select_item(1, true);
+    let open_other = window.lookup_action("open-folder-other-pane").unwrap();
+    activate("win.new-tab");
+    open_other.activate(None);
+    assert!(Rc::ptr_eq(&tab.active(), &a));
+    assert!(!window.is_action_enabled("switch-pane"));
+    activate("win.close-tab");
+    activate("win.open-folder-other-pane");
+    assert!(Rc::ptr_eq(&tab.active(), &b));
+    wait_for(|| b.directory.n_items() == 2 && focused(&b));
+    assert_eq!(b.directory.file().unwrap().path(), Some(target));
+    assert_eq!(a.directory.file().unwrap().path().as_ref(), Some(&root));
+    assert!(selection.is_selected(1));
+    assert!(window.is_action_enabled("back"));
+    activate("win.back");
+    wait_for(|| b.directory.n_items() == 2);
+    assert!(selection.is_selected(1));
+    activate("win.split-view");
+    tab.focus(&a);
+    assert!(Rc::ptr_eq(&tab.active(), &b));
+    assert!(focused(&b));
     window.close();
     fs::remove_dir_all(root).unwrap();
 }

@@ -28,6 +28,8 @@ For the desktop Trash view and restore, install the GVfs GIO module and Trash se
 cargo run --release --locked -- ~/Downloads
 ```
 
+For support, choose **View → About Odyssey** to copy the application version, GTK version, platform and build details. The dialog includes links to the guide and issue tracker. The same information is available without a graphical session through `odyssey --diagnostics`. Use `odyssey --version` for the version alone.
+
 ### Install the desktop launcher for your user
 
 Run these commands from the repository root. The launcher uses the `odyssey` executable on your **desktop session’s PATH**. If you just added `$HOME/.local/bin` to your login PATH, sign out and back in before testing. The `desktop-file-utils` package supplies the validation and MIME database commands.
@@ -40,6 +42,7 @@ desktop-file-validate "data/$app_id.desktop"
 install -Dm755 target/release/odyssey "$HOME/.local/bin/odyssey"
 install -Dm644 "data/$app_id.svg" "$data_home/icons/hicolor/scalable/apps/$app_id.svg"
 install -Dm644 "data/$app_id.desktop" "$data_home/applications/$app_id.desktop"
+install -Dm644 "data/$app_id.metainfo.xml" "$data_home/metainfo/$app_id.metainfo.xml"
 update-desktop-database "$data_home/applications"
 ```
 
@@ -51,7 +54,7 @@ To remove this user-local installation, run the following. If you selected Odyss
 data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
 app_id=io.github.kochi_labs.Odyssey
 rm -f "$HOME/.local/bin/odyssey" "$data_home/applications/$app_id.desktop" \
-    "$data_home/icons/hicolor/scalable/apps/$app_id.svg"
+    "$data_home/icons/hicolor/scalable/apps/$app_id.svg" "$data_home/metainfo/$app_id.metainfo.xml"
 update-desktop-database "$data_home/applications"
 ```
 
@@ -61,12 +64,29 @@ Omit the path to open your home directory. Use **Back** (Alt+Left) or **Forward*
 
 Press **F5** or **Ctrl+R**, or choose **View → Refresh Folder**, to reread the active folder. Refresh keeps the current filter and surviving selections. It also retries a folder that failed to open. Press **F1** or choose **View → Keyboard Shortcuts** to search commands by name or key.
 
+Press **Ctrl+Shift+P** or choose **View → Find a Command…**. Type words such as `view gallery` or a shortcut such as `Ctrl+R`. Use the arrow keys and **Enter** to run a matching command in the active pane. **Escape** cancels. The list omits disabled actions and destructive commands. **F9** toggles Places and **Ctrl+Shift+O** opens a terminal in the current local folder.
+
 Choose **Places → Recent** for the desktop's shared GTK recent-file list, or **Places → Starred** for files saved in Odyssey. Each opens in the active pane, with the folder header, Places sidebar and Back and Forward navigation. Right-click a regular file and choose **Star File**. Both views offer **Open** and **Show in Folder**. **Copy Location (URI)** copies a shareable address with spaces and special characters escaped. It is also available in subfolder search results. **Show in Folder** waits for a pending refresh before revealing the item. If a document has moved or its volume is offline, Odyssey reports the unavailable location. **Unstar** removes the saved reference.
+
+In **Starred**, select an item and choose **Tags & Rating…**. Enter up to 16 comma-separated tags and assign zero to five stars. Search by name or tag, use `#project` to match tags only, or choose a minimum rating. **Escape** clears both filters. Odyssey stores these details in its own saved reference. Removing an annotated star asks for confirmation before discarding its tags and rating. If another window changes a record, the editor keeps your draft so you can copy it before reloading. Neither action changes the target file. Older versions can read the original URI-only records but will skip annotated records until you clear their tags and rating.
 
 Odyssey honors the desktop GTK recent-history setting and private entries. For remote addresses with login details, query parameters or fragments, Recent shows the public location. **Open** uses the original link for that request. Odyssey skips saving these addresses in Recent and Starred. **Clear Recent History…** asks before clearing the shared GTK list for all applications. Starred references are stored in the user data directory and persist across launches.
 
 
-Press **Ctrl+F** and type part of a filename in the toolbar to filter the current folder. Turn on **Subfolders** to use the same query throughout the folder tree. Matching ignores case and treats punctuation literally. The filter uses the loaded list and respects **Show hidden**. Press **Escape** to restore the list. Opening another folder clears the filter.
+Press **Ctrl+F** and type part of a filename to filter the current folder. The default **Contains** mode ignores case and treats punctuation literally. The filter uses the loaded list and respects **Show hidden**. **Ctrl+Shift+F** searches subfolders with the same options. Press **Escape** to clear the search. Opening another folder also clears the filter.
+
+Choose **Search options** beside the entry or press **Alt+Down** in the search field. Use **Match case** to distinguish uppercase and lowercase. Choose **Files**, **Folders** or **Symbolic links** to narrow results, even with a blank search field. A link to a folder counts as a link. **Reset options** keeps your text.
+
+| Name mode | Example | Matches |
+| --- | --- | --- |
+| Contains | `[12]` | `invoice[12].pdf` |
+| Starts with | `report` | `Report 2026.csv` |
+| Ends with | `-final.pdf` | `draft-final.pdf` |
+| Exact name | `notes.txt` | `Notes.txt` |
+| Wildcard pattern | `photo-??.p*` | `photo-01.png` |
+| Extension | `jpg, .png, tar.gz` | `photo.JPG`, `map.png`, `backup.tar.gz` |
+
+Wildcard patterns match the full name. Use `*` for any number of characters and `?` for one character. Extension lists accept optional leading dots and ignore spaces around commas.
 
 Choose **Select → Select by Pattern** (**Ctrl+S**) to match visible files and folders by their displayed names. Use `*` for any number of characters and `?` for one character. Spaces and punctuation are literal. For example, `*.png` matches both `holiday photo.png` and `map.PNG` unless you enable **Match case**. Check the live match count, then choose **Replace**, **Add**, or **Subtract**. Cancel and zero matches leave the selection unchanged. **Select → Invert Selection** (**Ctrl+I**) switches selected and unselected rows. Both commands respect the filename filter and **Show hidden**.
 
@@ -87,6 +107,20 @@ Only opening the New Document dialog reads the XDG Templates folder (by default 
 The footer shows free space on the current filesystem and totals the regular files in your selection. Hover over the total for the exact byte count. A partial total excludes folders, links, special files or items Odyssey could not read. Unknown values are marked separately from zero.
 
 When folders are selected, use **Include folder contents** in the footer to count their files, including hidden ones. Odyssey skips symbolic links. Toggle the button off or change the selection to cancel. The footer updates in the background after a short pause in activity.
+
+### Custom file actions
+
+Right-click a selection of 1–64 local files or folders and choose **Custom Actions…**. Define tools in `$XDG_CONFIG_HOME/odyssey/actions.conf` (normally `~/.config/odyssey/actions.conf`). For example, if Kate is installed at `/usr/bin/kate`, you can use the following entry.
+
+```ini
+[Open in Kate]
+Program=/usr/bin/kate
+Arg=--new
+```
+
+Each `Arg=` line supplies one literal argument. Odyssey passes the selected absolute paths separately, without shell expansion. The program runs from `/` with your permissions. Review the executable, arguments and paths before confirming. External changes are outside Odyssey's Undo history.
+
+The UTF-8 configuration file is limited to 64 KiB and 64 actions. Each action accepts up to 64 fixed arguments. The configuration root, Odyssey directory and file must belong to you and must not allow group or other writes. Use a regular file with one hard link and no symbolic links at those locations.
 
 ### Open in Terminal
 
@@ -157,7 +191,7 @@ Use **davs** for HTTPS. Omit passwords, queries and fragments. Enter credentials
 
 Odyssey reads the new folder before switching. **Cancel connection** or **Escape** from the address field keeps the previous listing. After a failure, reconnect and choose **Retry**. If you used **Show in Folder**, Retry remembers which file to select. A completed visit keeps keyboard focus in the pane you are using. A failed refresh marks the old listing as stale and blocks writes until the share is readable again. To disconnect, use the eject button beside the mount in **Places**. Finish active jobs or cancel them in **Operations** first. Affected panes return to Home when the mount disappears.
 
-The listing supplies names and available sizes, types and modification times for sorting and display. Each view keeps up to 128 recent detail results and requests at most 16 missing details at once. Identical requests for the same row share one read. A refresh creates fresh row identities. Unknown values stay unknown. Odyssey uses change notifications when available and refreshes remote folders on refocus after five seconds. Use **F5** for an immediate refresh. A footer warning indicates when the server has no change notifications. Panes waiting for the same update share a listing, and a newer change requires a fresh read. **Subfolders** searches names without reading file contents. It skips links, known mount boundaries and unreadable folders, and limits traversal to 64 levels and 4,096 pending folders. A new query cancels the previous walk.
+The listing supplies names and available sizes, types and modification times for sorting and display. Each view keeps up to 128 recent detail results and requests at most 16 missing details at once. Identical requests for the same row share one read. A refresh creates fresh row identities. Unknown values stay unknown. Odyssey uses change notifications when available and refreshes remote folders on refocus after five seconds. Use **F5** for an immediate refresh. A footer warning indicates when the server has no change notifications. Panes waiting for the same update share a listing, and a newer change requires a fresh read. **Subfolders** searches names without reading file contents. It does not descend into links, known mount points or unreadable folders. It limits traversal to 64 levels and 4,096 pending folders. A new query cancels the previous walk.
 
 #### Work on a share
 
@@ -221,9 +255,16 @@ The search command measures the recursive walker with zero, sparse and full matc
 
 ### Browse in tabs
 
-Open the **Tabs** menu or press **Ctrl+T** to open the current location in another tab. Select a folder and press **Ctrl+Enter** or choose **Open in New Tab** from its context menu. Switch with **Ctrl+Tab** and **Ctrl+Shift+Tab**, or **Ctrl+Page Down** and **Ctrl+Page Up**. Each tab keeps its own history, selection, filter and scroll position. **Ctrl+H** toggles hidden files only in the active pane. Switching tabs restores that tab’s **Show hidden** setting.
+Press **Ctrl+T** to open the current location in a new tab. Use **Ctrl+Enter** on a selected folder to open it in a new tab, or middle-click the folder to open it in the background without changing your selection. Both commands are also in the folder's context menu.
 
-**Ctrl+W** closes the active tab and focuses the file list on the right, or the left if there is no tab to the right. Closing the only tab closes the window. **Tabs → Reopen Closed Tab** (**Ctrl+Shift+T**) opens the last closed location with a fresh listing. Each window remembers up to ten locations for the current session. If a folder has disappeared, the reopened tab displays a read error. Use **Up** or **Places** to choose another folder.
+Each tab keeps its own history, selection, filter and scroll position. **Ctrl+H** toggles hidden files only in the active pane.
+
+- **Find a tab or pane** with **Ctrl+Shift+A** or **Tabs → Search Open Tabs**. Type a folder name, part of its path or a tab number. Both sides of a split appear separately. Use the arrow keys and **Enter** to switch, or **Escape** to cancel.
+- **Jump directly** with **Alt+1** through **Alt+8**. **Alt+9** selects the last tab. Cycle with **Ctrl+Tab** and **Ctrl+Shift+Tab**, or **Ctrl+Page Down** and **Ctrl+Page Up**.
+- **Reorder tabs** by dragging a tab or pressing **Ctrl+Shift+Page Up** or **Ctrl+Shift+Page Down**. Numbered shortcuts follow the visible order.
+- **Close a tab** with a middle-click on its label, or close the active tab with **Ctrl+W**. Closing the last tab closes the window.
+
+**Ctrl+Shift+T** or **Tabs → Reopen Closed Tab** restores the tab near its original position. A split tab returns with both locations and the previously focused pane. Each restored pane gets a fresh listing, its own Back and Forward history, filter and hidden-file setting. Column View reopens at the focused folder. Each window remembers up to ten closed tabs in memory. If a folder has disappeared, use **Up** or **Places** from the error view.
 
 ### Properties and preview
 
@@ -231,15 +272,22 @@ Select one item and press **Alt+Enter** for **Properties**, or open its menu wit
 
 For a regular file, choose **Calculate** under **SHA-256** to read it on a background worker. Use **Copy Digest**, or paste a published checksum into **Expected digest** and choose **Compare**. You can cancel a calculation or close Properties. Remote locations must provide a verifiable file version.
 
+For local files and directories, **Show File Attributes** opens a read-only report with the device, inode, allocated space, hard links, numeric owner and group, POSIX access and default ACLs where available, and extended attribute names. Use **Refresh** to reread the same item. The report omits private attribute values.
+
 **Properties** shows the owner, group and Unix permission bits for local files and folders. To run your own script, select **Execute** in the **Owner** row and choose **Apply Permissions**. For a folder, **Read** lists names and **Execute** allows entering the folder and accessing items by name. Changes affect the selected item, including any hard links to it. Its children keep their existing permissions.
 
 Use the checkboxes or enter three octal digits, such as `750` for full owner access, group read and execute, and no access for others. Compare **Current** and **Pending** before applying. **Reset** or closing the dialog discards unapplied edits. The editor preserves existing special bits on local items and warns about changes such as granting write access to everyone.
 
 Only the owner or an administrator can edit local permissions. Odyssey checks identity, ownership and the current mode before saving and verifies the result afterward. If the item changed or the result is uncertain, reopen **Properties** to review the latest permissions. Symbolic links show their target without offering permission edits.
 
-Press **Alt+P** in the file list or choose **Preview** to toggle a pane that follows the selection. It reads local and remote UTF-8 text up to 64 KiB and PNG or JPEG images up to 8 MiB and 8 million pixels. Selecting a different file or closing the pane cancels the previous request. Preview skips symbolic links and special files. Remote files need a known size.
+Press **Alt+P** in the file list or choose **Preview** to follow the selection. Changing the selection or closing the pane cancels the previous request. Preview skips symbolic links and special files, rejects incomplete reads and checks for changes during a read. Remote files need a known size.
+
+- **Images** support PNG, JPEG, BMP, the first frame of a GIF and static WebP when the corresponding system decoder is installed. Images are limited to 8 MiB and 8 million pixels. Odyssey applies embedded orientation when available. Use **Fit**, **100%**, **−** and **+** below the image to inspect details without rereading the file.
+- **Text** supports UTF-8 up to 64 KiB. For larger local files with a recognized text type, the pane labels the first 64 KiB as a partial preview and stops at a complete character. Larger remote text files show no preview.
 
 ### Adjust the view
+
+Open **View → Appearance…** or press **Ctrl+,** to enlarge file text, increase row spacing, add dividers or strengthen selection outlines and contrast. **Apply** updates windows in the same process and saves the settings for future launches. Use **Reset** followed by **Apply** to restore the defaults.
 
 Open **View** with the keyboard or mouse. **Details** shows metadata beside each name. **Compact** gives each name the full row with a smaller icon and closer spacing. **Ctrl++** and **Ctrl+−** change icon size, and **Ctrl+0** restores the default size for the chosen layout. Switching layouts keeps the current folder, sort order and selection.
 
@@ -251,7 +299,11 @@ Choose **View → Details Columns…** to show or hide Size, Modified and Type. 
 
 Trash has its own column choices. **Date Deleted** shows when the item entered Trash and sorts by that timestamp. **Original Location** shows its former parent folder, so entries with the same name can be distinguished. A dash means the information is unavailable. Leaving a Trash view sorted by deletion date resets the order to Name.
 
-Choose **View → Icons** for a grid of files. Turn on **View → Image Thumbnails** to see PNG and JPEG images up to 8 MiB locally or 1 MiB remotely, with an 8 million pixel limit. Local and remote thumbnail reads start only when the image area enters the viewport. Themed icons appear immediately and stay in place for unsupported or unreadable images. Known oversized remote thumbnails are skipped before opening a stream. Preview discards incomplete reads and files whose reported revision changed during the read. Scrolling away, changing folders or switching off thumbnails cancels pending requests. Two workers decode images in the background. The local in-memory cache holds up to 96 thumbnails of at most 128 × 128 pixels each (6 MiB of pixel data).
+Choose **View → Icons** and turn on **View → Image Thumbnails** for local images. Thumbnails use the same formats and pixel limit as Preview. Choose **Remote Thumbnails (1 MiB each)** separately for a network folder. That choice resets when you change folders or the connection becomes unavailable. Odyssey keeps remote images out of the thumbnail cache.
+
+Reads start when an image enters the viewport. Scrolling away or switching off thumbnails cancels work that no visible tile needs. Two background workers share duplicate local requests. The in-memory cache keeps up to 96 recently used local results, including failed decodes of malformed images. Each thumbnail is at most 128 × 128 pixels, for up to 6 MiB of cached pixel data. Unreadable or unsupported files keep their themed icons.
+
+Local PDF and video files can display an existing freedesktop thumbnail from the normal cache (up to 128 × 128 pixels). Odyssey checks the source URI, time and cache record. Preview labels this image **Desktop thumbnail**. Missing or outdated entries keep their file icons. Odyssey does not launch a PDF renderer or video decoder to populate the cache.
 
 On GTK 4.18.6 under Xvfb, a launch with 100,000 PNG filenames (50,000 hard links to each of two files) produced zero inotify access events on either file through 500 ms after the first populated frame. Opening **Icons** kept the count at zero for another 800 ms. Enabling **Image Thumbnails** generated an access event within 800 ms.
 
@@ -259,9 +311,11 @@ On GTK 4.18.6 under Xvfb, a launch with 100,000 PNG filenames (50,000 hard links
 
 Select an image and choose **View → Gallery**. The large preview follows the selection. Click a thumbnail or press **Left** or **Right** to move along the filmstrip in the current sort order. Zoom changes the thumbnail size. Choose **View → Details** to return with the same selection.
 
-Gallery uses the same size limits as Preview and shows thumbnails for local PNG and JPEG files. Other entries keep their place in the strip and show a message when selected. Moving on cancels the previous preview. Leaving Gallery releases the large image and keeps your separate **Image Thumbnails** choice for Icons.
+Gallery uses the same image formats, size limits and image controls as Preview. The filmstrip shows local thumbnails automatically. For a network image, choose **Load Remote Preview** to read the selected file. Other entries keep their place in the strip and show a message when selected. Leaving Gallery releases the large image and keeps your separate **Image Thumbnails** choice for Icons.
 
 ### Compare two folders
+
+To keep a source folder visible while browsing a subfolder, select the subfolder and press **Ctrl+Alt+Enter** or choose **Open Folder in Other Pane**. Odyssey creates a split if needed, then focuses the destination. In an existing split, use **Alt+Left** in the destination pane to return to its previous location.
 
 Press **F3** or choose **Tabs → Split View** to open a second pane at the current folder. Click a pane or press **F6** to switch. The highlighted heading and line above the active pane show where toolbar buttons and file shortcuts apply. Each pane keeps its own selection, filter and navigation history.
 
@@ -330,13 +384,24 @@ Opening Trash starts its GVfs monitor on demand. Additions and removals refresh 
 
 When a restore reaches the worker, it checks the selected file and its Trash record. A download can keep writing through an open file descriptor and still be restored. If another file manager has already restored the item and reused its Trash name, Odyssey reports the stale selection.
 
-### Undo a rename or a move to Trash
+### Undo and redo file operations
 
-Open **Operations** (**Ctrl+J**) when the queue is idle. Choose **Undo Rename** or **Undo Move to Trash**, review the full paths and confirm **Undo**. This works after you navigate away. Only successfully recorded items are listed, even if part of a batch failed or was cancelled.
+Press **Ctrl+Z** to review Undo or **Ctrl+Shift+Z** to review Redo. You can also open **Operations** (**Ctrl+J**) when the queue is idle. Check the paths before confirming. In a text field these shortcuts apply to the text. The history is shared across Odyssey windows and lasts until the app exits.
 
-Odyssey keeps up to 16 operations and 64 items in memory for this session. For a larger Bulk Rename or Trash batch, Undo covers the last 64 recorded items. It checks the original item and parent folder, verifies the Trash record where applicable, and refuses to overwrite a destination. Undo works backward through the batch. If you cancel or a name is occupied, **Retry Undo** lists only the unfinished items. Check **View Errors**, resolve any conflicts, then review the paths again. A restored file stays restored even if removing its Trash metadata fails.
+| Operation | What Undo does |
+| --- | --- |
+| New Folder on a supported local filesystem | Moves the empty folder to Trash. Redo restores the same directory and refuses to replace another item. |
+| Rename or Bulk Rename | Restores the previous names in reverse order. Redo reapplies them in the original order. |
+| Local Cut and Paste or Move Here on the same filesystem | Moves each item back to its original folder. Edits to the same file travel with it. |
+| Move to Trash | Restores the recorded items. Redo sends them back to Trash and records their new Trash entries. |
 
-**Forget Undo** removes the reviewed history entry without changing any files. Use it to reach an older entry when you no longer need to undo the latest operation. If another window changes the history while the confirmation is open, reopen **Operations** to review the current entry.
+New Folder uses a private staging directory to record the new folder's identity. If the filesystem cannot provide this, Odyssey can still create a folder and warns that it cannot undo the operation. Undo checks for new contents before and after moving to Trash and attempts to restore the folder if a writer added a child during the move. The desktop Trash service cannot perform the identity check, emptiness check and move in a single atomic operation. Avoid changing the folder while Undo runs.
+
+Odyssey checks the item, its parent folders and any Trash record. It refuses to overwrite occupied names. If a conflict or cancellation interrupts a batch, **Retry Undo** or **Retry Redo** shows only the unfinished items. Check **View Errors**, free the name if needed, then review again. Completed items can be reversed separately. A restored file stays restored even if cleaning up its Trash record fails.
+
+Undo and Redo share a limit of 16 operations and 64 items. For a larger batch, Odyssey keeps the last 64 recorded items. **Operations** reports exclusions, including cross-filesystem moves that copied and removed the source. Copies, network transfers and permanent deletion are outside this history. See [Background file operations](#background-file-operations) for copy retries.
+
+A new recorded edit clears ordinary Redo history. A pending **Retry Redo** can survive a rename that frees an occupied name. **Forget Undo** and **Forget Redo** remove the reviewed entry without changing files. If another window changes the history, reopen the review before confirming.
 
 ### Background file operations
 
@@ -366,13 +431,17 @@ In a local folder, right-click the background and choose **Find Identical Files�
 
 ### Search subfolders
 
-In a local folder, turn on **Subfolders** next to the search field, or press **Ctrl+Shift+F**. Matches appear in the active pane with their parent paths. Double-click a result or choose **Show in Folder** to reveal it. **Cancel** stops the walk and keeps the matches found so far. Turn off **Subfolders** to apply the same query to the current folder. **Escape** clears the query and returns to the folder.
+Turn on **Subfolders** or press **Ctrl+Shift+F**. Matches appear in the active pane with their parent paths. Press **Down** to focus the results. Press **Enter** to reveal the selected result, double-click it or choose **Show in Folder**. **Cancel** stops the walk and keeps the matches found so far. **Ctrl+F** applies the same query and options to the current folder. **Escape** returns to the unfiltered folder.
 
-Search respects **Show hidden**, including each folder’s `.hidden` list. It skips inaccessible items and never descends into directory symlinks. **Ctrl+F** still filters only the loaded folder.
+Local search respects **Show hidden**, including each folder’s `.hidden` list. It skips inaccessible items and never descends into directory symlinks. A files-only search still traverses folders. If a share goes offline, Odyssey exits recursive search and drops its results. Press **F5** to retry the folder listing.
 
-Both searches treat the query as literal text and ignore case. For example, `ss` matches `Straße` and `[12]` matches the brackets themselves. The app handles display names and Unicode case folding. `odyssey-core` builds one search table per query and reuses it across filenames.
+In both scopes, the default search uses Unicode case folding. For example, `ss` matches `Straße`. Odyssey prepares the matcher once per query and reuses it across filenames. By default, search reads names and item types without inspecting file contents.
+
+For a local **Subfolders** search, type a literal phrase into **Containing text**. Leave the name blank to search all eligible files, or combine it with the filename filters. **Match case** applies to both fields. A query can contain up to 4 KiB of text. The worker scans regular UTF-8 files up to 8 MiB using 32 KiB reads and keeps no index. It skips binary files, links, nested mounts and folders whose hidden-name list cannot be read safely. A mounted filesystem opened as a native path counts as local. **Ctrl+F** returns to the current folder and drops the content filter.
 
 ### ZIP, TAR and gzip archives
+
+Right-click one local ZIP, TAR, TAR.GZ or TGZ file and choose **Browse Archive…**. Filter by path, type or displayed size before extracting. The browser limits each listing to 10,000 entries, 4 KiB per path and 2 MiB of names in total. It reads at most 32 MiB of ZIP metadata or 256 MiB of TAR input and decoded data each. ZIP browsing checks indexed headers. Extraction separately validates the archive and file contents.
 
 Right-click a local selection and choose **Compress Selection…**. Save the file with a `.zip`, `.tar`, `.tar.gz` or `.tgz` extension to choose the format. A name without an extension defaults to ZIP. Select one archive and choose **Extract to Folder…** to create a folder named after the archive inside the chosen destination. For example, `photos.tar.gz` extracts to `photos`. Follow progress or cancel in **Operations**. Both actions require a new destination name. Odyssey stages output on the destination filesystem and publishes it only after the whole operation succeeds.
 
@@ -399,6 +468,18 @@ After a local folder opens, Odyssey batches creates, deletes, and renames. It lo
 Size and Modified collect the active sort field on a background worker. On Linux the worker opens the directory once and requests size or modification time with `statx`. Virtual folders such as Trash request that field during GIO enumeration. The worker keeps numeric keys alongside the sorted entries so a direction change can reuse them. Local name order needs no numeric key storage. Remote rows retain available sizes and timestamps in shared chunks for later sorts. Common modification times use eight bytes per entry with full nanosecond precision. If a timestamp exceeds the packed range, the worker widens the column and preserves the original values. Dolphin also requests data for its active sort field, and GTK documents incremental sorting for large lists. Odyssey uses its existing worker so filesystem queries stay off the GTK thread. [Dolphin file-item model](https://github.com/KDE/dolphin/blob/master/src/kitemviews/kfileitemmodel.cpp) · [GTK sorting model](https://docs.gtk.org/gtk4/class.SortListModel.html) · [GIO attribute queries](https://docs.gtk.org/gio/method.File.query_info.html)
 
 ## Benchmark details
+
+### Workflow release checks
+
+We compared `b579afc` with `3010142` (release SHA-256 prefix `34e3e3663bca`) on AC with Fedora 44, Core Ultra 5 125H, GTK 4.22.5 and a private desktop. For each folder size, 20 pairs of fresh processes alternated launch order with warm caches. CPU covers startup through the full count. This short check sampled RSS **200 ms after the first frame check**. The five-manager comparison above samples at four seconds.
+
+- **1,000 files** reached the count in a median 95.40 ms, previously 97.94 ms. Median CPU was 90 ms, previously 85 ms. RSS was 56.34 MiB, previously 55.91 MiB.
+- **100,000 files** reached the count in a median 95.39 ms, previously 94.62 ms. Median CPU stayed at 110 ms. RSS was 58.01 MiB, previously 57.59 MiB.
+- **1,000,000 files** passed all five launches of the million-file check. Median full count was 322.1 ms, the slowest was 335.6 ms, and median first populated frame was 273.1 ms. Median launch CPU was 380 ms, median settled RSS was 72.02 MiB and peak RSS reached 86.10 MiB. Each three-second idle sample recorded zero CPU ticks.
+
+The same binary completed **10,000 consecutive launches with zero failures** on a private desktop with 1,000 visible files and one hidden file. Each new process had to report the expected count, paint the folder and exit cleanly. The observed count took 93.72 ms by median, 107.08 ms at p95 and 193.25 ms at worst. First populated frame took 70.41 ms by median and 79.24 ms at p95. Reproduce this run with `target/release/examples/smoke-linux --stress 10000 --files 1000 target/release/odyssey`.
+
+Both smaller folders missed the 50 MiB RSS goal. The 10 ms CPU counter resolution and run-to-run timing variation limit conclusions about small differences. This build still needs a separate battery comparison.
 
 ### Launch on AC and battery
 

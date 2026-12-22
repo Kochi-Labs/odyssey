@@ -33,7 +33,7 @@ fn reveal(page: &Rc<Page>, names: &HashSet<PathBuf>) {
         page.hidden.set_active(true);
         selected = directory.requested_rows(names).0;
     }
-    if selected.size() < names.len() as u64 && !directory.filter_text().is_empty() {
+    if selected.size() < names.len() as u64 && directory.is_filtered() {
         directory.set_filter_text("");
         selected = directory.requested_rows(names).0;
     }

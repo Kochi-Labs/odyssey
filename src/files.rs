@@ -4,7 +4,7 @@ mod view;
 use fields::{FIELDS, Field, Widths};
 #[cfg(test)]
 pub(crate) use view::verify_display;
-pub(super) use view::{View, gallery_active};
+pub(super) use view::{View, appearance, gallery_active, view_modes};
 
 use std::{
     cell::{Cell, OnceCell, RefCell},

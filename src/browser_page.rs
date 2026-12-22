@@ -171,6 +171,7 @@ impl PageSetup<'_> {
         file_controls.set_hexpand(true);
         controls.append(&file_controls);
         file_controls.append(&search.entry);
+        file_controls.append(&search.options);
         file_controls.append(&search.scope);
         let focus_filter = self.search_actions(&search, focus_files);
         self.visibility_actions(&hidden, &search);

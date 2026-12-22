@@ -57,7 +57,10 @@ fn button(panel: &gtk::Box, label: &str) -> gtk::Button {
 }
 
 fn list(panel: &gtk::Box) -> gtk::ListView {
-    find(panel.upcast_ref(), &|_: &gtk::ListView| true).unwrap()
+    find(panel.upcast_ref(), &|list: &gtk::ListView| {
+        list.widget_name() == "odyssey-library-list"
+    })
+    .unwrap()
 }
 
 fn test_app() -> gtk::Application {
@@ -485,6 +488,228 @@ fn sensitive_external_recent_is_displayed_safely_and_only_used_on_open() {
                     .is_none()
                 );
             }
+        },
+    );
+}
+
+#[test]
+fn star_edits_preserve_uri_records_and_reject_stale_writes_and_unstars() {
+    use stars::Annotation;
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("stars");
+    let target = dir.path().join("example ?#.txt");
+    fs::write(&target, "untouched").unwrap();
+    let uri = gio::File::for_path(&target).uri();
+    stars::add(&store, &uri).unwrap();
+    let record = fs::read_dir(&store)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    assert_eq!(fs::read_to_string(&record).unwrap(), uri.as_str());
+    let old = stars::load(&store).unwrap().pop().unwrap();
+    assert_eq!(old.annotation, Annotation::default());
+    let edit = Annotation::parse(4, "  Straße, Music ,strasse, ,MUSIC  ").unwrap();
+    assert_eq!(edit.tags, "Straße, Music");
+    stars::update(&store, &old, Some(edit.clone())).unwrap();
+    assert_eq!(
+        fs::metadata(&record).unwrap().permissions().mode() & 0o077,
+        0
+    );
+    stars::add(&store, &uri).unwrap();
+    assert!(stars::update(&store, &old, None).is_err());
+    assert!(stars::update(&store, &old, Some(Annotation::default())).is_err());
+    let current = stars::load(&store).unwrap().pop().unwrap();
+    assert_eq!(current.annotation, edit);
+    assert_eq!(current.uri, uri.as_str());
+    stars::update(&store, &current, None).unwrap();
+    assert!(fs::read_dir(&store).unwrap().next().is_none());
+    stars::add(&store, &uri).unwrap();
+    assert!(stars::update(&store, &current, Some(edit)).is_err());
+    assert_eq!(
+        stars::load(&store).unwrap()[0].annotation,
+        Annotation::default()
+    );
+    assert_eq!(fs::read_to_string(&target).unwrap(), "untouched");
+    assert!(Annotation::parse(6, "").is_err());
+    assert!(Annotation::parse(0, "oops\ninjection").is_err());
+    assert!(Annotation::parse(1, &"a".repeat(65)).is_err());
+    assert!(
+        Annotation::parse(
+            1,
+            &(0..17).map(|n| n.to_string()).collect::<Vec<_>>().join(",")
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn concurrent_tag_edits_preserve_the_winning_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path();
+    stars::add(store, "sftp://offline.invalid/media").unwrap();
+    let item = stars::load(store).unwrap().pop().unwrap();
+    let results = std::thread::scope(|scope| {
+        let item = &item;
+        let handles = ["one", "two"].map(|tag| {
+            scope.spawn(move || {
+                stars::update(store, item, Some(stars::Annotation::parse(2, tag).unwrap()))
+            })
+        });
+        handles.map(|h| h.join().unwrap().is_ok())
+    });
+    assert_ne!(results[0], results[1]);
+    let winner = if results[0] { "one" } else { "two" };
+    assert_eq!(stars::load(store).unwrap()[0].annotation.tags, winner);
+}
+
+#[test]
+#[ignore = "requires a private GTK display and D-Bus"]
+fn starred_filters_names_tags_and_rating_and_edits_only_the_selected_row() {
+    in_private_trash_session(
+        "places::library::tests::starred_filters_names_tags_and_rating_and_edits_only_the_selected_row",
+        |home| {
+            let app = test_app();
+            let target = home.join("A report.txt");
+            let uri = gio::File::for_path(&target).uri();
+            stars::add(&stars_dir(), &uri).unwrap();
+            stars::add(&stars_dir(), "sftp://offline.invalid/strasse").unwrap();
+            let dir = crate::Directory::for_folder(&gio::File::for_path(home));
+            let _tabs = crate::show_browser(&app, dir, &crate::jobs::Jobs::default());
+            let main = app.active_window().unwrap();
+            wait_for(|| main.is_mapped());
+            gtk::prelude::WidgetExt::activate_action(&main, "win.starred-files", None).unwrap();
+            let panel = library(&main, "Starred");
+            let model = list(&panel).model().unwrap();
+            wait_for(|| model.n_items() == 2);
+            let query = find(panel.upcast_ref(), &|e: &gtk::SearchEntry| {
+                e.widget_name() == "odyssey-star-search"
+            })
+            .unwrap();
+            let minimum = find(panel.upcast_ref(), &|e: &gtk::DropDown| {
+                e.widget_name() == "odyssey-star-minimum"
+            })
+            .unwrap();
+            query.set_text("report");
+            assert_eq!(model.n_items(), 1);
+            model.select_item(0, true);
+            button(&panel, "Tags & Rating…").emit_clicked();
+            let dialog = || {
+                gtk::Window::list_toplevels()
+                    .into_iter()
+                    .filter_map(|w| w.downcast::<gtk::Dialog>().ok())
+                    .find(|d| d.is_visible() && d.title().as_deref() == Some("Tags & Rating"))
+            };
+            wait_for(|| dialog().is_some());
+            let editor = dialog().unwrap();
+            find(editor.upcast_ref(), &|_: &gtk::Entry| true)
+                .unwrap()
+                .set_text("Travel, Straße");
+            find(editor.upcast_ref(), &|_: &gtk::DropDown| true)
+                .unwrap()
+                .set_selected(4);
+            editor.response(gtk::ResponseType::Accept);
+            wait_for(|| {
+                find(panel.upcast_ref(), &|l: &gtk::Label| {
+                    l.text().contains("★★★★  ·  Travel, Straße")
+                })
+                .is_some()
+            });
+            query.set_text("strasse");
+            assert_eq!(model.n_items(), 2);
+            query.set_text("report #STRASSE");
+            assert_eq!(model.n_items(), 1);
+            minimum.set_selected(5);
+            assert_eq!(model.n_items(), 0);
+            minimum.set_selected(4);
+            assert_eq!(model.n_items(), 1);
+            query.emit_stop_search();
+            assert_eq!(model.n_items(), 2);
+            assert!(!target.exists());
+            assert_eq!(stars::load(&stars_dir()).unwrap()[0].annotation.rating, 4);
+            main.close();
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires a private GTK display and D-Bus"]
+fn starred_keeps_failed_edits_and_confirms_unstar_for_the_original_record() {
+    in_private_trash_session(
+        "places::library::tests::starred_keeps_failed_edits_and_confirms_unstar_for_the_original_record",
+        |home| {
+            let app = test_app();
+            stars::add(&stars_dir(), "file:///a").unwrap();
+            stars::add(&stars_dir(), "file:///b").unwrap();
+            let dir = crate::Directory::for_folder(&gio::File::for_path(home));
+            let _tabs = crate::show_browser(&app, dir, &crate::jobs::Jobs::default());
+            let main = app.active_window().unwrap();
+            wait_for(|| main.is_mapped());
+            gtk::prelude::WidgetExt::activate_action(&main, "win.starred-files", None).unwrap();
+            let panel = library(&main, "Starred");
+            let model = list(&panel).model().unwrap();
+            wait_for(|| model.n_items() == 2);
+            model.select_item(0, true);
+            button(&panel, "Tags & Rating…").emit_clicked();
+            let editor = || {
+                gtk::Window::list_toplevels()
+                    .into_iter()
+                    .filter_map(|w| w.downcast::<gtk::Dialog>().ok())
+                    .find(|d| d.is_visible() && d.title().as_deref() == Some("Tags & Rating"))
+            };
+            wait_for(|| editor().is_some());
+            let dialog = editor().unwrap();
+            let tags = find(dialog.upcast_ref(), &|_: &gtk::Entry| true).unwrap();
+            tags.set_text("My unsaved work");
+            let initial = &stars::load(&stars_dir()).unwrap()[0];
+            let external = stars::Annotation::parse(3, "Another window").unwrap();
+            stars::update(&stars_dir(), initial, Some(external.clone())).unwrap();
+            dialog.response(gtk::ResponseType::Accept);
+            wait_for(|| {
+                find(dialog.upcast_ref(), &|l: &gtk::Label| {
+                    l.text().contains("Starred changed")
+                })
+                .is_some()
+            });
+            assert!(dialog.is_visible() && tags.is_sensitive());
+            assert_eq!(tags.text(), "My unsaved work");
+            assert_eq!(stars::load(&stars_dir()).unwrap()[0].annotation, external);
+            dialog.response(gtk::ResponseType::Cancel);
+            wait_for(|| {
+                editor().is_none()
+                    && find(panel.upcast_ref(), &|l: &gtk::Label| {
+                        l.text().contains("Another window")
+                    })
+                    .is_some()
+            });
+
+            let confirmation = || {
+                gtk::Window::list_toplevels()
+                    .into_iter()
+                    .filter_map(|w| w.downcast::<gtk::MessageDialog>().ok())
+                    .find(|d| d.is_visible())
+            };
+            let ask = || {
+                button(&panel, "Unstar").emit_clicked();
+                wait_for(|| confirmation().is_some());
+                let confirm = confirmation().unwrap();
+                assert_eq!(
+                    confirm.default_widget(),
+                    confirm.widget_for_response(gtk::ResponseType::Cancel)
+                );
+                confirm
+            };
+            ask().response(gtk::ResponseType::Cancel);
+            wait_for(|| confirmation().is_none());
+            assert_eq!(stars::load(&stars_dir()).unwrap()[0].annotation, external);
+            let confirm = ask();
+            model.select_item(1, true);
+            confirm.response(gtk::ResponseType::Accept);
+            wait_for(|| model.n_items() == 1);
+            assert_eq!(stars::list(&stars_dir()).unwrap(), ["file:///b"]);
+            main.close();
         },
     );
 }
