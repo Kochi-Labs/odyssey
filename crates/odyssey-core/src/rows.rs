@@ -10,8 +10,25 @@ pub struct VisibleRows {
 enum Order {
     Range(Range<usize>),
     Split(Range<usize>, Range<usize>),
+    Runs(Box<[Run]>),
     Compact(Table<u32>),
     Wide(Table<usize>),
+}
+
+// A few gaps in an otherwise dense filter need one offset per visible
+// run. Limit the number of comparisons on the hot forward lookup path.
+const MAX_RUNS: usize = 32;
+
+#[derive(Clone)]
+struct Run {
+    entries: Range<usize>,
+    skipped: usize,
+}
+
+impl Run {
+    fn visible_end(&self) -> usize {
+        self.entries.end - self.skipped
+    }
 }
 
 // Only an arbitrary group order needs an inverse table. Filtered entries
@@ -62,27 +79,66 @@ impl VisibleRows {
         if positions.peek().is_none() {
             return Self::flat(Order::Split(first, second));
         }
-        let mut indices = first.chain(second).chain(positions);
-        let mut entries = Vec::with_capacity(indices.size_hint().0);
-        while let Some(i) = indices.next() {
-            let Ok(short) = u32::try_from(i) else {
+        // Keep the larger scratch space off the common one- and two-run path.
+        #[inline(never)]
+        fn fragmented(
+            first: Range<usize>,
+            second: Range<usize>,
+            mut positions: std::iter::Peekable<impl Iterator<Item = usize>>,
+        ) -> VisibleRows {
+            let mut runs = [const {
+                Run {
+                    entries: 0..0,
+                    skipped: 0,
+                }
+            }; MAX_RUNS];
+            let mut visible = 0;
+            let mut count = 0;
+            for entries in [first, second]
+                .into_iter()
+                .chain(std::iter::from_fn(|| next_run(&mut positions)))
+                .take(MAX_RUNS)
+            {
+                let skipped = entries.start - visible;
+                visible += entries.len();
+                runs[count] = Run { entries, skipped };
+                count += 1;
+                // Stop sampling early for highly fragmented matches.
+                if count == 3 && visible < 128 {
+                    break;
+                }
+            }
+            let prefix = &runs[..count];
+            if positions.peek().is_none() && visible >= size_of_val(prefix) / size_of::<u32>() {
+                return VisibleRows::flat(Order::Runs(prefix.into()));
+            }
+            let mut entries = Vec::with_capacity(visible + positions.size_hint().0);
+            let mut indices = prefix
+                .iter()
+                .flat_map(|run| run.entries.clone())
+                .chain(positions);
+            // Let chained ranges and filters use their optimized inner loops.
+            if let Err(index) = indices.try_for_each(|index| {
+                entries.push(u32::try_from(index).map_err(|_| index)?);
+                Ok::<_, usize>(())
+            }) {
                 let entries = entries
                     .into_iter()
                     .map(|v| v as usize)
-                    .chain([i])
+                    .chain([index])
                     .chain(indices)
                     .collect();
-                return Self::flat(Order::Wide(Table {
+                return VisibleRows::flat(Order::Wide(Table {
                     entries,
                     positions: Vec::new(),
                 }));
-            };
-            entries.push(short);
+            }
+            VisibleRows::flat(Order::Compact(Table {
+                entries,
+                positions: Vec::new(),
+            }))
         }
-        Self::flat(Order::Compact(Table {
-            entries,
-            positions: Vec::new(),
-        }))
+        fragmented(first, second, positions)
     }
 
     /// Sections must partition the snapshot's indices. Filtering happens
@@ -135,6 +191,7 @@ impl VisibleRows {
         match &self.order {
             Order::Range(range) => range.len(),
             Order::Split(first, second) => first.len() + second.len(),
+            Order::Runs(runs) => runs.last().unwrap().visible_end(),
             Order::Compact(table) => table.entries.len(),
             Order::Wide(table) => table.entries.len(),
         }
@@ -156,6 +213,10 @@ impl VisibleRows {
                     (offset < second.len()).then(|| second.start + offset)
                 }
             }
+            Order::Runs(runs) => {
+                let run = runs.get(runs.partition_point(|run| run.visible_end() <= position))?;
+                Some(position + run.skipped)
+            }
             Order::Compact(table) => table.entries.get(position).map(|&i| i as usize),
             Order::Wide(table) => table.entries.get(position).copied(),
         }
@@ -173,6 +234,10 @@ impl VisibleRows {
                         .contains(&index)
                         .then(|| first.len() + (index - second.start))
                 }
+            }
+            Order::Runs(runs) => {
+                let run = runs.get(runs.partition_point(|run| run.entries.end <= index))?;
+                (index >= run.entries.start).then(|| index - run.skipped)
             }
             Order::Compact(table) => table.position(index, u32::MAX).map(|i| i as usize),
             Order::Wide(table) => table.position(index, usize::MAX),
@@ -298,6 +363,50 @@ mod tests {
             (table.entries.capacity() + table.positions.capacity()) * size_of::<u32>(),
             800_000
         );
+    }
+
+    #[test]
+    fn a_million_rows_with_a_few_gaps_store_only_run_offsets() {
+        let rows = VisibleRows::from_positions(
+            (3..1_000_003).filter(|i| !matches!(i, 100 | 200 | 201 | 999_999)),
+        );
+        let Order::Runs(runs) = &rows.order else {
+            panic!("expected bounded run storage")
+        };
+        assert_eq!(runs.len(), 4);
+        assert_eq!(rows.len(), 999_996);
+        assert_eq!(rows.position(2), None);
+        for index in [100, 200, 201, 999_999, 1_000_003, usize::MAX] {
+            assert_eq!(rows.position(index), None);
+        }
+        for (position, index) in [
+            (0, 3),
+            (96, 99),
+            (97, 101),
+            (195, 199),
+            (196, 202),
+            (999_993, 1_000_000),
+            (999_995, 1_000_002),
+        ] {
+            assert_eq!(rows.entry_index(position), Some(index));
+            assert_eq!(rows.position(index), Some(position));
+        }
+        assert_eq!(rows.entry_index(rows.len()), None);
+        assert_eq!(rows.entry_index(usize::MAX), None);
+    }
+
+    #[test]
+    fn run_limit_preserves_every_position_on_fallback() {
+        for count in [MAX_RUNS, MAX_RUNS + 1] {
+            let indices = (0..count).flat_map(|i| (i * 101)..(i * 101 + 100));
+            let rows = VisibleRows::from_positions(indices.clone());
+            assert_eq!(matches!(rows.order, Order::Runs(_)), count == MAX_RUNS);
+            assert_eq!(rows.len(), count * 100);
+            for (position, index) in indices.enumerate() {
+                assert_eq!(rows.entry_index(position), Some(index));
+                assert_eq!(rows.position(index), Some(position));
+            }
+        }
     }
 
     #[test]

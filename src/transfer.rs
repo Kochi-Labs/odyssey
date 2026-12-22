@@ -1,6 +1,6 @@
 //! File transfers, duplicates and symbolic links run on the jobs worker.
 pub(crate) mod siblings;
-mod staged;
+pub(crate) mod staged;
 use staged::{Staged, Stamp, Visit};
 use std::{
     cell::{OnceCell, RefCell},
@@ -297,10 +297,7 @@ impl Batch {
 
         // A whole tree is one unit of publication, including on EXDEV.
         // Keep the staging directory private and on the destination volume.
-        let mut stage = Stage::new(&base)?;
-        // A name in the private directory can still be replaced by another
-        // process running as this user. Only discard recorded outputs.
-        stage.remove_if_empty();
+        let stage = Stage::new(&base)?;
         let staged = pinned(&stage.directory).join(name);
         let mut outputs = Staged::new();
         let mut pending = None;
@@ -421,7 +418,6 @@ pub(super) struct Stage {
 }
 
 enum Cleanup {
-    Tree,
     Retain,
     EmptyOnly,
 }
@@ -471,7 +467,7 @@ impl Stage {
             gtk::glib::uuid_string_random()
         ));
         fs::DirBuilder::new().mode(0o700).create(&path)?;
-        Self::open(path, Cleanup::Tree)
+        Self::open(path, Cleanup::EmptyOnly)
     }
 
     fn open(path: PathBuf, cleanup: Cleanup) -> io::Result<Self> {
@@ -479,7 +475,7 @@ impl Stage {
         let metadata = directory.metadata()?;
         // SAFETY: geteuid takes no arguments.
         if metadata.uid() != unsafe { libc::geteuid() } || metadata.mode() & 0o077 != 0 {
-            if matches!(cleanup, Cleanup::Tree) {
+            if matches!(cleanup, Cleanup::EmptyOnly) {
                 let _ = fs::remove_dir(&path);
             }
             return Err(io::Error::new(
@@ -503,17 +499,14 @@ impl Drop for Stage {
         if let (Ok(named), Ok(open)) = (fs::symlink_metadata(&self.path), self.directory.metadata())
             && same_file(&named, &open)
         {
-            if matches!(self.cleanup, Cleanup::EmptyOnly) {
-                // Only the journal can identify and discard a saved prefix.
-                let _ = fs::remove_dir(&self.path);
-            } else {
-                let _ = fs::remove_dir_all(&self.path);
-            }
+            // Only the manifest or a checkpoint can identify owned files.
+            // An unrecognized child must keep this directory alive.
+            let _ = fs::remove_dir(&self.path);
         }
     }
 }
 
-fn same_file(a: &Metadata, b: &Metadata) -> bool {
+pub(crate) fn same_file(a: &Metadata, b: &Metadata) -> bool {
     a.dev() == b.dev() && a.ino() == b.ino()
 }
 

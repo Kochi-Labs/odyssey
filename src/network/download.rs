@@ -191,6 +191,15 @@ fn resume(
     Ok(())
 }
 
+pub(super) fn close_output(output: File) -> Result<()> {
+    // SAFETY: into_raw_fd transfers the only owned descriptor. Linux
+    // releases it even if close reports a delayed write error.
+    if unsafe { libc::close(output.into_raw_fd()) } != 0 {
+        return Err(error("Could not finish writing the private download."));
+    }
+    Ok(())
+}
+
 pub(super) fn transfer(
     item: &Item,
     meta: &gio::FileInfo,
@@ -242,7 +251,13 @@ pub(super) fn transfer(
             offset: 0,
             digest: String::new(),
         };
-        d.save(journal, item, &hash)?;
+        if let Err(e) = d.save(journal, item, &hash) {
+            // There is no checkpoint to own this new, still empty prefix.
+            if output.metadata().is_ok_and(|m| m.len() == 0) && owns(&output, &path) {
+                let _ = fs::remove_file(&path);
+            }
+            return Err(e);
+        }
         stage.retain();
         d
     };
@@ -305,11 +320,7 @@ pub(super) fn transfer(
         {
             return Err(error(INVALID));
         }
-        // SAFETY: into_raw_fd transfers the only owned descriptor. Linux
-        // releases it even if close reports a delayed write error.
-        if unsafe { libc::close(output.into_raw_fd()) } != 0 {
-            return Err(error("Could not finish writing the private download."));
-        }
+        close_output(output)?;
         cancel.set_error_if_cancelled()?;
         copy::publish(
             &gio::File::for_path(&path),

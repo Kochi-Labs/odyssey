@@ -355,6 +355,7 @@ fn interrupted_local_record_is_reviewed_without_touching_either_path() {
             std::fs::write(&target, b"second").unwrap();
             let mut journal = Journal::new(true, 1);
             journal.begin(Action::Copy, &source, Some(&target));
+            journal.outcome(true);
             assert!(!available());
             drop(journal);
             assert!(available());
@@ -391,6 +392,13 @@ fn interrupted_local_record_is_reviewed_without_touching_either_path() {
             wait_for(|| row().is_some());
             let entry = row().unwrap();
             entry.set_expanded(true);
+            assert!(
+                find(entry.upcast_ref(), &|label: &gtk::Label| {
+                    label.text().contains("Current item completed")
+                        && label.text().contains("Remaining after this item  0")
+                })
+                .is_some()
+            );
             let dismiss = find(entry.upcast_ref(), &|b: &gtk::Button| {
                 b.label().as_deref() == Some("Dismiss record")
             })
@@ -535,6 +543,70 @@ fn cross_drive_review_defers_then_keeps_both() {
             assert_eq!(fs::read(source).unwrap(), b"original");
             assert_eq!(fs::read(target).unwrap(), b"copy");
             button.popdown();
+            window.close();
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires a private GTK display and D-Bus"]
+fn history_lists_operations_and_only_persists_the_limit() {
+    crate::tests::in_private_trash_session(
+        "job_ui::tests::history_lists_operations_and_only_persists_the_limit",
+        |home| {
+            gtk::init().unwrap();
+            let jobs = Jobs::with_user_preferences();
+            let window = gtk::Window::new();
+            let holding = Rc::new(Cell::new(false));
+            let button = gtk::MenuButton::new();
+            let popup = panel(&jobs, &holding);
+            button.set_popover(Some(&popup));
+            window.set_child(Some(&button));
+            window.present();
+            for i in 0..3 {
+                let source = home.join(format!("before-{i}"));
+                std::fs::write(&source, []).unwrap();
+                jobs.remember(
+                    crate::undo::Batch::rename(source, home.join(format!("after-{i}"))).unwrap(),
+                );
+            }
+            button.popup();
+            wait_for(|| popup.is_mapped());
+            find(popup.upcast_ref(), &|b: &gtk::Button| {
+                b.label().as_deref() == Some("History…")
+            })
+            .unwrap()
+            .emit_clicked();
+            let review = || {
+                gtk::Window::list_toplevels()
+                    .into_iter()
+                    .filter_map(|w| w.downcast::<gtk::Dialog>().ok())
+                    .find(|d| {
+                        d.is_visible() && d.title().as_deref() == Some("Undo and Redo History")
+                    })
+            };
+            wait_for(|| review().is_some());
+            let dialog = review().unwrap();
+            let text = find(dialog.upcast_ref(), &|label: &gtk::Label| {
+                label.text().contains("Undo · 3 available")
+            })
+            .unwrap()
+            .text();
+            assert!(text.contains("after-0") && text.contains("Redo · 0 available"));
+            let spin = find(dialog.upcast_ref(), &|_: &gtk::SpinButton| true).unwrap();
+            assert_eq!(spin.value_as_int(), 16);
+            spin.set_value(2.);
+            dialog.response(gtk::ResponseType::Apply);
+            wait_for(|| jobs.history_review().limit == 2);
+            assert!(!jobs.history_review().details.contains("after-0"));
+            assert!(home.join("after-0").is_file());
+            let reopened = Jobs::with_user_preferences().history_review();
+            assert_eq!(reopened.limit, 2);
+            assert!(reopened.details.contains("Undo · 0 available"));
+            assert_eq!(
+                std::fs::read(glib::user_config_dir().join("odyssey/undo-limit")).unwrap(),
+                b"2"
+            );
             window.close();
         },
     );

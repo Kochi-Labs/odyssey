@@ -973,6 +973,140 @@ fn transfer_probe() {
 }
 
 #[test]
+fn native_download_rechecks_the_named_parent_before_publication() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let dir = root.join("destination");
+    let previous = root.join("previous");
+    fs::create_dir(&dir).unwrap();
+    let source = root.join("source");
+    fs::write(&source, b"original").unwrap();
+    let mut request = item(
+        gio::File::for_path(source),
+        gio::File::for_path(dir.join("out")),
+    );
+    let result = transfer(&mut request, None, &gio::Cancellable::new(), &mut |_, _| {
+        fs::rename(&dir, &previous).unwrap();
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("keep"), b"mine").unwrap();
+    });
+    assert!(result.is_err());
+    assert_eq!(fs::read(dir.join("keep")).unwrap(), b"mine");
+    assert!(!dir.join("out").exists());
+    assert_eq!(fs::read_dir(previous).unwrap().count(), 0);
+}
+
+#[test]
+fn native_download_only_discards_its_own_outputs() {
+    for case in [
+        "cancel",
+        "sibling",
+        "replace",
+        "edited",
+        "append",
+        "between writes",
+        "extra",
+        "publish",
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let folder = gio::File::for_path(dir);
+        fs::create_dir_all(dir.join("src/sub")).unwrap();
+        let original = if case == "between writes" {
+            vec![b'x'; 128 * 1024 + 32]
+        } else {
+            b"original".to_vec()
+        };
+        fs::write(dir.join("src/sub/file"), &original).unwrap();
+        let mut request = item(folder.child("src"), folder.child("out"));
+        let cancel = gio::Cancellable::new();
+        let mut stage = None;
+        let result = transfer(&mut request, None, &cancel, &mut |_, _| {
+            let path = fs::read_dir(dir)
+                .unwrap()
+                .flatten()
+                .find(|entry| {
+                    entry
+                        .file_name()
+                        .to_string_lossy()
+                        .starts_with(".odyssey-transfer-")
+                })
+                .unwrap()
+                .path();
+            let file = path.join("payload/sub/file");
+            match case {
+                "sibling" => {
+                    fs::write(path.join("keep"), b"mine").unwrap();
+                    fs::write(path.join("payload/sub/keep"), b"mine").unwrap();
+                    cancel.cancel();
+                }
+                "replace" => {
+                    fs::remove_file(&file).unwrap();
+                    fs::write(&file, b"replaced").unwrap();
+                }
+                "between writes" if stage.is_some() => cancel.cancel(),
+                "append" | "between writes" => {
+                    use std::io::Write;
+                    fs::File::options()
+                        .append(true)
+                        .open(&file)
+                        .unwrap()
+                        .write_all(b"-mine")
+                        .unwrap();
+                    if case == "append" {
+                        cancel.cancel();
+                    }
+                }
+                "edited" => {
+                    fs::write(&file, b"changed by someone else").unwrap();
+                    cancel.cancel();
+                }
+                "extra" => fs::write(path.join("payload/sub/extra"), b"mine").unwrap(),
+                "cancel" => cancel.cancel(),
+                "publish" => (),
+                _ => unreachable!(),
+            }
+            stage = Some(path);
+        });
+        let stage = stage.unwrap();
+        let file = stage.join("payload/sub/file");
+        assert_eq!(fs::read(dir.join("src/sub/file")).unwrap(), original);
+        if case == "publish" {
+            assert!(matches!(result, Ok(Outcome::Done)));
+            assert_eq!(fs::read(dir.join("out/sub/file")).unwrap(), b"original");
+            assert!(!stage.exists());
+            continue;
+        }
+        assert!(result.is_err(), "{case}");
+        assert!(!dir.join("out").exists());
+        match case {
+            "sibling" => {
+                assert_eq!(fs::read(stage.join("keep")).unwrap(), b"mine");
+                assert_eq!(fs::read(stage.join("payload/sub/keep")).unwrap(), b"mine");
+                assert!(!file.exists());
+            }
+            "replace" => assert_eq!(fs::read(file).unwrap(), b"replaced"),
+            "edited" => assert_eq!(fs::read(file).unwrap(), b"changed by someone else"),
+            "append" => assert_eq!(fs::read(file).unwrap(), b"original-mine"),
+            "between writes" => {
+                let data = fs::read(file).unwrap();
+                assert!(data.ends_with(b"-mine"));
+                assert!(
+                    !cancel.is_cancelled(),
+                    "wrote a second chunk after the edit"
+                );
+            }
+            "extra" => {
+                assert_eq!(fs::read(stage.join("payload/sub/extra")).unwrap(), b"mine");
+                assert!(!file.exists());
+            }
+            "cancel" => assert!(!stage.exists()),
+            _ => unreachable!(),
+        }
+    }
+}
+
+#[test]
 fn small_transfer_uses_one_page_and_keeps_raw_names() {
     use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
     let temp = tempfile::tempdir().unwrap();
