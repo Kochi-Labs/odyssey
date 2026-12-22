@@ -8,12 +8,31 @@ pub(crate) struct History {
     pub(super) actions: VecDeque<Arc<Batch>>,
     redos: VecDeque<Arc<Batch>>,
     pub(super) items: usize,
+    limit: Option<usize>,
     // Build the inverse off-stack. A fully successful replay replaces one
     // entry and must not temporarily evict an older batch at the limit.
     replay: Option<Batch>,
 }
 
 impl History {
+    // Leave room for the unfinished portion and its inverse on a partial replay.
+    pub const LIMITS: std::ops::RangeInclusive<usize> = 2..=MAX_BATCHES;
+
+    pub fn configured_limit(&self) -> Option<usize> {
+        self.limit
+    }
+
+    pub fn set_limit(&mut self, limit: usize) {
+        assert!(Self::LIMITS.contains(&limit));
+        self.limit = Some(limit);
+        self.trim(false);
+    }
+
+    pub fn batches(&self, redo: bool) -> impl ExactSizeIterator<Item = &Arc<Batch>> {
+        let stack = if redo { &self.redos } else { &self.actions };
+        stack.iter().rev()
+    }
+
     pub fn push(&mut self, batch: Batch) {
         if batch.items.is_empty() {
             return;
@@ -40,7 +59,7 @@ impl History {
     }
 
     fn trim(&mut self, newest_redo: bool) {
-        while self.actions.len() + self.redos.len() > MAX_BATCHES
+        while self.actions.len() + self.redos.len() > self.limit.unwrap_or(MAX_BATCHES)
             || self.items > MAX_ITEMS
             || self.items > MAX_PINS / 2 && self.pin_count() > MAX_PINS
         {
