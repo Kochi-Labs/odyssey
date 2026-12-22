@@ -33,10 +33,11 @@ pub(super) fn from_mode(mode: u32) -> String {
 
 pub(super) fn describe(data: &[u8]) -> Option<String> {
     let bytes = data.strip_prefix(&VERSION.to_le_bytes())?;
-    if data.len() > LIMIT || !bytes.len().is_multiple_of(ENTRY) {
+    let (records, trailing) = bytes.as_chunks::<ENTRY>();
+    if data.len() > LIMIT || !trailing.is_empty() {
         return None;
     }
-    let entries = bytes.chunks_exact(ENTRY).map(|e| {
+    let entries = records.iter().map(|e| {
         let tag = u16::from_le_bytes([e[0], e[1]]);
         let bits = u16::from_le_bytes([e[2], e[3]]);
         let id = u32::from_le_bytes([e[4], e[5], e[6], e[7]]);
