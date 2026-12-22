@@ -1,5 +1,6 @@
 //! Both scopes share a filename entry. Only recursive search creates a results
 //! model or starts a worker.
+mod content;
 mod options;
 mod results;
 mod walk;
@@ -87,6 +88,7 @@ struct Run {
 
 struct Panel {
     widget: gtk::Box,
+    content: Option<gtk::SearchEntry>,
     list: gtk::ListView,
     results: Results,
     status: gtk::Label,
@@ -121,9 +123,34 @@ impl Panel {
     ) {
         self.stop();
         self.results.clear();
-        if !options.active(&query) {
+        let text = self
+            .content
+            .as_ref()
+            .map(|entry| entry.text())
+            .filter(|s| !s.is_empty());
+        let searching_text = text.is_some();
+        if let Some(text) = &text {
+            if !root.is_native()
+                || matches!(
+                    options.kind,
+                    crate::directory::ItemKind::Folders | crate::directory::ItemKind::Links
+                )
+            {
+                self.status
+                    .set_label("Choose Files or All items to search file contents");
+                return;
+            }
+            if text.len() > content::MAX_QUERY {
+                self.status.set_label("Use at most 4 KiB of search text");
+                return;
+            }
+        } else if !options.active(&query) {
             self.last_edit.set(None);
-            self.status.set_label("Enter a name or choose a type");
+            self.status.set_label(if self.content.is_some() {
+                "Enter a name, text or type"
+            } else {
+                "Enter a name or choose a type"
+            });
             return;
         }
         self.status.set_label("Searching…");
@@ -140,7 +167,11 @@ impl Panel {
         let incoming = matches.clone();
         let weak = Rc::downgrade(self);
         let task = glib::spawn_future_local(async move {
-            if rapid_edit {
+            if searching_text {
+                // Reading many files costs more than matching their names.
+                // Let typing settle before starting any local content I/O.
+                glib::timeout_future(Duration::from_millis(300)).await;
+            } else if rapid_edit {
                 glib::timeout_future(debounce).await;
             }
             let (wake, mut receiver) = mpsc::unbounded();
@@ -149,7 +180,15 @@ impl Panel {
                 let send = |paths| outgoing.push(paths, &wake);
                 let query = SearchQuery::new(&query, options);
                 if root.is_native() {
-                    walk::local(root.path().unwrap(), &query, hidden, &worker_cancel, send)
+                    let Some(path) = root.path() else { return 1 };
+                    let Ok(mut content) = text
+                        .as_deref()
+                        .map(|needle| content::Filter::new(&path, needle, options.case_sensitive))
+                        .transpose()
+                    else {
+                        return 1;
+                    };
+                    walk::local(path, &query, content.as_mut(), hidden, &worker_cancel, send)
                 } else {
                     walk::remote_query(root, &query, hidden, &worker_cancel, send)
                 }
@@ -188,6 +227,7 @@ impl Panel {
                 panel.status.set_label(&match finished {
                     Ok(0) if count == 0 => "No matches".into(),
                     Ok(0) => format!("{count} found"),
+                    Ok(n) if searching_text => format!("{count} found · {n} skipped"),
                     Ok(n) => format!("{count} found, {n} inaccessible items skipped"),
                     Err(_) => "Search failed".into(),
                 });
@@ -200,13 +240,21 @@ impl Panel {
         }));
     }
 
-    fn new(reveal: impl Fn(&Path) + 'static) -> Rc<Self> {
+    fn new(content: Option<gtk::SearchEntry>, reveal: impl Fn(&Path) + 'static) -> Rc<Self> {
         let results = Results::default();
         let selection = gtk::SingleSelection::new(Some(results.clone()));
         let list = gtk::ListView::new(Some(selection.clone()), Some(result_rows()));
         list.set_widget_name("odyssey-search-results");
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 8);
         widget.set_vexpand(true);
+        if let Some(entry) = &content {
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+            let label = gtk::Label::with_mnemonic("_Containing text");
+            label.set_mnemonic_widget(Some(entry));
+            row.append(&label);
+            row.append(entry);
+            widget.append(&row);
+        }
         widget.append(
             &gtk::ScrolledWindow::builder()
                 .child(&list)
@@ -218,6 +266,7 @@ impl Panel {
         let status = gtk::Label::builder()
             .hexpand(true)
             .xalign(0.)
+            .wrap(true)
             .label("Enter a name or choose a type")
             .build();
         let copy = gtk::Button::with_label("Copy Location (URI)");
@@ -231,6 +280,7 @@ impl Panel {
         widget.append(&footer);
         let panel = Rc::new(Self {
             widget,
+            content,
             list,
             results,
             status,
@@ -508,18 +558,22 @@ impl SearchBar {
                     {
                         directory.set_filter_text("");
                     }
-                    let panel = Panel::new(glib::clone!(
-                        #[weak]
-                        bar,
-                        #[strong]
-                        reveal,
-                        move |path| {
-                            if let Some(file) = result_file(path) {
-                                bar.reset();
-                                reveal(&file);
+                    let content = directory.is_local().then(|| bar.content_entry());
+                    let panel = Panel::new(
+                        content,
+                        glib::clone!(
+                            #[weak]
+                            bar,
+                            #[strong]
+                            reveal,
+                            move |path| {
+                                if let Some(file) = result_file(path) {
+                                    bar.reset();
+                                    reveal(&file);
+                                }
                             }
-                        }
-                    ));
+                        ),
+                    );
                     body.append(&panel.widget);
                     bar.panel.replace(Some(panel));
                 } else if let Some(panel) = bar.panel.take() {
@@ -530,32 +584,7 @@ impl SearchBar {
                 bar.update(&directory);
             }
         ));
-        let keys = gtk::EventControllerKey::new();
-        keys.connect_key_pressed(glib::clone!(
-            #[weak(rename_to = bar)]
-            self,
-            #[upgrade_or]
-            glib::Propagation::Proceed,
-            move |_, key, _, modifiers| {
-                use gtk::gdk::{Key, ModifierType};
-                if matches!(key, Key::Down | Key::KP_Down) {
-                    let modifiers = modifiers & gtk::accelerator_get_default_mod_mask();
-                    if modifiers == ModifierType::ALT_MASK {
-                        bar.options.popup();
-                        return glib::Propagation::Stop;
-                    }
-                    if modifiers.is_empty()
-                        && let Some(list) = bar.result_list()
-                        && list.model().is_some_and(|m| m.n_items() > 0)
-                        && list.grab_focus()
-                    {
-                        return glib::Propagation::Stop;
-                    }
-                }
-                glib::Propagation::Proceed
-            }
-        ));
-        self.entry.add_controller(keys);
+        self.entry.add_controller(self.search_keys());
         self.entry.connect_activate(glib::clone!(
             #[weak(rename_to = bar)]
             self,
@@ -605,6 +634,68 @@ impl SearchBar {
             self,
             move |_| bar.reset()
         ));
+    }
+
+    fn content_entry(self: &Rc<Self>) -> gtk::SearchEntry {
+        let entry = gtk::SearchEntry::builder()
+            .hexpand(true)
+            .width_chars(8)
+            .placeholder_text("Optional · local UTF-8 files up to 8 MiB")
+            .tooltip_text(concat!(
+                "Literal text in local UTF-8 files up to 8 MiB. ",
+                "Match case applies to both fields. ",
+                "Skips links, nested mounts, binary and unreadable files."
+            ))
+            .build();
+        entry.set_widget_name("odyssey-search-content");
+        entry.add_controller(self.search_keys());
+        entry.connect_changed(glib::clone!(
+            #[weak(rename_to = bar)]
+            self,
+            move |_| if let Some(dir) = bar.directory.upgrade() {
+                bar.update(&dir);
+            }
+        ));
+        entry.connect_activate(glib::clone!(
+            #[weak(rename_to = bar)]
+            self,
+            move |_| bar.entry.emit_activate()
+        ));
+        entry.connect_stop_search(glib::clone!(
+            #[weak(rename_to = bar)]
+            self,
+            move |_| bar.entry.emit_stop_search()
+        ));
+        entry
+    }
+
+    fn search_keys(self: &Rc<Self>) -> gtk::EventControllerKey {
+        let keys = gtk::EventControllerKey::new();
+        keys.connect_key_pressed(glib::clone!(
+            #[weak(rename_to = bar)]
+            self,
+            #[upgrade_or]
+            glib::Propagation::Proceed,
+            move |_, key, _, modifiers| {
+                use gtk::gdk::{Key, ModifierType};
+                if matches!(key, Key::Down | Key::KP_Down) {
+                    let modifiers = modifiers & gtk::accelerator_get_default_mod_mask();
+                    if modifiers == ModifierType::ALT_MASK {
+                        bar.options.popup();
+                        return glib::Propagation::Stop;
+                    }
+                    if modifiers.is_empty()
+                        && let Some(list) = bar.result_list()
+                        && list.model().is_some_and(|m| m.n_items() > 0)
+                        && list.grab_focus()
+                    {
+                        return glib::Propagation::Stop;
+                    }
+                }
+                glib::Propagation::Proceed
+            }
+        ));
+        keys
     }
 }
 

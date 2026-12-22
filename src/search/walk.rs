@@ -7,7 +7,7 @@ use rustix::{
     io::Errno,
 };
 
-use super::Paths;
+use super::{Paths, content::Filter};
 use crate::{
     directory::{ItemKind, SearchQuery},
     scan::hidden_names,
@@ -24,6 +24,7 @@ pub(super) fn walk(
     local(
         root,
         &SearchQuery::new(text, Default::default()),
+        None,
         hidden,
         cancel,
         emit,
@@ -53,6 +54,7 @@ fn remote(
 pub(super) fn local(
     root: PathBuf,
     query: &SearchQuery,
+    content: Option<&mut Filter>,
     show_hidden: bool,
     cancel: &gio::Cancellable,
     mut emit: impl FnMut(Paths) -> bool,
@@ -61,28 +63,36 @@ pub(super) fn local(
     // Select the common matcher once for the entire tree, outside the hot
     // loop. General queries can also filter links, files and directories.
     if utf8 && let Some(literal) = query.literal() {
-        return walk_local(root, show_hidden, cancel, &mut emit, |name, _| {
+        return walk_local(root, content, show_hidden, cancel, &mut emit, |name, _| {
             literal.matches_filename(name)
         });
     }
-    walk_local(root, show_hidden, cancel, &mut emit, |name, kind| {
-        let include = match query.options.kind {
-            ItemKind::Any => true,
-            ItemKind::Files => kind == FileType::RegularFile,
-            ItemKind::Folders => kind == FileType::Directory,
-            ItemKind::Links => kind == FileType::Symlink,
-        };
-        include
-            && if utf8 {
-                query.matches_filename(name)
-            } else {
-                query.matches(&glib::filename_display_name(name))
-            }
-    })
+    walk_local(
+        root,
+        content,
+        show_hidden,
+        cancel,
+        &mut emit,
+        |name, kind| {
+            let include = match query.options.kind {
+                ItemKind::Any => true,
+                ItemKind::Files => kind == FileType::RegularFile,
+                ItemKind::Folders => kind == FileType::Directory,
+                ItemKind::Links => kind == FileType::Symlink,
+            };
+            include
+                && if utf8 {
+                    query.matches_filename(name)
+                } else {
+                    query.matches(&glib::filename_display_name(name))
+                }
+        },
+    )
 }
 
 fn walk_local(
     root: PathBuf,
+    mut content: Option<&mut Filter>,
     show_hidden: bool,
     cancel: &gio::Cancellable,
     emit: &mut dyn FnMut(Paths) -> bool,
@@ -106,7 +116,10 @@ fn walk_local(
         if cancel.is_cancelled() {
             break;
         }
-        let opened = open(&folder, flags, Mode::empty());
+        let opened = match &content {
+            Some(filter) => filter.directory(&folder, flags),
+            None => open(&folder, flags, Mode::empty()).map_err(std::io::Error::from),
+        };
         // The user may be browsing through a symlink. Only follow that
         // explicit root; do not follow a queued directory replaced by a link.
         flags |= OFlags::NOFOLLOW;
@@ -123,6 +136,15 @@ fn walk_local(
         }
         let hidden = if show_hidden {
             HashSet::new()
+        } else if content.is_some() {
+            match super::content::hidden_names(&fd, cancel) {
+                Ok(names) => names,
+                Err(_) if cancel.is_cancelled() => break,
+                Err(_) => {
+                    skipped += 1;
+                    continue;
+                }
+            }
         } else if let Ok(names) = hidden_names(&folder, cancel) {
             names
         } else {
@@ -185,8 +207,28 @@ fn walk_local(
             // Type filters affect hits only. A file search must still
             // traverse directories that don't match the name or type.
             if matches(name, kind) {
+                if let Some(filter) = &mut content {
+                    if kind != FileType::RegularFile {
+                        continue;
+                    }
+                    if cancel.is_cancelled() {
+                        return skipped;
+                    }
+                    match filter.matches(&fd, name, cancel) {
+                        Ok(true) => (),
+                        Ok(false) => continue,
+                        Err(_) => {
+                            skipped += 1;
+                            continue;
+                        }
+                    }
+                }
                 packet.push(&folder, name);
-                if first || packet.len() == super::PACKET_SIZE || cfg!(not(target_os = "linux")) {
+                if first
+                    || content.is_some()
+                    || packet.len() == super::PACKET_SIZE
+                    || cfg!(not(target_os = "linux"))
+                {
                     first = false;
                     if !flush(&mut packet) {
                         return skipped;

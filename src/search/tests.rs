@@ -223,7 +223,7 @@ fn both_walkers_traverse_nonmatching_folders_and_classify_links_separately() {
             let skipped = if remote {
                 walk::remote_query(gio::File::for_path(root), &query, false, &cancel, emit)
             } else {
-                walk::local(root.to_owned(), &query, false, &cancel, emit)
+                walk::local(root.to_owned(), &query, None, false, &cancel, emit)
             };
             assert_eq!(skipped, 0);
             hits.sort();
@@ -359,5 +359,172 @@ fn options_follow_scope_hide_links_preserve_tabs_and_clear_on_reveal() {
             wait_for(|| restored.directory.selection_model().selection().size() == 1);
             window.close();
         },
+    );
+}
+
+#[test]
+fn content_walk_combines_filename_filters_skips_links_binary_oversized_and_hidden_files() {
+    use crate::directory::NameMode;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::create_dir(root.join("nested")).unwrap();
+    fs::write(root.join("nested/report.TXT"), "key phrase").unwrap();
+    fs::write(root.join("other.md"), "key phrase").unwrap();
+    fs::write(root.join(".hidden"), "private.txt\n").unwrap();
+    fs::write(root.join("private.txt"), "key phrase").unwrap();
+    fs::write(root.join("binary.txt"), b"key phrase\0").unwrap();
+    fs::File::create(root.join("large.txt"))
+        .unwrap()
+        .set_len(8 * 1024 * 1024 + 1)
+        .unwrap();
+    symlink("nested/report.TXT", root.join("alias.txt")).unwrap();
+    symlink("nested", root.join("alias")).unwrap();
+    rustix::fs::mkfifoat(
+        rustix::fs::CWD,
+        root.join("pipe.txt"),
+        rustix::fs::Mode::RUSR,
+    )
+    .unwrap();
+    let query = SearchQuery::new(
+        "txt",
+        SearchOptions {
+            mode: NameMode::Extension,
+            ..Default::default()
+        },
+    );
+    let mut filter = content::Filter::new(root, "Key PHRASE", false).unwrap();
+    let mut hits = Vec::new();
+    let skipped = walk::local(
+        root.to_owned(),
+        &query,
+        Some(&mut filter),
+        false,
+        &gio::Cancellable::new(),
+        |paths| {
+            hits.extend((0..paths.len()).map(|i| paths.get(i).unwrap()));
+            true
+        },
+    );
+    assert_eq!(skipped, 2);
+    assert_eq!(hits, [root.join("nested/report.TXT")]);
+}
+
+#[test]
+#[ignore = "requires a private GTK display and D-Bus"]
+fn content_search_debounces_respects_case_and_clears_on_scope_change() {
+    crate::tests::in_private_trash_session(
+        "search::tests::content_search_debounces_respects_case_and_clears_on_scope_change",
+        |home| {
+            use crate::tests::wait_for;
+            gtk::init().unwrap();
+            let app = gtk::Application::builder()
+                .application_id("io.github.kochi_labs.Odyssey.ContentSearchTest")
+                .flags(gio::ApplicationFlags::NON_UNIQUE)
+                .build();
+            app.register(gio::Cancellable::NONE).unwrap();
+            let root = home.join("fixture");
+            fs::create_dir_all(root.join("sub")).unwrap();
+            fs::write(root.join("a.txt"), "UNIQUE").unwrap();
+            fs::write(root.join("sub/b.txt"), "unique").unwrap();
+            let directory = Directory::for_folder(&gio::File::for_path(&root));
+            let tabs = crate::show_browser(&app, directory.clone(), &crate::jobs::Jobs::default());
+            let page = tabs.initial_page();
+            let bar = &page.search;
+            wait_for(|| directory.is_ready() && bar.entry.is_mapped());
+            bar.focus(true);
+            let panel = bar.panel.borrow().as_ref().unwrap().clone();
+            let text = panel.content.as_ref().unwrap();
+            text.set_text("absent");
+            text.set_text("unique");
+            let done =
+                |n| wait_for(|| panel.active.borrow().is_none() && panel.results.n_items() == n);
+            done(2);
+            bar.set_settings(SearchOptions {
+                case_sensitive: true,
+                ..Default::default()
+            });
+            done(1);
+            bar.entry.set_text("a.txt");
+            done(0);
+            bar.entry.set_text("");
+            panel.cancel.emit_clicked();
+            assert!(!panel.cancel.is_sensitive());
+            assert!(panel.status.text().contains("cancelled"));
+            bar.focus(false);
+            assert!(bar.result_list().is_none());
+            bar.focus(true);
+            let text = bar
+                .panel
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .content
+                .clone()
+                .unwrap();
+            assert!(text.text().is_empty());
+            text.set_text("unique");
+            wait_for(|| {
+                bar.panel
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|p| p.active.borrow().is_none() && p.results.n_items() == 1)
+            });
+            text.emit_activate();
+            wait_for(|| {
+                directory.local_path().as_deref() == Some(root.join("sub").as_path())
+                    && directory.is_ready()
+            });
+            assert!(!bar.has_query());
+            app.active_window().unwrap().close();
+        },
+    );
+}
+
+#[test]
+fn content_skips_directories_with_unsafe_manifests_and_never_reads_outside_the_root() {
+    use rustix::fs::inotify;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("search");
+    let outside = tmp.path().join("outside");
+    fs::write(&outside, "names\n").unwrap();
+    let reads = inotify::init(inotify::CreateFlags::NONBLOCK).unwrap();
+    inotify::add_watch(&reads, &outside, inotify::WatchFlags::ACCESS).unwrap();
+    for sub in ["linked", "large", "special", "ok"] {
+        let dir = root.join(sub);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("hit.txt"), "match").unwrap();
+    }
+    symlink(&outside, root.join("linked/.hidden")).unwrap();
+    fs::File::create(root.join("large/.hidden"))
+        .unwrap()
+        .set_len(1_048_577)
+        .unwrap();
+    rustix::fs::mkfifoat(
+        rustix::fs::CWD,
+        root.join("special/.hidden"),
+        rustix::fs::Mode::RUSR,
+    )
+    .unwrap();
+    fs::write(root.join("ok/.hidden"), b"secret.txt\0\nhit.txt\n").unwrap();
+    fs::write(root.join("ok/secret.txt"), "match").unwrap();
+    let query = SearchQuery::new("txt", SearchOptions::default());
+    let mut filter = content::Filter::new(&root, "match", false).unwrap();
+    let mut hits = Vec::new();
+    let skipped = walk::local(
+        root.clone(),
+        &query,
+        Some(&mut filter),
+        false,
+        &gio::Cancellable::new(),
+        |paths| {
+            hits.extend((0..paths.len()).map(|i| paths.get(i).unwrap()));
+            true
+        },
+    );
+    assert_eq!(skipped, 3);
+    assert_eq!(hits, [root.join("ok/hit.txt")]);
+    assert_eq!(
+        rustix::io::read(&reads, &mut [0; 128]),
+        Err(rustix::io::Errno::WOULDBLOCK)
     );
 }
