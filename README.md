@@ -2,13 +2,19 @@
 
 Odyssey is a native Linux file explorer written in Rust with GTK4. It lists folders first, lets you sort by name, size or modification time, and opens files with your desktop’s default application.
 
-## Odyssey vs. Dolphin and Nautilus
+## Odyssey vs. Dolphin, Nautilus, Thunar and Nemo
 
-| List a 1,000-file folder | List a 100,000-file folder | Resident RAM at 100,000 files | CPU time to list 100,000 files |
-| :---: | :---: | :---: | :---: |
-| **111.6 ms**<br>Dolphin 790 ms<br>Nautilus 1,520 ms | **117.9 ms**<br>Dolphin 2,480 ms<br>Nautilus 4,170 ms | **57.18 MiB**<br>Dolphin 213.16 MiB<br>Nautilus 252.88 MiB | **110 ms**<br>Dolphin 7,740 ms<br>Nautilus 4,950 ms |
+Each time measures launch until the app reports the full file count on a running desktop. **The count signals differ.** They can appear at different stages of sorting and painting, so these timings do not establish a speed ranking.
 
-Odyssey’s figures are [medians on AC power](#launch-on-ac-and-battery). Load time covers launch through the full sorted count on a running desktop. Battery measurements are reported separately below. The historical Dolphin and Nautilus tests included desktop startup. Power conditions weren’t matched across applications, so the figures aren’t directly comparable. The [five-manager measurements](#five-manager-measurements) use a common desktop and report the limitations of each file-count signal.
+| File manager | Count signal | 1,000 files | 100,000 files | RAM at 100,000 | CPU at 100,000 |
+| :--- | :--- | ---: | ---: | ---: | ---: |
+| **Odyssey** | Sorted count label | **97.90 ms** | **94.97 ms** | **57.41 MiB** | **110 ms** |
+| Dolphin | File count label | 292.11 ms | 977.61 ms | 216.08 MiB | 2,280 ms |
+| Nautilus | Model size | 527.98 ms | 2,248.63 ms | 252.04 MiB | 3,125 ms |
+| Thunar | Status bar | 257.36 ms | 6,793.58 ms | 359.89 MiB | 7,590 ms |
+| Nemo | Icon count | 486.41 ms | 6,775.18 ms | 474.13 MiB | 8,270 ms |
+
+These are medians from ten warm launches per app and folder size **on AC power**. CPU covers the main process through the count. RAM is its resident memory four seconds later. See the [test conditions and limitations](#five-manager-measurements), [raw results](https://github.com/Kochi-Labs/odyssey/pull/246) and [separate battery measurements](#launch-on-ac-and-battery).
 
 [Current AC and battery results](#launch-on-ac-and-battery) · [Earlier battery results](#battery-performance) · [Browsing 100,000 files](#browsing-100000-files-on-battery) · [Reproduce the measurements](#reproduce-the-measurements)
 
@@ -794,13 +800,7 @@ Each command creates one private Wayland desktop and one folder of visible, empt
 
 **The count signals differ.** Odyssey and Dolphin expose labels, Nautilus reports a model size, Thunar exposes a status bar and Nemo reports icon children. These signals cannot establish that final sorting and painting finished at equivalent points. Only Odyssey reports a first populated paint. Each folder size used a fresh private profile. Sort, view and thumbnail behavior followed application defaults. Treat the following as diagnostic timings.
 
-On AC while charging (`balance_performance`), Fedora 44, Core Ultra 5 125H, Btrfs/NVMe and AT-SPI, all 100 measured launches succeeded. Median times to each application's count for 1,000 and 100,000 files respectively were
-
-- Odyssey `09e2c57` — 97.90 and 94.97 ms
-- Dolphin 26.12.0 — 292.11 and 977.61 ms
-- Nautilus 50.4 — 527.98 and 2,248.63 ms
-- Thunar 4.20.9 — 257.36 and 6,793.58 ms
-- Nemo 6.6.3 — 486.41 and 6,775.18 ms
+On AC while charging (`balance_performance`), all 100 measured launches succeeded on Fedora 44 with a Core Ultra 5 125H, Btrfs/NVMe and AT-SPI. We tested Odyssey `09e2c57`, Dolphin 26.12.0, Nautilus 50.4, Thunar 4.20.9 and Nemo 6.6.3. Odyssey’s median first populated paint took 76.34 ms at 1,000 files and 78.46 ms at 100,000 files. Its slowest counts took 123.52 and 115.28 ms respectively.
 
 The last three applications ran from extracted Fedora packages. Nautilus lacked its tag database resources, Thunar lacked its thumbnail service and Nemo could not save custom view metadata. The main process reports CPU at count and four seconds later, peak RSS and settled RSS. The session fields separately account for other readable processes still connected to the private bus, including the compositor. Proportional set size (PSS) divides shared pages among processes. A helper that exited early or never connected is absent. A missing baseline can leave helper CPU unknown.
 
