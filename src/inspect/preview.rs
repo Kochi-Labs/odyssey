@@ -9,6 +9,7 @@ use std::{
 };
 
 use gtk::{gdk, gdk_pixbuf::PixbufLoader, gio, prelude::*};
+use odyssey_core::backend::Identity;
 
 const IMAGE_BYTES: u64 = 8 * 1024 * 1024;
 const TEXT_BYTES: u64 = 64 * 1024;
@@ -53,8 +54,7 @@ fn load(path: &Path, cancel: &gio::Cancellable, thumbnail: bool) -> io::Result<C
 pub(super) fn verify_local(path: &Path, file: &File, before: &std::fs::Metadata) -> io::Result<()> {
     let unchanged = |m: std::fs::Metadata| {
         m.is_file()
-            && m.dev() == before.dev()
-            && m.ino() == before.ino()
+            && Identity::native(&m) == Identity::native(before)
             && m.len() == before.len()
             && m.mtime() == before.mtime()
             && m.mtime_nsec() == before.mtime_nsec()

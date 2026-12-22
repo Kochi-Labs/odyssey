@@ -2,6 +2,7 @@
 use std::{cell::Cell, rc::Rc};
 
 use gtk::{gdk, gio, glib, prelude::*};
+use odyssey_core::backend::{Action as Capability, Backend};
 
 use crate::{Directory, job_ui, jobs::Jobs, transfer::Action};
 
@@ -10,7 +11,11 @@ pub(crate) const URIS: &str = "text/uri-list";
 const MAX_BYTES: usize = 32 * 1024 * 1024;
 
 fn provider(directory: &Directory, action: Action) -> Option<gdk::ContentProvider> {
-    if !directory.is_local() && !crate::network::remote(directory) {
+    let access = directory.capabilities();
+    if !access.allows(match action {
+        Action::Copy => Capability::Copy,
+        Action::Move => Capability::Modify,
+    }) {
         return None;
     }
     let mut files = String::new();
@@ -26,7 +31,7 @@ fn provider(directory: &Directory, action: Action) -> Option<gdk::ContentProvide
         files.push_str(&uri);
         files.push_str("\r\n");
     };
-    if directory.is_local() {
+    if access.backend == Backend::Native {
         for path in directory.selected_paths(&directory.selection_model().selection())? {
             add(gio::File::for_path(path));
         }
@@ -122,13 +127,13 @@ impl Transfers {
         let Some(directory) = self.directory.upgrade() else {
             return false;
         };
-        let local = directory.is_local();
-        if !local && !crate::network::writable(&directory) {
+        let access = directory.capabilities();
+        if !access.allows(Capability::Modify) {
             return false;
         }
         match child {
             None => directory.file(),
-            Some(position) if local => directory.file_at(position),
+            Some(position) if access.backend == Backend::Native => directory.file_at(position),
             Some(position) => directory.child_folder(position),
         }
         .is_some_and(|current| current.equal(destination))
@@ -330,7 +335,7 @@ pub(super) fn install(
         move |_, _| {
             let Some(destination) = directory
                 .file()
-                .filter(|f| f.is_native() || crate::network::writable(&directory))
+                .filter(|_| directory.capabilities().allows(Capability::Modify))
             else {
                 return;
             };
@@ -404,7 +409,7 @@ pub(super) fn install(
         move |_, drop, x, y| {
             let Some(mut destination) = directory
                 .file()
-                .filter(|f| f.is_native() || crate::network::writable(&directory))
+                .filter(|_| directory.capabilities().allows(Capability::Modify))
             else {
                 return false;
             };
@@ -439,7 +444,7 @@ pub(super) fn install(
         #[weak]
         target,
         move |directory: &Directory| target.set_actions(
-            if directory.is_local() || crate::network::writable(directory) {
+            if directory.capabilities().allows(Capability::Modify) {
                 gdk::DragAction::COPY
             } else {
                 gdk::DragAction::empty()
@@ -474,8 +479,18 @@ fn delayed_transfer_rechecks_share_and_child_drop_targets() {
             let local = gio::File::for_path(home);
             let remote = gio::Vfs::local().file_for_uri("sftp://sam@example.invalid/reports");
             let directory = Directory::for_folder(&local);
+            let actions = gio::SimpleActionGroup::new();
+            for name in ["copy", "cut", "paste"] {
+                actions.add_action(&gio::SimpleAction::new(name, None));
+            }
+            crate::network::bind(&directory, &actions);
+            let enabled = || ["copy", "cut", "paste"].map(|name| actions.is_action_enabled(name));
+            assert_eq!(enabled(), [true; 3]);
             directory.open_with_listing(&remote, Some(listing));
             wait_for(|| directory.is_ready());
+            let selection = directory.selection_model();
+            selection.select_item(0, true);
+            assert!(provider(&directory, Action::Move).is_some());
             let transfers = Transfers {
                 list: glib::WeakRef::new(),
                 directory: directory.downgrade(),
@@ -487,13 +502,19 @@ fn delayed_transfer_rechecks_share_and_child_drop_targets() {
             assert!(transfers.accepts(&child, Some(0)));
             assert!(!transfers.accepts(&remote.child("other"), Some(0)));
             directory.set_read_only(true);
+            assert_eq!(enabled(), [true, false, false]);
+            assert!(provider(&directory, Action::Copy).is_some());
+            assert!(provider(&directory, Action::Move).is_none());
             assert!(!transfers.accepts(&remote, None));
             assert!(!transfers.accepts(&child, Some(0)));
             directory.set_read_only(false);
             directory.mark_stale();
+            assert_eq!(enabled(), [false; 3]);
+            assert!(provider(&directory, Action::Copy).is_none());
             assert!(!transfers.accepts(&remote, None));
             assert!(!transfers.accepts(&child, Some(0)));
             directory.open(&local);
+            assert_eq!(enabled(), [true; 3]);
             assert!(!transfers.accepts(&remote, None));
             assert!(!transfers.accepts(&child, Some(0)));
             directory.stop();

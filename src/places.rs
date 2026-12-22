@@ -10,6 +10,19 @@ pub(crate) use location::{Location, remote_folder};
 use std::{path::PathBuf, rc::Rc};
 
 use gtk::{gio, glib, prelude::*};
+use odyssey_core::backend::Backend;
+
+// A GVfs mount can expose a FUSE path even for a non-native URI. Validate
+// the address without constructing another GFile or contacting the server.
+pub(crate) fn backend(file: &gio::File) -> Backend {
+    if file.is_native() {
+        Backend::Native
+    } else if valid_remote_uri(&file.uri()) {
+        Backend::Remote
+    } else {
+        Backend::Unsupported
+    }
+}
 
 // D-Bus input validation runs on the bus worker, where constructing a
 // GVfs-backed GFile could itself require a synchronous D-Bus round trip.

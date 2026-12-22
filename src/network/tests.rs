@@ -82,7 +82,8 @@ pub(crate) fn round_trip(local: &Path, share: &gio::File) {
         let renamed = share.child("move-renamed");
         let mut same = item(server_file.clone(), renamed.clone());
         same.moving = true;
-        let can_rename = copy::identifiable(&copy::info(&server_file, &cancel).unwrap());
+        let meta = copy::info(&server_file, &cancel).unwrap();
+        let can_rename = copy::identifiable(&meta) && edit::may_rename(&meta);
         let result = copy(&mut same).unwrap();
         assert_eq!(matches!(result, Outcome::Done), can_rename);
         assert_eq!(
@@ -136,6 +137,23 @@ fn changed_source_and_concurrent_publication_never_overwrite() {
     fs::write(&src, b"changed").unwrap();
     assert!(transfer(&mut request, None, &cancel, &mut |_, _| {}).is_err());
     assert!(!dst.exists());
+}
+
+#[test]
+fn worker_rejects_unsupported_endpoints_before_accessing_either_file() {
+    let folder = tempfile::tempdir().unwrap();
+    let local = gio::File::for_path(folder.path().join("missing"));
+    let other = gio::Vfs::local().file_for_uri("archive:///entry");
+    for mut request in [item(local.clone(), other.clone()), item(other, local)] {
+        let error =
+            transfer(&mut request, None, &gio::Cancellable::new(), &mut |_, _| {}).unwrap_err();
+        assert_eq!(
+            copy::diagnostic(&error),
+            odyssey_core::backend::Denied::Unsupported.to_string()
+        );
+        assert!(!request.started);
+    }
+    assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 0);
 }
 
 #[test]

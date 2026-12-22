@@ -20,6 +20,7 @@ use std::{
 use futures_channel::mpsc;
 use futures_util::StreamExt;
 use gtk::{gio, glib, prelude::*};
+use odyssey_core::backend::Action;
 
 use crate::Directory;
 
@@ -524,7 +525,7 @@ impl SearchBar {
             if let Some(panel) = self.panel.borrow().as_ref()
                 && let Some(root) = directory
                     .file()
-                    .filter(|f| f.is_native() || crate::network::remote(directory))
+                    .filter(|_| directory.capabilities().allows(Action::SearchSubfolders))
             {
                 panel.start(root, text.into(), self.settings(), directory.shows_hidden());
             }

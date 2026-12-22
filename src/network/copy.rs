@@ -2,6 +2,7 @@
 //! with no overwrite and no copy/delete fallback, even across two servers.
 use super::{Item, Journal};
 use gtk::{gio, glib, prelude::*};
+use odyssey_core::backend::{Action, Identity};
 use std::path::Path;
 
 pub(super) const ATTRS: &str = "standard::name,standard::type,standard::is-symlink,standard::size,id::file,etag::value,time::modified,time::modified-usec,access::can-read,access::can-delete,access::can-rename,access::can-trash";
@@ -245,11 +246,11 @@ pub(super) fn diagnostic(e: &glib::Error) -> String {
 }
 
 pub(super) fn identifiable(info: &gio::FileInfo) -> bool {
-    info.attribute_string("id::file")
-        .is_some_and(|id| !id.is_empty())
-        && info
-            .attribute_string("etag::value")
-            .is_some_and(|v| !v.is_empty() && !v.starts_with("W/"))
+    Identity::remote(
+        info.attribute_string("id::file").as_deref(),
+        info.attribute_string("etag::value").as_deref(),
+    )
+    .is_ok()
 }
 
 fn describe(file: &gio::File, meta: &gio::FileInfo) -> String {
@@ -299,6 +300,14 @@ pub(super) fn transfer(
 ) -> Result<Outcome> {
     let source = &item.source;
     let target = &item.target;
+    // Recovered jobs and retries may not have a live pane. Reject unsupported
+    // endpoints before probing either one, then recheck the actual item below.
+    for (file, action) in [(source, Action::Copy), (target, Action::Modify)] {
+        crate::places::backend(file)
+            .capabilities()
+            .check(action)
+            .map_err(|reason| error(&reason.to_string()))?;
+    }
     let parent = target
         .parent()
         .ok_or_else(|| error("Missing destination."))?;
@@ -368,6 +377,7 @@ pub(super) fn transfer(
     }
     if item.moving
         && identifiable(&meta)
+        && super::edit::may_rename(&meta)
         && !source.is_native()
         && source.uri_scheme() == target.uri_scheme()
         && source.parent().is_some_and(|p| {
@@ -379,7 +389,8 @@ pub(super) fn transfer(
                     })
         })
     {
-        if revision(&info(source, cancel)?) != item.version {
+        let current = info(source, cancel)?;
+        if !super::edit::may_rename(&current) || revision(&current) != item.version {
             return Err(error("Source changed before move."));
         }
         cancel.set_error_if_cancelled()?;

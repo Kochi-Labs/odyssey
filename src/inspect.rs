@@ -7,6 +7,7 @@ mod permissions;
 mod preview;
 mod remote_permissions;
 mod thumbnail_cache;
+use odyssey_core::backend::{Action, Backend};
 pub(crate) fn desktop_thumbnail(mime: &str) -> bool {
     thumbnail_cache::supports(mime)
 }
@@ -32,7 +33,7 @@ const GALLERY_HINT: &str =
     "Select a PNG, JPEG, GIF, WebP or BMP image, or a local PDF or video with a desktop thumbnail.";
 
 pub(crate) fn remote(file: &gio::File) -> bool {
-    !file.is_native() && crate::places::remote_folder(&file.uri()).is_ok()
+    crate::places::backend(file) == Backend::Remote
 }
 
 pub(crate) fn remote_thumbnail(
@@ -330,7 +331,7 @@ impl Preview {
         if !self.panel.is_mapped() {
             return;
         }
-        if !directory.is_local() && !crate::network::remote(directory) {
+        if !directory.capabilities().allows(Action::Preview) {
             self.clear();
             self.view.set_child(Some(&gtk::Label::new(Some(
                 "Preview unavailable offline. Press F5 to retry.",
@@ -570,7 +571,7 @@ pub(super) fn install(
         body,
         move |dir| {
             let gallery = gallery_active(&mode);
-            toggle.set_enabled(!gallery && (dir.is_local() || crate::network::remote(dir)));
+            toggle.set_enabled(!gallery && dir.capabilities().allows(Action::Preview));
             if !dir.is_local()
                 && !gallery
                 && let Some(panel) = preview.take()
@@ -592,7 +593,7 @@ pub(super) fn install(
             if dir.is_local() {
                 return;
             }
-            let available = crate::network::remote(dir);
+            let available = dir.capabilities().allows(Action::Preview);
             // Keep Close Preview usable if a mounted share goes offline.
             toggle.set_enabled(!gallery_active(&mode) && (available || preview.borrow().is_some()));
             if let Some(panel) = preview.borrow().as_ref()
@@ -616,7 +617,7 @@ pub(super) fn install(
         move |action, _| {
             if let Some(panel) = preview.take() {
                 body.remove(&panel.panel);
-                action.set_enabled(directory.is_local() || crate::network::remote(&directory));
+                action.set_enabled(directory.capabilities().allows(Action::Preview));
                 list.grab_focus();
             } else {
                 let panel = Preview::new(false);
@@ -647,9 +648,7 @@ pub(super) fn install(
             if let Some(panel) = preview.take() {
                 body.remove(&panel.panel);
             }
-            toggle.set_enabled(
-                !gallery && (directory.is_local() || crate::network::remote(&directory)),
-            );
+            toggle.set_enabled(!gallery && directory.capabilities().allows(Action::Preview));
             if gallery {
                 let panel = Preview::new(true);
                 body.insert_child_after(&panel.panel, list.parent().as_ref());

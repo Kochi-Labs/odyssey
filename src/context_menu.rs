@@ -1,6 +1,7 @@
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use gtk::{gdk, gio, glib, prelude::*};
+use odyssey_core::backend::{Action, Backend};
 
 use crate::{Directory, open_with::multiple::Documents};
 
@@ -193,9 +194,10 @@ impl FileMenu {
         }
         let selected = model.selection();
         let targets = selected.clone();
-        let local = directory.is_local();
-        let remote = crate::network::remote(directory);
-        let writable = remote && !directory.read_only();
+        let access = directory.capabilities();
+        let local = access.backend == Backend::Native;
+        let remote = access.backend == Backend::Remote && access.allows(Action::Copy);
+        let writable = access.allows(Action::Modify);
         let menu = gio::Menu::new();
         let actions = gio::SimpleActionGroup::new();
         if selected.size() == 1 && !directory.is_trash() {
@@ -204,7 +206,7 @@ impl FileMenu {
                 .item(pos)
                 .and_downcast::<gio::FileInfo>()
                 .map(|info| info.file_type());
-            if local || writable {
+            if writable {
                 menu.append(Some("Rename…"), Some("win.rename"));
             }
             if directory.may_open(pos)
@@ -423,10 +425,10 @@ impl FileMenu {
                 if local && directory.is_regular_file_at(targets.minimum()) {
                     crate::convert::append_menu(&menu);
                 }
-                if local
-                    || (remote
-                        && directory.may_open(targets.minimum())
-                        && directory.is_regular_file_at(targets.minimum()))
+                if access.allows(Action::Preview)
+                    && (local
+                        || (directory.may_open(targets.minimum())
+                            && directory.is_regular_file_at(targets.minimum())))
                 {
                     menu.append(Some("Preview"), Some("inspect.preview"));
                 }
@@ -434,7 +436,7 @@ impl FileMenu {
             }
             menu.append(Some("Clear Selection"), Some("list.unselect-all"));
         } else if !directory.is_trash() {
-            if local || writable {
+            if writable {
                 menu.append(Some("New Folder…"), Some("win.new-folder"));
                 menu.append(Some("New Document…"), Some("document.new"));
             }
