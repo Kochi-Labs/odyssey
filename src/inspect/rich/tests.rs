@@ -188,6 +188,31 @@ fn isolated_pdf_and_video_are_bounded_and_seekable() {
 }
 
 #[test]
+#[ignore = "requires ODYSSEY_TEST_BWRAP=1, bubblewrap and FFmpeg"]
+fn poster_skips_black_opening_frame() {
+    if !native_fixtures_enabled() {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("black-intro.avi");
+    assert!(Command::new("/usr/bin/ffmpeg")
+        .args(["-v","error","-f","lavfi","-i",
+        "color=black:size=160x90:rate=2:duration=1[black];color=red:size=160x90:rate=2:duration=1[red];[black][red]concat=n=2:v=1:a=0",
+        "-threads","1","-c:v","rawvideo","-pix_fmt","bgr24"])
+        .arg(&path).status().unwrap().success());
+    let frame = Source::new(path)
+        .unwrap()
+        .thumbnail(super::Kind::Video, &|| false)
+        .unwrap();
+    assert!(
+        frame
+            .pixels
+            .chunks_exact(3)
+            .any(|p| p[0] > 200 && p[1] < 40 && p[2] < 40)
+    );
+}
+
+#[test]
 #[ignore = "requires ODYSSEY_TEST_WORD=1, bubblewrap, LibreOffice Writer and pdftocairo"]
 fn isolated_word_first_page_contains_the_source_text() {
     use std::io::Write;
@@ -260,7 +285,8 @@ fn cached_pdfs_and_cancelled_requests_do_not_wait_for_other_renderers() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("cached.pdf");
     pdf_fixture(&path);
-    let preview = |cancel| super::thumbnail(path.clone(), super::Kind::Pdf, cancel);
+    let preview =
+        |cancel| super::thumbnail(path.clone(), super::Kind::Pdf, cancel, super::disk::epoch());
     glib::MainContext::new().block_on(async {
         let first = preview(gio::Cancellable::new()).await.unwrap();
         let _busy = super::RENDER.lock().await;
@@ -513,4 +539,78 @@ pub(crate) fn benchmark_player(
     }
     .install(&controls);
     (controls.first_child().and_downcast().unwrap(), running)
+}
+
+#[test]
+fn slides_are_recognized_for_local_first_page_previews() {
+    assert!(
+        super::Kind::from_mime(
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+        )
+        .is_some()
+    );
+}
+
+#[test]
+#[ignore = "requires ODYSSEY_TEST_OFFICE=1, LibreOffice Calc and Impress, Bubblewrap and Poppler"]
+fn isolated_spreadsheet_and_slides_render_their_first_page() {
+    if std::env::var("ODYSSEY_TEST_OFFICE").as_deref() != Ok("1") {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let profile = gtk::glib::filename_to_uri(root.path().join("profile"), None).unwrap();
+    // Build fresh Office fixtures from known text without checking in binaries.
+    for (source, data, extension) in [
+        ("sample.csv", "Odyssey,Quarter\nPreview,1234\n", "xlsx"),
+        (
+            "sample.fodp",
+            r#"<office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+          xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"
+          xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0"
+          xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+          office:mimetype="application/vnd.oasis.opendocument.presentation" office:version="1.2">
+          <office:body><office:presentation><draw:page draw:name="Preview">
+          <draw:frame svg:x="1cm" svg:y="1cm" svg:width="16cm" svg:height="5cm">
+          <draw:text-box><text:p>Odyssey</text:p></draw:text-box></draw:frame>
+          </draw:page></office:presentation></office:body></office:document>"#,
+            "pptx",
+        ),
+    ] {
+        let source = root.path().join(source);
+        fs::write(&source, data).unwrap();
+        let mut office = Command::new("/usr/bin/libreoffice");
+        office
+            .arg(format!("-env:UserInstallation={profile}"))
+            .args(["--headless", "--norestore"]);
+        if extension == "pptx" {
+            office.args([
+                "--infilter=OpenDocument Presentation Flat XML",
+                "--convert-to",
+                "pptx:Impress Office Open XML",
+            ]);
+        } else {
+            office.args(["--convert-to", "xlsx"]);
+        }
+        assert!(
+            office
+                .arg("--outdir")
+                .arg(root.path())
+                .arg(&source)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let path = source.with_extension(extension);
+        let kind =
+            super::Kind::from_mime(&gtk::gio::content_type_guess(Some(&path), None).0).unwrap();
+        let frame = Source::new(path)
+            .unwrap()
+            .thumbnail(kind, &|| false)
+            .unwrap();
+        assert_eq!(frame.width.max(frame.height), 128);
+        assert!(
+            frame.pixels.iter().any(|&v| v < 245),
+            "{extension}: blank page"
+        );
+    }
 }

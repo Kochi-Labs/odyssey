@@ -1,7 +1,7 @@
 //! Built only while Starred is visible. Filter the in-memory snapshot and
 //! never resolve URIs or touch referenced documents.
 mod menu;
-mod saved;
+pub(super) mod saved;
 #[cfg(test)]
 mod tests;
 use super::{
@@ -18,7 +18,7 @@ use std::{
 
 pub(super) struct Filters {
     rows: RefCell<Vec<Row>>,
-    query: gtk::SearchEntry,
+    pub(super) query: gtk::SearchEntry,
     minimum: gtk::DropDown,
     include: gtk::CheckButton,
 }
@@ -95,11 +95,17 @@ impl Filters {
         }
     }
 
+    pub(super) fn reset(&self) {
+        self.include.set_active(false);
+        self.minimum.set_selected(0);
+        self.query.set_text("");
+    }
+
     pub(super) fn show_tag(&self, tag: &str) {
         self.include.set_active(true);
         self.minimum.set_selected(0);
         if tag.is_empty() {
-            self.query.set_text("");
+            self.query.set_text("#");
             self.query.grab_focus();
         } else {
             self.query.set_text(&format!("#{tag}"));
@@ -172,30 +178,43 @@ impl Filters {
             view,
             move |_| view.refilter()
         ));
-        view.selection
-            .bind_property("selected-item", &edit, "sensitive")
-            .transform_to(|_, item: Option<glib::Object>| Some(item.is_some()))
-            .sync_create()
-            .build();
+        edit.set_sensitive(!view.selection.selection().is_empty());
+        view.selection.connect_selection_changed(glib::clone!(
+            #[weak]
+            edit,
+            move |selection, _, _| {
+                edit.set_sensitive(!selection.selection().is_empty());
+            }
+        ));
         edit.connect_clicked(glib::clone!(
             #[weak]
             parent,
             #[weak]
             view,
-            move |_| {
-                if view.star_read.get() != StarRead::Closed
-                    && let Some(item) = view.selected_item()
-                {
-                    glib::spawn_future_local(async move {
-                        if let Ok(bound) =
-                            gio::spawn_blocking(move || stars::bind_if_available(item)).await
-                        {
-                            editor(parent, Some(view), bound).await;
-                        }
-                    });
-                }
-            }
+            move |_| edit_items(parent, view)
         ));
+    }
+}
+
+pub(super) fn edit_items(parent: gtk::ApplicationWindow, view: Rc<View>) {
+    if view.star_read.get() == StarRead::Closed {
+        return;
+    }
+    let mut items = view.selected_items();
+    match items.len() {
+        0 => (),
+        1 => {
+            let item = items.pop().unwrap();
+            glib::spawn_future_local(async move {
+                if let Ok(bound) = gio::spawn_blocking(move || stars::bind_if_available(item)).await
+                {
+                    editor(parent, Some(view), bound).await;
+                }
+            });
+        }
+        _ => {
+            glib::spawn_future_local(super::batch::edit_items(parent.upcast(), items));
+        }
     }
 }
 
@@ -242,6 +261,9 @@ async fn editor(parent: gtk::ApplicationWindow, view: Option<Rc<View>>, item: It
     {
         dialog.present();
         return;
+    }
+    if let Ok(Ok(tags)) = gio::spawn_blocking(super::catalog::load).await {
+        super::tag_ui::publish(tags);
     }
     let dialog = gtk::Dialog::builder()
         .title("Tags & Rating")
@@ -292,6 +314,24 @@ async fn editor(parent: gtk::ApplicationWindow, view: Option<Rc<View>>, item: It
         content.append(&label);
         content.append(field);
     }
+    let uri = item.uri.clone();
+    let folder = gio::spawn_blocking(move || {
+        let file = gio::File::for_uri(&uri);
+        file.query_file_type(
+            gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS,
+            gio::Cancellable::NONE,
+        ) == gio::FileType::Directory
+    })
+    .await
+    .unwrap_or(false);
+    let recursive = gtk::CheckButton::with_label("Apply to Contents");
+    recursive.set_tooltip_text(Some(
+        "Add these tags to existing files and subfolders. Other tags and ratings are kept.",
+    ));
+    if folder {
+        content.append(&recursive);
+    }
+    super::tag_ui::choices(&content, &tags, None, std::slice::from_ref(&item));
     let note = gtk::Label::builder()
         .label("Saved in Odyssey only. Unstarring keeps these details. Clear tags and choose Unrated to remove them.")
         .wrap(true)
@@ -309,6 +349,10 @@ async fn editor(parent: gtk::ApplicationWindow, view: Option<Rc<View>>, item: It
                 // Keep the original revision for all retries. A different
                 // window's changes must never become an implicit overwrite.
                 let expected = item.clone();
+                let children = recursive
+                    .is_active()
+                    .then(|| edit.tags.clone())
+                    .filter(|s| !s.is_empty());
                 dialog.set_sensitive(false);
                 dialog.set_deletable(false);
                 let result =
@@ -321,6 +365,14 @@ async fn editor(parent: gtk::ApplicationWindow, view: Option<Rc<View>>, item: It
                 }
                 match result {
                     Ok(Ok(())) => {
+                        if let Some(tags) = children {
+                            super::tag_ui::contents::start(
+                                parent.clone(),
+                                vec![item.uri.clone()],
+                                tags,
+                                true,
+                            );
+                        }
                         if let Some(view) = &view {
                             view.reload();
                         }

@@ -1,5 +1,6 @@
 //! Only explicit, named annotation criteria can reach this store. Never
 //! serialize the query entry, document names, URIs or content terms.
+use super::super::catalog;
 use gtk::glib;
 use rustix::fs::{CWD, Mode, OFlags, ResolveFlags, mkdirat, openat, openat2};
 use std::{
@@ -141,28 +142,58 @@ fn read(dir: &File) -> io::Result<Vec<Criterion>> {
     decode(&text).ok_or(io::ErrorKind::InvalidData.into())
 }
 
-pub(super) fn load(base: &Path) -> io::Result<Vec<Criterion>> {
+fn raw(base: &Path) -> io::Result<Vec<Criterion>> {
     match directory(base, false) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(vec![]),
         dir => read(&dir?),
     }
 }
 
+pub(in crate::places::library) fn tag_names() -> io::Result<Vec<String>> {
+    Ok(raw(&glib::user_config_dir())?
+        .into_iter()
+        .map(|c| c.tag)
+        .collect())
+}
+
+pub(super) fn load(base: &Path) -> io::Result<Vec<Criterion>> {
+    let mut filters = raw(base)?;
+    if !filters.is_empty() && base == glib::user_config_dir() {
+        let catalog = catalog::Catalog::read(&super::super::stars_dir())?;
+        for item in &mut filters {
+            item.tag = catalog.display(&item.tag).to_owned();
+        }
+    }
+    Ok(filters)
+}
+
 pub(super) fn update(base: &Path, edit: Edit) -> io::Result<()> {
     let dir = directory(base, matches!(edit, Edit::Add(_)))?;
     dir.try_lock().map_err(io::Error::other)?;
     let mut filters = read(&dir)?;
+    let catalog = (base == glib::user_config_dir())
+        .then(|| catalog::Catalog::read(&super::super::stars_dir()))
+        .transpose()?;
     match edit {
-        Edit::Add(entry) => {
+        Edit::Add(mut entry) => {
             if filters.len() >= MAX_FILTERS || entry.duplicate(&filters) {
                 return Err(io::ErrorKind::AlreadyExists.into());
+            }
+            if let Some(catalog) = catalog {
+                entry.tag = catalog.stored_name(&entry.tag).to_owned();
             }
             filters.push(entry);
         }
         Edit::Remove(entry) => {
             let i = filters
                 .iter()
-                .position(|item| item == &entry)
+                .position(|item| {
+                    let mut current = item.clone();
+                    if let Some(catalog) = &catalog {
+                        current.tag = catalog.display(&item.tag).to_owned();
+                    }
+                    current == entry
+                })
                 .ok_or(io::ErrorKind::NotFound)?;
             filters.remove(i);
         }

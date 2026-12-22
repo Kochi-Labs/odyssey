@@ -208,6 +208,27 @@ impl FileMenu {
         let quick = gio::Menu::new();
         let tools = gio::Menu::new();
         let actions = gio::SimpleActionGroup::new();
+        if local && !directory.is_trash() {
+            if target.is_none() {
+                info.append(Some("Customize This Folder…"), Some("win.customize-folder"));
+            } else if let Some(folders) = crate::folder_style::selection(directory, &selected) {
+                add_action(
+                    &actions,
+                    &info,
+                    "customize-folders",
+                    if folders.len() == 1 {
+                        "Customize Folder…"
+                    } else {
+                        "Customize Folders…"
+                    },
+                    glib::clone!(
+                        #[weak]
+                        list,
+                        move || crate::folder_style::show(&list, &folders)
+                    ),
+                );
+            }
+        }
         if selected.size() == 1 && !directory.is_trash() {
             let pos = selected.minimum();
             let kind = model
@@ -246,11 +267,11 @@ impl FileMenu {
                     );
                     open.append_submenu(Some("Open In"), &destinations);
                 }
-                if directory.is_regular_file_at(pos)
+                if !directory.is_symlink_at(pos)
                     && let Some(file) = directory.file_at(pos)
                 {
                     if crate::places::library::can_save(&file.uri()) {
-                        if file.is_native() && file.has_uri_scheme("file") {
+                        if local || remote {
                             add_action(
                                 &actions,
                                 &quick,
@@ -275,7 +296,11 @@ impl FileMenu {
                             &actions,
                             &quick,
                             "star",
-                            "Star File",
+                            if kind == Some(gio::FileType::Directory) {
+                                "Star Folder"
+                            } else {
+                                "Star File"
+                            },
                             glib::clone!(
                                 #[weak]
                                 directory,
@@ -285,17 +310,19 @@ impl FileMenu {
                             ),
                         );
                     }
-                    add_action(
-                        &actions,
-                        &open,
-                        "open-with",
-                        "Open With…",
-                        glib::clone!(
-                            #[weak]
-                            list,
-                            move || crate::open_with::choose(&list, file.clone())
-                        ),
-                    );
+                    if directory.is_regular_file_at(pos) {
+                        add_action(
+                            &actions,
+                            &open,
+                            "open-with",
+                            "Open With…",
+                            glib::clone!(
+                                #[weak]
+                                list,
+                                move || crate::open_with::choose(&list, file.clone())
+                            ),
+                        );
+                    }
                 }
             }
         } else if let Some(documents) = Documents::selected(directory, &selected)
@@ -344,41 +371,27 @@ impl FileMenu {
                 clipboard.append(Some("Paste"), Some("transfer.paste"));
             }
         }
+        if (local || remote) && target.is_some() && selected.size() > 1 {
+            add_action(
+                &actions,
+                &quick,
+                "annotate",
+                &tr("Tags and Rating…"),
+                glib::clone!(
+                    #[weak]
+                    list,
+                    #[weak]
+                    directory,
+                    move || {
+                        if let Some(parent) = list.root().and_downcast::<gtk::ApplicationWindow>() {
+                            crate::places::library::tag_ui::edit_selected(&parent, &directory);
+                        }
+                    }
+                ),
+            );
+        }
         if local {
             if target.is_some() {
-                if (2..=64).contains(&selected.size())
-                    && let Some((rest, first)) = gtk::BitsetIter::init_first(&selected)
-                    && std::iter::once(first).chain(rest).all(|pos| {
-                        directory.may_open(pos)
-                            && directory.is_regular_file_at(pos)
-                            && !directory.is_symlink_at(pos)
-                    })
-                    && let Some(paths) = directory.selected_paths(&selected)
-                {
-                    let paths = RefCell::new(Some(paths));
-                    add_action(
-                        &actions,
-                        &quick,
-                        "annotate",
-                        &tr("Tags and Rating…"),
-                        glib::clone!(
-                            #[weak]
-                            list,
-                            move || {
-                                if let Some(parent) = list.root().and_downcast::<gtk::Window>()
-                                    && let Some(snapshot) = paths.take()
-                                {
-                                    glib::spawn_future_local(
-                                        crate::places::library::edit_selection(
-                                            parent,
-                                            snapshot.collect(),
-                                        ),
-                                    );
-                                }
-                            }
-                        ),
-                    );
-                }
                 if selected.size() > 1 {
                     edit.append(Some("Bulk Rename…"), Some("win.rename"));
                 }
@@ -566,23 +579,10 @@ impl FileMenu {
             }
         }
         let popup = gtk::PopoverMenu::from_model_full(&menu, gtk::PopoverMenuFlags::NESTED);
-        popup.set_has_arrow(false);
         popup.set_halign(gtk::Align::Start);
         popup.insert_action_group("files", Some(&actions));
-        popup.set_parent(list);
-        popup.set_pointing_to(Some(&anchor));
-        popup.connect_closed(|popup| {
-            // GTK closes a menu before dispatching its chosen action. Keep
-            // the action group and widget ancestry alive through dispatch.
-            let popup = popup.clone();
-            glib::idle_add_local_once(move || {
-                if popup.parent().is_some() {
-                    popup.unparent();
-                }
-            });
-        });
         self.popup.replace(Some((popup.downgrade(), targets)));
-        popup.popup();
+        present_context_menu(list, &popup, anchor);
     }
 }
 
@@ -650,6 +650,129 @@ fn add_action(
     menu.append(Some(label), Some(&format!("files.{name}")));
 }
 
+fn is_background(view: &gtk::Widget, hit: &gtk::Widget) -> bool {
+    // GtkGridView allocates a wrapper around each tile, including its gutter.
+    hit == view || (view.is::<gtk::GridView>() && hit.parent().as_ref() == Some(view))
+}
+
+fn unmodified(click: &gtk::GestureClick) -> bool {
+    !click
+        .current_event_state()
+        .intersects(gtk::accelerator_get_default_mod_mask())
+}
+
+pub(crate) fn present_context_menu(
+    view: &gtk::Widget,
+    popup: &gtk::PopoverMenu,
+    anchor: gdk::Rectangle,
+) {
+    let Some(window) = view.root().and_downcast::<gtk::Window>() else {
+        return;
+    };
+    popup.set_autohide(false);
+    popup.set_has_arrow(false);
+    popup.set_parent(view);
+    popup.set_pointing_to(Some(&anchor));
+    // GTK's autohide grab swallows the outside press. Watch the parent
+    // surface for the lifetime of the menu so a blank click can also clear
+    // selection. Keep other outside clicks from activating controls below.
+    let outside = gtk::GestureClick::new();
+    outside.set_button(0);
+    outside.set_propagation_limit(gtk::PropagationLimit::SameNative);
+    outside.set_propagation_phase(gtk::PropagationPhase::Capture);
+    outside.connect_pressed(glib::clone!(
+        #[weak]
+        popup,
+        #[weak]
+        view,
+        move |click, _, x, y| {
+            let background = click.current_button() == gdk::BUTTON_PRIMARY
+                && unmodified(click)
+                && click
+                    .widget()
+                    .and_then(|w| w.pick(x, y, gtk::PickFlags::DEFAULT))
+                    .is_some_and(|hit| is_background(&view, &hit));
+            click.set_state(gtk::EventSequenceState::Claimed);
+            popup.popdown();
+            if background {
+                clear_selection(&view);
+            }
+        }
+    ));
+    window.add_controller(outside.clone());
+    let active = window.connect_is_active_notify(glib::clone!(
+        #[weak]
+        popup,
+        move |window| if !window.is_active() {
+            popup.popdown();
+        }
+    ));
+    let active = RefCell::new(Some(active));
+    popup.connect_closed(glib::clone!(
+        #[weak]
+        window,
+        move |popup| {
+            window.remove_controller(&outside);
+            if let Some(id) = active.take() {
+                window.disconnect(id);
+            }
+            // GTK closes a menu before dispatching its chosen action. Keep
+            // the action group and widget ancestry alive through dispatch.
+            let popup = popup.clone();
+            glib::idle_add_local_once(move || {
+                if popup.parent().is_some() {
+                    popup.unparent();
+                }
+            });
+        }
+    ));
+    popup.popup();
+    popup.child_focus(gtk::DirectionType::TabForward);
+}
+
+// The selection belongs to the active model. The grid releases its model
+// while hidden and Starred shares one between its list and grid.
+fn clear_selection(view: &gtk::Widget) {
+    if let Some(model) = view.property::<Option<gtk::SelectionModel>>("model") {
+        model.unselect_all();
+    }
+}
+
+pub(crate) fn install_background_click(view: &gtk::Widget) {
+    let click = gtk::GestureClick::new();
+    click.set_button(gdk::BUTTON_PRIMARY);
+    click.set_propagation_phase(gtk::PropagationPhase::Capture);
+    click.connect_pressed(|gesture, _, x, y| {
+        let Some(view) = gesture.widget() else { return };
+        let Some(hit) = view.pick(x, y, gtk::PickFlags::DEFAULT) else {
+            return;
+        };
+        if hit.has_css_class("odyssey-group-heading") {
+            // The heading shares a row with the first file in its group.
+            gesture.set_state(gtk::EventSequenceState::Claimed);
+            return;
+        }
+        if unmodified(gesture) && hit == view {
+            clear_selection(&view);
+        }
+    });
+    if view.is::<gtk::GridView>() {
+        // A press in the gutter can start a marquee. Claim just the click
+        // on release, before GTK selects the tile underneath it.
+        click.connect_released(|gesture, _, x, y| {
+            let Some(view) = gesture.widget() else { return };
+            let Some(hit) = view.pick(x, y, gtk::PickFlags::DEFAULT) else {
+                return;
+            };
+            if unmodified(gesture) && hit != view && is_background(&view, &hit) {
+                gesture.set_state(gtk::EventSequenceState::Claimed);
+                clear_selection(&view);
+            }
+        });
+    }
+    view.add_controller(click);
+}
+
 pub(super) fn install(
     list: &impl IsA<gtk::Widget>,
     factory: &gtk::SignalListItemFactory,
@@ -680,23 +803,7 @@ pub(super) fn install(
         let menu = menu.clone();
         move |widget| menu.row_at(widget).map(|row| row.0)
     });
-    // A heading shares its list item with the first file. Claim presses on
-    // the label before GTK selects or activates the file underneath it.
-    let heading = gtk::GestureClick::new();
-    heading.set_propagation_phase(gtk::PropagationPhase::Capture);
-    heading.connect_pressed(glib::clone!(
-        #[weak]
-        list,
-        move |gesture, _, x, y| {
-            if list
-                .pick(x, y, gtk::PickFlags::DEFAULT)
-                .is_some_and(|widget| widget.has_css_class("odyssey-group-heading"))
-            {
-                gesture.set_state(gtk::EventSequenceState::Claimed);
-            }
-        }
-    ));
-    list.add_controller(heading);
+    install_background_click(list);
     // Capture the secondary button before GtkListView changes its selection.
     let click = gtk::GestureClick::new();
     click.set_button(gdk::BUTTON_SECONDARY);
@@ -819,7 +926,117 @@ pub(super) fn install(
 #[cfg(test)]
 mod tests {
     use super::plain_paths;
+    use gtk::{gdk, gio, glib, prelude::*};
     use std::{ffi::OsStr, os::unix::ffi::OsStrExt, path::PathBuf};
+
+    fn gesture(view: &gtk::Widget, button: u32) -> gtk::GestureClick {
+        view.observe_controllers()
+            .iter::<glib::Object>()
+            .flatten()
+            .filter_map(|c| c.downcast::<gtk::GestureClick>().ok())
+            .find(|c| {
+                c.button() == button && c.propagation_phase() == gtk::PropagationPhase::Capture
+            })
+            .expect("view click handler")
+    }
+
+    #[test]
+    #[ignore = "requires a private GTK display and D-Bus"]
+    fn blank_click_clears_selection_and_context_menu_in_both_views() {
+        use crate::tests::{find, in_private_trash_session, wait_for};
+        in_private_trash_session(
+            "context_menu::tests::blank_click_clears_selection_and_context_menu_in_both_views",
+            |home| {
+                gtk::init().unwrap();
+                let app = gtk::Application::builder()
+                    .application_id("io.github.kochi_labs.Odyssey.BackgroundTest")
+                    .flags(gio::ApplicationFlags::NON_UNIQUE)
+                    .build();
+                app.register(gio::Cancellable::NONE).unwrap();
+                let root = home.join("folder");
+                std::fs::create_dir(&root).unwrap();
+                for name in ["Alpha", "Beta"] {
+                    std::fs::create_dir(root.join(name)).unwrap();
+                }
+                let dir = crate::Directory::for_folder(&gio::File::for_path(&root));
+                let _tabs = crate::show_browser(&app, dir.clone(), &crate::jobs::Jobs::default());
+                let main = app.active_window().unwrap();
+                let model = dir.selection_model();
+                wait_for(|| dir.is_ready() && main.is_mapped() && model.n_items() == 2);
+                for mode in ["details", "icons"] {
+                    gtk::prelude::WidgetExt::activate_action(
+                        &main,
+                        "win.view",
+                        Some(&mode.to_variant()),
+                    )
+                    .unwrap();
+                    let view = || {
+                        find(main.upcast_ref(), &|w: &gtk::Widget| {
+                            w.is_mapped()
+                                && w.height() > 180
+                                && if mode == "details" {
+                                    w.is::<gtk::ListView>()
+                                } else {
+                                    w.is::<gtk::GridView>()
+                                }
+                        })
+                    };
+                    wait_for(|| view().is_some());
+                    let view = view().unwrap();
+                    let label = || {
+                        find(&view, &|l: &gtk::Label| {
+                            l.text() == "Alpha" && l.is_mapped() && l.width() > 0
+                        })
+                    };
+                    wait_for(|| label().is_some());
+                    let bounds = label().unwrap().compute_bounds(&view).unwrap();
+                    let (x, y) = (
+                        f64::from(bounds.x() + 6.),
+                        f64::from(bounds.y() + bounds.height() / 2.),
+                    );
+                    let (a, b) = (f64::from(view.width() - 30), f64::from(view.height() - 20));
+                    assert_eq!(
+                        view.pick(a, b, gtk::PickFlags::DEFAULT).as_ref(),
+                        Some(&view)
+                    );
+                    let left = gesture(&view, gdk::BUTTON_PRIMARY);
+                    let press =
+                        |x: f64, y: f64| left.emit_by_name::<()>("pressed", &[&1i32, &x, &y]);
+                    model.select_all();
+                    press(x, y);
+                    assert_eq!(model.selection().size(), 2, "leave file clicks to GTK");
+                    press(a, b);
+                    assert!(model.selection().is_empty(), "{mode} background");
+                    if mode == "icons" {
+                        // Exercise the gap between the file content and its tile edge.
+                        let gap = (0..x as i32)
+                            .map(f64::from)
+                            .find(|&px| {
+                                view.pick(px, y, gtk::PickFlags::DEFAULT)
+                                    .is_some_and(|hit| hit.parent().as_ref() == Some(&view))
+                            })
+                            .expect("grid gutter");
+                        model.select_all();
+                        press(gap, y);
+                        left.emit_by_name::<()>("released", &[&1i32, &gap, &y]);
+                        assert!(model.selection().is_empty(), "click in the gutter");
+                    }
+                    model.select_item(0, true);
+                    gesture(&view, gdk::BUTTON_SECONDARY)
+                        .emit_by_name::<()>("pressed", &[&1i32, &x, &y]);
+                    let menu = find(&view, &|p: &gtk::PopoverMenu| p.is_visible()).unwrap();
+                    assert!(!menu.is_autohide(), "GTK must not swallow outside presses");
+                    let outside = gesture(main.upcast_ref(), 0);
+                    press(a, b);
+                    wait_for(|| menu.parent().is_none());
+                    assert!(outside.widget().is_none(), "remove the temporary handler");
+                    assert!(model.selection().is_empty());
+                    assert_eq!(dir.file().unwrap().path().as_deref(), Some(root.as_path()));
+                }
+                main.close();
+            },
+        );
+    }
 
     #[test]
     fn path_text_rejects_ambiguous_or_lossy_selections() {

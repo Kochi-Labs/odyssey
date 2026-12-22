@@ -1,6 +1,7 @@
 //! One private, atomic record per URI. Read older URI-only records in place.
 //! Ratings and tags share the same file so unstar cannot orphan metadata.
 mod journal;
+use super::{badges, catalog::Catalog};
 use gtk::glib;
 pub(crate) use journal::MoveIndex;
 pub(super) use journal::track_move;
@@ -57,6 +58,7 @@ pub(super) struct Item {
     pub starred: bool,
     identity: Option<String>,
     pub annotation: Annotation,
+    catalog_epoch: u64,
     revision: Option<(u64, u64, i64, i64)>,
 }
 
@@ -71,6 +73,7 @@ impl Item {
             starred: false,
             identity: None,
             annotation: Annotation::default(),
+            catalog_epoch: 0,
             revision: None,
         }
     }
@@ -102,7 +105,7 @@ fn valid(uri: &str) -> bool {
     !uri.chars().any(char::is_control) && super::can_save(uri)
 }
 
-fn open_record(path: &Path) -> io::Result<File> {
+pub(super) fn open_record(path: &Path) -> io::Result<File> {
     File::options()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
@@ -140,8 +143,12 @@ fn read(path: &Path) -> io::Result<Option<Item>> {
             return Ok(None);
         };
         if !id.is_empty() {
-            if id.split(':').count() != 3
-                || id.split(':').any(|field| field.parse::<u128>().is_err())
+            let remote = id.strip_prefix("remote:").is_some_and(|digest| {
+                digest.len() == 64 && digest.bytes().all(|c| c.is_ascii_hexdigit())
+            });
+            if !remote
+                && (id.split(':').count() != 3
+                    || id.split(':').any(|field| field.parse::<u128>().is_err()))
             {
                 return Ok(None);
             }
@@ -179,6 +186,7 @@ fn read(path: &Path) -> io::Result<Option<Item>> {
         starred,
         identity,
         annotation,
+        catalog_epoch: 0,
         revision: Some((meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec())),
     }))
 }
@@ -186,8 +194,52 @@ fn read(path: &Path) -> io::Result<Option<Item>> {
 // Use a birth timestamp as well as the inode so inode reuse cannot silently
 // transfer a note. Filesystems with no birth time retain the legacy star UI.
 fn identity(uri: &str) -> io::Result<String> {
-    let path = crate::file_manager::local_uri(uri).ok_or(io::ErrorKind::InvalidInput)?;
-    object_identity(&path, false)
+    if let Some(path) = crate::file_manager::local_uri(uri) {
+        return object_identity(&path, true);
+    }
+    if !valid(uri) || !crate::places::valid_remote_uri(uri) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    // Only explicit edits and opens may query a share. Never infer object
+    // identity from its path, length, ETag or modification timestamp.
+    use gtk::{gio, prelude::*};
+    let info = gio::File::for_uri(uri).query_info(
+        "standard::type,standard::is-symlink,id::file,id::filesystem,time::created,time::created-usec",
+        gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS,
+        gio::Cancellable::NONE,
+    ).map_err(|_|io::Error::other("The remote location is unavailable."))?;
+    remote_identity(&info)
+}
+
+fn remote_identity(info: &gtk::gio::FileInfo) -> io::Result<String> {
+    use gtk::gio;
+    let unsupported = || {
+        io::Error::new(
+            io::ErrorKind::Unsupported,
+            "This share does not provide a reliable identity for tags.",
+        )
+    };
+    if !matches!(
+        info.file_type(),
+        gio::FileType::Regular | gio::FileType::Directory
+    ) || info.boolean(gio::FILE_ATTRIBUTE_STANDARD_IS_SYMLINK)
+    {
+        return Err(unsupported());
+    }
+    let field = |name| {
+        info.attribute_string(name)
+            .filter(|v| !v.is_empty())
+            .ok_or_else(unsupported)
+    };
+    let volume = field("id::filesystem")?;
+    let object = field("id::file")?;
+    let created = info.attribute_uint64("time::created");
+    if created == 0 || !info.has_attribute("time::created-usec") {
+        return Err(unsupported());
+    }
+    let usec = info.attribute_uint32("time::created-usec");
+    let digest = key(&format!("{volume}\0{object}\0{created}:{usec}"));
+    Ok(format!("remote:{digest}"))
 }
 
 fn object_identity(path: &Path, allow_dir: bool) -> io::Result<String> {
@@ -219,7 +271,7 @@ pub(super) fn validate(item: &Item) -> io::Result<()> {
     Ok(())
 }
 
-fn existing(dir: &Path, uri: &str) -> io::Result<Option<Item>> {
+fn raw_existing(dir: &Path, uri: &str) -> io::Result<Option<Item>> {
     if !valid(uri) || uri.len() as u64 > MAX_BYTES {
         return Err(io::ErrorKind::InvalidInput.into());
     }
@@ -232,9 +284,25 @@ fn existing(dir: &Path, uri: &str) -> io::Result<Option<Item>> {
     }
 }
 
+fn resolve(mut item: Item, catalog: &Catalog) -> Item {
+    item.catalog_epoch = catalog.epoch;
+    catalog.resolve_tags(&mut item.annotation.tags);
+    item
+}
+
+pub(super) fn existing(dir: &Path, uri: &str) -> io::Result<Option<Item>> {
+    raw_existing(dir, uri)?
+        .map(|item| Ok(resolve(item, &Catalog::read(dir)?)))
+        .transpose()
+}
+
 pub(super) fn for_edit(dir: &Path, uri: &str) -> io::Result<Item> {
-    let _lock = lock_existing(dir)?;
-    let mut item = existing(dir, uri)?.unwrap_or_else(|| Item::recent(uri.to_owned()));
+    let lock = lock_existing(dir)?;
+    let mut item = resolve(
+        raw_existing(dir, uri)?.unwrap_or_else(|| Item::recent(uri.to_owned())),
+        &Catalog::read(dir)?,
+    );
+    drop(lock);
     if item.identity.is_none() {
         if item.annotation != Annotation::default() {
             return Err(io::Error::other(
@@ -242,16 +310,14 @@ pub(super) fn for_edit(dir: &Path, uri: &str) -> io::Result<Item> {
             ));
         }
         item.identity = Some(identity(uri)?);
+    } else {
+        validate(&item)?;
     }
-    validate(&item)?;
     Ok(item)
 }
 
 pub(super) fn bind_if_available(mut item: Item) -> Item {
-    if item.identity.is_none()
-        && item.annotation == Annotation::default()
-        && item.uri.starts_with("file:")
-    {
+    if item.identity.is_none() && item.annotation == Annotation::default() {
         item.identity = identity(&item.uri).ok();
     }
     item
@@ -259,7 +325,10 @@ pub(super) fn bind_if_available(mut item: Item) -> Item {
 
 pub(super) fn add(dir: &Path, uri: &str) -> io::Result<()> {
     let lock = lock_existing(dir)?;
-    let item = existing(dir, uri)?.unwrap_or_else(|| Item::recent(uri.to_owned()));
+    let item = resolve(
+        raw_existing(dir, uri)?.unwrap_or_else(|| Item::recent(uri.to_owned())),
+        &Catalog::read(dir)?,
+    );
     drop(lock);
     write(dir, &item, true, item.annotation.clone())
 }
@@ -298,7 +367,7 @@ fn encode(expected: &Item, starred: bool, edit: &Annotation) -> String {
     }
 }
 
-fn lock_existing(dir: &Path) -> io::Result<Option<File>> {
+pub(super) fn lock_existing(dir: &Path) -> io::Result<Option<File>> {
     let lock = open_locked(dir)?;
     if let Some(file) = &lock {
         journal::recover(dir, file)?;
@@ -319,7 +388,7 @@ fn open_locked(dir: &Path) -> io::Result<Option<File>> {
     Ok(Some(lock))
 }
 
-fn stage(dir: &Path, data: &str) -> io::Result<tempfile::NamedTempFile> {
+pub(super) fn stage(dir: &Path, data: &str) -> io::Result<tempfile::NamedTempFile> {
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
     tmp.write_all(data.as_bytes())?;
     tmp.as_file().sync_all()?;
@@ -340,7 +409,11 @@ fn write(dir: &Path, expected: &Item, starred: bool, edit: Annotation) -> io::Re
         .create(dir)?;
     let lock = lock_existing(dir)?.ok_or(io::ErrorKind::NotFound)?;
     let path = dir.join(key(&expected.uri));
-    let previous = existing(dir, &expected.uri)?;
+    let previous = raw_existing(dir, &expected.uri)?;
+    let mut catalog = Catalog::read(dir)?;
+    if catalog.epoch != expected.catalog_epoch && !edit.tags.is_empty() {
+        return Err(io::Error::other("Tags changed. Refresh and try again."));
+    }
     // A second Star request may have won between the initial read and
     // acquisition of the lock. Its record already satisfies this request.
     if starred
@@ -357,6 +430,7 @@ fn write(dir: &Path, expected: &Item, starred: bool, edit: Annotation) -> io::Re
     if !starred && empty {
         if previous.is_some() {
             fs::remove_file(path)?;
+            badges::changed(dir, &expected.uri, &Annotation::default());
             lock.sync_all()?;
         }
         return Ok(());
@@ -364,12 +438,16 @@ fn write(dir: &Path, expected: &Item, starred: bool, edit: Annotation) -> io::Re
     if expected.starred == starred && expected.annotation == edit {
         return Ok(());
     }
-    let data = encode(expected, starred, &edit);
+    let keys = Annotation {
+        rating: edit.rating,
+        tags: catalog.keys(dir, &lock, &edit.tags)?,
+    };
+    let data = encode(expected, starred, &keys);
     if data.len() as u64 > MAX_BYTES {
         return Err(io::ErrorKind::FileTooLarge.into());
     }
     let tmp = stage(dir, &data)?;
-    if !empty && (starred || !expected.starred) {
+    if !empty && (starred || !expected.starred) && expected.uri.starts_with("file:") {
         validate(expected)?;
     }
     if expected.revision.is_none() {
@@ -377,6 +455,7 @@ fn write(dir: &Path, expected: &Item, starred: bool, edit: Annotation) -> io::Re
     } else {
         tmp.persist(path).map_err(|e| e.error)?;
     }
+    badges::changed(dir, &expected.uri, &edit);
     lock.sync_all()
 }
 
@@ -410,10 +489,12 @@ pub(super) fn visit_records(
     if let Err(error) = journal::recover(dir, &lock) {
         journal::warn(&error);
     }
-    scan(dir, &|| Ok(()), visit)
+    let catalog = Catalog::read(dir)?;
+    let mut visit = visit;
+    scan(dir, &|| Ok(()), |item| visit(resolve(item, &catalog)))
 }
 
-fn scan(
+pub(super) fn scan(
     dir: &Path,
     check: &dyn Fn() -> io::Result<()>,
     mut visit: impl FnMut(Item) -> io::Result<()>,

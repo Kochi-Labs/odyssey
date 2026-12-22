@@ -174,3 +174,32 @@ fn saved_filters_apply_and_remove_only_explicit_criteria() {
         },
     );
 }
+
+#[test]
+#[ignore = "requires a private D-Bus session"]
+fn saved_filters_follow_a_rename_and_confirmed_merge_across_reloads() {
+    use super::super::catalog;
+    use saved::{Criterion, Edit, load, update};
+    crate::tests::in_private_trash_session(
+        "places::library::organize::tests::saved_filters_follow_a_rename_and_confirmed_merge_across_reloads",
+        |_| {
+            let base = glib::user_config_dir();
+            let filter = Criterion::new("Late projects", "Blue", 4, true).unwrap();
+            update(&base, Edit::Add(filter.clone())).unwrap();
+            let defaults = catalog::load().unwrap();
+            let blue = defaults.iter().find(|t| t.name == "Blue").unwrap();
+            let red = defaults.iter().find(|t| t.name == "Red").unwrap();
+            let next = catalog::save(Some(blue), "In Review", [3, 5, 7], None).unwrap();
+            assert_eq!(load(&base).unwrap()[0].query(), "#In Review");
+            assert!(catalog::save(Some(&next), "Red", [0; 3], None).is_err());
+            assert_eq!(load(&base).unwrap()[0].query(), "#In Review");
+            catalog::save(Some(&next), "Red", [0; 3], Some(red)).unwrap();
+            catalog::save(None, "Blue", [22; 3], None).unwrap();
+            let mut expected = filter;
+            expected.tag = "Red".to_owned();
+            assert_eq!(load(&base).unwrap(), [expected.clone()]);
+            update(&base, Edit::Remove(expected)).unwrap();
+            assert!(load(&base).unwrap().is_empty());
+        },
+    );
+}

@@ -42,3 +42,79 @@ ODYSSEY_BENCH_SCOPE=1 target/release/examples/bench-workflows "$TEST_BINARY" mix
 Use `index`, `archive`, `video` or `terminal` instead of `mixed` for attribution. Without a mode, the shorter unpaced index diagnostic remains available. The paced run drives a GTK scrollbar through 200 pages of a 100k-file list. This excludes physical input latency. Each active run repeatedly indexes 128 text files of 64 KiB each, creates and removes ZIPs of the same tree, plays a generated 720p 15 fps clip at preview resolution, and feeds 100 lines/s to a VTE session. A heartbeat measures main-loop stalls. Validation now rejects partial video, a stale final frame, short terminal output and more than 10 ms of extra application CPU in the last second of the five-second cooldown.
 
 The scope includes fixture creation, application, descendants, sampling and teardown. The compositor stays outside. Peak charged memory includes file pages. Sampled PSS can miss short-lived processes. Timed application CPU and Linux process I/O are separate from whole-scope CPU. A zero byte counter on tmpfs does not mean the workload moved no data. Raw logs record each frame, job counts, cancellations, dropped video frames and sampling misses.
+
+## December 23 follow-up
+
+### Source and release build
+
+Other work changed the checkout during testing. Each measurement used a separate saved source snapshot. R6 integrated changes on `fa6d1e8a0402111bd757f94dced714e4801c2d6e`, with input inventory SHA-256 `08e480f97f9247c632fc2babd96acc23ee2ed3de8fa6a54526f4777899995689` and executable SHA-256 `683e5481cd20badacb5a3f4911e824df45e3e933fec40030b4c78809994f427b`.
+
+R7 is reproducible from commit `2f77d66778e70b33833188826858b3ebeb65b296` with `src/files.rs` from its parent `56187863933355f0573035c8a3a442d54e21af3a`. Its tracked input inventory was checked by reconstructing the snapshot. Later changes to MIME icons, previews and other files are outside these results.
+
+```sh
+snapshot=$(mktemp -d)
+git archive 2f77d66 Cargo.toml Cargo.lock LICENSE build.rs README.md src crates data po docs .github examples scripts packaging tests | tar -x -C "$snapshot"
+git show 5618786:src/files.rs > "$snapshot/src/files.rs"
+(cd "$snapshot" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum)
+```
+
+- R7 tracked inventory SHA-256 `d8b1fafde57fa1368357703c1b7a8760fbf7dbbc566a9cb0e779f6a779451584`. Same lockfile and full feature flags as R2.
+- Full release executable 8,225,952 bytes, SHA-256 `b60fe4143b4a877fbe3c8a0905eeda86b71c6e8540dea8a16b89dab91d6c9aeb`. Instrumented release test executable SHA-256 `971a8d418835dd86f4cf931f4ce8aae6629f35ab24be4fe4618fb64b3537cf71`.
+- The all-feature private GTK suite reported 624 passing tests across workspace targets. The count includes tests with optional environment guards. Separately requested workloads are reported below. Formatting, strict all-feature Clippy and gettext checks passed with 206 extracted messages per language.
+- R6's 60-second pilot recorded 99.70 CPU-seconds, 279.22 MiB peak scope charge, 13.34 ms p95 vs 13.38 ms idle, 23.95 ms longest heartbeat gap, 9.82 ms cancellation and 0.075 ms CPU in the last second of cooldown. It completed 49 index builds, 12,957 ZIPs, 6,001 terminal lines and 899 of 900 video frames, leaving no child processes. Both pilot arms missed 20 PSS reads. Kernel memory counters remained available.
+
+### Paired launch gate
+
+[Individual samples](benchmarks/2026-12-23-qualification.csv) include the unsuccessful series. Ten alternating pairs for each size, unchanged 10% latency and CPU limits, one-tick CPU floor and 2% RSS limits. Time is in milliseconds, memory in MiB. Median peak and settled RSS matched at the recorded precision. Each group had zero idle ticks.
+
+| Run | Files | Count | First paint | Back | CPU through count | Settled CPU | RSS | Result |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| R6 reference | 1k | 190.90 | 145.75 | 375.55 | 170 | 180 | 62.22 | Control |
+| R6 full | 1k | 234.35 | 163.20 | 393.55 | 195 | 200 | 61.41 | Failed count, paint and both CPU limits |
+| R6 reference | 100k | 183.65 | 137.60 | 346.60 | 185 | 195 | 63.91 | Control |
+| R6 full | 100k | 192.95 | 129.70 | 380.45 | 210 | 215 | 63.02 | Failed both CPU limits |
+| R7 reference | 1k | 133.85 | 98.35 | 322.90 | 120 | 130 | 62.46 | Control |
+| R7 full | 1k | 124.90 | 88.50 | 326.10 | 110 | 120 | 61.43 | Pass |
+| R7 reference | 100k | 128.05 | 109.65 | 334.70 | 150 | 150 | 63.80 | Control |
+| R7 full | 100k | 126.65 | 92.00 | 332.85 | 130 | 140 | 62.89 | Pass |
+
+R7 uses one set of window controls per page, exposes only the active pane's controls, and puts the count directly in the footer. The prior 7.3% slowdown did not recur in this series. The 100k median count improved by 1.1% over the paired control, and launch CPU decreased 13.3%. Back took 3.2 ms longer on 1k. Both sizes still exceed the separate 50 MiB aspiration. The observed wall clock jumped during this series. All 40 launches recorded the same start and end power settings and the harness uses monotonic intervals. Reference times varied substantially between series, so avoid attributing absolute differences between runs to a specific code change. Confirm on a stable release host and repeat on battery.
+
+The host rebooted after the launch gate, interrupting the next mixed test after only one completed idle control. The incomplete attempt does not count. After reboot the R7 hashes matched, and five million-entry launches passed. Median time to count was 320.10 ms, worst 344.40 ms, median first paint 255.30 ms, maximum RSS 77.09 MiB and median CPU 350 ms.
+
+### Mixed workload and reliability
+
+The first post-reboot R7 mixed attempt failed. No mapped picture was available at the end of the video run. Its cgroup exited with 101 and no processes remaining. All 15 isolated media tests and a separate nine-second playback check then passed. No change to the candidate or acceptance limits was made between this failure and the repeat. The failure is unresolved.
+
+The [complete repeat](benchmarks/2026-12-23-mixed.csv) passed all ten pairs of 60-second runs. Each arm contributed 2,000 page jumps. Values below summarize per-run statistics. The largest paired p95 increase was 14.98 ms, under the 20 ms limit.
+
+| Measurement | Idle median | Mixed median | Mixed maximum |
+| --- | ---: | ---: | ---: |
+| Input to paint p95, ms | 15.93 | 19.98 | 28.08 |
+| Input to paint p99, ms | 17.28 | 28.17 | 70.59 |
+| Slowest input to paint, ms | 18.50 | 33.92 | 94.63 |
+| Longest heartbeat gap, ms | 25.68 | 35.75 | 94.92 |
+| Cancellation to completion, ms | 0.01 | 10.46 | 22.00 |
+| CPU in final cooldown second, ms | 0.08 | 0.09 | 0.36 |
+| Scope CPU, seconds | 9.08 | 106.60 | 111.25 |
+| Scope peak memory, MiB | 152.99 | 206.47 | 282.16 |
+| Main process peak RSS, MiB | 67.20 | 79.56 | 80.21 |
+
+Each mixed run completed 34–41 index rebuilds, 8,960–10,957 ZIPs and 6,000–6,002 terminal lines. Across ten runs 24 of 9,000 expected video frames were missed. Sampled PSS peaked at 124.46 MiB and sampled file cache at 100.34 MiB. Up to 20 PSS reads per scope failed. All 20 scopes recorded zero remaining processes. The separate collector self-test detected the intended orphan and propagated an intentional child exit code of 17.
+
+The launch stress test completed 1,000 clean exits for each of 1k and 100k files. Median, p95 and worst count latency were 146.47, 227.30 and 590.66 ms for 1k and 128.87, 180.42 and 646.86 ms for 100k. First populated paint p95 was 167.46 and 135.50 ms respectively.
+
+### Focused checks and packaging
+
+- R7 default workspace tests reported 605 passes. The index-only and terminal-only application suites passed 546 and 533 respectively, including ignored fixtures in isolated sessions. Direct sandboxed runs initially failed with denied image-loader D-Bus or socket calls and one missing recovery record. The private desktop reruns also used a single test thread. They do not rule out a parallel-test issue. Both default and full strict Clippy passed.
+- Ten searches per arm on the generated 64 MiB tree produced median first results in 0.93 ms with verified hints and 32.58 ms scanning. Median completion was 31.42 and 32.60 ms. Initial build took 2.00 s wall, 1.91 CPU-seconds and 172,032 bytes on disk. The benchmark process peaked at 31,544 KiB.
+- Filtering 10,000 notes took 8.24 ms initially, 0.70 ms warm median and 0.76 ms p95. Across 100 reads of 64 enabled action packs, median time was 0.86 ms and p95 was 1.35 ms. The real terminal completed 100 lifecycle cycles with 13 file descriptors both before and after.
+- The 100k ZIP pane first displayed a row after 39.15 ms and completed after 312.86 ms in the initial run. Listing CPU was 444.68 ms. Search took 27.68 ms and selected extraction 120.49 ms. Peak RSS through extraction was 91.77 MiB.
+- The full RPM and DEB contained matching executable code sections and all four verified catalogs. The DEB executable matched the measured R7 binary byte for byte. Both declared VTE and SQLite. VTE was absent from the startup dynamic dependencies. Cleared-environment diagnostics, desktop entry and AppStream validation passed. The package staging script passed. An outer checksum command also received a directory and failed, so digests were recomputed over regular files only.
+- The default Flatpak executed its version check inside the GNOME 50 runtime. Private installation, activation and rollback passed. Rollback restored the original files and folder handler and preserved both newer annotation edits. Private bus teardown emitted warnings. These checks did not install packages system-wide or change the user's file associations.
+
+| Development artifact | SHA-256 |
+| --- | --- |
+| Full Fedora RPM | `90b656e80437d801fce6d6d52ad3ab6043b2b4adcce1c2f27622097a428b8d11` |
+| Full DEB cross-build preview | `ecf8af72090faafd2193c980bb70c3502e513be1e92643f3c319693462b142c0` |
+| Default Flatpak bundle | `9d824dd54583fa129e57a209a7248d9ea1fd62569fd8042154f1c539208d0184` |

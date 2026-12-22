@@ -256,10 +256,11 @@ mod imp {
     #[glib::derived_properties]
     impl ObjectImpl for Directory {
         fn signals() -> &'static [glib::subclass::Signal] {
-            static SIGNAL: std::sync::OnceLock<[glib::subclass::Signal; 4]> =
+            static SIGNAL: std::sync::OnceLock<[glib::subclass::Signal; 5]> =
                 std::sync::OnceLock::new();
             SIGNAL.get_or_init(|| {
                 [
+                    glib::subclass::Signal::builder("sort-changed").build(),
                     glib::subclass::Signal::builder("sort-applied").build(),
                     glib::subclass::Signal::builder("leaving").build(),
                     glib::subclass::Signal::builder("navigation-cancelled").build(),
@@ -777,14 +778,21 @@ impl Directory {
     }
 
     pub(super) fn sort_by(&self, key: SortKey) -> SortOrder {
-        if self.is_library() || key == SortKey::Deleted && !self.is_trash() {
-            return self.sort_order();
+        self.set_sort_order(self.sort_order().activate(key));
+        self.sort_order()
+    }
+
+    pub(crate) fn set_sort_order(&self, order: SortOrder) {
+        if self.is_library()
+            || order.key == SortKey::Deleted && !self.is_trash()
+            || self.sort_order() == order
+        {
+            return;
         }
-        let state = self.imp();
-        let order = self.sort_order().activate(key);
-        state.sort.set(order);
+        self.imp().sort.set(order);
+        // The controls reflect requested order even during an asynchronous scan.
+        self.emit_by_name::<()>("sort-changed", &[]);
         self.reorder();
-        order
     }
 
     pub(crate) fn group_by(&self, choice: GroupBy) {

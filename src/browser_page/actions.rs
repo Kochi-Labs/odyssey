@@ -187,6 +187,15 @@ impl PageSetup<'_> {
         duplicates::install(self.window, actions, directory, reveal);
         actions.add_action(&controls.navigation.back);
         actions.add_action(&controls.navigation.forward);
+        let arrange = controls
+            .view
+            .arrange_button(directory, &controls.search, actions);
+        layout
+            .files
+            .bind_property("visible", &arrange, "visible")
+            .sync_create()
+            .build();
+        controls.file_controls.append(&arrange);
         controls.view.install(
             self.app,
             actions,
@@ -235,7 +244,7 @@ impl PageSetup<'_> {
     ) -> places::library::LibraryPane {
         let show_folder = self.folder_visibility(layout);
         let Controls {
-            file_controls,
+            view_switch,
             focus_filter,
             ..
         } = controls;
@@ -254,7 +263,9 @@ impl PageSetup<'_> {
             &layout.body,
             glib::clone!(
                 #[weak]
-                file_controls,
+                view_switch,
+                #[weak(rename_to = actions)]
+                self.actions,
                 #[weak]
                 focus_filter,
                 #[weak(rename_to = search)]
@@ -262,7 +273,25 @@ impl PageSetup<'_> {
                 move |list: Option<gtk::ListView>| {
                     let open = list.is_some();
                     show_folder(list);
-                    file_controls.set_sensitive(!open);
+                    // The tag button also edits the active Starred selection.
+                    let mut child = view_switch.first_child();
+                    while let Some(widget) = child {
+                        child = widget.next_sibling();
+                        if widget.widget_name() == "odyssey-tag-toolbar" {
+                            continue;
+                        }
+                        // GTK owns the enabled state of action buttons. In
+                        // particular Up must remain disabled at the root.
+                        let enabled = !open
+                            && widget
+                                .downcast_ref::<gtk::Button>()
+                                .and_then(|b| b.action_name())
+                                .is_none_or(|name| {
+                                    name.strip_prefix("win.")
+                                        .is_none_or(|key| actions.is_action_enabled(key))
+                                });
+                        widget.set_sensitive(enabled);
+                    }
                     search.toggle.set_sensitive(!open);
                     focus_filter.set_enabled(!open);
                 }
@@ -296,7 +325,22 @@ impl PageSetup<'_> {
                     && directory.is_trash()
                     && directory.file().is_some_and(|f| f.parent().is_none());
                 for (names, enabled) in [
-                    (&["select-pattern", "invert-selection"][..], visible),
+                    (
+                        &[
+                            "select-pattern",
+                            "invert-selection",
+                            "sort-order",
+                            "filter-mode",
+                            "filter-kind",
+                        ][..],
+                        visible,
+                    ),
+                    (
+                        &["clear-filters"][..],
+                        visible
+                            && (directory.is_filtered()
+                                || directory.filter_options() != Default::default()),
+                    ),
                     (
                         &["rename", "new-folder"][..],
                         visible && access.allows(Action::Modify),

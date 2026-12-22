@@ -1,6 +1,6 @@
 //! Icons and the single-row Gallery filmstrip reuse the same grid and tiles
 //! over the same selection and directory that the details list uses.
-mod thumbnails;
+pub(crate) mod thumbnails;
 
 use std::{
     cell::{Cell, OnceCell, RefCell},
@@ -320,6 +320,13 @@ impl Tiles {
     // GTK maps many offscreen tiles. Wait for layout before starting any
     // reads and cancel work as soon as its icon leaves the viewport.
     fn watch_viewport(self: &Rc<Self>, grid: &gtk::GridView, scroll: &gtk::ScrolledWindow) {
+        crate::places::library::badges::watch(self, |view| {
+            for row in view.recycled.borrow().iter().filter_map(Weak::upgrade) {
+                if let Some(item) = row.item.upgrade() {
+                    crate::places::library::badges::bind(&row.name, &item);
+                }
+            }
+        });
         for adjustment in [scroll.hadjustment(), scroll.vadjustment()] {
             let tiles = self.clone();
             adjustment.connect_value_changed(move |_| tiles.dirty.set(true));
@@ -346,6 +353,7 @@ impl Tiles {
                             return;
                         }
                         tiles.dirty.set(false);
+                        crate::places::library::badges::schedule();
                         if grid.orientation() == gtk::Orientation::Vertical {
                             update_columns(&grid, grid.width(), tiles.size.get());
                         }
@@ -530,6 +538,9 @@ impl Tile {
 
     fn bind(&self, thumbnails: bool, remote: bool) {
         self.cancel_preview();
+        if let Some(item) = self.item.upgrade() {
+            crate::places::library::badges::bind(&self.name, &item);
+        }
         let Some(info) = self
             .item
             .upgrade()
@@ -557,7 +568,7 @@ impl Tile {
             return;
         }
         if info.file_type() == gio::FileType::Directory {
-            super::bind_folder_icon(&self.icon);
+            super::bind_folder_icon(&self.icon, &info);
             return;
         }
         let mime = super::filename_mime(&name);

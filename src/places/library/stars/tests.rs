@@ -332,3 +332,60 @@ fn cancelled_directory_scan_is_discarded_and_completed_scans_are_reused() {
     assert!(attempt(0).unwrap().is_some());
     assert_eq!(visits.get(), 9);
 }
+
+#[test]
+fn folder_tags_follow_verified_moves_but_never_a_replacement() {
+    let root = tempfile::tempdir().unwrap();
+    let store = root.path().join("notes");
+    let from = root.path().join("from");
+    let to = root.path().join("to");
+    fs::create_dir(&from).unwrap();
+    fs::write(from.join("child"), "untouched").unwrap();
+    let note = annotate(&store, &from, "Clients");
+    track_move(&store, &from, &from, &to, None, || fs::rename(&from, &to)).unwrap();
+    assert_eq!(
+        for_edit(&store, &uri(&to)).unwrap().annotation,
+        note.annotation
+    );
+    assert_eq!(all(&store).unwrap().len(), 1);
+    fs::rename(&to, &from).unwrap();
+    fs::create_dir(&to).unwrap();
+    assert!(for_edit(&store, &uri(&to)).is_err());
+}
+
+#[test]
+fn remote_tags_require_a_volume_object_and_birth_timestamp() {
+    let info = gio::FileInfo::new();
+    info.set_file_type(gio::FileType::Directory);
+    info.set_attribute_string("id::filesystem", "share-1");
+    info.set_attribute_string("id::file", "remote-1");
+    info.set_attribute_uint64("time::created", 500);
+    assert_eq!(
+        remote_identity(&info).unwrap_err().kind(),
+        io::ErrorKind::Unsupported
+    );
+    info.set_attribute_uint32("time::created-usec", 234);
+    let original = remote_identity(&info).unwrap();
+    info.set_attribute_uint64("time::modified", 700);
+    info.set_attribute_string("etag::value", "after-edit");
+    assert_eq!(remote_identity(&info).unwrap(), original);
+    info.set_attribute_string("id::file", "remote-2");
+    assert_ne!(remote_identity(&info).unwrap(), original);
+    info.set_attribute_string("id::file", "remote-1");
+    info.set_attribute_string("id::filesystem", "share-2");
+    assert_ne!(remote_identity(&info).unwrap(), original);
+    info.set_attribute_string("id::filesystem", "share-1");
+    info.set_attribute_uint32("time::created-usec", 235);
+    assert_ne!(remote_identity(&info).unwrap(), original);
+    info.set_is_symlink(true);
+    assert!(remote_identity(&info).is_err());
+}
+
+#[test]
+fn simultaneous_stars_with_the_same_starting_record_are_idempotent() {
+    let root = tempfile::tempdir().unwrap();
+    let before = Item::recent("sftp://offline.invalid/reports".to_owned());
+    write(root.path(), &before, true, Annotation::default()).unwrap();
+    write(root.path(), &before, true, Annotation::default()).unwrap();
+    assert_eq!(all(root.path()).unwrap().len(), 1);
+}

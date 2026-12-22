@@ -1,5 +1,9 @@
+pub(crate) mod badges;
 mod batch;
+pub(crate) mod catalog;
 mod search;
+pub(crate) mod tag_ui;
+mod view;
 pub(crate) use batch::edit_selection;
 pub(crate) use search::NoteMatches;
 mod organize;
@@ -66,7 +70,7 @@ fn recent() -> Vec<String> {
     items.into_iter().map(|i| i.uri().into()).collect()
 }
 
-fn stars_dir() -> PathBuf {
+pub(crate) fn stars_dir() -> PathBuf {
     glib::user_data_dir().join("odyssey/starred")
 }
 
@@ -178,11 +182,15 @@ pub(crate) struct LibraryPane {
 }
 
 impl LibraryPane {
-    pub(crate) fn focus_widget(&self) -> Option<gtk::ListView> {
-        self.active
-            .borrow()
-            .as_ref()
-            .map(|panel| panel.list.clone())
+    pub(crate) fn focus_widget(&self) -> Option<gtk::Widget> {
+        self.active.borrow().as_ref().and_then(|panel| {
+            panel
+                .stack
+                .visible_child()?
+                .downcast::<gtk::ScrolledWindow>()
+                .ok()?
+                .child()
+        })
     }
 }
 
@@ -210,7 +218,48 @@ pub(crate) fn install(
         action.connect_activate(glib::clone!(
             #[weak]
             directory,
-            move |_, _| directory.open(&gio::File::for_uri(place.uri()))
+            #[weak]
+            active,
+            move |_, _| {
+                directory.open(&gio::File::for_uri(place.uri()));
+                if place == Place::Starred
+                    && let Some(panel) = active.borrow().as_ref()
+                    && let Some(filters) = &panel.view.filters
+                {
+                    filters.reset();
+                }
+            }
+        ));
+        actions.add_action(&action);
+    }
+    for (name, parameter) in [
+        ("edit-starred-selection", None),
+        ("apply-starred-tag", Some(glib::VariantTy::STRING)),
+    ] {
+        let action = gio::SimpleAction::new(name, parameter);
+        action.connect_activate(glib::clone!(
+            #[weak]
+            active,
+            #[weak]
+            window,
+            move |_, parameter| {
+                let Some(view) = active.borrow().as_ref().map(|panel| panel.view.clone()) else {
+                    return;
+                };
+                if view.place != Place::Starred || view.selection.selection().is_empty() {
+                    return;
+                }
+                if let Some(tag) = parameter.and_then(glib::Variant::str) {
+                    let uris = view
+                        .selected_items()
+                        .into_iter()
+                        .map(|item| item.uri)
+                        .collect();
+                    tag_ui::apply(window, uris, tag.to_owned());
+                } else {
+                    organize::edit_items(window, view);
+                }
+            }
         ));
         actions.add_action(&action);
     }
@@ -251,6 +300,8 @@ pub(crate) fn install(
         #[weak]
         content_host,
         #[weak]
+        actions,
+        #[weak]
         active,
         move |directory: &crate::Directory| {
             let next = directory.file().as_ref().and_then(Place::for_file);
@@ -259,7 +310,7 @@ pub(crate) fn install(
                 content_host.remove(&panel.widget);
             }
             if let Some(place) = next {
-                let panel = open_view(&window, directory, place, reveal.clone());
+                let panel = open_view(&window, directory, place, reveal.clone(), &actions);
                 content_host.append(&panel.widget);
                 let list = panel.list.clone();
                 active.replace(Some(panel));
@@ -372,7 +423,9 @@ impl StarRead {
 struct View {
     place: Place,
     items: gio::ListStore,
-    selection: gtk::SingleSelection,
+    selection: gtk::SelectionModel,
+    order: Cell<u32>,
+    catalog: RefCell<Option<catalog::Catalog>>,
     status: gtk::Label,
     star_read: Cell<StarRead>,
     recent_watch: RefCell<Option<(gtk::RecentManager, glib::SignalHandlerId)>>,
@@ -409,7 +462,12 @@ impl View {
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
             loop {
-                let result = gio::spawn_blocking(|| stars::all(&stars_dir())).await;
+                let result = gio::spawn_blocking(|| {
+                    let dir = stars_dir();
+                    let records = stars::all(&dir)?;
+                    catalog::Catalog::read(&dir).map(|catalog| (records, catalog))
+                })
+                .await;
                 let Some(view) = weak.upgrade() else {
                     break;
                 };
@@ -420,7 +478,10 @@ impl View {
                     continue;
                 }
                 match result {
-                    Ok(Ok(items)) => view.fill(items),
+                    Ok(Ok((items, catalog))) => {
+                        view.follow_tag(catalog);
+                        view.fill(items);
+                    }
                     Ok(Err(e)) => view
                         .status
                         .set_label(&format!("Could not load Starred: {e}")),
@@ -429,6 +490,30 @@ impl View {
                 break;
             }
         });
+    }
+
+    // Keep only the tag criterion in sync. Filename words, Include unstarred
+    // and the minimum rating belong to the user and must remain unchanged.
+    fn follow_tag(&self, next: catalog::Catalog) {
+        if let Some(filters) = &self.filters
+            && let Some(previous) = self.catalog.borrow().as_ref()
+            && previous.epoch != next.epoch
+        {
+            let text = filters.query.text();
+            if let Some((start, _)) = text
+                .match_indices('#')
+                .find(|(i, _)| *i == 0 || text[..*i].ends_with(char::is_whitespace))
+            {
+                let tag = text[start + 1..].trim();
+                let name = next.display(previous.stored_name(tag));
+                if !tag.is_empty() && name != tag {
+                    filters
+                        .query
+                        .set_text(&format!("{}#{name}", &text[..start]));
+                }
+            }
+        }
+        self.catalog.replace(Some(next));
     }
 
     fn disconnect_recent(&self) {
@@ -454,14 +539,40 @@ impl View {
     }
 
     fn show_rows(&self, rows: &[glib::BoxedAnyObject], filtered: bool) {
-        let previous = self.selected();
-        let position = previous.and_then(|uri| {
-            rows.iter()
-                .position(|row| row.borrow::<stars::Item>().uri == uri)
-        });
+        let previous: std::collections::HashSet<_> =
+            self.selected_items().into_iter().map(|i| i.uri).collect();
+        let first = self.selection.selection().minimum();
+        let mut sorted;
+        let rows = if self.order.get() == 0 {
+            rows
+        } else {
+            sorted = rows.to_vec();
+            view::sort(&mut sorted, self.order.get());
+            &sorted
+        };
         self.items.splice(0, self.items.n_items(), rows);
-        if let Some(position) = position {
-            self.selection.set_selected(position as u32);
+        if !rows.is_empty() {
+            let selected = gtk::Bitset::new_empty();
+            if !previous.is_empty() {
+                for (position, row) in rows.iter().enumerate() {
+                    if previous.contains(&row.borrow::<stars::Item>().uri) {
+                        selected.add(position as u32);
+                    }
+                }
+            }
+            if selected.is_empty() {
+                self.selection.select_item(
+                    if first == gtk::INVALID_LIST_POSITION {
+                        0
+                    } else {
+                        first.min(self.items.n_items() - 1)
+                    },
+                    true,
+                );
+            } else {
+                self.selection
+                    .set_selection(&selected, &gtk::Bitset::new_range(0, self.items.n_items()));
+            }
         }
         let text = if self.place == Place::Recent && !history_enabled() {
             "Recent file history is disabled in desktop settings."
@@ -477,15 +588,28 @@ impl View {
         self.status.set_label(text);
     }
 
+    fn item_at(&self, pos: u32) -> Option<stars::Item> {
+        let row = self
+            .items
+            .item(pos)?
+            .downcast::<glib::BoxedAnyObject>()
+            .ok()?;
+        Some(row.borrow::<stars::Item>().clone())
+    }
+
+    fn selected_items(&self) -> Vec<stars::Item> {
+        let selected = self.selection.selection();
+        (0..selected.size() as u32)
+            .filter_map(|n| self.item_at(selected.nth(n)))
+            .collect()
+    }
+
     fn selected_item(&self) -> Option<stars::Item> {
-        Some(
-            self.selection
-                .selected_item()?
-                .downcast::<glib::BoxedAnyObject>()
-                .ok()?
-                .borrow::<stars::Item>()
-                .clone(),
-        )
+        let selected = self.selection.selection();
+        if selected.size() != 1 {
+            return None;
+        }
+        self.item_at(selected.minimum())
     }
 
     fn selected(&self) -> Option<String> {
@@ -494,6 +618,7 @@ impl View {
 }
 
 struct Panel {
+    stack: gtk::Stack,
     widget: gtk::Box,
     list: gtk::ListView,
     view: Rc<View>,
@@ -523,6 +648,7 @@ fn open_view(
     directory: &crate::Directory,
     place: Place,
     reveal: Rc<dyn Fn(&gio::File)>,
+    actions: &gio::SimpleActionGroup,
 ) -> Panel {
     let content = gtk::Box::builder()
         .name("odyssey-library")
@@ -532,7 +658,13 @@ fn open_view(
         .margin_bottom(12)
         .build();
     let model = gio::ListStore::new::<glib::BoxedAnyObject>();
-    let selection = gtk::SingleSelection::new(Some(model.clone()));
+    let selection: gtk::SelectionModel = if place == Place::Starred {
+        gtk::MultiSelection::new(Some(model.clone())).upcast()
+    } else {
+        let recent = gtk::SingleSelection::new(Some(model.clone()));
+        recent.set_can_unselect(true);
+        recent.upcast()
+    };
     let factory = gtk::SignalListItemFactory::new();
     factory.connect_setup(|_, item| {
         item.set_child(Some(
@@ -552,12 +684,15 @@ fn open_view(
         label.set_tooltip_text(Some(&display));
     });
     let list = gtk::ListView::new(Some(selection.clone()), Some(factory));
+    crate::context_menu::install_background_click(list.upcast_ref());
     list.add_css_class("odyssey-list");
     list.set_widget_name("odyssey-library-list");
-    let scroll = gtk::ScrolledWindow::builder()
+    let list_scroll = gtk::ScrolledWindow::builder()
         .child(&list)
         .vexpand(true)
         .build();
+    let scroll = gtk::Stack::new();
+    scroll.add_named(&list_scroll, Some("list"));
     content.append(&scroll);
     let status = gtk::Label::builder().wrap(true).build();
     let empty_icon = crate::finder_icons::image(
@@ -601,6 +736,8 @@ fn open_view(
         place,
         items: model,
         selection: selection.clone(),
+        order: Cell::new(0),
+        catalog: RefCell::default(),
         status,
         star_read: Cell::new(StarRead::Idle),
         recent_watch: RefCell::default(),
@@ -630,17 +767,6 @@ fn open_view(
     buttons.append(&show);
     let copy = gtk::Button::with_label("Copy Location (URI)");
     buttons.append(&copy);
-    selection
-        .bind_property("selected-item", &copy, "sensitive")
-        .transform_to(|_, item: Option<glib::Object>| {
-            Some(
-                item.and_downcast::<glib::BoxedAnyObject>()
-                    .and_then(|row| copyable_location(&row.borrow::<stars::Item>().uri))
-                    .is_some(),
-            )
-        })
-        .sync_create()
-        .build();
     copy.connect_clicked(glib::clone!(
         #[weak]
         view,
@@ -653,26 +779,48 @@ fn open_view(
         }
     ));
     buttons.append(&forget);
-    if place == Place::Starred {
-        selection
-            .bind_property("selected-item", &forget, "sensitive")
-            .transform_to(|_, item: Option<glib::Object>| {
-                Some(
-                    item.and_downcast::<glib::BoxedAnyObject>()
-                        .is_some_and(|row| row.borrow::<stars::Item>().starred),
-                )
-            })
-            .sync_create()
-            .build();
-    }
-    let needs_selection = [&open, &show];
-    for button in needs_selection {
-        selection
-            .bind_property("selected-item", button, "sensitive")
-            .transform_to(|_, item: Option<glib::Object>| Some(item.is_some()))
-            .sync_create()
-            .build();
-    }
+    let update = glib::clone!(
+        #[weak]
+        view,
+        #[weak]
+        forget,
+        #[weak]
+        open,
+        #[weak]
+        show,
+        #[weak]
+        copy,
+        #[weak]
+        actions,
+        move || {
+            let item = view.selected_item();
+            let editable = view.place == Place::Starred && !view.selection.selection().is_empty();
+            for key in ["edit-starred-selection", "apply-starred-tag"] {
+                if let Some(action) = actions
+                    .lookup_action(key)
+                    .and_downcast::<gio::SimpleAction>()
+                {
+                    action.set_enabled(editable);
+                }
+            }
+            open.set_sensitive(item.is_some());
+            show.set_sensitive(item.is_some());
+            copy.set_sensitive(
+                item.as_ref()
+                    .and_then(|i| copyable_location(&i.uri))
+                    .is_some(),
+            );
+            if view.place == Place::Starred {
+                let selection = view.selection.selection();
+                forget.set_sensitive(
+                    (0..selection.size() as u32)
+                        .any(|n| view.item_at(selection.nth(n)).is_some_and(|i| i.starred)),
+                );
+            }
+        }
+    );
+    update();
+    selection.connect_selection_changed(move |_, _, _| update());
     for (button, open_file) in [(&open, true), (&show, false)] {
         button.connect_clicked(glib::clone!(
             #[weak]
@@ -704,8 +852,24 @@ fn open_view(
             }
         ));
     }
+    if place == Place::Starred {
+        view::install(
+            &view,
+            &scroll,
+            &list_scroll,
+            &content,
+            actions,
+            view::Controls::new(
+                &view,
+                parent,
+                directory,
+                &list,
+                [&open, &show, &copy, &forget],
+            ),
+        );
+    }
     list.connect_activate(move |_, position| {
-        selection.set_selected(position);
+        selection.select_item(position, true);
         open.emit_clicked();
     });
     forget.connect_clicked(glib::clone!(
@@ -718,7 +882,7 @@ fn open_view(
                 glib::spawn_future_local(forget_selected(
                     parent,
                     view.clone(),
-                    view.selected_item(),
+                    view.selected_items(),
                 ));
             }
         }
@@ -746,8 +910,9 @@ fn open_view(
             view,
             move |_, file, other, _| {
                 if [Some(file), other].into_iter().flatten().any(|f| {
-                    f.basename()
-                        .is_some_and(|name| name.as_os_str().len() == 64)
+                    f.basename().is_some_and(|name| {
+                        name.as_os_str().len() == 64 || name.as_os_str() == ".tag-catalog"
+                    })
                 }) {
                     view.reload();
                 }
@@ -759,6 +924,7 @@ fn open_view(
     };
     view.reload();
     Panel {
+        stack: scroll,
         widget: content,
         list,
         view,
@@ -771,7 +937,7 @@ async fn visit(
     uri: &str,
     open_file: bool,
     parent: &gtk::ApplicationWindow,
-    _directory: &crate::Directory,
+    directory: &crate::Directory,
     view: &View,
     reveal: &dyn Fn(&gio::File),
 ) {
@@ -808,13 +974,17 @@ async fn visit(
     if view.star_read.get() == StarRead::Closed || view.selected().as_deref() != Some(uri) {
         return;
     }
+    let folder = view.place == Place::Starred
+        && info
+            .as_ref()
+            .is_ok_and(|i| i.file_type() == gio::FileType::Directory);
     match info {
         Ok(info) if open_file && crate::read_denied(&info) => {
             view.status
                 .set_label("Permission denied. This file cannot be read.");
             return;
         }
-        Ok(info) if info.file_type() == gio::FileType::Regular => (),
+        Ok(info) if folder || info.file_type() == gio::FileType::Regular => (),
         Ok(_) => {
             view.status
                 .set_label("This location no longer refers to a regular file.");
@@ -842,7 +1012,9 @@ async fn visit(
         );
         return;
     }
-    if open_file {
+    if open_file && folder {
+        directory.open(&file);
+    } else if open_file {
         let ctx = gtk::prelude::WidgetExt::display(parent).app_launch_context();
         match gio::AppInfo::launch_default_for_uri_future(uri, Some(&ctx)).await {
             Ok(()) => {
@@ -861,7 +1033,7 @@ async fn visit(
 async fn forget_selected(
     parent: gtk::ApplicationWindow,
     view: Rc<View>,
-    selected: Option<stars::Item>,
+    mut selected: Vec<stars::Item>,
 ) {
     if view.star_read.get() == StarRead::Closed {
         return;
@@ -878,19 +1050,18 @@ async fn forget_selected(
             "Clear History",
         ))
     } else {
-        selected
-            .as_ref()
-            .filter(|item| item.annotation != stars::Annotation::default())
-            .map(|item| {
-                let location = label_for_uri(&item.uri);
-                (
-                    "Remove from Starred?",
-                    format!(
-                        "{location}\n\nYour tags and rating will be kept. Use “Include unstarred items” to see them."
-                    ),
-                    "Unstar",
-                )
-            })
+        selected.retain(|item| item.starred);
+        if selected.is_empty() {
+            return;
+        }
+        selected.iter().any(|item| item.annotation != stars::Annotation::default()).then(|| {
+            let location = if selected.len() == 1 {label_for_uri(&selected[0].uri)} else {format!("{} items",selected.len())};
+            (
+                "Remove from Starred?",
+                format!("{location}\n\nYour tags and rating will be kept. Use “Include unstarred items” to see them."),
+                "Unstar",
+            )
+        })
     };
     if let Some((title, details, action)) = prompt {
         let confirm = gtk::MessageDialog::builder()
@@ -919,20 +1090,35 @@ async fn forget_selected(
                 .set_label(&format!("Could not clear history: {error}"));
             return;
         }
-    } else if let Some(item) = selected.filter(|i| i.starred) {
-        // The selection can change while the dialog is open. Compare the
-        // exact record shown to the user under the store lock before removal.
-        match gio::spawn_blocking(move || stars::unstar(&stars_dir(), &item)).await {
-            Ok(Ok(())) => (),
-            Ok(Err(error)) => {
-                view.status
-                    .set_label(&format!("Could not unstar file: {error}"));
-                return;
-            }
-            Err(_) => {
-                view.status.set_label("Could not unstar file");
-                return;
-            }
+    } else {
+        // Compare each exact record shown to the user, even if selection
+        // changed while the confirmation or the worker was running.
+        let result = gio::spawn_blocking(move || {
+            let dir = stars_dir();
+            let mut errors = selected
+                .iter()
+                .filter_map(|item| stars::unstar(&dir, item).err());
+            errors.next().map(|first| (1 + errors.count(), first))
+        })
+        .await;
+        if view.star_read.get() == StarRead::Closed {
+            return;
+        }
+        let message = match result {
+            Ok(None) => None,
+            Ok(Some((count, e))) => Some(format!("Could not unstar {count} item(s): {e}")),
+            Err(_) => Some("Could not unstar files".to_owned()),
+        };
+        if let Some(message) = message {
+            let error = gtk::MessageDialog::builder()
+                .text("Some items could not be removed from Starred")
+                .secondary_text(message)
+                .transient_for(&parent)
+                .destroy_with_parent(true)
+                .buttons(gtk::ButtonsType::Close)
+                .build();
+            error.connect_response(|dialog, _| dialog.close());
+            error.present();
         }
     }
     view.reload();

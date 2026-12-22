@@ -657,3 +657,45 @@ msgstr "Déplacement vers un autre disque"
 
 msgid "Cannot save a cross-drive move record. The original was kept."
 msgstr "Impossible d’enregistrer le déplacement vers un autre disque dans le journal. L’original a été conservé."
+
+msgid "Sort & Filter"
+msgstr "Trier et filtrer"
+
+msgid "Sort By"
+msgstr "Trier par"
+
+msgid "Name (A–Z)"
+msgstr "Nom (A–Z)"
+
+msgid "Name (Z–A)"
+msgstr "Nom (Z–A)"
+
+msgid "Size (largest first)"
+msgstr "Taille (ordre décroissant)"
+
+msgid "Size (smallest first)"
+msgstr "Taille (ordre croissant)"
+
+msgid "Modified (newest first)"
+msgstr "Modification (plus récents en premier)"
+
+msgid "Modified (oldest first)"
+msgstr "Modification (plus anciens en premier)"
+
+msgid "Deleted (newest first)"
+msgstr "Suppression (plus récents en premier)"
+
+msgid "Deleted (oldest first)"
+msgstr "Suppression (plus anciens en premier)"
+
+msgid "Filter By"
+msgstr "Filtrer par"
+
+msgid "Filter by Name…"
+msgstr "Filtrer par nom…"
+
+msgid "Filter by Extension…"
+msgstr "Filtrer par extension…"
+
+msgid "Clear Filters"
+msgstr "Effacer les filtres"

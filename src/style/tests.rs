@@ -40,7 +40,7 @@ fn menus_and_dialogs_share_the_file_view_palette() {
                 (super::Scheme::Light, false),
                 (super::Scheme::Dark, true),
             ] {
-                super::set_scheme(scheme);
+                super::set_palette(scheme, super::Palette::default());
                 let context = window.style_context();
                 let surface = context.lookup_color("od_surface").unwrap();
                 let panel = context.lookup_color("secondary_sidebar_bg_color").unwrap();
@@ -51,6 +51,18 @@ fn menus_and_dialogs_share_the_file_view_palette() {
                 assert_eq!(item.style_context().color(), ink);
                 assert_eq!(dialog.style_context().color(), ink);
             }
+            let custom = super::Palette {
+                accent: 7,
+                background: 3,
+            };
+            let selected = || window.style_context().lookup_color("od_selected").unwrap();
+            let default_blue = selected();
+            super::set_palette(super::Scheme::Dark, custom);
+            assert_ne!(selected(), default_blue);
+            settings.set_gtk_theme_name(Some("HighContrast"));
+            assert_eq!(selected(), default_blue);
+            settings.set_gtk_theme_name(Some("Default"));
+            assert_ne!(selected(), default_blue);
             dialog.destroy();
             window.destroy();
         },

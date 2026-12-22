@@ -1,6 +1,7 @@
 //! View preferences are snapshots. Only explicit menu actions write them.
 pub(crate) mod appearance;
 pub(crate) mod customize;
+pub(crate) mod folder_style;
 mod grouping;
 pub(crate) mod icon_layout;
 

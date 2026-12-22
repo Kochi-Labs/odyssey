@@ -12,6 +12,9 @@ use gtk::{gdk, gdk_pixbuf::PixbufLoader, gio, prelude::*};
 use odyssey_core::backend::Identity;
 
 const IMAGE_BYTES: u64 = 8 * 1024 * 1024;
+// Only local thumbnails may use the larger, downsampled input budget.
+const LOCAL_THUMB_BYTES: u64 = 32 << 20;
+const LOCAL_THUMB_PIXELS: i64 = 32_000_000;
 const TEXT_BYTES: u64 = 64 * 1024;
 const THUMBNAIL_BYTES: u64 = 1024 * 1024;
 const PIXELS: i64 = 8_000_000;
@@ -23,17 +26,26 @@ pub(super) enum Content {
 }
 
 pub(super) fn read(path: &Path, cancel: &gio::Cancellable) -> io::Result<Content> {
-    load(path, cancel, false)
+    load(path, cancel, None)
 }
 
+#[cfg(test)]
 pub(crate) fn thumbnail(path: &Path, cancel: &gio::Cancellable) -> io::Result<gdk::Texture> {
-    match load(path, cancel, true)? {
+    thumbnail_in(path, cancel, super::disk::epoch())
+}
+
+pub(super) fn thumbnail_in(
+    path: &Path,
+    cancel: &gio::Cancellable,
+    epoch: u64,
+) -> io::Result<gdk::Texture> {
+    match load(path, cancel, Some(epoch))? {
         Content::Image(texture) => Ok(texture),
         Content::Text(_) | Content::TextPrefix(_) => Err(io::ErrorKind::InvalidData.into()),
     }
 }
 
-fn load(path: &Path, cancel: &gio::Cancellable, thumbnail: bool) -> io::Result<Content> {
+fn load(path: &Path, cancel: &gio::Cancellable, epoch: Option<u64>) -> io::Result<Content> {
     #[cfg(test)]
     crate::tests::scroll::PREVIEWS.hit();
     cancel.set_error_if_cancelled().map_err(io::Error::other)?;
@@ -47,9 +59,32 @@ fn load(path: &Path, cancel: &gio::Cancellable, thumbnail: bool) -> io::Result<C
     if !meta.is_file() {
         return Err(io::Error::other("Select a local regular file."));
     }
-    let result = render(&file, meta.len(), cancel, thumbnail, Some(path));
+    let mut slot = None;
+    if let Some(epoch) = epoch {
+        if let Ok(image) = super::thumbnail_cache::read(path, &meta, cancel) {
+            return Ok(Content::Image(image));
+        }
+        // Never persist the tiny, cheap-to-decode icons in a folder.
+        if meta.len() >= 256 * 1024 {
+            slot = super::disk::Entry::for_source(&file, &meta, "image", epoch);
+            if let Some(image) = slot.as_ref().and_then(|entry| entry.read()) {
+                verify_local(path, &file, &meta)?;
+                return Ok(Content::Image(image));
+            }
+        }
+    }
+    let result = render(
+        &file,
+        meta.len(),
+        cancel,
+        epoch.is_some(),
+        Some((path, &file)),
+    );
     cancel.set_error_if_cancelled().map_err(io::Error::other)?;
     verify_local(path, &file, &meta)?;
+    if let (Some(entry), Ok(Content::Image(image))) = (slot, &result) {
+        let _ = entry.write(image);
+    }
     result
 }
 
@@ -130,7 +165,7 @@ impl Read for RemoteReader<'_> {
 // Metadata can be missing or stale, so workers still enforce their own limits.
 pub(crate) fn local_image_candidate(info: &gio::FileInfo) -> bool {
     !info.has_attribute(gio::FILE_ATTRIBUTE_STANDARD_SIZE)
-        || (1..=IMAGE_BYTES as i64).contains(&info.size())
+        || (1..=LOCAL_THUMB_BYTES as i64).contains(&info.size())
 }
 
 pub(crate) fn thumbnail_candidate(info: &gio::FileInfo) -> bool {
@@ -225,16 +260,17 @@ fn render(
     bytes: u64,
     cancel: &gio::Cancellable,
     thumbnail: bool,
-    local: Option<&Path>,
+    local: Option<(&Path, &File)>,
 ) -> io::Result<Content> {
     let known_text = || {
         !thumbnail
-            && local.is_some_and(|path| {
+            && local.is_some_and(|(path, _)| {
                 let (mime, _) = gio::content_type_guess(Some(path), None);
                 mime.starts_with("text/") || gio::content_type_is_a(&mime, "text/plain")
             })
     };
-    if bytes > IMAGE_BYTES {
+    let local_thumb = thumbnail && local.is_some();
+    if bytes > IMAGE_BYTES && (!local_thumb || bytes > LOCAL_THUMB_BYTES) {
         if known_text() {
             return text_prefix(file, cancel);
         }
@@ -258,16 +294,31 @@ fn render(
         input.read_exact(&mut prefix)?;
         &prefix
     };
-    let format = if header.starts_with(b"\x89PNG\r\n\x1a\n") {
+    let jpeg = header.starts_with(&[0xff, 0xd8, 0xff]);
+    let png = header.starts_with(b"\x89PNG\r\n\x1a\n");
+    if bytes > IMAGE_BYTES && !jpeg && !png {
+        return Err(io::Error::new(
+            io::ErrorKind::FileTooLarge,
+            "Image exceeds 8 MiB.",
+        ));
+    }
+    let format = if png {
         let Some([a, b, c, d, e, f, g, h]) = header.get(16..24) else {
             return Err(invalid("Incomplete PNG header."));
         };
-        formats::dimensions(
+        let (w, h) = (
             u32::from_be_bytes([*a, *b, *c, *d]),
             u32::from_be_bytes([*e, *f, *g, *h]),
-        )?;
+        );
+        if thumbnail
+            && let Some((_, file)) = local
+            && (bytes > IMAGE_BYTES || u64::from(w) * u64::from(h) > PIXELS as u64)
+        {
+            return large_png(file, bytes, cancel);
+        }
+        formats::dimensions(w, h)?;
         "png"
-    } else if header.starts_with(&[0xff, 0xd8, 0xff]) {
+    } else if jpeg {
         "jpeg"
     } else if header.starts_with(b"BM") && header.get(6..10) == Some(&[0; 4]) {
         // BITMAPINFOHEADER includes a signed height at offset 22.
@@ -279,7 +330,7 @@ fn render(
             let mut stream = bmp
                 .as_slice()
                 .chain(BufReader::with_capacity(32 * 1024, input));
-            return decode(&mut stream, bytes, "bmp", cancel, thumbnail);
+            return decode(&mut stream, bytes, "bmp", cancel, thumbnail, PIXELS);
         }
         formats::bmp(header)?;
         "bmp"
@@ -318,11 +369,85 @@ fn render(
             format,
             cancel,
             thumbnail,
+            PIXELS,
         );
     };
     let remaining = input.limit().min(32 * 1024) as usize;
     let mut stream = header.chain(BufReader::with_capacity(remaining, input));
-    decode(&mut stream, bytes, format, cancel, thumbnail)
+    let budget = if local_thumb && jpeg {
+        LOCAL_THUMB_PIXELS
+    } else {
+        PIXELS
+    };
+    decode(&mut stream, bytes, format, cancel, thumbnail, budget)
+}
+
+// Downsample oversized local PNGs row by row. Never allocate the full image.
+// Reject interlacing here because its passes require revisiting output rows.
+fn large_png(mut file: &File, bytes: u64, cancel: &gio::Cancellable) -> io::Result<Content> {
+    use std::io::Seek;
+    file.rewind()?;
+    let mut decoder = png::Decoder::new(BufReader::new(file.take(bytes)));
+    decoder.set_limits(png::Limits { bytes: 2 << 20 });
+    decoder.set_ignore_text_chunk(true);
+    decoder.set_ignore_iccp_chunk(true);
+    decoder.set_transformations(png::Transformations::normalize_to_color8());
+    let info = decoder.read_header_info()?;
+    let (w, h) = (info.width, info.height);
+    if u64::from(w) * u64::from(h) > LOCAL_THUMB_PIXELS as u64 || w.max(h) > 65536 {
+        return Err(invalid("Too many pixels for a thumbnail."));
+    }
+    if info.interlaced {
+        return Err(invalid("Large interlaced PNG."));
+    }
+    let mut reader = decoder.read_info()?;
+    if reader.info().animation_control.is_some() {
+        return Err(invalid("Large animated PNG."));
+    }
+    let (color, depth) = reader.output_color_type();
+    if depth != png::BitDepth::Eight || color == png::ColorType::Indexed {
+        return Err(invalid("Unsupported PNG."));
+    }
+    let stride = color.samples();
+    let size = |d: u32| (d * 128 / w.max(h).max(128)).max(1);
+    let (tw, th) = (size(w), size(h));
+    let mut output = Vec::with_capacity((tw * th * 4) as usize);
+    let center = |d: u32, src: u32, dst: u32| (2 * d + 1) * src / (2 * dst);
+    let mut next = 0;
+    for y in 0..h {
+        if cancel.is_cancelled() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        let row = reader
+            .next_row()?
+            .ok_or_else(|| invalid("Incomplete image."))?;
+        if y != center(next, h, th) {
+            continue;
+        }
+        for x in 0..tw {
+            let start = center(x, w, tw) as usize * stride;
+            let rgba = match &row.data()[start..start + stride] {
+                [a] => [*a, *a, *a, 255],
+                [a, b] => [*a, *a, *a, *b],
+                [a, b, c] => [*a, *b, *c, 255],
+                [a, b, c, d] => [*a, *b, *c, *d],
+                _ => return Err(invalid("Invalid PNG.")),
+            };
+            output.extend_from_slice(&rgba);
+        }
+        next += 1;
+    }
+    reader.finish()?;
+    Ok(Content::Image(
+        gdk::MemoryTexture::new(
+            tw as i32,
+            th as i32,
+            gdk::MemoryFormat::R8g8b8a8,
+            &gtk::glib::Bytes::from_owned(output),
+            tw as usize * 4,
+        )
+        .upcast(),
+    ))
 }
 
 fn decode(
@@ -331,6 +456,7 @@ fn decode(
     format: &str,
     cancel: &gio::Cancellable,
     thumbnail: bool,
+    budget: i64,
 ) -> io::Result<Content> {
     let loader = PixbufLoader::with_type(format).map_err(|_| {
         io::Error::new(
@@ -342,11 +468,12 @@ fn decode(
     loader.connect_size_prepared({
         let oversized = oversized.clone();
         move |loader, width, height| {
-            if width <= 0 || height <= 0 || i64::from(width) * i64::from(height) > PIXELS {
+            if width <= 0 || height <= 0 || i64::from(width) * i64::from(height) > budget {
                 oversized.set(true);
                 loader.set_size(1, 1);
             } else if thumbnail && width.max(height) > 128 {
-                let size = |d: i32| (d * 128 / width.max(height)).max(1);
+                let size =
+                    |d: i32| (i64::from(d) * 128 / i64::from(width.max(height))).max(1) as i32;
                 loader.set_size(size(width), size(height));
             }
         }
@@ -366,7 +493,7 @@ fn decode(
             remaining -= count as u64;
             let written = loader.write(&chunk[..count]);
             if oversized.get() {
-                return Err(invalid("Image exceeds 8 million pixels."));
+                return Err(invalid("Image exceeds the allowed number of pixels."));
             }
             written.map_err(|_| invalid("Invalid image."))?;
             input.consume(count);
@@ -378,7 +505,7 @@ fn decode(
     result?;
     cancel.set_error_if_cancelled().map_err(io::Error::other)?;
     if oversized.get() {
-        return Err(invalid("Image exceeds 8 million pixels."));
+        return Err(invalid("Image exceeds the allowed number of pixels."));
     }
     finished.map_err(|_| invalid("Invalid image."))?;
     let mut pixbuf = loader.pixbuf().ok_or_else(|| invalid("Invalid image."))?;
@@ -401,6 +528,20 @@ fn decode(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn downsampling_respects_the_original_input_length() {
+        let source = tempfile::NamedTempFile::new().unwrap();
+        let pixels =
+            gtk::gdk_pixbuf::Pixbuf::new(gtk::gdk_pixbuf::Colorspace::Rgb, false, 8, 48, 32)
+                .unwrap();
+        pixels.fill(0x123456ff);
+        let data = pixels.save_to_bufferv("png", &[]).unwrap();
+        std::fs::write(source.path(), &data).unwrap();
+        let cancel = gio::Cancellable::new();
+        assert!(large_png(source.as_file(), 40, &cancel).is_err());
+        assert!(large_png(source.as_file(), data.len() as u64, &cancel).is_ok());
+    }
 
     #[test]
     fn remote_thumbnail_filter_keeps_unknown_sizes_but_skips_oversized_rows() {

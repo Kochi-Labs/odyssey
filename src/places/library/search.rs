@@ -9,7 +9,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub(crate) struct NoteMatches(HashMap<PathBuf, HashMap<OsString, stars::Item>>);
+pub(crate) struct NoteMatches {
+    rows: HashMap<PathBuf, HashMap<OsString, stars::Item>>,
+    overflow: Option<(PathBuf, String, u32)>,
+}
 
 impl NoteMatches {
     pub(crate) fn load(
@@ -18,7 +21,8 @@ impl NoteMatches {
         minimum: u32,
         cancel: &gio::Cancellable,
     ) -> io::Result<Self> {
-        Self::read(&stars_dir(), root, tag, minimum, cancel)
+        let tag = super::catalog::resolve(tag)?;
+        Self::read(&stars_dir(), root, &tag, minimum, cancel)
     }
 
     pub(super) fn read(
@@ -28,17 +32,19 @@ impl NoteMatches {
         minimum: u32,
         cancel: &gio::Cancellable,
     ) -> io::Result<Self> {
-        let mut matches = Self(HashMap::new());
+        let mut matches = Self {
+            rows: HashMap::new(),
+            overflow: None,
+        };
         let tag = glib::casefold(tag.trim());
-        let mut records = 0;
+
         let mut remaining = 16usize << 20;
         stars::visit_records(dir, |item| {
             if cancel.is_cancelled() {
                 return Err(io::ErrorKind::Interrupted.into());
             }
-            records += 1;
-            if records > 65_536 {
-                return Err(io::ErrorKind::FileTooLarge.into());
+            if matches.overflow.is_some() {
+                return Ok(());
             }
             if !item.is_bound()
                 || u32::from(item.annotation.rating) < minimum
@@ -57,13 +63,17 @@ impl NoteMatches {
                 return Ok(());
             };
             if let (Some(folder), Some(name)) = (path.parent(), path.file_name()) {
-                remaining = remaining
-                    .checked_sub(
-                        item.uri.len() + item.annotation.tags.len() + path.as_os_str().len(),
-                    )
-                    .ok_or(io::ErrorKind::FileTooLarge)?;
+                // Bound the snapshot even with many short filenames. Once full,
+                // check individual candidates during traversal rather than truncating.
+                let Some(next) = remaining.checked_sub(
+                    256 + item.uri.len() + item.annotation.tags.len() + path.as_os_str().len(),
+                ) else {
+                    matches.overflow = Some((dir.to_owned(), tag.to_string(), minimum));
+                    return Ok(());
+                };
+                remaining = next;
                 matches
-                    .0
+                    .rows
                     .entry(folder.to_owned())
                     .or_default()
                     .insert(name.to_owned(), item);
@@ -74,9 +84,26 @@ impl NoteMatches {
     }
 
     pub(crate) fn contains(&self, folder: &Path, name: &OsStr) -> bool {
-        self.0
-            .get(folder)
-            .and_then(|m| m.get(name))
-            .is_some_and(|item| stars::validate(item).is_ok())
+        if let Some(item) = self.rows.get(folder).and_then(|m| m.get(name)) {
+            return stars::validate(item).is_ok();
+        }
+        let Some((dir, tag, minimum)) = &self.overflow else {
+            return false;
+        };
+        let uri = gio::File::for_path(folder.join(name)).uri();
+        stars::existing(dir, &uri)
+            .ok()
+            .flatten()
+            .is_some_and(|item| {
+                item.is_bound()
+                    && u32::from(item.annotation.rating) >= *minimum
+                    && (tag.is_empty()
+                        || item
+                            .annotation
+                            .tags
+                            .split(", ")
+                            .any(|t| glib::casefold(t) == tag.as_str()))
+                    && stars::validate(&item).is_ok()
+            })
     }
 }

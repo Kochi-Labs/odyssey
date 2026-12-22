@@ -158,7 +158,7 @@ impl PageSetup<'_> {
                 let selected = selection.selection();
                 star.set_enabled(
                     selected.size() == 1
-                        && directory.is_regular_file_at(selected.minimum())
+                        && !directory.is_symlink_at(selected.minimum())
                         && file.is_some_and(|f| crate::places::library::can_save(&f.uri())),
                 );
             }
@@ -198,16 +198,7 @@ impl PageSetup<'_> {
             menu.append(Some("Copy Files To…"), Some("win.copy-files-to"));
             menu
         }));
-        buttons.append(&crate::menu_on_open(tags, || {
-            let menu = gio::Menu::new();
-            menu.append(Some("Add to Starred"), Some("win.star-selection"));
-            let tags = gio::Menu::new();
-            for color in ["Red", "Orange", "Yellow", "Green", "Blue", "Purple", "Gray"] {
-                tags.append(Some(color), Some(&format!("win.starred-tag::{color}")));
-            }
-            menu.append_section(Some("Filter Starred by tag"), &tags);
-            menu.append(Some("Manage Tags in Starred"), Some("win.starred-files"));
-            menu
-        }));
+        crate::places::library::tag_ui::install(&tags, self.window, directory, &self.actions);
+        buttons.append(&tags);
     }
 }

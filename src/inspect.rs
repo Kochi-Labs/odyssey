@@ -1,6 +1,8 @@
 //! Properties and previews are both requested explicitly. Listing a directory
 //! does not inspect file contents or create preview widgets.
 mod attributes;
+mod disk;
+pub(crate) use disk::{clear_thumbnail_cache, epoch as thumbnail_epoch};
 mod checksum;
 mod image_view;
 mod permissions;
@@ -18,6 +20,7 @@ pub(crate) async fn thumbnail(
     file: gio::File,
     kind: Option<ThumbnailKind>,
     cancel: gio::Cancellable,
+    epoch: u64,
 ) -> std::io::Result<gdk::Texture> {
     use std::io::ErrorKind;
     if cancel.is_cancelled() {
@@ -26,9 +29,9 @@ pub(crate) async fn thumbnail(
     if file.is_native() {
         let path = file.path().ok_or(ErrorKind::InvalidInput)?;
         if let Some(kind) = kind {
-            return rich::thumbnail(path, kind, cancel).await;
+            return rich::thumbnail(path, kind, cancel, epoch).await;
         }
-        gio::spawn_blocking(move || preview::thumbnail(&path, &cancel))
+        gio::spawn_blocking(move || preview::thumbnail_in(&path, &cancel, epoch))
             .await
             .map_err(|_| ErrorKind::Other)?
     } else {
@@ -39,7 +42,7 @@ pub(crate) async fn thumbnail(
 }
 
 const GALLERY_HINT: &str =
-    "Select a PNG, JPEG, GIF, WebP or BMP image, or a local PDF, Word document or video.";
+    "Select a PNG, JPEG, GIF, WebP or BMP image, or a local PDF, Office document or video.";
 
 pub(crate) fn remote(file: &gio::File) -> bool {
     crate::places::backend(file) == Backend::Remote

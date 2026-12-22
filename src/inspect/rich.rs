@@ -1,6 +1,8 @@
 //! Share small first-page and poster images between Gallery and the grid.
 //! Full-size rendering and page or time navigation remain explicit.
 mod audio;
+#[cfg(test)]
+mod benchmark;
 mod playback;
 mod renderer;
 #[cfg(test)]
@@ -8,7 +10,7 @@ mod tests;
 #[cfg(all(test, feature = "content-index"))]
 pub(crate) use tests::benchmark_player;
 
-use super::{image_view, thumbnail_cache};
+use super::{disk, image_view, thumbnail_cache};
 use crate::i18n::tr;
 use gtk::{gdk, gio, glib, prelude::*};
 use renderer::{RenderError, Rendered, Request, Source};
@@ -34,6 +36,12 @@ impl Kind {
             "application/msword" => Some(Self::Word("/input.doc")),
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document" => {
                 Some(Self::Word("/input.docx"))
+            }
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation" => {
+                Some(Self::Word("/input.pptx"))
+            }
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" => {
+                Some(Self::Word("/input.xlsx"))
             }
             _ if mime.starts_with("video/") => Some(Self::Video),
             _ => None,
@@ -64,8 +72,9 @@ pub(super) async fn thumbnail(
     path: std::path::PathBuf,
     kind: Kind,
     cancel: gio::Cancellable,
+    epoch: u64,
 ) -> io::Result<gdk::Texture> {
-    let (_, image, _) = fetch(path, kind, cancel).await?;
+    let (_, image, _) = fetch(path, kind, cancel, epoch).await?;
     image
 }
 
@@ -73,15 +82,30 @@ async fn fetch(
     path: std::path::PathBuf,
     kind: Kind,
     cancel: gio::Cancellable,
+    epoch: u64,
 ) -> io::Result<(Arc<Source>, io::Result<gdk::Texture>, bool)> {
     let token = cancel.clone();
-    let (source, desktop) = gio::spawn_blocking(move || -> io::Result<_> {
+    let (source, desktop, slot) = gio::spawn_blocking(move || -> io::Result<_> {
         if token.is_cancelled() {
             return Err(ErrorKind::Interrupted.into());
         }
         let source = Arc::new(Source::new(path.clone())?);
         let cached = thumbnail_cache::read(&path, &source.revision, &token).ok();
-        Ok((source, cached))
+        if cached.is_some() {
+            return Ok((source, cached, None));
+        }
+        let file = source.open()?;
+        let tag = match kind {
+            Kind::Video => "poster-v2",
+            Kind::Pdf => "pdf",
+            Kind::Word(name) => name,
+        };
+        let slot = disk::Entry::for_source(&file, &source.revision, tag, epoch);
+        if let Some(texture) = slot.as_ref().and_then(|entry| entry.read()) {
+            super::preview::verify_local(&path, &file, &source.revision)?;
+            return Ok((source, Some(texture), slot));
+        }
+        Ok((source, None, slot))
     })
     .await
     .map_err(|_| ErrorKind::Other)??;
@@ -89,9 +113,9 @@ async fn fetch(
         return Err(ErrorKind::Interrupted.into());
     }
     if let Some(image) = desktop {
-        return Ok((source, Ok(image), true));
+        return Ok((source, Ok(image), slot.is_none()));
     }
-    let image = generate(source.clone(), kind, cancel).await;
+    let image = generate(source.clone(), kind, cancel, slot).await;
     Ok((source, image, false))
 }
 
@@ -99,6 +123,7 @@ async fn generate(
     source: Arc<Source>,
     kind: Kind,
     cancel: gio::Cancellable,
+    slot: Option<disk::Entry>,
 ) -> io::Result<gdk::Texture> {
     use std::os::unix::fs::MetadataExt;
     let meta = &source.revision;
@@ -151,7 +176,14 @@ async fn generate(
     })
     .await
     .map_err(|_| ErrorKind::Other)??;
-    cache_frame(key, frame, &cancel)
+    let image = cache_frame(key, frame, &cancel)?;
+    if let Some(entry) = slot {
+        let pixels = image.clone();
+        gio::spawn_blocking(move || {
+            let _ = entry.write(&pixels);
+        });
+    }
+    Ok(image)
 }
 
 fn cache_frame(
@@ -184,7 +216,7 @@ pub(super) async fn load(
     let Some(path) = file.path() else {
         return;
     };
-    let result = fetch(path, kind, selection.clone()).await;
+    let result = fetch(path, kind, selection.clone(), disk::epoch()).await;
     let Some(view) = view.upgrade().filter(|_| !selection.is_cancelled()) else {
         return;
     };

@@ -214,7 +214,8 @@ pub(super) fn sidebar(location: &Rc<Location>, jobs: &crate::jobs::Jobs) -> (gtk
     let tags = section_label("Tags");
     sidebar_item(&tags, "tags");
     menu.append(&tags);
-    append_tags(&menu);
+    refresh_tags(&menu);
+    library::tag_ui::watch(&menu);
 
     let scroll = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
@@ -330,44 +331,26 @@ fn sidebar_button(label: &str, icon: &impl IsA<gtk::Widget>) -> gtk::Button {
         .build()
 }
 
-fn append_tags(menu: &gtk::Box) {
-    for (label, color) in [
-        ("Red", [255, 91, 87]),
-        ("Orange", [255, 159, 48]),
-        ("Yellow", [255, 207, 52]),
-        ("Green", [61, 194, 93]),
-        ("Blue", [46, 148, 255]),
-        ("Purple", [174, 107, 220]),
-        ("Gray", [143, 143, 148]),
-    ] {
-        let dot = gtk::DrawingArea::builder()
-            .content_width(18)
-            .content_height(18)
-            .can_target(false)
-            .valign(gtk::Align::Center)
-            .accessible_role(gtk::AccessibleRole::Presentation)
-            .build();
-        dot.set_draw_func(move |_, cr, w, h| {
-            let [red, green, blue] = color.map(|v| f64::from(v) / 255.);
-            cr.set_source_rgb(red, green, blue);
-            cr.arc(
-                f64::from(w) / 2.,
-                f64::from(h) / 2.,
-                6.,
-                0.,
-                std::f64::consts::TAU,
-            );
-            let _ = cr.fill();
-        });
-        let button = sidebar_button(label, &dot);
-        button.set_tooltip_text(Some(&format!("Filter Starred by #{label}")));
-        button.set_action_target_value(Some(&label.to_variant()));
+fn refresh_tags(menu: &gtk::Box) {
+    while let Some(child) = menu
+        .last_child()
+        .filter(|c| c.widget_name() == "odyssey-tag-link")
+    {
+        menu.remove(&child);
+    }
+    for tag in library::tag_ui::tags() {
+        let dot = library::tag_ui::dot(tag.color);
+        let button = sidebar_button(&tag.name, &dot);
+        button.set_widget_name("odyssey-tag-link");
+        button.set_tooltip_text(Some(&format!("Show items tagged {}", tag.name)));
+        button.set_action_target_value(Some(&tag.name.to_variant()));
         button.set_action_name(Some("win.starred-tag"));
         sidebar_item(&button, "tags");
         menu.append(&button);
     }
     let all = place_button("All Tags…", "finder-tags");
-    all.set_tooltip_text(Some("Search all tags in Starred"));
+    all.set_widget_name("odyssey-tag-link");
+    all.set_tooltip_text(Some("Show all tagged items"));
     all.set_action_target_value(Some(&"".to_variant()));
     all.set_action_name(Some("win.starred-tag"));
     sidebar_item(&all, "tags");

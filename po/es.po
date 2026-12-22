@@ -657,3 +657,45 @@ msgstr "Traslado entre unidades"
 
 msgid "Cannot save a cross-drive move record. The original was kept."
 msgstr "No se pudo guardar el registro del traslado entre unidades. Se conservó el original."
+
+msgid "Sort & Filter"
+msgstr "Ordenar y filtrar"
+
+msgid "Sort By"
+msgstr "Ordenar por"
+
+msgid "Name (A–Z)"
+msgstr "Nombre (A–Z)"
+
+msgid "Name (Z–A)"
+msgstr "Nombre (Z–A)"
+
+msgid "Size (largest first)"
+msgstr "Tamaño (de mayor a menor)"
+
+msgid "Size (smallest first)"
+msgstr "Tamaño (de menor a mayor)"
+
+msgid "Modified (newest first)"
+msgstr "Modificación (más recientes primero)"
+
+msgid "Modified (oldest first)"
+msgstr "Modificación (más antiguos primero)"
+
+msgid "Deleted (newest first)"
+msgstr "Eliminación (más recientes primero)"
+
+msgid "Deleted (oldest first)"
+msgstr "Eliminación (más antiguos primero)"
+
+msgid "Filter By"
+msgstr "Filtrar por"
+
+msgid "Filter by Name…"
+msgstr "Filtrar por nombre…"
+
+msgid "Filter by Extension…"
+msgstr "Filtrar por extensión…"
+
+msgid "Clear Filters"
+msgstr "Borrar filtros"

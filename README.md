@@ -88,9 +88,17 @@ Press **F5** or **Ctrl+R**, or choose **View → Refresh Folder**, to reread the
 
 Press **Ctrl+Shift+P** or choose **View → Odyssey → Find a Command…**. Type words such as `view gallery` or a shortcut such as `Ctrl+R`. Use the arrow keys and **Enter** to run a matching command in the active pane. **Escape** cancels. The list omits disabled actions and destructive commands. **F9** toggles the sidebar. A narrow window hides it automatically and restores it when space returns if you left it open. The **Details** and **Icons** buttons switch views directly in wider windows. The history button to the right of **View** opens **File Operations** (**Ctrl+J**). **Ctrl+Shift+O** opens a terminal in the current local folder.
 
-Choose **Library → Recent** for the desktop's shared GTK recent-file list, or **Library → Starred** for files saved in Odyssey. Each opens in the active pane, with the folder header, Places sidebar and Back and Forward navigation. Right-click a regular file and choose **Star File**. Both views offer **Open** and **Show in Folder**. **Copy Location (URI)** copies a shareable address with spaces and special characters escaped. It is also available in subfolder search results. **Show in Folder** waits for a pending refresh before revealing the item. If a document has moved or its volume is offline, Odyssey reports the unavailable location. **Unstar** removes the saved reference.
+#### Starred, Recent and tags
 
-Right-click one local file and choose **Tags and Rating…** to annotate it without adding a star. For 2–64 local files you can add or remove tags together and optionally change all ratings. In **Starred**, select **Include unstarred items** to see these notes as well. Use **Tags & Rating…** to edit an entry. Enter up to 16 comma-separated tags and assign zero to five stars. Search by name, use `#project` to match an exact tag, or choose a minimum rating. Unstarring keeps the tags and rating. Clear the tags and choose **Unrated** to remove the note.
+Choose **Library → Recent** for GTK’s shared recent files or **Library → Starred** for Odyssey’s saved files and folders. Both open in the active pane and support Back, Forward, **Open**, **Show in Folder** and **Copy Location (URI)**. Right-click a file or folder to star it. In Starred, switch between **List** and **Icons**, toggle **Thumbnails**, or sort by location, name or rating. The parent folder helps distinguish items with the same name.
+
+Right-click a Starred item for **Open With…**, **Properties**, **Tags & Rating…** and **Unstar**. Right-click inside a selection to edit tags or unstar several items together. Right-click outside the selection to act on that item alone. Unstarring keeps the files, tags and ratings. Select **Include unstarred items** to see notes on items without a star.
+
+Select files or folders and use the **Tags** toolbar button to add a tag in place. Sidebar tags browse matching items. **All Tags…** shows items with at least one tag. **Manage Tags…** lets you customize the seven default tags and create your own names and colors. Renaming updates items and saved filters. Renaming to an existing name asks for confirmation before merging and keeps the destination color.
+
+Open **Tags and Rating…** to add or remove tags and set a rating. A mixed checkbox means only part of the selection has that tag. You can enter up to 16 comma-separated tags of 64 characters each. Clear the tags and choose **Unrated** to remove the note. Folder edits affect only the selected folder by default. **Apply to Contents** adds its tags to existing files and subfolders while keeping their other tags and ratings. It skips symlinks and other filesystems, limits descent to 64 levels and reports failures. Stopping keeps completed edits.
+
+Odyssey checks file identity before applying new notes. External drives need a creation timestamp. Network shares also need stable file and filesystem identifiers. A share that lacks these details can still have a location bookmark in Starred. Opening Starred does not fetch previews from remote URIs.
 
 Use **Saved filters** to name a combination of an exact tag, minimum rating and inclusion of unstarred notes. Apply or remove a saved filter from the same menu. Only an explicit **Save** writes the criteria. Current filename and content terms stay out of the saved record. In the Starred search field, put filename terms before a multiword tag, for example `budget #New York`.
 
@@ -98,6 +106,11 @@ Odyssey stores these details privately under `$XDG_DATA_HOME/odyssey/starred`. N
 
 Odyssey honors the desktop GTK recent-history setting and private entries. For remote addresses with login details, query parameters or fragments, Recent shows the public location. **Open** uses the original link for that request. Odyssey skips saving these addresses in Recent and Starred. **Clear Recent History…** asks before clearing the shared GTK list for all applications. Starred references are stored in the user data directory and persist across launches.
 
+#### Sort and filter the current folder
+
+Open **Sort & Filter** in the toolbar or choose **View → Sort & Filter**. Pick either direction for name, size or modification time in any folder layout. Trash also offers deletion time. Clicking a Details heading reverses its current order. Choosing the same menu option twice keeps the order.
+
+Select **Files**, **Folders** or **Symbolic links** to narrow the listing. Combine the type with **Filter by Name…** or **Filter by Extension…**. For example, select **Files**, then **Filter by Extension…** and enter `jpg, png`. **All items** removes the type restriction. **Clear Filters** or **Escape** restores the listing while keeping the sort order.
 
 Click the search button or press **Ctrl+F**, then type part of a filename to filter the current folder. The default **Contains** mode ignores case and treats punctuation literally. The filter uses the loaded list and respects **Show hidden**. **Ctrl+Shift+F** searches subfolders with the same options. Press **Escape** to clear the search, close the search bar and return to the files. Opening another folder also clears the filter.
 
@@ -118,7 +131,7 @@ Choose **Select → Select by Pattern** (**Ctrl+S**) to match visible files and 
 
 Drag from empty space between icons or beside a filename to draw a selection rectangle around files and folders. Release to select the group. Drag a selected icon or filename to transfer the group.
 
-Use **Ctrl-click** to toggle individual rows, **Shift-click** to select a range, **Ctrl+A** to select all visible entries, and **Escape** to clear the selection when the filter is empty. The footer shows how many items are selected. Right-click a row or press **Shift+F10** or the **Menu** key on the focused row to see its actions. Right-clicking a selected row keeps the group. Right-click empty space for folder actions. Escape closes an open menu and keeps the selection.
+Use **Ctrl-click** to toggle individual rows, **Shift-click** to select a range, **Ctrl+A** to select all visible entries, and **Escape** to clear the selection when the filter is empty. The footer shows how many items are selected. Right-click a row or press **Shift+F10** or the **Menu** key on the focused row to see its actions. Right-clicking a selected row keeps the group. Right-click empty space for folder actions. Left-click empty space once to close the file menu and clear the selection. Press **Escape** to close the menu and keep the selection.
 
 For local files and folders, choose **Copy Path** or **Copy Paths** to copy absolute paths as plain text, one per line in list order. Spaces, `#`, `%` and Unicode stay literal. A line break or invalid UTF-8 byte anywhere in the selection leaves the clipboard unchanged. Use **Copy Location (URI)** or **Copy Locations (URIs)** for percent-encoded URIs, including virtual locations such as Trash.
 
@@ -344,13 +357,15 @@ Choose **View → Details Columns…** to show or hide Size, Modified and Type. 
 
 Trash has its own column choices. **Date Deleted** shows when the item entered Trash and sorts by that timestamp. **Original Location** shows its former parent folder, so entries with the same name can be distinguished. A dash means the information is unavailable. Leaving a Trash view sorted by deletion date resets the order to Name.
 
-Choose **View → Icons** to see local images, first pages of PDFs and Word documents, and video frames automatically. Turn off **View → File Thumbnails** to use file icons in the current pane. Image thumbnails use the same formats and pixel limit as Preview. Choose **Remote Thumbnails (1 MiB each)** separately for a network folder. That choice resets when you change folders or the connection becomes unavailable. Odyssey keeps remote images out of the thumbnail cache.
+Choose **View → Icons** for automatic thumbnails. Turn off **View → File Thumbnails** for themed icons. Local JPEGs and non-interlaced, static PNGs can produce thumbnails up to 32 million source pixels and 32 MiB per file. These larger limits apply only to thumbnails. Choose **Remote Thumbnails (1 MiB each)** separately for a network folder. That choice resets when you change folders or the connection becomes unavailable. Odyssey keeps remote images out of the thumbnail cache.
 
 Reads start when a file enters the viewport. Scrolling away or switching off thumbnails cancels work that no visible tile needs. Two background workers share duplicate local requests. The in-memory cache keeps up to 96 recently used local results, including failed decodes of malformed images. Each thumbnail is at most 128 × 128 pixels, for up to 6 MiB of cached pixel data. Unreadable or unsupported files keep their themed icons.
 
 For local documents and videos, Odyssey checks the freedesktop thumbnail cache first. On a miss, it renders only visible items after a short delay. It runs one automatic renderer at a time and shares up to 16 recent results across directories and Gallery (at most 768 KiB of additional pixels). It does not write to the desktop thumbnail cache.
 
-Automatic rendering requires bubblewrap with user namespaces, plus Poppler’s `pdftocairo` for PDFs, FFmpeg for video, or LibreOffice Writer and Poppler for DOC and DOCX. Writer uses a temporary profile and exports only the first page. Each request has a five-second time limit. Word files larger than 32 MiB, unsupported formats, and files that cannot be rendered safely keep their file icons.
+Automatic rendering requires Bubblewrap with user namespaces. Install Poppler’s `pdftocairo` for PDFs and FFmpeg for video. If the opening frame is nearly black, Odyssey tries one second into the video. Office previews need Poppler and the relevant LibreOffice component, Writer for DOC and DOCX, Impress for PPTX or Calc for XLSX. A temporary profile exports the first page. Each rendering request has a five-second limit. Office files larger than 32 MiB and files that cannot be rendered safely keep their file icons.
+
+Odyssey also saves expensive local previews and thumbnails of images at least 256 KiB in a private disk cache on supported local filesystems. The default cap is 64 MiB. Old entries are replaced automatically as slots fill. Set `ODYSSEY_THUMBNAIL_CACHE_MIB=0` to disable disk caching or set a limit up to 4096 MiB. **View → Clear Thumbnail Cache…** clears Odyssey’s saved thumbnails and leaves original files and the desktop cache alone.
 
 With the previous opt-in default on GTK 4.18.6 under Xvfb, a launch with 100,000 PNG filenames (50,000 hard links to each of two files) produced zero inotify access events on either file through 500 ms after the first populated frame. Opening **Icons** kept the count at zero for another 800 ms. Enabling **Image Thumbnails** generated an access event within 800 ms.
 
@@ -515,7 +530,7 @@ In both scopes, the default search uses Unicode case folding. For example, `ss` 
 
 For a local **Subfolders** search, type a literal phrase into **Containing text**. Leave the name blank to search all eligible files, or combine it with the filename filters. **Match case** applies to both fields. A query can contain up to 4 KiB of text. The worker scans regular UTF-8 files up to 8 MiB using 32 KiB reads. The default search saves no index. It skips binary files, links, nested mounts and folders whose hidden-name list cannot be read safely. A mounted filesystem opened as a native path counts as local. **Ctrl+F** returns to the current folder and drops the content filter.
 
-In local **Subfolders** searches, use **Exact tag** and **Minimum rating** alone or together with the name and content filters. Odyssey reads the library once on a worker, then checks matching file identities. Location-only legacy entries are still visible in Starred. The worker limits the snapshot to 65,536 records and a 16 MiB matching text and path budget. Exceeding either limit reports a filter error.
+In local **Subfolders** searches, use **Exact tag** and **Minimum rating** alone or together with the name and content filters. Odyssey reads the library once on a worker, then checks matching file identities. Location-only legacy entries are still visible in Starred. The worker uses a 16 MiB budget for matching records. When that fills, it looks up additional candidates individually so the filter can still return matches.
 
 With `content-index` enabled, use **Text index → Build or refresh index** to prioritize likely matches in the current local tree. Only an explicit request builds the index. **Pause** and **Resume** work between files. Cancelling preserves the previous snapshot if exclusions are unchanged. The scan still verifies every eligible file. A query with fewer than three folded characters or an unavailable index falls back to ordinary scanning. Hidden items, folders below dot-prefixed directories, and Odyssey’s own configuration, cache, data and state directories are excluded from indexing. The private cache under `$XDG_CACHE_HOME/odyssey/content-v1` stores potentially sensitive text fragments and is limited to 512 MiB across roots. Use **Delete index** in the same folder to remove its snapshot. Rebuild after changes for better hints.
 
@@ -1111,6 +1126,13 @@ To include the GTK and desktop Trash tests, install Xvfb, D-Bus and GVfs. Give t
   runtime=$(mktemp -d) || exit 1
   trap 'rm -rf -- "$runtime"' EXIT
   env -u AT_SPI_BUS_ADDRESS -u NO_AT_BRIDGE XDG_RUNTIME_DIR="$runtime" GDK_BACKEND=x11 \
+    GDK_DEBUG=no-portals GSETTINGS_BACKEND=memory \
     dbus-run-session -- xvfb-run -a cargo test --locked -- --include-ignored --test-threads=1
 )
+```
+
+To exercise native thumbnail rendering, install the preview tools described above and set `ODYSSEY_TEST_BWRAP=1`, `ODYSSEY_TEST_WORD=1` and `ODYSSEY_TEST_OFFICE=1` before running the private desktop checks. These enable real PDF, video, DOCX, PPTX and XLSX fixtures. The Office test creates disposable slides and a spreadsheet using a temporary LibreOffice profile. For timing the 10,000-note Starred filter, run the following separately.
+
+```sh
+ODYSSEY_NOTES_BENCH=1 cargo test --release --locked --bin odyssey filter_ten_thousand_notes -- --ignored --nocapture
 ```
