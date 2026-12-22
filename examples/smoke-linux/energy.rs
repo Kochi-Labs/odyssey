@@ -124,15 +124,25 @@ impl Meter {
 }
 
 fn summary(before: &Block, work: &Block, after: &Block, runs: NonZeroU64) -> Result<Value> {
-    let idle = before.watts()?.midpoint(after.watts()?);
+    let before_w = before.watts()?;
+    let after_w = after.watts()?;
+    let idle = before_w.midpoint(after_w);
     let per_launch = work.elapsed.as_secs_f64() / runs.get() as f64;
     let gross = work.watts()? * per_launch;
-    let drift = (before.watts()? - after.watts()?).abs() * 0.5 * per_launch;
-    Ok(
-        json!({"before":before.report(),"work":work.report(),"after":after.report(),
-        "idle_w":idle,"gross_j_per_launch":gross,"incremental_j_per_launch":gross-idle*per_launch,
-        "idle_half_range_j_per_launch":drift}),
-    )
+    let idle_per_launch = idle * per_launch;
+    let drift = (before_w - after_w).abs() * 0.5 * per_launch;
+    Ok(json!({
+        "power_source": "Discharging",
+        "before": before.report(),
+        "work": work.report(),
+        "after": after.report(),
+        "idle_w": idle,
+        "gross_j_per_launch": gross,
+        "idle_j_per_launch": idle_per_launch,
+        "incremental_j_per_launch": gross - idle_per_launch,
+        "idle_half_range_j_per_launch": drift,
+        "work_step_j_per_launch": work.step as f64 * J_PER_UWH / runs.get() as f64,
+    }))
 }
 
 #[cfg(test)]
@@ -159,10 +169,44 @@ mod tests {
             NonZeroU64::new(120).unwrap(),
         )
         .unwrap();
+        assert_eq!(result["power_source"], "Discharging");
         assert_eq!(result["gross_j_per_launch"], 18.);
+        assert_eq!(result["idle_j_per_launch"], 9.);
+        assert_eq!(result["work_step_j_per_launch"], 1.8);
         assert_eq!(result["incremental_j_per_launch"], 9.);
         assert_eq!(result["idle_half_range_j_per_launch"], 3.);
     }
+    #[test]
+    fn replay_discharge_with_different_idle_windows() {
+        // The observed step is the common divisor of the changes, not
+        // necessarily the energy of a typical battery update.
+        let window = |seconds, used, updates| Block {
+            elapsed: Duration::from_secs_f64(seconds),
+            used,
+            updates,
+            step: 10_000,
+        };
+        let result = summary(
+            &window(60.061371092, 500_000, 17),
+            &window(179.275030159, 1_850_000, 51),
+            &window(60.06325478, 540_000, 17),
+            NonZeroU64::new(1_000).unwrap(),
+        )
+        .unwrap();
+        for (field, expected) in [
+            ("gross_j_per_launch", 6.66),
+            ("idle_j_per_launch", 5.587575),
+            ("incremental_j_per_launch", 1.072425),
+            ("work_step_j_per_launch", 0.036),
+            ("idle_half_range_j_per_launch", 0.214819),
+        ] {
+            assert!(
+                (result[field].as_f64().unwrap() - expected).abs() < 1e-6,
+                "{field}"
+            );
+        }
+    }
+
     #[test]
     fn samples_count_deltas_once_and_reject_power_transitions() {
         let dir = tempfile::tempdir().unwrap();
