@@ -437,6 +437,12 @@ Jobs run in submission order. Cancelling a queued job skips it entirely. Cancell
 
 Odyssey publishes each complete file or tree atomically. A move on the same filesystem uses a single rename. Across filesystems, Odyssey checks for source changes and publishes the staged copy before removing the original entries. Cancellation before publication leaves the source intact. On filesystems that require a named temporary file, the destination must allow Odyssey to protect the staging area from other writers. If it cannot, the operation reports the error for that file.
 
+For a local folder copy, Odyssey records the identities of the items it creates before publishing the tree. It checks these records against the staged folder and rejects missing, replaced or unexpected entries. A cross-volume move checks the published tree again before removing any source items. Keep both locations available until Operations finishes.
+
+The worker walks the destination with a stack of open directories. The new staging log spills to a temporary file above 256 KiB. It contains filenames and file metadata for the active operation. The separate source list for cross-volume moves still grows with the number of entries. This log is temporary and cannot resume a transfer after a restart.
+
+When cleanup cannot verify an item, it can leave a hidden staging folder behind. Inspect both locations before retrying or removing anything manually. A crash before publication can leave private temporary files. A crash after publication can leave both copies. Identity checks and filesystem changes happen in separate system calls. They cannot detect every edit that preserves file size. Leave active staging folders alone.
+
 The Rust queue starts a single worker on demand and releases it when the queue drains. Selected files share one buffer of raw filenames until the worker needs their paths. The progress panel is created on first use and subscribes to changes only while visible. The design draws on Arke’s operation queue, KDE’s separation of jobs from progress views, and Nautilus’s coalesced progress signals. [Arke](https://github.com/Koimsurai/Arke#features) · [KDE KJob](https://api.kde.org/kjob.html) · [Nautilus progress implementation](https://github.com/GNOME/nautilus/blob/main/src/nautilus-progress-info.c)
 
 ### Find identical files

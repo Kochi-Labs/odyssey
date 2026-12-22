@@ -1,4 +1,5 @@
 mod scroll;
+mod transfer_failures;
 
 use std::path::Path;
 

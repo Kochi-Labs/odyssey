@@ -1,4 +1,6 @@
-use rustix::fs::{AtFlags, CWD, Mode, OFlags, openat, statat};
+use rustix::fs::{AtFlags, CWD, Mode, OFlags, RenameFlags, openat, renameat_with, statat};
+#[cfg(test)]
+use std::sync::atomic::AtomicBool;
 use std::{
     cell::OnceCell,
     ffi::{CStr, CString, OsStr},
@@ -12,7 +14,7 @@ use std::{
         },
     },
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, AtomicU64, Ordering},
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 const COPY_CHUNK: u64 = 1024 * 1024;
@@ -50,6 +52,7 @@ pub(crate) struct CopyBatch {
 }
 
 impl CopyBatch {
+    #[cfg(test)]
     pub fn copy_file(
         &self,
         source: &Path,
@@ -66,6 +69,7 @@ impl CopyBatch {
         })
     }
 
+    #[cfg(test)]
     fn copy_with_checkpoint(
         &self,
         source: &Path,
@@ -112,7 +116,7 @@ impl CopyBatch {
             Err(rustix::io::Errno::NOENT) => {}
             Err(error) => return Err(error.into()),
         }
-        Self::copy_opened(input, &metadata, pinned, &name, progress, checkpoint)
+        Self::copy_opened(input, &metadata, pinned, &name, progress, checkpoint).map(drop)
     }
 
     // Check the actual opened file again after an earlier lookup. A
@@ -148,7 +152,7 @@ impl CopyBatch {
         name: &CStr,
         progress: &mut dyn FnMut(u64, u64),
         mut checkpoint: impl FnMut() -> io::Result<()>,
-    ) -> io::Result<()> {
+    ) -> io::Result<File> {
         let mode = metadata.mode() & 0o777;
         let anonymous = openat(
             directory,
@@ -178,7 +182,7 @@ impl CopyBatch {
             } else {
                 (metadata.len() - copied).min(COPY_CHUNK)
             };
-            let n = io::copy(&mut (&mut input).take(limit), &mut output)?;
+            let n = stage.copy_chunk(&mut input, &mut output, copied, limit)?;
             copied += n;
             if n != 0 {
                 progress(copied, metadata.len());
@@ -209,7 +213,8 @@ impl CopyBatch {
             ));
         }
         checkpoint()?;
-        stage.publish(&output, directory, name)
+        stage.publish_copy(&output, directory, name, copied)?;
+        Ok(output)
     }
 }
 
@@ -259,7 +264,16 @@ impl Drop for PrivateStage {
 
 pub(crate) enum Stage {
     Anonymous,
-    PrivateDir { path: PathBuf, directory: File },
+    PrivateDir {
+        path: PathBuf,
+        directory: File,
+        part: File,
+    },
+}
+
+fn matches_part(expected: &fs::Metadata, directory: &File, name: &CStr) -> bool {
+    statat(directory, name, AtFlags::SYMLINK_NOFOLLOW)
+        .is_ok_and(|m| (m.st_dev, m.st_ino) == (expected.dev(), expected.ino()))
 }
 
 impl Stage {
@@ -338,14 +352,51 @@ impl Stage {
                 return Err(error);
             }
         };
-        let stage = Self::PrivateDir { path, directory };
-        if metadata.mode() & 0o011 != 0 && file.metadata()?.mode() & 0o022 != 0 {
+        // Keep the inode pinned for cleanup even if the caller closes its file first.
+        let output = file.try_clone();
+        let stage = Self::PrivateDir {
+            path,
+            directory,
+            part: file,
+        };
+        let output = output?;
+        if metadata.mode() & 0o011 != 0 && output.metadata()?.mode() & 0o022 != 0 {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "Destination cannot protect partial copies from other writers",
             ));
         }
-        Ok((file, stage))
+        Ok((output, stage))
+    }
+
+    fn copy_chunk(
+        &self,
+        input: &mut File,
+        output: &mut File,
+        copied: u64,
+        limit: u64,
+    ) -> io::Result<u64> {
+        // A later write at the old offset could hide a truncated prefix.
+        if copied != 0 {
+            self.check_size(output, copied)?;
+        }
+        io::copy(&mut input.take(limit), output)
+    }
+
+    fn check_size(&self, file: &File, copied: u64) -> io::Result<()> {
+        // Anonymous outputs have no directory entry during the copy. A named
+        // fallback can be truncated without replacing the pinned inode.
+        if matches!(self, Self::PrivateDir { .. }) && file.metadata()?.len() != copied {
+            return Err(io::Error::other(
+                "Staged copy size changed before publication.",
+            ));
+        }
+        Ok(())
+    }
+
+    fn publish_copy(&self, file: &File, dir: &File, name: &CStr, copied: u64) -> io::Result<()> {
+        self.check_size(file, copied)?;
+        self.publish(file, dir, name)
     }
 
     pub(crate) fn publish(&self, file: &File, dir: &File, name: &CStr) -> io::Result<()> {
@@ -363,17 +414,23 @@ impl Stage {
                     )
                 }
             }
-            Self::PrivateDir { directory, .. } => {
-                // SAFETY: both C strings and the destination descriptor are live.
-                unsafe {
-                    libc::renameat2(
-                        directory.as_raw_fd(),
-                        c"part".as_ptr(),
-                        dir.as_raw_fd(),
-                        name.as_ptr(),
-                        libc::RENAME_NOREPLACE,
-                    )
+            Self::PrivateDir {
+                directory, part, ..
+            } => {
+                let expected = part.metadata()?;
+                let output = file.metadata()?;
+                if (output.dev(), output.ino()) != (expected.dev(), expected.ino())
+                    || !matches_part(&expected, directory, c"part")
+                {
+                    return Err(io::Error::other("The staged file changed during transfer"));
                 }
+                renameat_with(directory, c"part", dir, name, RenameFlags::NOREPLACE)?;
+                if !matches_part(&expected, dir, name) {
+                    return Err(io::Error::other(
+                        "The published file changed. Check the destination.",
+                    ));
+                }
+                return Ok(());
             }
         };
         if result == -1 {
@@ -386,8 +443,17 @@ impl Stage {
 
 impl Drop for Stage {
     fn drop(&mut self) {
-        if let Self::PrivateDir { path, directory } = self {
-            let _ = fs::remove_file(fd_path(directory).join("part"));
+        if let Self::PrivateDir {
+            path,
+            directory,
+            part,
+        } = self
+        {
+            if let Ok(expected) = part.metadata()
+                && matches_part(&expected, directory, c"part")
+            {
+                let _ = fs::remove_file(fd_path(directory).join("part"));
+            }
             remove_empty_stage(path, directory);
         }
     }

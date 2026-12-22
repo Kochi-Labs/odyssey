@@ -70,6 +70,164 @@ fn copy_move_and_collision_preserve_nested_files_and_links() {
 }
 
 #[test]
+fn copy_rejects_a_swapped_staged_folder() {
+    let dest = tempfile::tempdir().unwrap();
+    swapped_staged_folder(Action::Copy, dest.path());
+}
+
+#[test]
+#[ignore = "requires a writable tmpfs on a separate filesystem"]
+fn cross_volume_move_preserves_source_when_staged_folder_is_swapped() {
+    let dest = tempfile::tempdir_in("/dev/shm").unwrap();
+    swapped_staged_folder(Action::Move, dest.path());
+}
+
+fn swapped_staged_folder(action: Action, dest: &Path) {
+    let root = tempfile::tempdir().unwrap();
+    if action == Action::Move {
+        assert_ne!(
+            fs::metadata(root.path()).unwrap().dev(),
+            fs::metadata(dest).unwrap().dev()
+        );
+    }
+    let source = root.path().join("folder");
+    let other = root.path().join("other");
+    fs::create_dir(&source).unwrap();
+    fs::create_dir(&other).unwrap();
+    fs::write(source.join("file"), b"important").unwrap();
+    fs::write(other.join("keep"), b"other").unwrap();
+    let mut swapped = None;
+    let result = Batch::default().transfer(
+        action,
+        &source,
+        dest,
+        &AtomicBool::new(false),
+        &mut |bytes, _| {
+            if bytes > 0 && swapped.is_none() {
+                let stage = fs::read_dir(dest).unwrap().next().unwrap().unwrap().path();
+                let folder = stage.join("folder");
+                fs::rename(&folder, stage.join("parked")).unwrap();
+                symlink(&other, &folder).unwrap();
+                swapped = Some(stage);
+            }
+        },
+    );
+    let stage = swapped.unwrap();
+    assert!(result.is_err());
+    assert!(fs::symlink_metadata(dest.join("folder")).is_err());
+    assert_eq!(fs::read(source.join("file")).unwrap(), b"important");
+    assert_eq!(fs::read(other.join("keep")).unwrap(), b"other");
+    assert_eq!(fs::read_dir(&other).unwrap().count(), 1);
+    assert_eq!(fs::read_link(stage.join("folder")).unwrap(), other);
+    assert_eq!(fs::read(stage.join("parked/file")).unwrap(), b"important");
+}
+
+#[test]
+fn copy_does_not_publish_or_discard_an_injected_child() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("folder");
+    let dest = root.path().join("out");
+    fs::create_dir(&source).unwrap();
+    fs::create_dir(&dest).unwrap();
+    fs::write(source.join("file"), b"original").unwrap();
+    let mut injected = None;
+    let result = Batch::default().transfer(
+        Action::Copy,
+        &source,
+        &dest,
+        &AtomicBool::new(false),
+        &mut |bytes, _| {
+            if bytes > 0 {
+                let stage = fs::read_dir(&dest).unwrap().next().unwrap().unwrap().path();
+                let keep = stage.join("folder/unrelated");
+                fs::write(&keep, b"unrelated").unwrap();
+                injected = Some(keep);
+            }
+        },
+    );
+    assert!(result.is_err());
+    assert!(fs::symlink_metadata(dest.join("folder")).is_err());
+    let keep = injected.unwrap();
+    assert_eq!(fs::read(&keep).unwrap(), b"unrelated");
+    assert!(!keep.parent().unwrap().join("file").exists());
+}
+
+#[test]
+fn copy_preserves_a_replacement_for_an_already_staged_child() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("folder");
+    let dest = root.path().join("out");
+    fs::create_dir_all(source.join("nested")).unwrap();
+    fs::create_dir(&dest).unwrap();
+    for file in ["a", "b"] {
+        fs::write(source.join("nested").join(file), b"original").unwrap();
+    }
+    let mut copied = 0;
+    let mut replaced = None;
+    let result = Batch::default().transfer(
+        Action::Copy,
+        &source,
+        &dest,
+        &AtomicBool::new(false),
+        &mut |bytes, _| {
+            if bytes == 0 {
+                return;
+            }
+            copied += 1;
+            if copied == 2 {
+                let stage = fs::read_dir(&dest).unwrap().next().unwrap().unwrap().path();
+                // Directory iteration order is unspecified. Only the first
+                // child's name has been published inside the nested folder.
+                let nested = stage.join("folder/nested");
+                let first = ["a", "b"]
+                    .map(|name| nested.join(name))
+                    .into_iter()
+                    .find(|path| path.exists())
+                    .unwrap();
+                fs::rename(&first, stage.join("parked")).unwrap();
+                fs::write(&first, b"unrelated").unwrap();
+                replaced = Some(first);
+            }
+        },
+    );
+    assert!(result.is_err());
+    assert!(fs::symlink_metadata(dest.join("folder")).is_err());
+    assert_eq!(fs::read(replaced.unwrap()).unwrap(), b"unrelated");
+}
+
+#[test]
+fn cancellation_discards_only_recorded_tree_entries() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("folder");
+    let dest = root.path().join("out");
+    fs::create_dir_all(source.join("nested")).unwrap();
+    fs::create_dir(&dest).unwrap();
+    for file in ["a", "b"] {
+        fs::write(source.join("nested").join(file), b"original").unwrap();
+    }
+    let cancel = AtomicBool::new(false);
+    let mut copied = 0;
+    let mut unrelated = None;
+    let result =
+        Batch::default().transfer(Action::Copy, &source, &dest, &cancel, &mut |bytes, _| {
+            if bytes > 0 {
+                copied += 1;
+                if copied == 2 {
+                    let stage = fs::read_dir(&dest).unwrap().next().unwrap().unwrap().path();
+                    let keep = stage.join("unrelated");
+                    fs::write(&keep, b"unrelated").unwrap();
+                    unrelated = Some(keep);
+                    cancel.store(true, Ordering::Relaxed);
+                }
+            }
+        });
+    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Interrupted);
+    let keep = unrelated.unwrap();
+    assert!(!keep.parent().unwrap().join("folder").exists());
+    assert_eq!(fs::read(keep).unwrap(), b"unrelated");
+}
+
+#[test]
 #[ignore = "requires a writable tmpfs on a separate filesystem"]
 fn cancelled_and_completed_cross_volume_moves() {
     let root = gtk::glib::mkdtemp(std::env::temp_dir().join("odyssey-move-XXXXXX")).unwrap();

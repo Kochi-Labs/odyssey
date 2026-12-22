@@ -1,5 +1,7 @@
 //! File transfers, duplicates and symbolic links run on the jobs worker.
 pub(crate) mod siblings;
+mod staged;
+use staged::{Staged, Visit};
 use std::{
     cell::OnceCell,
     ffi::{CString, OsStr, OsString},
@@ -186,7 +188,8 @@ impl Batch {
                 &CString::new(target_name.as_bytes())?,
                 progress,
                 || check(cancel),
-            );
+            )
+            .map(drop);
         }
 
         let base = pinned(out);
@@ -228,20 +231,40 @@ impl Batch {
 
         // A whole tree is one unit of publication, including on EXDEV.
         // Keep the staging directory private and on the destination volume.
-        let stage = Stage::new(&base)?;
-        let staged = pinned(&stage.directory);
+        let mut stage = Stage::new(&base)?;
+        // A name in the private directory can still be replaced by another
+        // process running as this user. Only discard recorded outputs.
+        stage.remove_if_empty();
+        let staged = pinned(&stage.directory).join(name);
+        let mut outputs = Staged::new();
         let mut copy = TreeCopy {
             cancel,
             progress,
             moving: history.is_some(),
             destination: out.metadata()?,
+            outputs: &mut outputs,
         };
-        let manifest = copy.copy(&source, &staged, 0, verify)?;
-        if let Some(node) = &manifest {
-            node.visit(&source, Some(cancel))?;
+        let publication = (|| {
+            let (root, manifest) = copy.copy(&source, &stage.directory, verify)?;
+            if let Some(node) = &manifest {
+                node.visit(&source, Some(cancel))?;
+            }
+            copy.outputs.visit(&staged, Visit::Validate(cancel))?;
+            check(cancel)?;
+            verify_name(&staged, &root)?;
+            publish(&staged, &target)?;
+            Ok::<_, io::Error>((root, manifest))
+        })();
+        let (root, manifest) = publication.inspect_err(|_| {
+            let _ = outputs.visit(&staged, Visit::Discard);
+        })?;
+        // Rename changes the root's ctime. Its open descriptor still pins
+        // the inode. Never clean up the source after an uncertain publication.
+        if manifest.is_some() {
+            outputs.visit(&target, Visit::Published)?;
         }
-        check(cancel)?;
-        publish(&staged.join(name), &target)?;
+        verify_name(&target, &root)?;
+        drop(outputs);
         if let Some(node) = manifest {
             // Publication commits the move. Finish source cleanup rather than
             // interrupting it half way through a directory.
@@ -366,21 +389,108 @@ fn same_file(a: &Metadata, b: &Metadata) -> bool {
     a.dev() == b.dev() && a.ino() == b.ino()
 }
 
+fn verify_name(path: &Path, opened: &File) -> io::Result<()> {
+    if !same_file(&fs::symlink_metadata(path)?, &opened.metadata()?) {
+        return Err(io::Error::other("The transfer destination changed"));
+    }
+    Ok(())
+}
+
 struct TreeCopy<'a> {
     cancel: &'a AtomicBool,
     progress: &'a mut dyn FnMut(u64, u64),
     moving: bool,
     destination: Metadata,
+    outputs: &'a mut Staged,
+}
+
+struct PendingFolder {
+    // DirEntry::path uses this descriptor's /proc path.
+    _input: File,
+    entries: fs::ReadDir,
+    target: PathBuf,
+    output: File,
+    source: Option<Node>,
+}
+
+enum Started {
+    Folder(PendingFolder),
+    Leaf(File, Option<Node>),
 }
 
 impl TreeCopy<'_> {
     fn copy(
         &mut self,
         source: &Path,
-        parent: &Path,
-        depth: usize,
+        parent: &File,
         verify: Option<VerifySource<'_>>,
-    ) -> io::Result<Option<Node>> {
+    ) -> io::Result<(File, Option<Node>)> {
+        // Keep the directory stack on the heap, including for deep trees
+        // on a worker with a small stack.
+        let mut stack = Vec::new();
+        let result = self.walk(source, parent, verify, &mut stack);
+        // Close incomplete directory records too, so cancellation can
+        // discard known siblings and leave unexpected items in place.
+        for _ in stack {
+            self.outputs.leave()?;
+        }
+        result
+    }
+
+    fn walk(
+        &mut self,
+        source: &Path,
+        parent: &File,
+        verify: Option<VerifySource<'_>>,
+        stack: &mut Vec<PendingFolder>,
+    ) -> io::Result<(File, Option<Node>)> {
+        match self.start(source, parent, verify, 0)? {
+            Started::Folder(folder) => stack.push(folder),
+            Started::Leaf(output, node) => return Ok((output, node)),
+        }
+        loop {
+            let depth = stack.len();
+            let folder = stack.last_mut().unwrap();
+            let completed = if let Some(item) = folder.entries.next() {
+                let item = item?;
+                match self.start(&item.path(), &folder.output, None, depth)? {
+                    Started::Folder(child) => {
+                        stack.push(child);
+                        continue;
+                    }
+                    Started::Leaf(_, node) => node.map(|node| (item.file_name(), node)),
+                }
+            } else {
+                let folder = stack.pop().unwrap();
+                self.outputs.leave()?;
+                verify_name(&folder.target, &folder.output)?;
+                if stack.is_empty() {
+                    return Ok((folder.output, folder.source));
+                }
+                folder
+                    .source
+                    .map(|node| (folder.target.file_name().unwrap().to_owned(), node))
+            };
+            if let Some(completed) = completed {
+                stack
+                    .last_mut()
+                    .unwrap()
+                    .source
+                    .as_mut()
+                    .unwrap()
+                    .children
+                    .push(completed);
+            }
+        }
+    }
+
+    fn start(
+        &mut self,
+        source: &Path,
+        parent: &File,
+        verify: Option<VerifySource<'_>>,
+        depth: usize,
+    ) -> io::Result<Started> {
         check(self.cancel)?;
         // Read a checked root through the *same* descriptor whose identity was
         // verified. A name can refer to a different object during traversal.
@@ -395,18 +505,21 @@ impl TreeCopy<'_> {
         } else {
             (None, fs::symlink_metadata(source)?)
         };
-        let target = parent.join(source.file_name().ok_or(io::ErrorKind::InvalidInput)?);
-        let mut children = Vec::new();
-        if metadata.is_symlink() {
+        let name = source.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+        let target = pinned(parent).join(name);
+        let output = if metadata.is_symlink() {
             if let Some(file) = handle {
                 let contents = rustix::fs::readlinkat(file, c"", Vec::new())?;
-                symlink(OsStr::from_bytes(contents.to_bytes()), target)?;
+                symlink(OsStr::from_bytes(contents.to_bytes()), &target)?;
             } else {
-                symlink(fs::read_link(source)?, target)?;
+                symlink(fs::read_link(source)?, &target)?;
             }
+            File::options()
+                .read(true)
+                .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
+                .open(&target)?
         } else if metadata.is_dir() {
-            // Also catch bind-mount aliases missed by canonicalize. Bound the
-            // recursion before a mount cycle can exhaust the worker stack.
+            // Bound the open directory stack and catch mount aliases.
             if same_file(&metadata, &self.destination) || depth >= 256 {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
@@ -417,24 +530,54 @@ impl TreeCopy<'_> {
                 Some(file) => file,
                 None => directory(source, libc::O_NOFOLLOW)?,
             };
+            verify_name(source, &dir)?;
+            let entries = fs::read_dir(pinned(&dir))?;
             fs::DirBuilder::new()
                 .mode(metadata.mode() & 0o777 | 0o700)
                 .create(&target)?;
-            for item in fs::read_dir(pinned(&dir))? {
-                let item = item?;
-                if let Some(node) = self.copy(&item.path(), &target, depth + 1, None)? {
-                    children.push((item.file_name(), node));
-                }
-            }
+            let output = directory(&target, libc::O_NOFOLLOW)?;
+            self.outputs.record(name, &output.metadata()?)?;
+            return Ok(Started::Folder(PendingFolder {
+                _input: dir,
+                entries,
+                target,
+                output,
+                source: self.moving.then_some(Node {
+                    metadata,
+                    children: Vec::new(),
+                }),
+            }));
         } else if metadata.is_file() {
-            CopyBatch::default().copy_file(source, parent, self.cancel, self.progress)?;
+            let (input, opened) = CopyBatch::open_source(CWD, source, &mut |_| Ok(()))?;
+            if !same_file(&metadata, &opened) {
+                return Err(io::Error::other("Source changed before copying"));
+            }
+            CopyBatch::copy_opened(
+                input,
+                &opened,
+                parent,
+                &CString::new(name.as_bytes())?,
+                self.progress,
+                || check(self.cancel),
+            )?
         } else {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "Cannot copy a special file",
             ));
+        };
+        let staged = output.metadata()?;
+        if staged.file_type() != metadata.file_type() {
+            return Err(io::Error::other("The staged file changed during transfer"));
         }
-        Ok(self.moving.then_some(Node { metadata, children }))
+        self.outputs.record(name, &staged)?;
+        Ok(Started::Leaf(
+            output,
+            self.moving.then_some(Node {
+                metadata,
+                children: Vec::new(),
+            }),
+        ))
     }
 }
 
@@ -464,11 +607,15 @@ impl Node {
         }
         if current.is_dir() {
             let dir = directory(path, libc::O_NOFOLLOW)?;
+            if !same_file(&current, &dir.metadata()?) {
+                return Err(io::Error::other("Source folder changed during transfer"));
+            }
             let base = pinned(&dir);
             for (name, child) in &self.children {
                 child.visit(&base.join(name), verify)?;
             }
             if verify.is_none() {
+                verify_name(path, &dir)?;
                 fs::remove_dir(path)?;
             }
         } else if verify.is_none() {
