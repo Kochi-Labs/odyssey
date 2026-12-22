@@ -1,170 +1,126 @@
 //! Preview exact local basenames before queuing any rename.
-use std::{
-    cell::Cell,
-    collections::{HashMap, HashSet},
-    ffi::{OsStr, OsString},
-    fmt::Write,
-    fs, io,
-    os::unix::ffi::{OsStrExt, OsStringExt},
-    path::PathBuf,
-    rc::Rc,
-    sync::Arc,
-};
+mod fields;
+mod list;
+mod pattern;
+mod plan;
+#[cfg(test)]
+mod tests;
 
 use crate::{Directory, directory::SelectedPaths, job_ui, jobs::Jobs, undo::RenameSource};
+use fields::Fields;
 use gtk::{gio, glib, prelude::*};
+use pattern::Pattern;
+use plan::{Preview, read_sources};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
-enum Pattern {
-    Replace { find: String, replace: String },
-    Number { prefix: String, start: usize },
-}
-
-impl Pattern {
-    fn name(&self, source: &RenameSource, index: usize) -> OsString {
-        let original = source.path.file_name().unwrap();
-        match self {
-            Self::Number { prefix, start } => {
-                let mut name = OsString::from(format!("{prefix}{}", start + index));
-                if !source.directory
-                    && let Some(ext) = source.path.extension()
-                {
-                    name.push(".");
-                    name.push(ext);
-                }
-                name
-            }
-            Self::Replace { find, replace } => {
-                if find.is_empty() {
-                    return original.to_owned();
-                }
-                // Match UTF-8 literals, retaining all other bytes, even in names
-                // that cannot be displayed as UTF-8.
-                let mut rest = original.as_bytes();
-                let mut out = Vec::new();
-                while let Some(start) = rest.windows(find.len()).position(|s| s == find.as_bytes())
-                {
-                    out.extend_from_slice(&rest[..start]);
-                    out.extend_from_slice(replace.as_bytes());
-                    if out.len() > 255 {
-                        return OsString::from_vec(out);
-                    }
-                    rest = &rest[start + find.len()..];
-                }
-                out.extend_from_slice(rest);
-                OsString::from_vec(out)
-            }
-        }
-    }
-}
-
+// One token per request. A late result cannot repopulate a cleared preview,
+// even if the user edits a field and then immediately restores its value.
 #[derive(Default)]
-struct Preview {
-    text: String,
-    items: Vec<(RenameSource, PathBuf)>,
-    invalid: usize,
+struct Pending {
+    timer: RefCell<Option<glib::SourceId>>,
+    cancel: RefCell<Arc<AtomicBool>>,
 }
 
-// All entries come from one folder. Probe an existing name without creating
-// any files. If the lookup is ambiguous, keep case-only pairs out of the job.
-fn distinguishes_case(sources: &[RenameSource]) -> bool {
-    use std::os::unix::fs::MetadataExt;
-
-    for source in sources {
-        let mut spelling = source.path.file_name().unwrap().as_bytes().to_vec();
-        let Some(letter) = spelling.iter_mut().find(|b| b.is_ascii_alphabetic()) else {
-            continue;
-        };
-        *letter ^= 0x20;
-        let other = source.path.with_file_name(OsString::from_vec(spelling));
-        return match fs::symlink_metadata(other) {
-            Err(e) => e.kind() == io::ErrorKind::NotFound,
-            Ok(b) => fs::symlink_metadata(&source.path)
-                .is_ok_and(|a| (a.dev(), a.ino()) != (b.dev(), b.ino())),
-        };
+impl Pending {
+    fn stop(&self) {
+        if let Some(timer) = self.timer.take() {
+            timer.remove();
+        }
+        self.cancel.borrow().store(true, Ordering::Relaxed);
     }
-    false
+
+    fn begin(&self) -> Arc<AtomicBool> {
+        self.stop();
+        let token = Arc::new(AtomicBool::new(false));
+        self.cancel.replace(token.clone());
+        token
+    }
 }
 
-impl Preview {
-    fn build(sources: &[RenameSource], pattern: &Pattern) -> Self {
-        // Plan the whole set before allowing any edits. A target that
-        // belongs to another selected row would depend on execution order.
-        let exact = distinguishes_case(sources);
-        let key = |name: &OsStr| {
-            if exact {
-                name.to_owned()
-            } else if let Some(text) = name.to_str().filter(|s| !s.contains('\0')) {
-                OsString::from(glib::casefold(text).as_str())
-            } else {
-                name.to_ascii_lowercase()
+struct Review {
+    fields: Fields,
+    sources: Arc<Vec<RenameSource>>,
+    pending: Rc<Pending>,
+    current: RefCell<Option<Arc<Preview>>>,
+    view: gtk::Box,
+    summary: gtk::Label,
+    conflicts: gtk::CheckButton,
+    apply: gtk::Widget,
+}
+
+impl Review {
+    fn clear(&self) {
+        self.pending.stop();
+        self.apply.set_sensitive(false);
+        self.conflicts.set_sensitive(false);
+        if self.current.take().is_some() {
+            list::display(&self.view, None, false);
+        }
+    }
+
+    fn schedule(self: &Rc<Self>) {
+        self.clear();
+        self.summary.set_label("Updating preview…");
+        let weak = Rc::downgrade(self);
+        let timer = glib::timeout_add_local_once(Duration::from_millis(180), move || {
+            if let Some(review) = weak.upgrade() {
+                review.pending.timer.take();
+                review.preview();
+            }
+        });
+        self.pending.timer.replace(Some(timer));
+    }
+
+    fn preview(self: &Rc<Self>) {
+        self.clear();
+        let pattern = match self.fields.pattern() {
+            Ok(pattern) => pattern,
+            Err(reason) => {
+                self.summary.set_label(reason);
+                return;
             }
         };
-        let mut result = Self::default();
-        let mut originals = HashSet::new();
-        let mut counts = HashMap::new();
-        let mut names = Vec::with_capacity(sources.len());
-        for (index, source) in sources.iter().enumerate() {
-            originals.insert(source.path.file_name().unwrap());
-            let name = pattern.name(source, index);
-            *counts.entry(key(&name)).or_insert(0usize) += 1;
-            names.push(name);
-        }
-        for (source, name) in sources.iter().zip(names) {
-            let old = source.path.file_name().unwrap();
-            write!(result.text, "{old:?}  →  {name:?}").unwrap();
-            let check = source.check().and_then(|_| {
-                if old == name {
-                    result.text.push_str("  —  unchanged");
-                } else if matches!(name.as_bytes(), b"" | b"." | b"..")
-                    || name.as_bytes().iter().any(|&b| b == b'/' || b == 0)
-                {
-                    return Err(io::Error::other(
-                        "Enter a name without a slash, other than . or ..",
-                    ));
-                } else if name.len() > 255 {
-                    return Err(io::Error::other("Name exceeds 255 bytes"));
-                } else if originals.contains(name.as_os_str()) {
-                    return Err(io::Error::other(
-                        "Another selected item uses this name. Use separate batches for swaps or chains.",
-                    ));
-                } else if counts[&key(&name)] > 1 {
-                    return Err(io::Error::other(if exact {
-                        "Duplicate target name"
-                    } else {
-                        "Duplicate target name. Choose names that differ by more than case."
-                    }));
-                } else {
-                    let target = source.path.with_file_name(&name);
-                    match fs::symlink_metadata(&target) {
-                        Ok(_) => return Err(io::Error::other("Name already exists")),
-                        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                        Err(error) => return Err(error),
-                    }
-                    result.items.push((source.clone(), target));
+        self.summary.set_label("Checking names…");
+        let sources = self.sources.clone();
+        let token = self.pending.begin();
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let cancel = token.clone();
+            let plan = gio::spawn_blocking(move || Preview::build(sources, &pattern, &cancel))
+                .await
+                .expect("bulk preview worker panicked");
+            if let (Some(review), Some(plan)) = (weak.upgrade(), plan)
+                && !token.load(Ordering::Relaxed)
+            {
+                let has_conflicts = !plan.conflicts.is_empty();
+                if !has_conflicts {
+                    review.conflicts.set_active(false);
                 }
-                Ok(())
-            });
-            if let Err(error) = check {
-                write!(result.text, "  —  {error}").unwrap();
-                result.invalid += 1;
+                review.conflicts.set_sensitive(has_conflicts);
+                review.summary.set_label(&plan.summary());
+                let valid = plan.can_apply();
+                review.current.replace(Some(Arc::new(plan)));
+                review.display();
+                review.apply.set_sensitive(valid);
             }
-            result.text.push('\n');
-        }
-        result
+        });
     }
-}
 
-fn entry(row: &gtk::Box, title: &str) -> gtk::Entry {
-    let field = gtk::Entry::builder()
-        .placeholder_text(title)
-        .hexpand(true)
-        .max_length(255)
-        .build();
-    let label = gtk::Label::new(Some(title));
-    label.set_mnemonic_widget(Some(&field));
-    row.append(&label);
-    row.append(&field);
-    field
+    fn display(&self) {
+        list::display(
+            &self.view,
+            self.current.borrow().clone(),
+            self.conflicts.is_active(),
+        );
+    }
 }
 
 pub(super) async fn show(
@@ -178,94 +134,43 @@ pub(super) async fn show(
         .transient_for(&window)
         .modal(true)
         .destroy_with_parent(true)
-        .default_width(580)
-        .default_height(400)
+        .default_width(800)
+        .default_height(530)
         .build();
     dialog.add_button("Cancel", gtk::ResponseType::Cancel);
     let preview = dialog.add_button("Preview", gtk::ResponseType::Apply);
     let apply = dialog.add_button("Rename", gtk::ResponseType::Accept);
+    apply.add_css_class("suggested-action");
+    apply.set_sensitive(false);
+    preview.set_sensitive(false);
     let content = dialog.content_area();
     content.set_spacing(12);
     for margin in ["margin-top", "margin-start", "margin-end", "margin-bottom"] {
         content.set_property(margin, 16);
     }
-    let fields = gtk::Box::new(gtk::Orientation::Vertical, 10);
-    let mode = gtk::DropDown::from_strings(&["Find and replace", "Number in list order"]);
-    fields.append(&mode);
-    let replacements = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    let find = entry(&replacements, "Find");
-    let replace = entry(&replacements, "Replace with");
-    fields.append(&replacements);
-    let numbering = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    let prefix = entry(&numbering, "Prefix");
-    let start = gtk::SpinButton::with_range(0., 999999999., 1.);
-    start.set_value(1.);
-    let label = gtk::Label::new(Some("Start at"));
-    label.set_mnemonic_widget(Some(&start));
-    numbering.append(&label);
-    numbering.append(&start);
-    numbering.hide();
-    fields.append(&numbering);
-    content.append(&fields);
-
-    let view = gtk::TextView::builder()
-        .editable(false)
-        .cursor_visible(false)
-        .monospace(true)
-        .left_margin(10)
-        .right_margin(10)
-        .top_margin(8)
-        .bottom_margin(8)
-        .wrap_mode(gtk::WrapMode::WordChar)
-        .build();
-    content.append(
-        &gtk::ScrolledWindow::builder()
-            .child(&view)
-            .has_frame(true)
-            .vexpand(true)
-            .build(),
-    );
+    let fields = Fields::new();
+    content.append(&fields.container);
+    let bar = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     let summary = gtk::Label::builder()
+        .label("Checking selected items…")
         .xalign(0.)
         .wrap(true)
+        .hexpand(true)
         .accessible_role(gtk::AccessibleRole::Status)
         .build();
-    content.append(&summary);
-    let reset = glib::clone!(
-        #[weak]
-        apply,
-        #[weak]
-        summary,
-        #[weak]
-        view,
-        move || {
-            apply.set_sensitive(false);
-            view.buffer().set_text("");
-            summary.set_label("Preview the new names before renaming.");
-        }
-    );
-    mode.connect_selected_notify(glib::clone!(
-        #[strong]
-        reset,
-        move |m| {
-            numbering.set_visible(m.selected() == 1);
-            replacements.set_visible(m.selected() == 0);
-            reset();
-        }
-    ));
-    start.connect_changed(glib::clone!(
-        #[strong]
-        reset,
-        move |_| reset()
-    ));
-    for field in [&find, &replace, &prefix] {
-        let reset = reset.clone();
-        field.connect_changed(move |_| reset());
-    }
-    reset();
-    preview.set_sensitive(false);
-    summary.set_label("Checking selected items…");
-    // Cancel stays responsive even during the asynchronous preflight.
+    let conflicts = gtk::CheckButton::with_mnemonic("_Conflicts only");
+    conflicts.set_sensitive(false);
+    bar.append(&summary);
+    bar.append(&conflicts);
+    content.append(&bar);
+    let view = list::build();
+    content.append(&view);
+
+    let pending = Rc::new(Pending::default());
+    dialog.connect_hide({
+        let pending = pending.clone();
+        move |_| pending.stop()
+    });
     dialog.connect_response(|d, response| {
         if !matches!(
             response,
@@ -275,100 +180,110 @@ pub(super) async fn show(
         }
     });
     dialog.present();
-    let sources =
-        gio::spawn_blocking(move || RenameSource::selection(paths.map(RenameSource::read)))
-            .await
-            .expect("bulk selection worker panicked");
+    fields.find.grab_focus();
+    let token = pending.begin();
+    let sources = gio::spawn_blocking(move || read_sources(paths, &token))
+        .await
+        .expect("bulk selection worker panicked");
+    if !dialog.is_visible() {
+        dialog.close();
+        return;
+    }
     let sources = match sources {
         Ok(sources) => Arc::new(sources),
         Err(error) => {
             summary.set_label(&format!("Cannot rename this selection. {error}"));
-            if dialog.is_visible() {
-                dialog.run_future().await;
-            }
+            dialog.run_future().await;
             dialog.close();
             return;
         }
     };
-    reset();
+    let review = Rc::new(Review {
+        fields,
+        sources,
+        pending,
+        current: RefCell::default(),
+        view,
+        summary,
+        conflicts,
+        apply,
+    });
+    review.fields.connect_changed(glib::clone!(
+        #[weak]
+        review,
+        move || review.schedule()
+    ));
+    review.conflicts.connect_toggled(glib::clone!(
+        #[weak]
+        review,
+        move |_| review.display()
+    ));
     preview.set_sensitive(true);
+    review.preview();
     while dialog.is_visible() {
-        let response = dialog.run_future().await;
-        let commit = match response {
-            gtk::ResponseType::Accept if apply.is_sensitive() => true,
-            gtk::ResponseType::Apply => false,
+        match dialog.run_future().await {
+            gtk::ResponseType::Apply => {
+                review.preview();
+                continue;
+            }
+            gtk::ResponseType::Accept if review.apply.is_sensitive() => {}
+            gtk::ResponseType::Accept => continue,
             _ => break,
+        }
+        let Some(plan) = review.current.borrow().clone() else {
+            continue;
         };
-        let rule = if mode.selected() == 1 {
-            start.update();
-            Pattern::Number {
-                prefix: prefix.text().into(),
-                start: start.value_as_int() as usize,
-            }
-        } else {
-            Pattern::Replace {
-                find: find.text().into(),
-                replace: replace.text().into(),
-            }
-        };
-        fields.set_sensitive(false);
+        review.fields.container.set_sensitive(false);
         preview.set_sensitive(false);
-        apply.set_sensitive(false);
-        summary.set_label("Checking names…");
-        // Recheck the same frozen selection on confirmation. A rename,
-        // replacement or new occupant invalidates the entire preview.
-        let selected = sources.clone();
-        let result = gio::spawn_blocking(move || Preview::build(&selected, &rule))
+        review.apply.set_sensitive(false);
+        review.summary.set_label("Checking the reviewed names…");
+        let token = review.pending.begin();
+        let cancel = token.clone();
+        let result = gio::spawn_blocking(move || plan.recheck(&cancel).map(|_| plan))
             .await
-            .expect("bulk preview worker panicked");
+            .expect("bulk confirmation worker panicked");
         if !dialog.is_visible() {
             break;
         }
-        fields.set_sensitive(true);
+        review.fields.container.set_sensitive(true);
         preview.set_sensitive(true);
-        view.buffer().set_text(&result.text);
-        if result.invalid > 0 {
-            summary.set_label(&format!(
-                "Selection changed or names conflict in {} of {} rows. No items renamed.",
-                result.invalid,
-                sources.len()
-            ));
-        } else if result.items.is_empty() {
-            summary.set_label("No names would change.");
-        } else if !commit {
-            summary.set_label(&format!(
-                "{} of {} names will change.",
-                result.items.len(),
-                sources.len()
-            ));
-            apply.set_sensitive(true);
-        } else {
-            match jobs.enqueue_renames(result.items.into_iter()) {
-                Err(error) => summary.set_label(&format!("Could not start Bulk Rename. {error}")),
-                Ok(_) => {
-                    dialog.close();
-                    if let Some(app) = window.application() {
-                        job_ui::track(&app, &jobs, &Rc::new(Cell::new(false)));
-                    }
-                    let _ = WidgetExt::activate_action(&window, "win.operations", None);
-                    let folder = directory.file();
-                    let directory = directory.downgrade();
-                    glib::spawn_future_local(async move {
-                        let mut updates = jobs.subscribe();
-                        while !jobs.is_idle() && updates.next().await.is_some() {}
-                        if let Some(dir) = directory.upgrade()
-                            && dir.file() == folder
-                        {
-                            dir.refresh_if_unmonitored();
-                        }
-                    });
-                    return;
+        if token.load(Ordering::Relaxed) {
+            continue;
+        }
+        let plan = match result {
+            Ok(plan) => plan,
+            Err(error) => {
+                review
+                    .summary
+                    .set_label(&format!("{error} No items renamed. Refreshing preview…"));
+                review.preview();
+                continue;
+            }
+        };
+        match jobs.enqueue_renames(plan.into_items()) {
+            Err(error) => review
+                .summary
+                .set_label(&format!("Could not start Bulk Rename. {error}")),
+            Ok(_) => {
+                dialog.close();
+                if let Some(app) = window.application() {
+                    job_ui::track(&app, &jobs, &Rc::new(Cell::new(false)));
                 }
+                let _ = WidgetExt::activate_action(&window, "win.operations", None);
+                let folder = directory.file();
+                let directory = directory.downgrade();
+                glib::spawn_future_local(async move {
+                    let mut updates = jobs.subscribe();
+                    while !jobs.is_idle() && updates.next().await.is_some() {}
+                    if let Some(dir) = directory.upgrade()
+                        && dir.file() == folder
+                    {
+                        dir.refresh_if_unmonitored();
+                    }
+                });
+                return;
             }
         }
     }
     dialog.close();
 }
-
-#[cfg(test)]
-mod tests;

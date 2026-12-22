@@ -1,4 +1,7 @@
-use super::{Pattern, Preview, RenameSource};
+use super::{
+    Pattern, Preview, RenameSource,
+    pattern::{Number, Position},
+};
 use crate::{
     Directory,
     jobs::Jobs,
@@ -71,45 +74,102 @@ fn bulk_preview_cancels_rejects_stale_sources_and_applies_the_shown_names() {
                 };
                 let apply = d.widget_for_response(gtk::ResponseType::Accept).unwrap();
                 let preview = d.widget_for_response(gtk::ResponseType::Apply).unwrap();
-                let view = find(d.upcast_ref(), &|_: &gtk::TextView| true).unwrap();
                 field("Find").set_text("old");
                 let replacement = field("Replace with");
                 replacement.set_text("new");
                 assert!(!apply.is_sensitive());
                 wait_for(|| preview.is_sensitive());
-                d.response(gtk::ResponseType::Apply);
+                // Typing alone must publish the latest valid preview.
                 wait_for(|| apply.is_sensitive());
-                let text = view.buffer().text(
-                    &view.buffer().start_iter(),
-                    &view.buffer().end_iter(),
-                    false,
-                );
                 for name in ["old-1.txt", "new-1.txt", "old-2.txt", "new-2.txt"] {
-                    assert!(text.contains(name));
+                    wait_for(|| find(d.upcast_ref(), &|l: &gtk::Label| l.text() == name).is_some());
                 }
                 (d, apply, replacement)
             };
             let (d, apply, replacement) = edit();
-            let mode =
-                find(d.upcast_ref(), &|_: &gtk::DropDown| true).expect("numbering available");
-            mode.set_selected(1);
+            let mode = find(d.upcast_ref(), &|m: &gtk::DropDown| {
+                m.model().is_some_and(|model| model.n_items() == 4)
+            })
+            .unwrap();
+            mode.set_selected(3);
             assert!(!apply.is_sensitive());
             let prefix = find(d.upcast_ref(), &|e: &gtk::Entry| {
                 e.placeholder_text().as_deref() == Some("Prefix")
             })
             .unwrap();
             prefix.set_text("Photo-");
-            let start = find(d.upcast_ref(), &|_: &gtk::SpinButton| true).unwrap();
-            start.set_value(5.);
+            let start = find(d.upcast_ref(), &|e: &gtk::Entry| {
+                e.placeholder_text().as_deref() == Some("Start at")
+            })
+            .unwrap();
+            start.set_text("5");
             d.response(gtk::ResponseType::Apply);
             wait_for(|| apply.is_sensitive());
-            let view = find(d.upcast_ref(), &|_: &gtk::TextView| true).unwrap();
-            let text = view.buffer().text(
-                &view.buffer().start_iter(),
-                &view.buffer().end_iter(),
-                false,
+            for expected in ["Photo-5.txt", "Photo-6.txt"] {
+                wait_for(|| find(d.upcast_ref(), &|l: &gtk::Label| l.text() == expected).is_some());
+            }
+            let field = |hint: &str| {
+                find(d.upcast_ref(), &|e: &gtk::Entry| {
+                    e.placeholder_text().as_deref() == Some(hint)
+                })
+                .unwrap()
+            };
+            mode.set_selected(1);
+            field("Digits").set_text("3");
+            field("Step").set_text("2");
+            field("Suffix").set_text("-final");
+            wait_for(|| apply.is_sensitive());
+            for name in ["Photo-005-new-1-final.txt", "Photo-007-new-2-final.txt"] {
+                wait_for(|| find(d.upcast_ref(), &|l: &gtk::Label| l.text() == name).is_some());
+            }
+            // A new occupant invalidates the reviewed plan before any job starts.
+            let occupied = folder.join("Photo-007-new-2-final.txt");
+            fs::write(&occupied, b"occupied").unwrap();
+            d.response(gtk::ResponseType::Accept);
+            let filter = find(d.upcast_ref(), &|_: &gtk::CheckButton| true).unwrap();
+            wait_for(|| filter.is_sensitive());
+            assert!(!apply.is_sensitive());
+            assert!(jobs.snapshots().is_empty());
+            filter.set_active(true);
+            let rows = find(d.upcast_ref(), &|_: &gtk::ColumnView| true).unwrap();
+            assert_eq!(rows.model().unwrap().n_items(), 1);
+            wait_for(|| {
+                find(d.upcast_ref(), &|l: &gtk::Label| {
+                    l.text() == "Name already exists"
+                })
+                .is_some()
+            });
+            assert_eq!(fs::read(&occupied).unwrap(), b"occupied");
+            fs::remove_file(occupied).unwrap();
+            field("Suffix").set_text("-ok");
+            wait_for(|| apply.is_sensitive());
+            assert_eq!(rows.model().unwrap().n_items(), 2);
+            assert!(!filter.is_active());
+            field("Digits").set_text("100");
+            assert_eq!(
+                field("Digits").text(),
+                "100",
+                "Never silently truncate invalid numeric input"
             );
-            assert!(text.contains("Photo-5.txt") && text.contains("Photo-6.txt"));
+            d.response(gtk::ResponseType::Apply);
+            wait_for(|| {
+                find(d.upcast_ref(), &|l: &gtk::Label| {
+                    l.text().contains("Digits must")
+                })
+                .is_some()
+            });
+            assert!(!apply.is_sensitive());
+            field("Digits").set_text("1");
+            start.set_text("bad");
+            assert!(!apply.is_sensitive());
+            d.response(gtk::ResponseType::Apply);
+            wait_for(|| {
+                find(d.upcast_ref(), &|l: &gtk::Label| {
+                    l.text().contains("Start at must")
+                })
+                .is_some()
+            });
+            assert!(!apply.is_sensitive());
             mode.set_selected(0);
             replacement.set_text("other");
             assert!(!apply.is_sensitive());
@@ -158,12 +218,92 @@ fn selected(root: &Path, names: &[&str]) -> Vec<RenameSource> {
         .collect()
 }
 
-fn replace(sources: &[RenameSource], from: &str, to: &str) -> Preview {
-    Preview::build(
+fn preview(sources: &[RenameSource], pattern: &Pattern) -> std::sync::Arc<Preview> {
+    std::sync::Arc::new(
+        Preview::build(
+            std::sync::Arc::new(sources.to_vec()),
+            pattern,
+            &false.into(),
+        )
+        .unwrap(),
+    )
+}
+
+fn numbered(prefix: &str, start: usize) -> Pattern {
+    Pattern {
+        prefix: prefix.into(),
+        number: Some(Number {
+            start,
+            step: 1,
+            width: 1,
+            position: Position::Instead,
+            separator: String::new(),
+        }),
+        ..Pattern::default()
+    }
+}
+
+#[test]
+fn cancelled_scans_stop_before_the_next_file() {
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let files = tempfile::tempdir().unwrap();
+    let sources = selected(files.path(), &["a", "b", "c"]);
+    let inspected = std::cell::Cell::new(0);
+    let result = super::read_sources(
+        sources.iter().map(|s| {
+            inspected.set(inspected.get() + 1);
+            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            s.path.clone()
+        }),
+        &cancel,
+    );
+    assert!(result.is_err());
+    assert_eq!(inspected.get(), 1);
+    assert!(Preview::build(std::sync::Arc::new(sources), &numbered("x", 0), &cancel).is_none());
+}
+
+#[test]
+fn undo_warning_counts_changes_only() {
+    let root = tempfile::tempdir().unwrap();
+    let sources = (0..65)
+        .map(|n| {
+            let path = root.path().join(format!("file-{n}"));
+            fs::write(&path, []).unwrap();
+            RenameSource::read(path).unwrap()
+        })
+        .collect::<Vec<_>>();
+    let plan = replace(&sources, "file", "sample");
+    assert!(plan.summary().contains("last 64"));
+    let mut mixed = sources.clone();
+    mixed[0] = selected(root.path(), &["unchanged"]).pop().unwrap();
+    assert!(!replace(&mixed, "file", "sample").summary().contains("Undo"));
+}
+
+#[test]
+fn last_conflict_retains_both_names_and_blocks_the_batch() {
+    let root = tempfile::tempdir().unwrap();
+    let sources = (0..500)
+        .map(|n| {
+            let path = root.path().join(format!("old-{n}"));
+            fs::write(&path, []).unwrap();
+            RenameSource::read(path).unwrap()
+        })
+        .collect::<Vec<_>>();
+    fs::write(root.path().join("new-499"), b"existing").unwrap();
+    let plan = replace(&sources, "old", "new");
+    assert_eq!(plan.conflicts, [499]);
+    assert_eq!(plan.rows[499].name, "new-499");
+    assert!(plan.rows[499].error.as_deref().unwrap().contains("exists"));
+    assert!(!plan.can_apply());
+}
+
+fn replace(sources: &[RenameSource], from: &str, to: &str) -> std::sync::Arc<Preview> {
+    preview(
         sources,
-        &Pattern::Replace {
+        &Pattern {
             find: from.to_owned(),
             replace: to.to_owned(),
+            ..Pattern::default()
         },
     )
 }
@@ -175,14 +315,15 @@ fn refuses_duplicate_existing_or_invalid_targets_before_work_starts() {
     let sources = selected(folder, &["aab", "ab"]);
     let duplicate = replace(&sources, "a", "");
     assert_eq!(
-        duplicate.invalid, 2,
+        duplicate.conflicts.len(),
+        2,
         "both rows must flag duplicate target b"
     );
     let overlapping = replace(&sources, "aa", "a");
-    assert!(overlapping.invalid > 0 && overlapping.text.contains("swap"));
+    assert!(!overlapping.conflicts.is_empty() && overlapping.summary().contains("swap"));
     symlink("missing", folder.join("bb")).unwrap();
     assert_eq!(
-        replace(&sources, "a", "b").invalid,
+        replace(&sources, "a", "b").conflicts.len(),
         1,
         "dangling symlink is occupied"
     );
@@ -195,7 +336,10 @@ fn refuses_duplicate_existing_or_invalid_targets_before_work_starts() {
         "\0",
         "a".repeat(256).as_str(),
     ] {
-        assert!(replace(&sources, "aab", invalid).invalid > 0, "{invalid:?}");
+        assert!(
+            !replace(&sources, "aab", invalid).conflicts.is_empty(),
+            "{invalid:?}"
+        );
     }
     assert_eq!(fs::read(folder.join("ab")).unwrap(), b"ab");
     assert_eq!(
@@ -217,25 +361,17 @@ fn numbering_keeps_file_extensions_and_rejects_swaps() {
     let dir = tempfile::tempdir().unwrap();
     let folder = dir.path();
     let mut sources = selected(folder, &["photo2.jpg", "photo1.jpg"]);
-    let rule = Pattern::Number {
-        prefix: "photo".into(),
-        start: 1,
-    };
-    assert_eq!(Preview::build(&sources, &rule).invalid, 2);
+    let rule = numbered("photo", 1);
+    assert_eq!(preview(&sources, &rule).conflicts.len(), 2);
     let dotted = folder.join("folder.old");
     fs::create_dir(&dotted).unwrap();
     sources.push(RenameSource::read(dotted).unwrap());
-    let proposal = Preview::build(
-        &sources,
-        &Pattern::Number {
-            prefix: "Shot-".into(),
-            start: 8,
-        },
-    );
-    assert_eq!(proposal.invalid, 0);
-    assert_eq!(proposal.items[0].1, folder.join("Shot-8.jpg"));
-    assert_eq!(proposal.items[1].1, folder.join("Shot-9.jpg"));
-    assert_eq!(proposal.items[2].1, folder.join("Shot-10"));
+    let proposal = preview(&sources, &numbered("Shot-", 8));
+    assert!(proposal.conflicts.is_empty());
+    let items = proposal.into_items().collect::<Vec<_>>();
+    assert_eq!(items[0].1, folder.join("Shot-8.jpg"));
+    assert_eq!(items[1].1, folder.join("Shot-9.jpg"));
+    assert_eq!(items[2].1, folder.join("Shot-10"));
 }
 
 #[test]
@@ -249,12 +385,12 @@ fn races_preserve_new_files_and_only_successes_are_undoable() {
     symlink("unavailable", &raw).unwrap();
     sources.push(RenameSource::read(raw.clone()).unwrap());
     let plan = replace(&sources, "old", "new");
-    assert_eq!(plan.invalid, 0);
+    assert_eq!(plan.conflicts.len(), 0);
     fs::write(folder.join("new-collision"), b"occupied").unwrap();
     fs::rename(folder.join("old-replaced"), folder.join("moved")).unwrap();
     fs::write(folder.join("old-replaced"), b"unrelated").unwrap();
     let jobs = Jobs::default();
-    let id = jobs.enqueue_renames(plan.items.into_iter()).unwrap();
+    let id = jobs.enqueue_renames(plan.into_items()).unwrap();
     idle(&jobs);
     let snapshot = &jobs.snapshots()[0];
     assert_eq!((snapshot.completed, snapshot.failed), (1, 2));
@@ -286,8 +422,7 @@ fn cancelling_while_resolving_the_next_name_leaves_the_rest_alone() {
     let (stop, stopped) = mpsc::channel();
     let (resume, go) = mpsc::channel();
     let iter = replace(&sources, "a", "b")
-        .items
-        .into_iter()
+        .into_items()
         .inspect(move |(source, _)| {
             if source.path.ends_with("a2") {
                 stop.send(()).unwrap();
@@ -327,8 +462,7 @@ fn permission_change_mid_batch_is_reported_without_losing_the_success() {
     fs::set_permissions(folder.join("a1"), fs::Permissions::from_mode(0o444)).unwrap();
     let sources = ["a1", "a2"].map(|name| RenameSource::read(folder.join(name)).unwrap());
     let iter = replace(&sources, "a", "b")
-        .items
-        .into_iter()
+        .into_items()
         .inspect(|(source, _)| {
             if source.path.ends_with("a2") {
                 fs::set_permissions(
@@ -355,8 +489,8 @@ fn case_only_targets_require_distinguishable_names_in_the_folder() {
     let folder = dir.path();
     let sources = selected(folder, &["xPhoto", "xxphoto"]);
     let distinct = replace(&sources, "x", "");
-    assert_eq!(distinct.invalid, 0);
-    assert_eq!(distinct.items.len(), 2);
+    assert_eq!(distinct.conflicts.len(), 0);
+    assert_eq!(distinct.changed.len(), 2);
 
     // Simulate a directory where both spellings resolve to the same file.
     // No case-insensitive mount is needed for this conservative check.
@@ -375,9 +509,9 @@ fn case_only_targets_require_distinguishable_names_in_the_folder() {
         .map(|s| RenameSource::read(s.path).unwrap())
         .collect::<Vec<_>>();
     let ambiguous = replace(&reread, "x", "");
-    assert_eq!(ambiguous.invalid, 2);
-    assert!(ambiguous.text.contains("case"));
-    assert!(ambiguous.items.is_empty());
+    assert_eq!(ambiguous.conflicts.len(), 2);
+    assert!(ambiguous.summary().contains("case"));
+    assert!(ambiguous.changed.is_empty());
     assert!(!folder.join("Photo").exists());
     assert!(!folder.join("photo").exists());
 }
