@@ -20,7 +20,7 @@ mod million;
 const HELP: &str = "compare-launch --million BINARY  (five launches, JSON lines to stdout)
 compare-launch BASELINE CANDIDATE --output NEW.jsonl
     [--ready-desktop] [--battery] [--pairs 10] [--max-load-ms N] [--max-cpu-ms N]
-    [--max-rss-mib N] [--max-p95-ms N] [--time-pct 10] [--cpu-pct 10] [--rss-pct 2]
+    [--max-settled-cpu-ms N] [--max-rss-mib N] [--max-p95-ms N] [--time-pct 10] [--cpu-pct 10] [--rss-pct 2]
 
 Alternate launches of 1,000 and 100,000 files. --battery requires discharge.
 Limits are exclusive for every launch and for median CPU and RSS per folder size.
@@ -30,7 +30,9 @@ const CPU: &str = "launch_cpu_ms";
 const SETTLED: &str = "settled_cpu_ms";
 const RSS: &str = "resident_mib";
 const PEAK: &str = "peak_resident_mib";
-const MEMORY: [&str; 5] = [
+const NAV_PEAK: &str = "navigation_peak_resident_mib";
+const MEMORY: [&str; 6] = [
+    NAV_PEAK,
     RSS,
     PEAK,
     "navigation_resident_mib",
@@ -53,6 +55,7 @@ struct Options {
     max_p95: Option<NonZeroU32>,
     max_load: Option<NonZeroU32>,
     max_cpu: Option<NonZeroU32>,
+    max_settled: Option<NonZeroU32>,
     max_rss: Option<NonZeroU32>,
     time_pct: f64,
     cpu_pct: f64,
@@ -64,6 +67,7 @@ fn options(mut args: impl Iterator<Item = OsString>) -> Result<Option<Options>> 
     let mut output = None;
     let mut ready = false;
     let mut max_p95 = None;
+    let mut max_settled = None;
     let mut battery = false;
     let mut pairs = NonZeroU32::new(10).unwrap();
     let (mut max_load, mut max_cpu, mut max_rss) = (None, None, None);
@@ -83,6 +87,7 @@ fn options(mut args: impl Iterator<Item = OsString>) -> Result<Option<Options>> 
             Some("--pairs") => pairs = number()?.parse()?,
             Some("--max-p95-ms") => max_p95 = Some(number()?.parse()?),
             Some("--max-load-ms") => max_load = Some(number()?.parse()?),
+            Some("--max-settled-cpu-ms") => max_settled = Some(number()?.parse()?),
             Some("--max-cpu-ms") => max_cpu = Some(number()?.parse()?),
             Some("--max-rss-mib") => max_rss = Some(number()?.parse()?),
             Some("--time-pct") => time_pct = number()?.parse()?,
@@ -109,6 +114,7 @@ fn options(mut args: impl Iterator<Item = OsString>) -> Result<Option<Options>> 
         max_p95,
         max_load,
         max_cpu,
+        max_settled,
         max_rss,
         time_pct,
         cpu_pct,
@@ -138,32 +144,24 @@ fn validate(
             return Err(format!("expected {key}={value}, got {}", row[key]).into());
         }
     }
-    let times = if fixture == "existing" {
-        &TIMES[..2]
-    } else {
-        &TIMES[..]
-    };
-    let memory = if fixture == "existing" {
-        &MEMORY[..2]
-    } else {
-        &MEMORY[..]
-    };
     if row["binary_bytes"].as_u64().is_none_or(|bytes| bytes == 0) {
         return Err("missing executable size".into());
     }
-    for key in
-        times
-            .iter()
-            .copied()
-            .chain(memory.iter().copied())
-            .chain([CPU, SETTLED, "idle_window_s"])
+    for key in TIMES
+        .into_iter()
+        .chain(MEMORY)
+        .chain([CPU, SETTLED, "idle_window_s"])
     {
         if !row[key].as_f64().is_some_and(|v| v.is_finite() && v > 0.) {
             return Err(format!("invalid {key}={}", row[key]).into());
         }
     }
     let metric = |key: &str| row[key].as_f64().unwrap();
-    if metric(SETTLED) < metric(CPU) || metric(PEAK) < metric(RSS) || metric("idle_window_s") < 3. {
+    if metric(SETTLED) < metric(CPU)
+        || metric(PEAK) < metric(RSS)
+        || metric("idle_window_s") < 3.
+        || MEMORY.iter().any(|key| metric(key) > metric(NAV_PEAK))
+    {
         return Err("inconsistent CPU or memory counters or incomplete idle sample".into());
     }
     Ok(())
@@ -223,6 +221,12 @@ fn compare(opts: &Options, files: u32, [base, new]: &[Vec<Value>; 2], hz: u32) -
         ("candidate p95", p95(new), opts.max_p95, "ms"),
         ("slowest candidate", slowest, opts.max_load, "ms"),
         ("candidate median CPU", median(new, CPU), opts.max_cpu, "ms"),
+        (
+            "candidate median settled CPU",
+            median(new, SETTLED),
+            opts.max_settled,
+            "ms",
+        ),
         (
             "candidate median RSS",
             median(new, RSS),
@@ -290,8 +294,13 @@ fn collect(
     mut launch: impl FnMut(u32, usize) -> Result<Value>,
 ) -> Result<ExitCode> {
     let profile = power()?;
-    if opts.battery && !profile.values().any(|value| value == "Discharging") {
-        return Err("no discharging battery detected".into());
+    if opts.battery
+        && (!profile.values().any(|value| value == "Discharging")
+            || profile.iter().any(|(path, value)| {
+                (path.ends_with("/online") && value != "0") || value == "Charging"
+            }))
+    {
+        return Err("battery run requires discharge with mains disconnected".into());
     }
     let mut failed = false;
     for files in [1000, 100000] {

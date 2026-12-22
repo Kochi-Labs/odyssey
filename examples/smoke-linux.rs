@@ -24,7 +24,7 @@ mod memory;
 mod stress;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
-const HELP: &str = "Usage: smoke-linux [--files N] [--compare-managers] [--stress N [--energy]] [--ready-desktop] [--existing-folder PATH] [--dolphin | --nautilus] [--max-load-ms N] [--navigation] [--sorting] BINARY\n\nObserve the completed file count on a private Linux desktop and print main-process measurements as JSON.\n\n  BINARY      Path to the file manager executable\n  --dolphin   Measure KDE Dolphin (skip Odyssey navigation checks)\n  --nautilus  Measure GNOME Files (Nautilus, at least one visible file)\n  --files N   Number of visible empty files (default 1000, plus one hidden file)\n  --compare-managers  Run ten rotated rounds with Dolphin, Nautilus, Thunar and Nemo on PATH (1000 or 100000 files)\n  --energy  Measure battery discharge around a stress run (requires a single discharging battery and at least 60 s of launches)\n  --stress N  Require N fresh Odyssey launches, populated frames and clean exits on a ready desktop\n  --ready-desktop  Wait for a Wayland round trip before launching (requires wayland-info)\n  --existing-folder PATH  Measure an existing folder without creating files (Odyssey, requires --files N with the known nonzero visible count)\n  --max-load-ms N  Require launch to observed count in under N milliseconds\n  --navigation  Also measure first populated frames, in-window navigation and post-scroll memory (Odyssey, at least one visible file)\n  --sorting  Measure Size, reversed Size and Modified through the first reordered row (Odyssey, at least three files)\n  -h, --help  Show this help";
+const HELP: &str = "Usage: smoke-linux [--files N] [--compare-managers] [--stress N [--energy]] [--ready-desktop] [--existing-folder PATH] [--dolphin | --nautilus] [--max-load-ms N] [--navigation] [--sorting] BINARY\n\nObserve the completed file count on a private Linux desktop and print main-process measurements as JSON.\n\n  BINARY      Path to the file manager executable\n  --dolphin   Measure KDE Dolphin (skip Odyssey navigation checks)\n  --nautilus  Measure GNOME Files (Nautilus, at least one visible file)\n  --files N   Number of visible empty files (default 1000, plus one hidden file)\n  --compare-managers  Run ten rotated rounds with Dolphin, Nautilus, Thunar and Nemo on PATH (1000 or 100000 files)\n  --energy  Measure battery discharge around a stress run (requires a single discharging battery and at least 60 s of launches)\n  --stress N  Require N fresh Odyssey launches, populated frames and clean exits on a ready desktop\n  --ready-desktop  Wait for a Wayland round trip before launching (requires wayland-info)\n  --existing-folder PATH  Measure an existing folder without creating files (Odyssey, requires --files N with the known nonzero visible count; navigation needs a disposable folder with one hidden entry and no siblings)\n  --max-load-ms N  Require launch to observed count in under N milliseconds\n  --navigation  Also measure first populated frames, in-window navigation and post-scroll memory (Odyssey, at least one visible file)\n  --sorting  Measure Size, reversed Size and Modified through the first reordered row (Odyssey, at least three files)\n  -h, --help  Show this help";
 const REGISTRY: &str = "org.a11y.atspi.Registry";
 const ACCESSIBLE: &str = "org.a11y.atspi.Accessible";
 const DISPLAY: &str = "odyssey-headless";
@@ -138,8 +138,8 @@ fn options() -> Result<Option<Options>> {
         if files.unwrap_or(0) == 0 {
             return Err("--existing-folder requires --files with a known positive count".into());
         }
-        if application != Application::Odyssey || navigation || sorting {
-            return Err("--existing-folder supports Odyssey launch measurements only".into());
+        if application != Application::Odyssey || sorting {
+            return Err("--existing-folder requires Odyssey without --sorting".into());
         }
     }
     let files = files.unwrap_or(1000);
@@ -737,7 +737,9 @@ fn measure(
     } else {
         String::new()
     };
-    let actions = if opts.application != Application::Odyssey || opts.existing_folder.is_some() {
+    let actions = if opts.application != Application::Odyssey
+        || (opts.existing_folder.is_some() && !opts.navigation)
+    {
         None
     } else {
         Some(odyssey_actions(
@@ -812,10 +814,12 @@ fn measure(
         let returned = fs::read_to_string(format!("/proc/{pid}/status"))?;
         let returned_rss = memory_mib(&returned, "VmRSS:")?;
         let returned_memory = memory::snapshot(pid, &returned);
+        let navigation_peak = memory_mib(&returned, "VmHWM:")?;
         format!(
             r#",
   "return_resident_mib": {returned_rss:.2},
   "return_memory": {returned_memory},
+  "navigation_peak_resident_mib": {navigation_peak:.2},
   "navigation_to_observed_count_ms": {navigation_ms:.1},
   "navigation_to_first_populated_frame_ms": {navigation_frame_ms:.1},
   "navigation_cpu_s": {navigation_cpu_s:.2},

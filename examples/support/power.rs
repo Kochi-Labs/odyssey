@@ -11,6 +11,8 @@ pub(super) fn power() -> io::Result<BTreeMap<String, String>> {
                 let entry = entry?;
                 if entry.file_name().as_encoded_bytes().starts_with(b"BAT") {
                     paths.push(entry.path().join("status"));
+                } else if fs::read_to_string(entry.path().join("type"))?.trim() == "Mains" {
+                    paths.push(entry.path().join("online"));
                 }
             }
         }
