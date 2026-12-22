@@ -6,7 +6,7 @@ use gtk::{gio, glib, prelude::*};
 
 use super::{Location, location::remote_uri, remote_folder};
 
-pub(super) fn install(menu: &gtk::Box, location: &Rc<Location>) {
+pub(super) fn button(location: &Rc<Location>) -> gtk::Button {
     let button = super::place_button("Connect to Server", "network-server-symbolic");
     button.connect_clicked(glib::clone!(
         #[weak]
@@ -24,7 +24,7 @@ pub(super) fn install(menu: &gtk::Box, location: &Rc<Location>) {
             }
         }
     ));
-    menu.append(&button);
+    button
 }
 
 fn destination(
@@ -139,6 +139,7 @@ async fn choose(parent: &gtk::Window) -> Option<gio::File> {
             .build(),
         connect: dialog.add_button("Connect", gtk::ResponseType::Accept),
     });
+    form.connect.add_css_class("suggested-action");
     dialog.set_default_response(gtk::ResponseType::Accept);
     let grid = gtk::Grid::builder()
         .column_spacing(12)
@@ -215,7 +216,17 @@ async fn choose(parent: &gtk::Window) -> Option<gio::File> {
         });
     });
     grid.attach(&passwords, 0, 7, 2, 1);
-    dialog.content_area().append(&grid);
+    // Wrapped addresses and discovery results can grow after presentation.
+    // Scroll only the form, keeping the response buttons in the dialog.
+    let scroll = gtk::ScrolledWindow::builder()
+        .child(&grid)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .min_content_height(240)
+        .max_content_height(520)
+        .propagate_natural_height(true)
+        .vexpand(true)
+        .build();
+    dialog.content_area().append(&scroll);
     gtk::prelude::RootExt::set_focus(&dialog, Some(&form.host));
     let response = dialog.run_future().await;
     dialog.close();
@@ -233,22 +244,17 @@ fn discovery(host: &gtk::Entry, root: impl Fn() -> gio::File + Clone + 'static) 
     cancel.set_visible(false);
     let status = gtk::Label::builder()
         .accessible_role(gtk::AccessibleRole::Status)
+        .visible(false)
         .wrap(true)
         .xalign(0.)
         .max_width_chars(40)
         .build();
     let rows = gtk::Box::new(gtk::Orientation::Vertical, 2);
-    let scroll = gtk::ScrolledWindow::builder()
-        .child(&rows)
-        .hscrollbar_policy(gtk::PolicyType::Never)
-        .propagate_natural_height(true)
-        .max_content_height(160)
-        .build();
     controls.append(&start);
     controls.append(&cancel);
     area.append(&controls);
     area.append(&status);
-    area.append(&scroll);
+    area.append(&rows);
 
     let pending = Rc::new(RefCell::new(None::<glib::JoinHandle<()>>));
     let stop = move |task: &RefCell<Option<glib::JoinHandle<()>>>| {
@@ -283,6 +289,7 @@ fn discovery(host: &gtk::Entry, root: impl Fn() -> gio::File + Clone + 'static) 
             button.set_label("_Refresh Servers");
             cancel.set_visible(true);
             status.set_text("Looking for servers…");
+            status.set_visible(true);
             let rows = rows.clone();
             let status = status.clone();
             let cancel = cancel.clone();
@@ -440,6 +447,15 @@ mod tests {
                     .widget_for_response(gtk::ResponseType::Accept)
                     .unwrap();
                 assert!(!connect.is_sensitive());
+                // A long preview must not resize the dialog beyond the screen
+                // or move the response buttons out of reach.
+                let min_height = || dialog.measure(gtk::Orientation::Vertical, dialog.width()).0;
+                wait_for(|| dialog.width() > 0);
+                let initial = min_height();
+                host.set_text(&format!("sftp://example.invalid/{}", "folder/".repeat(120)));
+                assert!(connect.is_sensitive());
+                assert_eq!(min_height(), initial);
+                host.set_text("");
                 let stop = button("Stop");
                 assert!(!stop.is_visible());
                 button("_Discover Servers").emit_clicked();

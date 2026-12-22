@@ -9,14 +9,22 @@ use std::{
 };
 
 mod browse;
+mod capabilities;
+mod codec;
 mod create;
+mod edit;
 mod extract;
-pub(super) use browse::can_browse;
+mod rar;
+mod request;
+mod seven;
+pub(super) use browse::{can_browse, install as install_browser};
 
 use create::compress;
 use extract::extract;
 
 struct Transfer<'a> {
+    creation: Option<create::Settings<'a>>,
+    reviewed: Option<request::Version>,
     cancel: &'a AtomicBool,
     progress: &'a mut dyn FnMut(u64, u64),
     buffer: Vec<u8>,
@@ -88,6 +96,10 @@ enum Format {
     Zip,
     Tar,
     TarGz,
+    TarXz,
+    TarZst,
+    Seven,
+    Rar,
 }
 
 impl Format {
@@ -100,8 +112,14 @@ impl Format {
         for (kind, suffix) in [
             (Self::TarGz, ".tar.gz"),
             (Self::TarGz, ".tgz"),
+            (Self::TarXz, ".tar.xz"),
+            (Self::TarXz, ".txz"),
+            (Self::TarZst, ".tar.zst"),
             (Self::Tar, ".tar"),
             (Self::Zip, ".zip"),
+            (Self::Seven, ".7z.001"),
+            (Self::Seven, ".7z"),
+            (Self::Rar, ".rar"),
         ] {
             let (stem, end) = name.split_at(name.len().saturating_sub(suffix.len()));
             if end.eq_ignore_ascii_case(suffix.as_bytes()) {
@@ -110,7 +128,7 @@ impl Format {
         }
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Choose a .zip, .tar, .tar.gz or .tgz archive.",
+            "Choose a ZIP, 7z, RAR, TAR, TAR.GZ, TAR.XZ or TAR.ZST archive.",
         ))
     }
 
@@ -133,6 +151,11 @@ fn folder_name(path: &Path) -> io::Result<&OsStr> {
 fn archive_name(mut path: PathBuf) -> io::Result<PathBuf> {
     if path.extension().is_none() && Format::of(&path).is_err() {
         path.set_extension("zip");
+    }
+    if !Format::of(&path)?.can_create(&path) {
+        return Err(io::Error::other(
+            "Read-only format. Choose ZIP, 7z, TAR, TAR.XZ or TAR.GZ.",
+        ));
     }
     folder_name(&path)?;
     Ok(path)
@@ -164,67 +187,41 @@ use crate::{
 use gtk::{gio, glib, prelude::*};
 use std::{cell::Cell, rc::Rc};
 
-fn submit(
-    jobs: &Jobs,
-    mut paths: crate::directory::SelectedPaths,
-    mut output: PathBuf,
-    extracting: bool,
-) -> io::Result<()> {
-    let source = if extracting {
-        let source = paths.next().ok_or(io::ErrorKind::InvalidInput)?;
-        output.push(folder_name(&source)?);
-        Some(source)
-    } else {
-        output = archive_name(output)?;
-        None
-    };
-    let operation = if extracting {
-        Operation::Extract(output.clone().into())
-    } else {
-        Operation::Compress(output.clone().into())
-    };
-    jobs.enqueue_operation(operation, [output], move |output, cancel, progress| {
-        if output.try_exists()? {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                "Destination already exists. Choose another name or folder.",
-            ));
-        }
-        let mut transfer = Transfer {
-            cancel,
-            progress,
-            buffer: Vec::new(),
-        };
-        if let Some(source) = &source {
-            extract(source, output, &mut transfer)
-        } else {
-            compress(&mut paths, output, &mut transfer)
-        }
-    })?;
-    Ok(())
-}
-
 async fn choose(
     window: gtk::ApplicationWindow,
-    chooser: gtk::FileChooserNative,
+    chooser: Option<gtk::FileChooserNative>,
     jobs: Jobs,
     holding: Rc<Cell<bool>>,
     paths: crate::directory::SelectedPaths,
     extracting: bool,
 ) {
-    let response = chooser.run_future().await;
-    let chosen = chooser
-        .file()
-        .filter(|f| f.is_native())
-        .and_then(|f| f.path());
-    chooser.destroy();
-    if response != gtk::ResponseType::Accept {
-        return;
-    }
-    match chosen
-        .ok_or_else(|| io::Error::other("Choose a local destination"))
-        .and_then(|output| submit(&jobs, paths, output, extracting))
-    {
+    let mut level = create::Level::Default;
+    let chosen = if let Some(chooser) = chooser {
+        let response = chooser.run_future().await;
+        let chosen = chooser
+            .file()
+            .filter(|f| f.is_native())
+            .and_then(|f| f.path());
+        if !extracting {
+            level = match chooser.choice("compression").as_deref() {
+                Some("fast") => create::Level::Fast,
+                Some("balanced") => create::Level::Balanced,
+                _ => create::Level::Default,
+            };
+        }
+        chooser.destroy();
+        if response != gtk::ResponseType::Accept {
+            return;
+        }
+        chosen
+    } else {
+        Some(paths.basenames().0.to_path_buf())
+    };
+    let result = match chosen {
+        Some(output) => request::prepare(&jobs, paths, output, extracting, level).await,
+        None => Err(io::Error::other("Choose a local destination")),
+    };
+    match result {
         Ok(()) => {
             if let Some(app) = window.application() {
                 job_ui::track(&app, &jobs, &holding);
@@ -252,8 +249,11 @@ pub(super) fn install(
     jobs: &Jobs,
     holding: Rc<Cell<bool>>,
 ) {
-    browse::install(window, actions, directory);
-    for (name, extracting) in [("compress", false), ("extract", true)] {
+    for (name, extracting) in [
+        ("compress", false),
+        ("extract", true),
+        ("extract-here", true),
+    ] {
         let action = gio::SimpleAction::new(name, None);
         action.connect_activate(glib::clone!(
             #[weak]
@@ -269,7 +269,18 @@ pub(super) fn install(
                 let Some(paths) = directory.selected_paths(&model.selection()) else {
                     return;
                 };
-                if paths.len() == 0 || (extracting && paths.len() != 1) {
+                if paths.len() == 0 {
+                    return;
+                }
+                if name == "extract-here" {
+                    glib::spawn_future_local(choose(
+                        window,
+                        None,
+                        jobs.clone(),
+                        holding.clone(),
+                        paths,
+                        true,
+                    ));
                     return;
                 }
                 let (title, mode, verb) = if extracting {
@@ -280,7 +291,7 @@ pub(super) fn install(
                     )
                 } else {
                     (
-                        "Save as .zip, .tar, .tar.gz or .tgz",
+                        "Save as .zip, .7z, .tar, .tar.xz, .tar.gz or .tgz",
                         gtk::FileChooserAction::Save,
                         "Compress",
                     )
@@ -296,10 +307,20 @@ pub(super) fn install(
                 let _ = chooser.set_current_folder(directory.file().as_ref());
                 if !extracting {
                     chooser.set_current_name("Archive.zip");
+                    chooser.add_choice(
+                        "compression",
+                        "Compression (except plain TAR)",
+                        &[
+                            ("default", "Format default"),
+                            ("fast", "Fast"),
+                            ("balanced", "Balanced"),
+                        ],
+                    );
+                    chooser.set_choice("compression", "default");
                 }
                 glib::spawn_future_local(choose(
                     window,
-                    chooser,
+                    Some(chooser),
                     jobs.clone(),
                     holding.clone(),
                     paths,
@@ -309,6 +330,21 @@ pub(super) fn install(
         ));
         actions.add_action(&action);
     }
+}
+
+#[cfg(all(test, feature = "content-index"))]
+pub(crate) fn benchmark_zip(source: PathBuf, output: &Path, cancel: &AtomicBool) -> io::Result<()> {
+    compress(
+        std::iter::once(source),
+        output,
+        &mut Transfer {
+            creation: None,
+            reviewed: None,
+            cancel,
+            progress: &mut |_, _| {},
+            buffer: Vec::new(),
+        },
+    )
 }
 
 #[cfg(test)]

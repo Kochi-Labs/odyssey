@@ -4,6 +4,10 @@ use std::{
     io,
     path::{Component, Path, PathBuf},
     rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use futures_channel::mpsc;
@@ -13,6 +17,7 @@ use gtk::{gio, glib, prelude::*};
 use crate::{
     Directory, job_ui,
     jobs::{JobId, Jobs, Operation},
+    transfer_ui,
     trash::{self, Conflict, RestoreError},
 };
 
@@ -243,6 +248,167 @@ async fn choose_restore_folder(actions: Rc<Actions>, key: PathBuf, generation: t
     }
 }
 
+pub(super) fn install_drop(trash: &gtk::Button, jobs: &Jobs) {
+    let target = transfer_ui::drop_target();
+    let jobs = jobs.clone();
+    target.connect_drop(glib::clone!(
+        #[weak]
+        trash,
+        #[upgrade_or]
+        false,
+        move |_, drop, _, _| {
+            let Some(window) = trash.root().and_downcast::<gtk::ApplicationWindow>() else {
+                return false;
+            };
+            let actions = Actions {
+                window: window.downgrade(),
+                jobs: jobs.clone(),
+                holding: Rc::default(),
+                prompts: OnceCell::new(),
+            };
+            let drop = drop.clone();
+            glib::spawn_future_local(async move {
+                let files = transfer_ui::read_drop(&drop)
+                    .await
+                    .and_then(|(_, files)| local_drop(files));
+                transfer_ui::finish_drop(&drop, files.is_ok());
+                if let Some(window) = actions.window.upgrade().filter(|w| w.is_visible()) {
+                    match files {
+                        Ok(paths) => confirm_drop(&window, &actions, paths).await,
+                        Err(message) => actions.submitted(Err(io::Error::other(message))),
+                    }
+                }
+            });
+            true
+        }
+    ));
+    trash.add_controller(target);
+}
+
+fn local_drop(files: Vec<gio::File>) -> Result<Vec<PathBuf>, &'static str> {
+    const INVALID: &str = "Only local files and folders can be dropped on Trash.";
+    let paths = files
+        .into_iter()
+        .map(|file| {
+            if !file.is_native() {
+                return Err(INVALID);
+            }
+            file.path()
+                .filter(|p| p.is_absolute() && p.file_name().is_some())
+                .ok_or(INVALID)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if paths.is_empty()
+        || paths.iter().collect::<std::collections::HashSet<_>>().len() != paths.len()
+    {
+        return Err("Expected a non-empty list of distinct files.");
+    }
+    Ok(paths)
+}
+
+fn trash_prompt(window: &gtk::ApplicationWindow, count: usize) -> gtk::MessageDialog {
+    let dialog = gtk::MessageDialog::builder()
+        .transient_for(window)
+        .destroy_with_parent(true)
+        .modal(true)
+        .text(format!(
+            "Move {count} {} to Trash?",
+            if count == 1 { "item" } else { "items" }
+        ))
+        .build();
+    dialog.add_button("Cancel", gtk::ResponseType::Cancel);
+    dialog.set_default_response(gtk::ResponseType::Cancel);
+    dialog
+}
+
+// Prepare an identity snapshot before enabling the destructive button.
+// Cancel stays available while the worker walks the original path order.
+async fn confirm_batch<T: Send + 'static>(
+    window: &gtk::ApplicationWindow,
+    actions: &Actions,
+    dialog: gtk::MessageDialog,
+    count: usize,
+    mut paths: T,
+    capture: impl FnOnce(&T, &AtomicBool) -> io::Result<trash::review::Review> + Send + 'static,
+) -> Option<(T, Option<trash::review::Review>)> {
+    let limit = crate::undo::MAX_ITEMS;
+    let mut review = None;
+    if count > limit {
+        dialog.set_secondary_text(Some(&format!(
+            "Undo can keep at most the last {limit} verified items. You can restore the others from Trash until it is emptied."
+        )));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let stop = cancelled.clone();
+        let handler = dialog.connect_response(move |dialog, _| {
+            stop.store(true, Ordering::Relaxed);
+            dialog.hide();
+        });
+        dialog.present();
+        let signal = cancelled.clone();
+        let result = gio::spawn_blocking(move || {
+            let review = capture(&paths, &signal);
+            (paths, review)
+        })
+        .await;
+        dialog.disconnect(handler);
+        if cancelled.load(Ordering::Relaxed) || !window.is_visible() {
+            dialog.close();
+            return None;
+        }
+        let Ok((original, Ok(verified))) = result else {
+            dialog.close();
+            actions.submitted(Err(io::Error::other(
+                "Could not verify the selected items. Review the selection and try again.",
+            )));
+            return None;
+        };
+        paths = original;
+        review = Some(verified);
+    }
+    dialog
+        .add_button("Move to Trash", gtk::ResponseType::Accept)
+        .add_css_class("destructive-action");
+    let answer = dialog.run_future().await;
+    dialog.close();
+    (answer == gtk::ResponseType::Accept && window.is_visible()).then_some((paths, review))
+}
+
+async fn confirm_drop(window: &gtk::ApplicationWindow, actions: &Actions, paths: Vec<PathBuf>) {
+    let count = paths.len();
+    let dialog = trash_prompt(window, count);
+    let names = paths
+        .iter()
+        .map(|path| gio::File::for_path(path).parse_name().replace('\n', "\\n"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let label = gtk::Label::builder()
+        .label(names)
+        .xalign(0.)
+        .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
+        .max_width_chars(50)
+        .build();
+    let scroll = gtk::ScrolledWindow::builder()
+        .child(&label)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .max_content_height(240)
+        .propagate_natural_height(true)
+        .build();
+    dialog.content_area().append(&scroll);
+    if let Some((paths, review)) =
+        confirm_batch(window, actions, dialog, count, paths, |files, cancel| {
+            trash::review::Review::capture_drop(files, cancel)
+        })
+        .await
+    {
+        actions.submitted(
+            actions
+                .jobs
+                .enqueue_reviewed_trash(paths.into_iter(), review),
+        );
+    }
+}
+
 pub(super) fn install(
     window: &gtk::ApplicationWindow,
     group: &gio::SimpleActionGroup,
@@ -282,65 +448,34 @@ pub(super) fn install(
                 )));
                 return;
             };
-            let limit = crate::undo::MAX_ITEMS;
-            if paths.len() <= limit {
+            if paths.len() <= crate::undo::MAX_ITEMS {
                 actions.submitted(actions.jobs.enqueue_trash(paths));
                 return;
             }
-            let Some(window) = actions.window.upgrade() else { return };
-            let dialog = gtk::MessageDialog::builder()
-                .transient_for(&window)
-                .destroy_with_parent(true)
-                .modal(true)
-                .text(format!("Move {} items to Trash?", paths.len()))
-                .secondary_text(format!(
-                    "Undo can keep at most the last {limit} verified items. You can restore the others from Trash until it is emptied."
-                ))
-                .build();
-            dialog.add_button("Cancel", gtk::ResponseType::Cancel);
-            dialog.set_default_response(gtk::ResponseType::Cancel);
+            let Some(window) = actions.window.upgrade() else {
+                return;
+            };
             let actions = actions.clone();
             glib::spawn_future_local(async move {
-                use std::sync::{Arc,atomic::{AtomicBool,Ordering}};
-                let cancelled=Arc::new(AtomicBool::new(false));
-                let stop=cancelled.clone();
-                let handler=dialog.connect_response(move |dialog,_| {
-                    stop.store(true, Ordering::Relaxed);
-                    dialog.hide();
-                });
-                dialog.present();
-                let signal=cancelled.clone();
-                let capture=gio::spawn_blocking(move || {
-                    let (folder,names)=paths.basenames();
-                    let review=trash::review::Review::capture(folder,names,&signal);
-                    (paths,review)
-                }).await;
-                dialog.disconnect(handler);
-                if cancelled.load(Ordering::Relaxed) || !window.is_visible() {
-                    dialog.close();
+                let count = paths.len();
+                let dialog = trash_prompt(&window, count);
+                let confirmed =
+                    confirm_batch(&window, &actions, dialog, count, paths, |paths, cancel| {
+                        let (folder, names) = paths.basenames();
+                        trash::review::Review::capture(folder, names, cancel)
+                    })
+                    .await;
+                let Some((paths, review)) = confirmed else {
                     return;
-                }
-                let (paths,review)=match capture {
-                    Ok((paths,Ok(review)))=>(paths,review),
-                    _=>{
-                        dialog.close();
-                        actions.submitted(Err(io::Error::other("Could not verify the selected items. Review the selection and try again.")));
-                        return;
-                    }
                 };
-                dialog.add_button("Move to Trash", gtk::ResponseType::Accept);
-                let answer = dialog.run_future().await;
-                dialog.close();
-                if answer != gtk::ResponseType::Accept || !window.is_visible() {
-                    return;
-                }
-                if !directory.is_ready() || !directory.matches_selection(&model.selection(), &paths) {
+                if !directory.is_ready() || !directory.matches_selection(&model.selection(), &paths)
+                {
                     actions.submitted(Err(io::Error::other(
                         "The selection changed. Review the items and try again.",
                     )));
                     return;
                 }
-                actions.submitted(actions.jobs.enqueue_reviewed_trash(paths,Some(review)));
+                actions.submitted(actions.jobs.enqueue_reviewed_trash(paths, review));
             });
         }
     ));

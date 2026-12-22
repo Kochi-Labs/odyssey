@@ -6,28 +6,41 @@ use gtk::{glib, prelude::*};
 
 use super::SearchBar;
 use crate::directory::{ItemKind, NameMode, SearchOptions};
+use crate::i18n::{mark, tr};
 
 const MODES: [(NameMode, &str, &str); 6] = [
-    (NameMode::Contains, "Contains", "Search by name"),
-    (NameMode::StartsWith, "Starts with", "Name starts with"),
-    (NameMode::EndsWith, "Ends with", "Name ends with"),
-    (NameMode::Exact, "Exact name", "Enter the full name"),
+    (NameMode::Contains, mark("Contains"), mark("Search by name")),
+    (
+        NameMode::StartsWith,
+        mark("Starts with"),
+        mark("Name starts with"),
+    ),
+    (
+        NameMode::EndsWith,
+        mark("Ends with"),
+        mark("Name ends with"),
+    ),
+    (
+        NameMode::Exact,
+        mark("Exact name"),
+        mark("Enter the full name"),
+    ),
     (
         NameMode::Pattern,
-        "Wildcard pattern",
-        "Pattern, e.g. photo-??.png",
+        mark("Wildcard pattern"),
+        mark("Pattern, e.g. photo-??.png"),
     ),
     (
         NameMode::Extension,
-        "Extension",
-        "Extensions, e.g. jpg, png",
+        mark("Extension"),
+        mark("Extensions, e.g. jpg, png"),
     ),
 ];
 const KINDS: [(ItemKind, &str); 4] = [
-    (ItemKind::Any, "All items"),
-    (ItemKind::Files, "Files"),
-    (ItemKind::Folders, "Folders"),
-    (ItemKind::Links, "Symbolic links"),
+    (ItemKind::Any, mark("All items")),
+    (ItemKind::Files, mark("Files")),
+    (ItemKind::Folders, mark("Folders")),
+    (ItemKind::Links, mark("Symbolic links")),
 ];
 
 pub(super) struct Controls {
@@ -40,8 +53,8 @@ pub(super) struct Controls {
 
 pub(super) fn button() -> gtk::MenuButton {
     let button = gtk::MenuButton::builder()
-        .icon_name("preferences-system-symbolic")
-        .tooltip_text("Search options")
+        .icon_name("preferences-other-symbolic")
+        .tooltip_text(tr("Search options"))
         .has_frame(false)
         .build();
     button.set_widget_name("odyssey-search-options");
@@ -68,7 +81,7 @@ fn build(bar: &Rc<SearchBar>) -> Controls {
         content.set_property(edge, 8);
     }
     popover.set_child(Some(&content));
-    let title = gtk::Label::new(Some("Search options"));
+    let title = gtk::Label::new(Some(&tr("Search options")));
     title.add_css_class("heading");
     title.set_xalign(0.);
     content.append(&title);
@@ -77,10 +90,13 @@ fn build(bar: &Rc<SearchBar>) -> Controls {
         .column_spacing(12)
         .row_spacing(8)
         .build();
-    let field = |row, caption, id, choices: &[&str]| {
+    let field = |row, caption: &str, id, choices: &[&str]| {
         let label = gtk::Label::with_mnemonic(caption);
         label.set_xalign(0.);
-        let menu = gtk::DropDown::from_strings(choices);
+        let menu = {
+            let translated: Vec<_> = choices.iter().map(|c| tr(c)).collect();
+            gtk::DropDown::from_strings(&translated.iter().map(|s| s.as_str()).collect::<Vec<_>>())
+        };
         menu.set_widget_name(id);
         menu.set_hexpand(true);
         label.set_mnemonic_widget(Some(&menu));
@@ -88,10 +104,10 @@ fn build(bar: &Rc<SearchBar>) -> Controls {
         fields.attach(&menu, 1, row, 1, 1);
         menu
     };
-    let mode = field(0, "_Name", "odyssey-search-mode", &MODES.map(|m| m.1));
-    let kind = field(1, "_Type", "odyssey-search-kind", &KINDS.map(|k| k.1));
+    let mode = field(0, &tr("_Name"), "odyssey-search-mode", &MODES.map(|m| m.1));
+    let kind = field(1, &tr("_Type"), "odyssey-search-kind", &KINDS.map(|k| k.1));
     content.append(&fields);
-    let case = gtk::CheckButton::with_label("Match case");
+    let case = gtk::CheckButton::with_label(&tr("Match case"));
     content.append(&case);
     let hint = gtk::Label::builder()
         .wrap(true)
@@ -100,7 +116,7 @@ fn build(bar: &Rc<SearchBar>) -> Controls {
         .build();
     hint.add_css_class("dim-label");
     content.append(&hint);
-    let reset = gtk::Button::with_label("Reset options");
+    let reset = gtk::Button::with_label(&tr("Reset options"));
     reset.set_tooltip_text(Some("Keep the search text and restore default options"));
     content.append(&reset);
 
@@ -163,21 +179,23 @@ pub(super) fn sync(bar: &SearchBar) {
     let active = options != SearchOptions::default();
     let mode = MODES.iter().position(|m| m.0 == options.mode).unwrap();
     let kind = KINDS.iter().position(|k| k.0 == options.kind).unwrap();
-    bar.entry.set_placeholder_text(Some(MODES[mode].2));
+    bar.entry.set_placeholder_text(Some(&tr(MODES[mode].2)));
     bar.options.set_has_frame(active);
     if active {
         let case = if options.case_sensitive {
-            " · Match case"
+            format!(" · {}", tr("Match case"))
         } else {
-            ""
+            String::new()
         };
         bar.options.set_tooltip_text(Some(&format!(
-            "Search options · {} · {}{case}",
-            MODES[mode].1, KINDS[kind].1
+            "{} · {} · {}{case}",
+            tr("Search options"),
+            tr(MODES[mode].1),
+            tr(KINDS[kind].1)
         )));
         bar.options.add_css_class("suggested-action");
     } else {
-        bar.options.set_tooltip_text(Some("Search options"));
+        bar.options.set_tooltip_text(Some(&tr("Search options")));
         bar.options.remove_css_class("suggested-action");
     }
     if let Some(controls) = bar.option_controls.get() {
@@ -185,14 +203,14 @@ pub(super) fn sync(bar: &SearchBar) {
         controls.kind.set_selected(kind as u32);
         controls.case.set_active(options.case_sensitive);
         controls.reset.set_sensitive(active);
-        controls.hint.set_label(match options.mode {
+        controls.hint.set_label(&match options.mode {
             NameMode::Pattern => {
-                "Match the full name. Use * for any number of characters or ? for one."
+                tr("Match the full name. Use * for any number of characters or ? for one.")
             }
             NameMode::Extension => {
-                "Separate extensions with commas, e.g. jpg, png. Leading dots are optional."
+                tr("Separate extensions with commas, e.g. jpg, png. Leading dots are optional.")
             }
-            _ => "Leave the name blank to filter by type alone.",
+            _ => tr("Leave the name blank to filter by type alone."),
         });
     }
 }

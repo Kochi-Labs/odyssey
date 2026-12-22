@@ -34,6 +34,8 @@ pub(crate) fn thumbnail(path: &Path, cancel: &gio::Cancellable) -> io::Result<gd
 }
 
 fn load(path: &Path, cancel: &gio::Cancellable, thumbnail: bool) -> io::Result<Content> {
+    #[cfg(test)]
+    crate::tests::scroll::PREVIEWS.hit();
     cancel.set_error_if_cancelled().map_err(io::Error::other)?;
     // Recheck the open descriptor. Between selection and preview the pathname
     // may have been replaced by a link or FIFO.
@@ -124,8 +126,13 @@ impl Read for RemoteReader<'_> {
     }
 }
 
-// A listing may omit size. Only rule out files already known to exceed the budget.
-// The worker always asks for fresh attributes before opening a stream.
+// Skip known oversized images before allocating a ticket or opening a file.
+// Metadata can be missing or stale, so workers still enforce their own limits.
+pub(crate) fn local_image_candidate(info: &gio::FileInfo) -> bool {
+    !info.has_attribute(gio::FILE_ATTRIBUTE_STANDARD_SIZE)
+        || (1..=IMAGE_BYTES as i64).contains(&info.size())
+}
+
 pub(crate) fn thumbnail_candidate(info: &gio::FileInfo) -> bool {
     !info.boolean(gio::FILE_ATTRIBUTE_STANDARD_IS_SYMLINK)
         && !crate::read_denied(info)
@@ -179,6 +186,8 @@ pub(super) fn remote(
     cancel: &gio::Cancellable,
     thumbnail: bool,
 ) -> io::Result<Content> {
+    #[cfg(test)]
+    crate::tests::scroll::PREVIEWS.hit();
     const ATTRIBUTES: &str = "standard::type,standard::is-symlink,standard::size,access::can-read,id::file,etag::value,time::modified,time::modified-usec,time::modified-nsec";
     let query = || {
         file.query_info(

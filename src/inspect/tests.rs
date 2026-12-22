@@ -142,9 +142,9 @@ fn preview_and_thumbnails_apply_exif_and_detect_images_by_content() {
 
 #[test]
 #[ignore = "requires a GTK display and private D-Bus session"]
-fn local_document_cache_is_opt_in_and_identified_as_a_thumbnail() {
+fn local_document_cache_is_used_in_icons_and_identified_as_a_thumbnail() {
     crate::tests::in_private_trash_session(
-        "inspect::tests::local_document_cache_is_opt_in_and_identified_as_a_thumbnail",
+        "inspect::tests::local_document_cache_is_used_in_icons_and_identified_as_a_thumbnail",
         |home| {
             use crate::tests::{find, wait_for};
             use rustix::fs::inotify;
@@ -181,15 +181,32 @@ fn local_document_cache_is_opt_in_and_identified_as_a_thumbnail() {
                 .is_some()
             });
             assert!(rustix::io::read(&reads, &mut events).unwrap() > 0);
+            let button = |label: &str| {
+                find(root, &|b: &gtk::Button| {
+                    b.is_mapped() && b.label().as_deref() == Some(label)
+                })
+            };
+            let failed = || {
+                find(root, &|label: &gtk::Label| {
+                    label.is_mapped()
+                        && label.text() == "Isolated preview unavailable. Try Open With."
+                })
+            };
+            assert!(failed().is_none());
+            button("Preview PDF").unwrap().emit_clicked();
+            wait_for(|| failed().is_some());
+            assert!(button("Open With…").is_some());
+            assert!(
+                find(root, &|p: &gtk::Picture| {
+                    p.is_mapped()
+                        && p.alternative_text().as_deref() == Some("Desktop thumbnail · sample.pdf")
+                })
+                .is_some()
+            );
             page.list.activate_action("inspect.preview", None).unwrap();
             root.activate_action("win.view", Some(&"icons".to_variant()))
                 .unwrap();
             wait_for(|| find(root, &|v: &gtk::GridView| v.is_mapped()).is_some());
-            assert_eq!(
-                rustix::io::read(&reads, &mut events),
-                Err(rustix::io::Errno::WOULDBLOCK)
-            );
-            root.activate_action("win.thumbnails", None).unwrap();
             wait_for(|| {
                 find(root, &|p: &gtk::Image| {
                     p.is_mapped() && p.paintable().is_some_and(|t| t.intrinsic_width() == 2)

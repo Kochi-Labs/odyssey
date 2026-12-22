@@ -41,7 +41,7 @@ fn changed() -> io::Error {
 // A directory's timestamps and size change as we populate it. For a leaf
 // keep the version too, including ctime until rename changes the root's.
 #[derive(Default, PartialEq)]
-struct Stamp {
+pub(super) struct Stamp {
     kind: u32,
     object: [u64; 4],
     version: [u64; 3],
@@ -49,7 +49,7 @@ struct Stamp {
 }
 
 impl Stamp {
-    fn from(meta: &Metadata) -> Self {
+    pub(super) fn from(meta: &Metadata) -> Self {
         let created = meta
             .created()
             .ok()
@@ -69,6 +69,24 @@ impl Stamp {
             stamp.change = [meta.ctime() as u64, meta.ctime_nsec() as u64];
         }
         stamp
+    }
+
+    // Only the published root was renamed. Capture its new ctime before
+    // syncing anything, still requiring every other recorded field.
+    pub(super) fn published(&mut self, meta: &Metadata) -> io::Result<()> {
+        let named = Self::from(meta);
+        self.change = named.change;
+        if *self != named {
+            return Err(changed());
+        }
+        Ok(())
+    }
+
+    pub(super) fn verify(&self, path: &Path) -> io::Result<()> {
+        if *self != Self::from(&fs::symlink_metadata(path)?) {
+            return Err(changed());
+        }
+        Ok(())
     }
 
     fn write(self, out: &mut impl Write) -> io::Result<()> {

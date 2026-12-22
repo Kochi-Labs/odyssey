@@ -1,3 +1,6 @@
+#[cfg(feature = "terminal-panel")]
+pub(crate) mod panel;
+
 use std::{ffi::OsStr, path::PathBuf};
 
 use gtk::{gio, glib, prelude::*};
@@ -34,6 +37,8 @@ fn program(
 }
 
 fn launch(folder: &gio::File, preferred: Option<&OsStr>) -> Result<gio::Subprocess, String> {
+    #[cfg(test)]
+    crate::tests::scroll::TERMINAL.hit();
     let Some(path) = folder.path().filter(|_| folder.is_native()) else {
         return Err("Open in Terminal requires a local folder. Virtual locations such as Trash have no local working directory.".into());
     };

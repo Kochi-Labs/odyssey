@@ -19,6 +19,18 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  translations:
+    runs-on: ubuntu-24.04
+    container: fedora:44
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check Rust extraction, plurals and named placeholders
+        run: |
+          dnf -y install gettext rust findutils diffutils
+          rustc --edition=2024 --test scripts/check-i18n.rs -o /tmp/check-i18n-tests
+          /tmp/check-i18n-tests
+          scripts/check-i18n.sh
+
   core:
     runs-on: ubuntu-24.04
     steps:
@@ -36,7 +48,7 @@ jobs:
       - name: Install GTK and headless test dependencies
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends libgtk-4-dev gvfs gvfs-daemons xvfb xauth dbus-daemon desktop-file-utils appstream
+          sudo apt-get install -y --no-install-recommends libgtk-4-dev gvfs gvfs-daemons xvfb xauth dbus-daemon desktop-file-utils appstream gettext libsqlite3-dev libvte-2.91-gtk4-dev
       - name: Validate launcher and software catalog metadata
         run: |
           desktop-file-validate data/*.desktop
@@ -45,11 +57,32 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: dbus-run-session -- xvfb-run -a cargo +stable test --locked -p odyssey -- --include-ignored --test-threads=1
+      - run: env -u AT_SPI_BUS_ADDRESS -u NO_AT_BRIDGE XDG_RUNTIME_DIR="$(mktemp -d)" GDK_BACKEND=x11 dbus-run-session -- xvfb-run -a cargo +stable test --locked -p odyssey -- --include-ignored --test-threads=1
       - run: cargo +stable build --locked
+      - name: Test staged install, upgrade and removal
+        run: scripts/test-desktop-install.sh
       - name: Validate packaging and desktop release reports
         run: cargo +stable test --locked --example desktop-release --example desktop-install --example package-linux
+      - name: Reject incomplete or regressed benchmark and study evidence
+        run: cargo +stable test --locked --example compare-launch --example quality-gate
+      - name: Test cold and warm desktop activation in an isolated session
+        run: xvfb-run -a scripts/test-desktop-activation.sh
       - run: cargo +stable clippy --locked --workspace --all-targets -- -D warnings
+
+      - name: Check optional components independently
+        run: |
+          cargo +stable check --locked --no-default-features --features content-index
+          cargo +stable check --locked --no-default-features --features terminal-panel
+      - name: Test all optional components with a private display
+        run: |
+          env -u AT_SPI_BUS_ADDRESS -u NO_AT_BRIDGE XDG_RUNTIME_DIR="$(mktemp -d)" GDK_BACKEND=x11 dbus-run-session -- xvfb-run -a cargo +stable test --locked --workspace --all-features -- --include-ignored --test-threads=1
+          cargo +stable clippy --locked --workspace --all-targets --all-features -- -D warnings
+      - name: Check translation catalogs
+        run: |
+          while read -r lang; do
+            msgfmt --check --check-accelerators=_ -o /dev/null "po/$lang.po"
+            msgcmp "po/$lang.po" po/odyssey.pot
+          done < po/LINGUAS
 
   network:
     runs-on: ubuntu-24.04

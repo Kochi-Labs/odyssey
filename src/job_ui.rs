@@ -39,11 +39,7 @@ pub(super) fn install(
     list: &gtk::ListView,
     directory: &Directory,
 ) {
-    let button = gtk::MenuButton::builder()
-        .label("Operations")
-        .tooltip_text("File Operations (Ctrl+J)")
-        .build();
-    recovery::install(&button);
+    let button = recovery::button();
     controls.append(&button);
     let holding = Rc::new(Cell::new(false));
     let panel_hold = holding.clone();
@@ -263,6 +259,8 @@ impl JobRow {
                 format!("Compress to {}", glib::filename_display_name(path))
             }
             Operation::Extract(path) => format!("Extract to {}", glib::filename_display_name(path)),
+            Operation::SaveArchive(path) => format!("Save {}", glib::filename_display_name(path)),
+            Operation::TestArchive(path) => format!("Test {}", glib::filename_display_name(path)),
             Operation::ConvertTo(path) => {
                 format!("Convert image to {}", glib::filename_display_name(path))
             }
@@ -307,7 +305,12 @@ impl JobRow {
             }
         });
         buttons.append(&failures);
-        let retry = matches!(snapshot.operation, Operation::CopyTo(_)).then(|| {
+        let copy = matches!(snapshot.operation, Operation::CopyTo(_));
+        let archive = matches!(
+            snapshot.operation,
+            Operation::Extract(_) | Operation::Compress(_)
+        );
+        let retry = (copy || archive).then(|| {
             let retry = gtk::Button::with_label("Retry Failed");
             let queue = jobs.clone();
             let holding = holding.clone();
@@ -315,7 +318,12 @@ impl JobRow {
                 let Some(window) = button.root().and_downcast::<gtk::ApplicationWindow>() else {
                     return;
                 };
-                match queue.retry_copy(id) {
+                let result = if copy {
+                    queue.retry_copy(id)
+                } else {
+                    queue.retry_archive(id)
+                };
+                match result {
                     Ok(_) => {
                         if let Some(app) = window.application() {
                             track(&app, &queue, &holding);
@@ -325,7 +333,11 @@ impl JobRow {
                         let dialog = gtk::MessageDialog::builder()
                             .transient_for(&window)
                             .modal(true)
-                            .text("Could not retry the copy")
+                            .text(if copy {
+                                "Could not retry the copy"
+                            } else {
+                                "Could not retry the archive operation"
+                            })
                             .secondary_text(error.to_string())
                             .buttons(gtk::ButtonsType::Close)
                             .build();
@@ -364,6 +376,8 @@ impl JobRow {
             Operation::CreateLinks => "linked",
             Operation::Compress(_) => "compressed",
             Operation::Extract(_) => "extracted",
+            Operation::SaveArchive(_) => "saved",
+            Operation::TestArchive(_) => "tested",
             Operation::ConvertTo(_) => "converted",
             Operation::Trash => "trashed",
             Operation::Restore => "restored",
@@ -392,7 +406,15 @@ impl JobRow {
                 let _ = write!(message, "\n{skipped} skipped · select again to copy");
             }
         }
-        if let Some((copied, size)) = snapshot.current_bytes {
+        if let Some(summary) = snapshot.archive_progress {
+            use std::fmt::Write;
+            let _ = write!(
+                message,
+                "\n{} entries · {} processed",
+                summary.members,
+                glib::format_size(summary.bytes)
+            );
+        } else if let Some((copied, size)) = snapshot.current_bytes {
             use std::fmt::Write;
             let _ = write!(
                 message,
@@ -412,8 +434,10 @@ impl JobRow {
             .set_sensitive(snapshot.phase != Phase::Cancelling);
         if let Some(retry) = &self.retry {
             retry.set_visible(
-                (snapshot.failed > 0 || snapshot.interrupted_copy)
-                    && snapshot.phase == Phase::Finished,
+                snapshot.retry_archive
+                    || (matches!(snapshot.operation, Operation::CopyTo(_))
+                        && (snapshot.failed > 0 || snapshot.interrupted_copy)
+                        && snapshot.phase == Phase::Finished),
             );
             retry.set_label(match (snapshot.interrupted_copy, snapshot.failed) {
                 (true, 0) => "Retry Interrupted Item",

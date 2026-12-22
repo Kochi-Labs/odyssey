@@ -1,5 +1,11 @@
+mod batch;
+mod search;
+pub(crate) use batch::edit_selection;
+pub(crate) use search::NoteMatches;
 mod organize;
+pub(crate) use organize::annotate;
 mod stars;
+pub(crate) use stars::MoveIndex;
 #[cfg(test)]
 mod tests;
 use gtk::{gio, glib, prelude::*};
@@ -64,6 +70,23 @@ fn stars_dir() -> PathBuf {
     glib::user_data_dir().join("odyssey/starred")
 }
 
+pub(crate) fn track_move(
+    original: &std::path::Path,
+    target: &std::path::Path,
+    rename: impl FnOnce() -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    stars::track_move(&stars_dir(), original, original, target, None, rename)
+}
+
+pub(crate) fn track_restore(
+    original: &std::path::Path,
+    payload: &std::path::Path,
+    target: &std::path::Path,
+    rename: impl FnOnce() -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    stars::track_move(&stars_dir(), original, payload, target, None, rename)
+}
+
 pub(crate) fn star(directory: &crate::Directory, file: &gio::File) {
     let uri = file.uri();
     let directory = directory.downgrade();
@@ -84,7 +107,7 @@ pub(crate) fn star(directory: &crate::Directory, file: &gio::File) {
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
-enum Place {
+pub(super) enum Place {
     Recent,
     Starred,
 }
@@ -108,7 +131,7 @@ impl Place {
 
     fn title(self) -> &'static str {
         match self {
-            Self::Recent => "Recent",
+            Self::Recent => "Recents",
             Self::Starred => "Starred",
         }
     }
@@ -118,33 +141,32 @@ impl Place {
             Self::Starred => "starred-files",
         }
     }
-}
 
-pub(crate) fn title(folder: &gio::File) -> Option<&'static str> {
-    Place::for_file(folder).map(Place::title)
-}
-
-pub(super) fn append_buttons(menu: &gtk::Box, directory: &crate::Directory) {
-    for (place, icon) in [
-        (Place::Recent, "document-open-recent-symbolic"),
-        (Place::Starred, "starred-symbolic"),
-    ] {
-        let button = super::place_button(place.title(), icon);
-        button.set_action_name(Some(&format!("win.{}", place.action())));
+    pub(super) fn button(self, directory: &crate::Directory) -> gtk::Button {
+        let icon = match self {
+            Self::Recent => "document-open-recent-symbolic",
+            Self::Starred => "starred-symbolic",
+        };
+        let button = super::place_button(self.title(), icon);
+        button.set_action_name(Some(&format!("win.{}", self.action())));
         directory.watch_folder(glib::clone!(
             #[weak]
             button,
             move |directory| {
                 let current = directory.file().as_ref().and_then(Place::for_file);
-                if current == Some(place) {
+                if current == Some(self) {
                     button.add_css_class("current");
                 } else {
                     button.remove_css_class("current");
                 }
             }
         ));
-        menu.append(&button);
+        button
     }
+}
+
+pub(crate) fn title(folder: &gio::File) -> Option<&'static str> {
+    Place::for_file(folder).map(Place::title)
 }
 
 // The page owns the active panel. Action and directory callbacks borrow it weakly,
@@ -179,7 +201,7 @@ pub(crate) fn install(
     directory: &crate::Directory,
     reveal: impl Fn(&gio::File) + 'static,
     content_host: &gtk::Box,
-    set_library_visible: impl Fn(bool) + 'static,
+    show_library: impl Fn(Option<gtk::ListView>) + 'static,
 ) -> LibraryPane {
     let reveal: Rc<dyn Fn(&gio::File)> = Rc::new(reveal);
     let active = Rc::new(RefCell::new(None::<Panel>));
@@ -192,6 +214,24 @@ pub(crate) fn install(
         ));
         actions.add_action(&action);
     }
+    let tag = gio::SimpleAction::new("starred-tag", Some(glib::VariantTy::STRING));
+    tag.connect_activate(glib::clone!(
+        #[weak]
+        directory,
+        #[weak]
+        active,
+        move |_, value| {
+            let Some(tag) = value.and_then(glib::Variant::str) else {
+                return;
+            };
+            directory.open(&gio::File::for_uri(Place::Starred.uri()));
+            let view = active.borrow().as_ref().map(|panel| panel.view.clone());
+            if let Some(filters) = view.as_ref().and_then(|view| view.filters.as_ref()) {
+                filters.show_tag(tag);
+            }
+        }
+    ));
+    actions.add_action(&tag);
     let refresh = actions
         .lookup_action("refresh")
         .and_downcast::<gio::SimpleAction>()
@@ -218,13 +258,15 @@ pub(crate) fn install(
             if let Some(panel) = previous {
                 content_host.remove(&panel.widget);
             }
-            set_library_visible(next.is_some());
             if let Some(place) = next {
                 let panel = open_view(&window, directory, place, reveal.clone());
                 content_host.append(&panel.widget);
                 let list = panel.list.clone();
                 active.replace(Some(panel));
+                show_library(Some(list.clone()));
                 list.grab_focus();
+            } else {
+                show_library(None);
             }
         }
     );
@@ -367,7 +409,7 @@ impl View {
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
             loop {
-                let result = gio::spawn_blocking(|| stars::load(&stars_dir())).await;
+                let result = gio::spawn_blocking(|| stars::all(&stars_dir())).await;
                 let Some(view) = weak.upgrade() else {
                     break;
                 };
@@ -512,14 +554,49 @@ fn open_view(
     let list = gtk::ListView::new(Some(selection.clone()), Some(factory));
     list.add_css_class("odyssey-list");
     list.set_widget_name("odyssey-library-list");
-    content.append(
-        &gtk::ScrolledWindow::builder()
-            .child(&list)
-            .vexpand(true)
-            .build(),
+    let scroll = gtk::ScrolledWindow::builder()
+        .child(&list)
+        .vexpand(true)
+        .build();
+    content.append(&scroll);
+    let status = gtk::Label::builder().wrap(true).build();
+    let empty_icon = crate::finder_icons::image(
+        if place == Place::Recent {
+            "document-open-recent-symbolic"
+        } else {
+            "starred-symbolic"
+        },
+        48,
     );
-    let status = gtk::Label::builder().xalign(0.).wrap(true).build();
-    content.append(&status);
+    empty_icon.add_css_class("dim-label");
+    let message = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    message.append(&empty_icon);
+    message.append(&status);
+    content.append(&message);
+    let update_empty = glib::clone!(
+        #[weak]
+        scroll,
+        #[weak]
+        message,
+        #[weak]
+        empty_icon,
+        #[weak]
+        status,
+        move |model: &gio::ListStore| {
+            let empty = model.n_items() == 0;
+            scroll.set_visible(!empty);
+            message.set_vexpand(empty);
+            message.set_valign(gtk::Align::Center);
+            empty_icon.set_visible(empty);
+            if empty {
+                status.add_css_class("title-3");
+            } else {
+                status.remove_css_class("title-3");
+            }
+        }
+    );
+    update_empty(&model);
+    model.connect_items_changed(move |model, _, _, _| update_empty(model));
     let view = Rc::new(View {
         place,
         items: model,
@@ -534,7 +611,14 @@ fn open_view(
         filters.install(parent, &view, &content);
     }
     let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    content.append(&buttons);
+    buttons.add_css_class("od-library-actions");
+    content.append(
+        &gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Automatic)
+            .vscrollbar_policy(gtk::PolicyType::Never)
+            .child(&buttons)
+            .build(),
+    );
     let open = gtk::Button::with_label("Open");
     let show = gtk::Button::with_label("Show in Folder");
     let forget = gtk::Button::with_label(if place == Place::Recent {
@@ -569,9 +653,19 @@ fn open_view(
         }
     ));
     buttons.append(&forget);
-    let needs_selection = [&open, &show]
-        .into_iter()
-        .chain((place == Place::Starred).then_some(&forget));
+    if place == Place::Starred {
+        selection
+            .bind_property("selected-item", &forget, "sensitive")
+            .transform_to(|_, item: Option<glib::Object>| {
+                Some(
+                    item.and_downcast::<glib::BoxedAnyObject>()
+                        .is_some_and(|row| row.borrow::<stars::Item>().starred),
+                )
+            })
+            .sync_create()
+            .build();
+    }
+    let needs_selection = [&open, &show];
     for button in needs_selection {
         selection
             .bind_property("selected-item", button, "sensitive")
@@ -684,6 +778,9 @@ async fn visit(
     if view.star_read.get() == StarRead::Closed || view.selected().as_deref() != Some(uri) {
         return;
     }
+    let Some(selected) = view.selected_item() else {
+        return;
+    };
     let shareable = can_save(uri);
     let local_details =
         shareable && glib::filename_from_uri(uri).is_ok_and(|(_, host)| host.is_none());
@@ -733,6 +830,18 @@ async fn visit(
             return;
         }
     }
+    let record = selected.clone();
+    let verified = gio::spawn_blocking(move || stars::validate(&record)).await;
+    if view.star_read.get() == StarRead::Closed || view.selected_item().as_ref() != Some(&selected)
+    {
+        return;
+    }
+    if !matches!(verified, Ok(Ok(()))) {
+        view.status.set_label(
+            "The file has changed or is unavailable. Your tags and rating have been kept.",
+        );
+        return;
+    }
     if open_file {
         let ctx = gtk::prelude::WidgetExt::display(parent).app_launch_context();
         match gio::AppInfo::launch_default_for_uri_future(uri, Some(&ctx)).await {
@@ -775,9 +884,9 @@ async fn forget_selected(
             .map(|item| {
                 let location = label_for_uri(&item.uri);
                 (
-                    "Unstar and erase tags and rating?",
+                    "Remove from Starred?",
                     format!(
-                        "{location}\n\nThis permanently removes the tags and rating. The file stays in place."
+                        "{location}\n\nYour tags and rating will be kept. Use “Include unstarred items” to see them."
                     ),
                     "Unstar",
                 )
@@ -810,10 +919,10 @@ async fn forget_selected(
                 .set_label(&format!("Could not clear history: {error}"));
             return;
         }
-    } else if let Some(item) = selected {
+    } else if let Some(item) = selected.filter(|i| i.starred) {
         // The selection can change while the dialog is open. Compare the
         // exact record shown to the user under the store lock before removal.
-        match gio::spawn_blocking(move || stars::update(&stars_dir(), &item, None)).await {
+        match gio::spawn_blocking(move || stars::unstar(&stars_dir(), &item)).await {
             Ok(Ok(())) => (),
             Ok(Err(error)) => {
                 view.status

@@ -22,6 +22,14 @@ const USAGE: &str =
 fn main() -> Result<()> {
     let mut args = env::args_os().skip(1);
     let command = args.next().ok_or(USAGE)?;
+    if command == "uri" {
+        // Used by the private desktop activation test, including paths with spaces and '#'.
+        println!(
+            "{}",
+            glib::filename_to_uri(PathBuf::from(args.next().ok_or("missing path")?), None)?
+        );
+        return Ok(());
+    }
     let mut binary = env::var_os("CARGO_TARGET_DIR")
         .filter(|value| !value.is_empty())
         .map_or_else(
@@ -133,6 +141,20 @@ impl Layout {
     fn apply(&self, source: &Path, remove: bool) -> Result<()> {
         let binary = self.root.join("bin/odyssey");
         let templates = self.templates()?;
+        // Bind catalogs relative to the executable prefix, also when XDG_DATA_HOME
+        // overrides the location of desktop entry files.
+        let catalogs: Vec<_> = include_str!("../po/LINGUAS")
+            .split_whitespace()
+            .map(|lang| {
+                (
+                    lang,
+                    self.root
+                        .join("share/locale")
+                        .join(lang)
+                        .join("LC_MESSAGES/odyssey.mo"),
+                )
+            })
+            .collect();
         let manifest = self.root.join("share/odyssey/desktop-install.json");
         let mut record = self.local.then(|| Change::new(&manifest)).transpose()?;
         let installed: Manifest = if record.as_ref().is_some_and(|m| m.before.is_some()) {
@@ -143,7 +165,12 @@ impl Layout {
             let hashes: Manifest = serde_json::from_reader(record)?;
             // Only accept the exact expected set. No command or removal target
             // is ever taken from the manifest.
-            if hashes.len() != templates.len() + 1
+            // Pre-localization installations have no catalog entries.
+            let locales = catalogs
+                .iter()
+                .filter(|(_, path)| hashes.contains_key(path))
+                .count();
+            if hashes.len() != templates.len() + 1 + locales
                 || !hashes.contains_key(&binary)
                 || templates.iter().any(|(path, _)| !hashes.contains_key(path))
             {
@@ -191,6 +218,30 @@ impl Layout {
         }
         for (path, content) in &templates {
             prepare(path, &mut content.as_bytes(), 0o644)?;
+        }
+        for (lang, path) in &catalogs {
+            if remove {
+                if installed.contains_key(path) {
+                    prepare(path, &mut io::empty(), 0)?;
+                }
+            } else {
+                let po = Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("po")
+                    .join(format!("{lang}.po"));
+                let compiled = Command::new("msgfmt")
+                    .args(["--check", "-o", "-"])
+                    .arg(po)
+                    .output()
+                    .map_err(|e| format!("Cannot run msgfmt. Install gettext: {e}"))?;
+                if !compiled.status.success() {
+                    return Err(format!(
+                        "Invalid {lang} catalog: {}",
+                        String::from_utf8_lossy(&compiled.stderr)
+                    )
+                    .into());
+                }
+                prepare(path, &mut compiled.stdout.as_slice(), 0o644)?;
+            }
         }
         if let Some(mut record) = record.take() {
             if remove {

@@ -47,14 +47,26 @@ impl PageSetup<'_> {
                     if info.file_type() == gio::FileType::Directory && !directory.is_trash() {
                         history.borrow_mut().activated(pos);
                     }
+                    if info.file_type() == gio::FileType::Regular
+                        && crate::archive::can_browse(&directory, pos)
+                        && list
+                            .activate_action("win.open-archive-at", Some(&pos.to_variant()))
+                            .is_ok()
+                    {
+                        return;
+                    }
                     activate_entry(&info, &directory, &status);
                 }
             }
         ));
-        directory
-            .bind_property("status", status, "label")
-            .sync_create()
-            .build();
+        // Counts belong to the optional summary. Keep errors and warnings
+        // available even when the user hides it.
+        status.set_label(&directory.status_message());
+        directory.connect_status_notify(glib::clone!(
+            #[weak]
+            status,
+            move |dir| status.set_label(&dir.status_message())
+        ));
     }
 
     pub(super) fn navigation(&self, controls: &gtk::Box) -> Navigation {
@@ -68,15 +80,18 @@ impl PageSetup<'_> {
             directory,
             FolderHistory::forward,
         );
+        let history_buttons = gtk::Box::builder().css_classes(["od-navigation"]).build();
+        crate::customize::navigation(&history_buttons);
+        controls.append(&history_buttons);
+        self.app.set_accels_for_action("win.up", &["<Alt>Up"]);
         for (label, icon, name, accel) in [
-            ("Back", "go-previous-symbolic", "win.back", "<Alt>Left"),
-            ("Forward", "go-next-symbolic", "win.forward", "<Alt>Right"),
-            ("Up", "go-up-symbolic", "win.up", "<Alt>Up"),
+            ("Back", "finder-back", "win.back", "<Alt>Left"),
+            ("Forward", "finder-forward", "win.forward", "<Alt>Right"),
         ] {
             self.app.set_accels_for_action(name, &[accel]);
             let button: gtk::Button = tool_button(label, icon);
             button.set_action_name(Some(name));
-            controls.append(&button);
+            history_buttons.append(&button);
         }
 
         let up = gio::SimpleAction::new("up", None);
@@ -95,11 +110,13 @@ impl PageSetup<'_> {
             }
         ));
         self.actions.add_action(&up);
+        // Keep the plain tab/window title independent of the linked path markup.
         let title = gtk::Label::builder()
-            .xalign(0.0)
+            .css_classes(["od-window-title"])
+            .xalign(0.)
+            .hexpand(true)
             .single_line_mode(true)
             .ellipsize(gtk::pango::EllipsizeMode::Middle)
-            .css_classes(["odyssey-folder-title"])
             .build();
         let home = glib::home_dir();
         directory.watch_folder(glib::clone!(

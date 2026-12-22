@@ -1,0 +1,320 @@
+{
+  "version": 1,
+  "categories": [
+    {
+      "id": 1,
+      "category": "Ease of use",
+      "scenarios": [
+        "Find a download",
+        "create a folder",
+        "undo a move",
+        "change view"
+      ],
+      "measures": [
+        "Unaided completion",
+        "errors",
+        "actions",
+        "time"
+      ]
+    },
+    {
+      "id": 2,
+      "category": "Visual polish",
+      "scenarios": [
+        "Light",
+        "dark",
+        "high contrast",
+        "compact at 200% text"
+      ],
+      "measures": [
+        "Clipping",
+        "missed controls",
+        "task errors",
+        "user preference"
+      ]
+    },
+    {
+      "id": 3,
+      "category": "Views and navigation",
+      "scenarios": [
+        "Navigate deep folders",
+        "switch layouts",
+        "return to parent",
+        "preserve selection"
+      ],
+      "measures": [
+        "Correct target",
+        "steps",
+        "time"
+      ]
+    },
+    {
+      "id": 4,
+      "category": "Tabs and split panes",
+      "scenarios": [
+        "Open in second pane",
+        "switch panes",
+        "move between panes",
+        "reopen tab"
+      ],
+      "measures": [
+        "Wrong-pane actions",
+        "time",
+        "focus errors"
+      ]
+    },
+    {
+      "id": 5,
+      "category": "Storage and status",
+      "scenarios": [
+        "Empty folder",
+        "changing selection",
+        "two drives",
+        "unavailable capacity"
+      ],
+      "measures": [
+        "Correct volume",
+        "time to accurate reading",
+        "redundant queries"
+      ]
+    },
+    {
+      "id": 6,
+      "category": "File operations",
+      "scenarios": [
+        "Copy tree",
+        "same-drive move",
+        "cross-drive move",
+        "remove to Trash"
+      ],
+      "measures": [
+        "Contents",
+        "time",
+        "CPU",
+        "peak memory"
+      ]
+    },
+    {
+      "id": 7,
+      "category": "Undo and recovery",
+      "scenarios": [
+        "Restore",
+        "redo",
+        "restart after interruption",
+        "conflicting destination"
+      ],
+      "measures": [
+        "Lost or replaced entries",
+        "completion",
+        "recovery actions and time"
+      ]
+    },
+    {
+      "id": 8,
+      "category": "Bulk rename",
+      "scenarios": [
+        "Numbered sequence",
+        "case change",
+        "collision",
+        "interrupted batch"
+      ],
+      "measures": [
+        "Correct names",
+        "unresolved collisions",
+        "steps",
+        "time"
+      ]
+    },
+    {
+      "id": 9,
+      "category": "Search",
+      "scenarios": [
+        "Exact name",
+        "content",
+        "changed file",
+        "cancel under load"
+      ],
+      "measures": [
+        "Precision",
+        "recall",
+        "first correct hit",
+        "completion and cancellation time"
+      ]
+    },
+    {
+      "id": 10,
+      "category": "Organization",
+      "scenarios": [
+        "Bookmark",
+        "tag",
+        "rating",
+        "reopen saved criteria"
+      ],
+      "measures": [
+        "Correct identity",
+        "steps",
+        "time to retrieve intended files"
+      ]
+    },
+    {
+      "id": 11,
+      "category": "Preview",
+      "scenarios": [
+        "Image",
+        "PDF",
+        "video",
+        "rapid selection changes"
+      ],
+      "measures": [
+        "Correct first frame",
+        "latency",
+        "stale output",
+        "peak memory"
+      ]
+    },
+    {
+      "id": 12,
+      "category": "Archives",
+      "scenarios": [
+        "Inspect ZIP",
+        "extract subset",
+        "create TAR",
+        "corrupt input"
+      ],
+      "measures": [
+        "Output manifest",
+        "first useful result",
+        "total time",
+        "peak memory"
+      ]
+    },
+    {
+      "id": 13,
+      "category": "Network",
+      "scenarios": [
+        "SFTP copy",
+        "SMB reconnect",
+        "WebDAV resume",
+        "expired access"
+      ],
+      "measures": [
+        "Correct bytes",
+        "retries",
+        "round trips",
+        "completion time"
+      ]
+    },
+    {
+      "id": 14,
+      "category": "Large-folder efficiency",
+      "scenarios": [
+        "1k",
+        "100k",
+        "1M",
+        "mixed work"
+      ],
+      "measures": [
+        "Correct target",
+        "p95 input delay",
+        "CPU",
+        "peak and settled memory"
+      ]
+    },
+    {
+      "id": 15,
+      "category": "Customization",
+      "scenarios": [
+        "Reorder tools",
+        "hide sidebar entry",
+        "save folder view",
+        "reset"
+      ],
+      "measures": [
+        "Persisted state",
+        "steps",
+        "time",
+        "unrelated changes"
+      ]
+    },
+    {
+      "id": 16,
+      "category": "Extensions",
+      "scenarios": [
+        "Install",
+        "update",
+        "roll back",
+        "remove"
+      ],
+      "measures": [
+        "Successful task",
+        "approval errors",
+        "author effort",
+        "launch overhead"
+      ]
+    },
+    {
+      "id": 17,
+      "category": "Terminal",
+      "scenarios": [
+        "Open here",
+        "change pane",
+        "handle running child",
+        "close"
+      ],
+      "measures": [
+        "Correct working directory",
+        "time",
+        "focus errors",
+        "orphan processes"
+      ]
+    },
+    {
+      "id": 18,
+      "category": "Desktop integration",
+      "scenarios": [
+        "Install",
+        "reveal from browser",
+        "exchange files",
+        "roll back"
+      ],
+      "measures": [
+        "Correct handler",
+        "completion",
+        "actions",
+        "startup cost"
+      ]
+    },
+    {
+      "id": 19,
+      "category": "Accessibility and localization",
+      "scenarios": [
+        "Keyboard-only",
+        "screen reader",
+        "scaled text",
+        "destructive confirmation"
+      ],
+      "measures": [
+        "Completion",
+        "label errors",
+        "focus errors",
+        "comprehension"
+      ]
+    },
+    {
+      "id": 20,
+      "category": "Maturity and deployment",
+      "scenarios": [
+        "Cold start",
+        "repeated session",
+        "long stress",
+        "package upgrade"
+      ],
+      "measures": [
+        "Crashes per hour",
+        "memory growth",
+        "failed activations",
+        "recovery time"
+      ]
+    }
+  ]
+}

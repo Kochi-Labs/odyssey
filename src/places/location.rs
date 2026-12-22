@@ -71,7 +71,7 @@ thread_local! {
     static PROMPTS: RefCell<HashMap<String, WeakShared<SignIn>>> = RefCell::default();
 }
 
-fn mount_key(file: &gio::File) -> String {
+pub(crate) fn mount_key(file: &gio::File) -> String {
     let uri = file.uri();
     let Some((scheme, rest)) = uri.split_once("://") else {
         return uri.into();
@@ -457,26 +457,28 @@ impl Location {
     pub fn action(self: &Rc<Self>) -> gio::SimpleAction {
         let edit = gio::SimpleAction::new("location", None);
         let location = self.clone();
-        edit.connect_activate(move |_, _| {
-            location.cancel();
-            // Never submit a lossy display name as an actual path.
-            let text = location.directory.file().and_then(|file| {
-                if file.is_native() {
-                    file.path()?.to_str().map(String::from)
-                } else if !file.has_uri_scheme("trash") && super::library::title(&file).is_none() {
-                    Some(file.uri().into())
-                } else {
-                    None
-                }
-            });
-            let entry = location.entry();
-            entry.set_text(text.as_deref().unwrap_or(""));
-            location.path.hide();
-            entry.set_visible(true);
-            entry.grab_focus();
-            entry.select_region(0, -1);
-        });
+        edit.connect_activate(move |_, _| location.edit());
         edit
+    }
+
+    pub(super) fn edit(self: &Rc<Self>) {
+        self.cancel();
+        // Never submit a lossy display name as an actual path.
+        let text = self.directory.file().and_then(|file| {
+            if file.is_native() {
+                file.path()?.to_str().map(String::from)
+            } else if !file.has_uri_scheme("trash") && super::library::title(&file).is_none() {
+                Some(file.uri().into())
+            } else {
+                None
+            }
+        });
+        let entry = self.entry();
+        entry.set_text(text.as_deref().unwrap_or(""));
+        self.path.hide();
+        entry.set_visible(true);
+        entry.grab_focus();
+        entry.select_region(0, -1);
     }
 
     fn refresh_on_return(&self) {
@@ -921,6 +923,9 @@ mod tests {
                     Path::new("zeta")
                 );
                 std::fs::write(share.path().join("new"), b"new").unwrap();
+                let refreshed = Rc::new(Cell::new(false));
+                let observed = refreshed.clone();
+                directory.connect_space_refresh(move |_| observed.set(true));
                 let listing = glib::MainContext::default()
                     .block_on(RemoteListing::read(
                         &gio::File::for_path(share.path()),
@@ -929,6 +934,7 @@ mod tests {
                     .unwrap();
                 location.request(remote.clone(), async { Ok(Some(listing)) });
                 wait_for(|| directory.n_items() == 3);
+                assert!(refreshed.get(), "retry at the same URI refreshes space");
                 assert_eq!(reveals.get(), 1);
                 assert_eq!(
                     directory.file_at(1).unwrap().basename().unwrap(),

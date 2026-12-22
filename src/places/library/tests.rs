@@ -104,9 +104,28 @@ fn sidebar_collections_share_the_folder_pane_and_navigation_history() {
             library(&main, "Starred");
             sidebar("Starred");
             let stars = library(&main, "Starred");
-            sidebar("Recent");
-            let recents = library(&main, "Recent");
+            assert_eq!(crate::tests::summary(main.upcast_ref()), "0 items");
+            let view = find(main.upcast_ref(), &|button: &gtk::MenuButton| {
+                button.is_mapped() && button.tooltip_text().as_deref() == Some("View")
+            })
+            .unwrap();
+            view.popup();
+            let menu = view.popover().unwrap();
+            wait_for(|| menu.is_mapped());
+            assert!(
+                find(menu.upcast_ref(), &|label: &gtk::Label| {
+                    label.text() == "Show Status Bar" && label.is_sensitive()
+                })
+                .is_some()
+            );
+            view.popdown();
+            navigate("app.show-status-bar");
+            assert!(crate::tests::summary(main.upcast_ref()).is_empty());
+            navigate("app.show-status-bar");
+            sidebar("Recents");
+            let recents = library(&main, "Recents");
             assert!(!stars.is_mapped());
+            assert_eq!(crate::tests::summary(main.upcast_ref()), "0 items");
             navigate("win.back");
             library(&main, "Starred");
             assert!(!recents.is_mapped());
@@ -115,13 +134,25 @@ fn sidebar_collections_share_the_folder_pane_and_navigation_history() {
             navigate("win.forward");
             library(&main, "Starred");
             navigate("win.forward");
-            let recents = library(&main, "Recent");
+            let recents = library(&main, "Recents");
             sidebar("Home");
             wait_for(|| !recents.is_mapped());
             wait_for(|| dir.file().is_some_and(|f| f.equal(&home_folder)));
             wait_for(|| dir.is_ready());
             navigate("win.back");
-            library(&main, "Recent");
+            library(&main, "Recents");
+
+            sidebar("Red");
+            let stars = library(&main, "Starred");
+            let query = find(stars.upcast_ref(), &|entry: &gtk::SearchEntry| {
+                entry.widget_name() == "odyssey-star-search"
+            })
+            .unwrap();
+            assert_eq!(query.text(), "#Red");
+            sidebar("Blue");
+            assert_eq!(query.text(), "#Blue");
+            sidebar("All Tags…");
+            assert!(query.text().is_empty());
         },
     );
 }
@@ -164,7 +195,7 @@ fn disabled_history_is_neither_read_nor_recorded_and_clearing_needs_confirmation
             let main = app.active_window().unwrap();
             wait_for(|| main.is_mapped());
             gtk::prelude::WidgetExt::activate_action(&main, "win.recent-files", None).unwrap();
-            let recent_panel = library(&main, "Recent");
+            let recent_panel = library(&main, "Recents");
             let model = list(&recent_panel).model().unwrap();
             assert_eq!(model.n_items(), 1);
             manager.remove_item(&file.uri()).unwrap();
@@ -344,7 +375,7 @@ fn default_open_records_success_and_recent_can_reopen_it() {
                 received().lines().count() == 1 && recent().contains(&file.uri().to_string())
             });
             gtk::prelude::WidgetExt::activate_action(&main, "win.recent-files", None).unwrap();
-            let view = library(&main, "Recent");
+            let view = library(&main, "Recents");
             list(&view).emit_by_name::<()>("activate", &[&0u32]);
             wait_for(|| received().lines().count() == 2);
             assert!(view.is_mapped());
@@ -450,7 +481,7 @@ fn sensitive_external_recent_is_displayed_safely_and_only_used_on_open() {
             let main = app.active_window().unwrap();
             wait_for(|| main.is_mapped());
             gtk::prelude::WidgetExt::activate_action(&main, "win.recent-files", None).unwrap();
-            let panel = library(&main, "Recent");
+            let panel = library(&main, "Recents");
             let row_label = || {
                 find(panel.upcast_ref(), &|label: &gtk::Label| {
                     label.text() == public
@@ -712,4 +743,240 @@ fn starred_keeps_failed_edits_and_confirms_unstar_for_the_original_record() {
             main.close();
         },
     );
+}
+
+#[test]
+fn independent_notes_keep_tags_across_star_changes_and_refuse_replacements() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = tmp.path().join("store");
+    let target = tmp.path().join("example");
+    fs::write(&target, "original").unwrap();
+    let uri = gio::File::for_path(&target).uri();
+    let new = stars::for_edit(&store, &uri).unwrap();
+    assert!(!store.exists());
+    let edit = stars::Annotation::parse(5, "Travel, travel, Work").unwrap();
+    stars::update(&store, &new, Some(edit.clone())).unwrap();
+    assert!(stars::load(&store).unwrap().is_empty());
+    assert!(stars::update(&store, &new, Some(edit.clone())).is_err());
+    stars::add(&store, &uri).unwrap();
+    let starred = stars::load(&store).unwrap().pop().unwrap();
+    assert_eq!(starred.annotation, edit);
+    stars::unstar(&store, &starred).unwrap();
+    assert!(stars::unstar(&store, &starred).is_err());
+    assert!(stars::load(&store).unwrap().is_empty());
+    let note = stars::for_edit(&store, &uri).unwrap();
+    assert_eq!(note.annotation, edit);
+    fs::rename(&target, tmp.path().join("old")).unwrap();
+    fs::write(&target, "replacement").unwrap();
+    assert!(stars::for_edit(&store, &uri).is_err());
+    assert!(stars::update(&store, &note, Some(edit)).is_err());
+    assert!(stars::add(&store, &uri).is_err());
+    stars::update(&store, &note, Some(stars::Annotation::default())).unwrap();
+    assert!(stars::all(&store).unwrap().is_empty());
+    assert_eq!(fs::read_to_string(&target).unwrap(), "replacement");
+}
+
+#[test]
+#[ignore = "requires private XDG data and session bus"]
+fn verified_notes_follow_rename_and_undo_but_never_replace_another_note() {
+    in_private_trash_session(
+        "places::library::tests::verified_notes_follow_rename_and_undo_but_never_replace_another_note",
+        |home| {
+            let original = home.join("Original");
+            let target = home.join("Target");
+            let a = gio::File::for_path(&original).uri();
+            let b = gio::File::for_path(&target).uri();
+            fs::write(&original, b"original").unwrap();
+            let store = stars_dir();
+            let annotation = stars::Annotation::parse(3, "Red").unwrap();
+            let note = stars::for_edit(&store, &a).unwrap();
+            stars::update(&store, &note, Some(annotation.clone())).unwrap();
+            fs::hard_link(&original, home.join("link")).unwrap();
+            assert_eq!(stars::all(&store).unwrap().len(), 1);
+            let batch = crate::undo::Batch::rename(original.clone(), target.clone()).unwrap();
+            fs::write(&original, b"replacement").unwrap();
+            assert_eq!(stars::for_edit(&store, &b).unwrap().annotation, annotation);
+            assert_eq!(
+                stars::for_edit(&store, &a).unwrap().annotation,
+                stars::Annotation::default()
+            );
+            assert!(batch.reverse(0, |_| panic!("unexpected commit")).1.is_err());
+            fs::remove_file(&original).unwrap();
+            batch.reverse(0, |_| {}).1.unwrap();
+            assert_eq!(stars::for_edit(&store, &a).unwrap().annotation, annotation);
+            assert_eq!(stars::all(&store).unwrap().len(), 1);
+            stars::add(&store, &b).unwrap();
+            crate::undo::Batch::rename(original, target).unwrap();
+            assert_eq!(stars::all(&store).unwrap().len(), 2);
+            assert_eq!(
+                stars::load(&store).unwrap()[0].annotation,
+                stars::Annotation::default()
+            );
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires a private GTK display and D-Bus"]
+fn unstarred_editor_saves_without_starring_and_tag_filters_are_exact() {
+    in_private_trash_session(
+        "places::library::tests::unstarred_editor_saves_without_starring_and_tag_filters_are_exact",
+        |home| {
+            let app = test_app();
+            let file = home.join("sample");
+            fs::write(&file, "unchanged").unwrap();
+            let dir = crate::Directory::for_folder(&gio::File::for_path(home));
+            let _tabs = crate::show_browser(&app, dir, &crate::jobs::Jobs::default());
+            let main = app.active_window().unwrap();
+            wait_for(|| main.is_mapped());
+            annotate(main.clone().downcast().unwrap(), gio::File::for_path(&file));
+            let editor = || {
+                gtk::Window::list_toplevels()
+                    .into_iter()
+                    .filter_map(|w| w.downcast::<gtk::Dialog>().ok())
+                    .find(|d| d.is_visible() && d.title().as_deref() == Some("Tags & Rating"))
+            };
+            wait_for(|| editor().is_some());
+            let dialog = editor().unwrap();
+            find(dialog.upcast_ref(), &|_: &gtk::Entry| true)
+                .unwrap()
+                .set_text("Redwood, travel");
+            dialog.response(gtk::ResponseType::Accept);
+            wait_for(|| editor().is_none());
+            assert!(stars::load(&stars_dir()).unwrap().is_empty());
+            assert_eq!(stars::all(&stars_dir()).unwrap().len(), 1);
+            gtk::prelude::WidgetExt::activate_action(
+                &main,
+                "win.starred-tag",
+                Some(&"Red".to_variant()),
+            )
+            .unwrap();
+            let panel = library(&main, "Starred");
+            let model = list(&panel).model().unwrap();
+            let query = find(panel.upcast_ref(), &|e: &gtk::SearchEntry| {
+                e.widget_name() == "odyssey-star-search"
+            })
+            .unwrap();
+            wait_for(|| query.text() == "#Red");
+            query.set_text("#REDWOOD");
+            wait_for(|| model.n_items() == 1);
+            query.set_text("#Red");
+            assert_eq!(model.n_items(), 0);
+            assert_eq!(fs::read_to_string(file).unwrap(), "unchanged");
+            main.close();
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires private GTK display and D-Bus"]
+fn batch_editor_cancel_preserves_mixed_ratings_and_save_adds_the_tag() {
+    in_private_trash_session(
+        "places::library::tests::batch_editor_cancel_preserves_mixed_ratings_and_save_adds_the_tag",
+        |home| {
+            let app = test_app();
+            let files = vec![home.join("one"), home.join("two")];
+            for (i, path) in files.iter().enumerate() {
+                fs::write(path, "contents").unwrap();
+                let note = stars::for_edit(&stars_dir(), &gio::File::for_path(path).uri()).unwrap();
+                stars::update(
+                    &stars_dir(),
+                    &note,
+                    Some(stars::Annotation::parse(i as u8 + 1, "Work").unwrap()),
+                )
+                .unwrap();
+            }
+            let before = stars::all(&stars_dir()).unwrap();
+            let main = gtk::ApplicationWindow::builder().application(&app).build();
+            main.present();
+            wait_for(|| main.is_mapped());
+            for response in [gtk::ResponseType::Cancel, gtk::ResponseType::Accept] {
+                let task =
+                    glib::spawn_future_local(edit_selection(main.clone().upcast(), files.clone()));
+                let visible = || {
+                    gtk::Window::list_toplevels()
+                        .into_iter()
+                        .filter_map(|w| w.downcast::<gtk::Dialog>().ok())
+                        .find(|d| {
+                            d.is_visible() && d.title().as_deref() == Some("Tags and Rating…")
+                        })
+                };
+                wait_for(|| visible().is_some());
+                let dialog = visible().unwrap();
+                find(dialog.upcast_ref(), &|_: &gtk::Entry| true)
+                    .unwrap()
+                    .set_text("Travel");
+                dialog.response(response);
+                glib::MainContext::default().block_on(task).unwrap();
+                assert!(visible().is_none());
+                if response == gtk::ResponseType::Cancel {
+                    assert_eq!(stars::all(&stars_dir()).unwrap(), before);
+                }
+            }
+            let after = stars::all(&stars_dir()).unwrap();
+            assert_eq!(after.len(), 2);
+            for (new, old) in after.iter().zip(before) {
+                assert_eq!(new.annotation.rating, old.annotation.rating);
+                assert_eq!(new.annotation.tags, "Work, Travel");
+                assert!(!new.starred);
+            }
+            main.close();
+        },
+    );
+}
+
+#[test]
+fn recursive_filter_checks_identity_exact_tag_rating_and_content() {
+    use crate::{directory::SearchOptions, search};
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("work");
+    let store = tmp.path().join("records");
+    fs::create_dir_all(root.join("nested")).unwrap();
+    for (name, tag, rating, text) in [
+        ("nested/keep.txt", "Straße West, Home", 4, "invoice"),
+        ("nested/excluded.txt", "Straße Western", 5, "invoice"),
+        ("low.txt", "Straße West", 3, "invoice"),
+        ("bad.txt", "Straße West", 5, "unrelated"),
+        ("other.log", "Straße West", 4, "invoice"),
+        ("changed.txt", "Straße West", 5, "invoice"),
+        (".hidden.txt", "Straße West", 5, "invoice"),
+    ] {
+        let path = root.join(name);
+        fs::write(&path, text).unwrap();
+        let uri = gio::File::for_path(&path).uri();
+        let item = stars::for_edit(&store, &uri).unwrap();
+        stars::update(
+            &store,
+            &item,
+            Some(stars::Annotation::parse(rating, tag).unwrap()),
+        )
+        .unwrap();
+    }
+    fs::rename(root.join("changed.txt"), root.join("original")).unwrap();
+    fs::write(root.join("changed.txt"), "invoice").unwrap();
+    let cancel = gio::Cancellable::new();
+    // A v1 record stores a location only. It must stay in Starred for review
+    // and never appear as a verified search result for the next occupant.
+    let legacy = root.join("legacy.txt");
+    fs::write(&legacy, "invoice").unwrap();
+    let uri = gio::File::for_path(&legacy).uri();
+    let key = glib::compute_checksum_for_string(glib::ChecksumType::Sha256, &uri).unwrap();
+    fs::write(
+        store.join(key.as_str()),
+        format!("odyssey-star-v1\n5\nStraße West\n{uri}"),
+    )
+    .unwrap();
+    fs::rename(&legacy, root.join("old")).unwrap();
+    fs::write(&legacy, "invoice").unwrap();
+    assert!(
+        stars::load(&store)
+            .unwrap()
+            .iter()
+            .any(|item| item.uri == uri)
+    );
+    let filter = NoteMatches::read(&store, &root, "STRASSE west", 4, &cancel).unwrap();
+    let hits = search::note_hits(&root, ".txt", SearchOptions::default(), "invoice", &filter);
+    assert_eq!(hits, [root.join("nested/keep.txt")]);
+    cancel.cancel();
+    assert!(NoteMatches::read(&store, &root, "", 1, &cancel).is_err());
 }

@@ -162,6 +162,29 @@ async fn edit_name(
     dialog.set_default_response(gtk::ResponseType::Accept);
     let content = dialog.content_area();
     content.set_spacing(10);
+    accept.add_css_class("suggested-action");
+    let heading = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    let icon = gtk::Image::builder()
+        .accessible_role(gtk::AccessibleRole::Presentation)
+        .pixel_size(36)
+        .build();
+    if creating {
+        icon.set_paintable(Some(&crate::finder_icons::folder_paintable()));
+    } else if !regular {
+        icon.set_icon_name(Some("edit-rename-symbolic"));
+    } else {
+        let (mime, _) = gio::content_type_guess(Some(original), None);
+        if let Some(paper) = crate::finder_icons::document(&mime) {
+            icon.set_paintable(Some(&paper));
+        } else {
+            icon.set_from_gicon(&gio::content_type_get_icon(&mime));
+        }
+    }
+    heading.append(&icon);
+    let title = gtk::Label::new(dialog.title().as_deref());
+    title.add_css_class("title-3");
+    heading.append(&title);
+    content.append(&heading);
     for margin in ["margin-top", "margin-start", "margin-end", "margin-bottom"] {
         content.set_property(margin, 16);
     }
@@ -231,7 +254,9 @@ async fn edit_name(
                         .as_ref()
                         .is_some_and(|n| n.extension() != original.extension()),
             );
-            preview.set_visible(!valid || suffix.is_active());
+            preview.set_visible(
+                (!valid && !text.is_empty() && text != original_name) || suffix.is_active(),
+            );
             if !valid {
                 preview.set_label(if text.is_empty() || text == original_name {
                     "Enter a new name."

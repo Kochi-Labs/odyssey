@@ -1,0 +1,11 @@
+[Action]
+Version=1
+Id=org.example.open-text
+Name=Open text in editor
+Name[de]=Text im Editor öffnen
+Program=/usr/bin/kate
+Arg=--new
+Kind=file
+Mime=text/plain
+MinSelection=1
+MaxSelection=16

@@ -1,6 +1,8 @@
 //! Display changes update only GTK's bounded set of recycled rows.
+mod plugins;
 mod preferences;
-pub(crate) use preferences::appearance;
+mod zoom;
+pub(crate) use preferences::{appearance, customize, icon_layout, status_bar_action};
 
 use std::{
     cell::{Cell, RefCell},
@@ -15,7 +17,7 @@ use super::{
     fields::{self, Widths},
     show_sort_order,
 };
-use crate::{Directory, context_menu::FileMenu};
+use crate::{Directory, context_menu::FileMenu, i18n::tr};
 
 const ICON_SIZES: [i32; 7] = [12, 16, 20, 24, 32, 48, 64];
 const MIN: i8 = -1;
@@ -93,11 +95,21 @@ pub(crate) fn gallery_active(action: &gio::SimpleAction) -> bool {
         .is_some_and(|s| s.str() == Some(Mode::Gallery.key()))
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Layout {
     mode: Mode,
     thumbnails: bool,
     zoom: i8,
+}
+
+impl Default for Layout {
+    fn default() -> Self {
+        Self {
+            mode: Mode::default(),
+            thumbnails: true,
+            zoom: 0,
+        }
+    }
 }
 
 impl Layout {
@@ -125,6 +137,7 @@ pub(crate) struct View {
     grid: Grid,
     name: gtk::Label,
     layout: Cell<Layout>,
+    zoom: gtk::Adjustment,
     revision: Cell<u64>,
     rows: RefCell<Vec<Weak<Columns>>>,
     pub(super) details_dirty: Rc<Cell<bool>>,
@@ -165,7 +178,8 @@ impl View {
         let (headings, name) = column_headings(directory);
         let menu = gio::Menu::new();
         menu.append_section(None, &Mode::menu());
-        menu.append(Some("Image Thumbnails"), Some("win.thumbnails"));
+        menu.append(Some("Icon Layout…"), Some("win.icon-layout"));
+        menu.append(Some("File Thumbnails"), Some("win.thumbnails"));
         menu.append(
             Some("Remote Thumbnails (1 MiB each)"),
             Some("win.remote-thumbnails"),
@@ -175,6 +189,7 @@ impl View {
             grid: Grid::new(directory, hidden, jobs),
             name,
             layout: Cell::default(),
+            zoom: gtk::Adjustment::new(0., MIN.into(), MAX.into(), 1., 1., 0.),
             revision: Cell::default(),
             rows: RefCell::default(),
             details_dirty: Rc::default(),
@@ -230,6 +245,7 @@ impl View {
         };
         let previous_widths = self.visible.replace(widths);
         let previous = self.layout.replace(layout);
+        self.zoom.set_value(layout.zoom.into());
         self.headings.set_visible(layout.mode == Mode::Details);
         self.name.set_margin_start(layout.icon_size() + GUTTER);
         let headings =
@@ -263,9 +279,14 @@ impl View {
     ) {
         let mode = Mode::action();
         if let Some(directory) = self.directory.upgrade() {
-            crate::inspect::install(body, list, &directory, &mode);
+            crate::inspect::install(body, list, &directory, &mode, actions);
+            plugins::install(actions, body, &directory);
         }
-        let thumbnails = gio::SimpleAction::new_stateful("thumbnails", None, &false.to_variant());
+        let thumbnails = gio::SimpleAction::new_stateful(
+            "thumbnails",
+            None,
+            &self.layout.get().thumbnails.to_variant(),
+        );
         thumbnails.set_enabled(false);
         let remote =
             gio::SimpleAction::new_stateful("remote-thumbnails", None, &false.to_variant());
@@ -361,12 +382,11 @@ impl View {
                 view.revision.set(view.revision.get() + 1);
                 view.apply(layout);
                 controls_enabled(layout);
-                let size = [48, 64, 80, 96, 112, 128][(layout.zoom - MIN) as usize];
                 view.grid.apply(
                     &list,
                     layout.mode,
                     layout.thumbnails,
-                    size,
+                    layout.display_size(),
                     focused,
                     take_focus,
                 );
@@ -378,6 +398,7 @@ impl View {
                 }
             }
         );
+        self.connect_zoom(change.clone());
         let restore = change.clone();
         let change = move |layout| change(layout, false);
         Mode::connect(
@@ -439,7 +460,7 @@ impl View {
             zoom.append(Some(label), Some(&name));
             app.set_accels_for_action(&name, shortcuts);
         }
-        self.menu.append_section(None, &zoom);
+        self.menu.append_submenu(Some("Zoom"), &zoom);
         preferences::install(self, app, actions, body, move |layout| {
             restore(layout, true)
         });
@@ -471,18 +492,52 @@ impl View {
         let navigation = gio::Menu::new();
         navigation.append(Some("Refresh Folder"), Some("win.refresh"));
         navigation.append(Some("Toggle Places"), Some("win.toggle-places"));
+        navigation.append(Some(&tr("Show Status Bar")), Some("app.show-status-bar"));
         navigation.append(Some("Appearance…"), Some("win.appearance"));
-        navigation.append(
+        navigation.append(Some("Customize Toolbar…"), Some("win.customize-toolbar"));
+        navigation.append(Some("Customize Sidebar…"), Some("win.customize-sidebar"));
+        navigation.append(Some("Plugins…"), Some("win.plugins"));
+        let tools = gio::Menu::new();
+        tools.append(
             Some("Desktop Integration…"),
             Some("win.desktop-integration"),
         );
-        navigation.append(Some("Find a Command…"), Some("win.commands"));
-        navigation.append(Some("Keyboard Shortcuts"), Some("win.shortcut-guide"));
-        navigation.append(Some("About Odyssey"), Some("win.support"));
+        tools.append(Some("Find a Command…"), Some("win.commands"));
+        tools.append(Some("Keyboard Shortcuts"), Some("win.shortcut-guide"));
+        tools.append(Some("About Odyssey"), Some("win.support"));
+        navigation.append_submenu(Some("Odyssey"), &tools);
         self.menu.append_section(None, &navigation);
-        let button = gtk::MenuButton::builder().label("View").build();
+        let button = crate::icon_menu("View", "finder-group", "view-sort-ascending-symbolic");
+        // The app-wide status toggle also belongs in count-only views.
+        // Keep folder-specific actions out of their menu.
         let menu = self.menu.clone();
-        let button = crate::menu_on_open(button, move || menu.clone());
+        let active_menu = move |body: &gtk::Box| {
+            if body.get_visible() {
+                menu.clone()
+            } else {
+                navigation.clone()
+            }
+        };
+        let button = crate::menu_on_open(
+            button,
+            glib::clone!(
+                #[weak]
+                body,
+                #[strong]
+                active_menu,
+                #[upgrade_or_default]
+                move || active_menu(&body)
+            ),
+        );
+        body.connect_visible_notify(glib::clone!(
+            #[weak]
+            button,
+            move |body| {
+                if let Some(menu) = button.popover().and_downcast::<gtk::PopoverMenu>() {
+                    menu.set_menu_model(Some(&active_menu(body)));
+                }
+            }
+        ));
         controls.append(&button);
         let update = glib::clone!(
             #[weak(rename_to = view)]
@@ -493,11 +548,8 @@ impl View {
             reset,
             #[weak]
             columns,
-            #[weak]
-            button,
             move |body: &gtk::Box| {
                 let visible = body.get_visible();
-                button.set_visible(visible);
                 mode.set_enabled(visible);
                 reset.set_enabled(visible);
                 columns.set_enabled(visible);
@@ -620,7 +672,8 @@ impl View {
                             // on the very next frame, even if scrolling has stopped.
                             let y = list.vadjustment().expect("file scroller").value();
                             let rapid_scroll =
-                                motion.rapid(y, list.height(), clock.frame_counter());
+                                motion.rapid(y, list.height(), clock.frame_counter())
+                                    && view.directory.upgrade().is_some_and(|d| d.is_local());
                             if rapid_scroll {
                                 view.details_dirty.set(true);
                                 clock.request_phase(gtk::gdk::FrameClockPhase::UPDATE);
@@ -717,7 +770,7 @@ pub(crate) fn verify_display(app: &gtk::Application, directory: &Directory) {
     content.append(&scroll);
     let window = gtk::ApplicationWindow::builder()
         .application(app)
-        .default_width(440)
+        .default_width(560)
         .default_height(380)
         .child(&content)
         .build();
@@ -928,6 +981,9 @@ pub(crate) fn verify_display(app: &gtk::Application, directory: &Directory) {
     assert!(selected.equals(&model.selection()));
     assert_eq!(model.n_items(), 100_000);
 
+    // Provide room for both metadata fields after exercising compact widths.
+    window.set_default_size(560, 380);
+    wait_for(|| list.width() > 530 && visible());
     // The same action as View → Details Columns. Traverse from the first
     // checkbox to the width control and switch from Size to Type.
     list.activate_action("win.columns", None).unwrap();

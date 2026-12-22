@@ -4,7 +4,7 @@ use gtk::{gio, glib, prelude::*};
 
 pub(super) fn summary() -> String {
     format!(
-        "Odyssey {}\nGTK {}.{}.{}\nSystem {} {}\nBuild {}",
+        "Odyssey {}\nGTK {}.{}.{}\nSystem {} {}\nBuild {}\nContent index {}\nTerminal panel {}",
         env!("CARGO_PKG_VERSION"),
         gtk::major_version(),
         gtk::minor_version(),
@@ -15,6 +15,16 @@ pub(super) fn summary() -> String {
             "debug assertions on"
         } else {
             "debug assertions off"
+        },
+        if cfg!(feature = "content-index") {
+            "compiled"
+        } else {
+            "omitted"
+        },
+        if cfg!(feature = "terminal-panel") {
+            "compiled"
+        } else {
+            "omitted"
         }
     )
 }

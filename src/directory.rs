@@ -41,6 +41,7 @@ pub(crate) use matcher::FilenameMatcher;
 
 pub(crate) const REMOTE_DETAILS: &str = "odyssey::remote-details";
 pub(crate) const GROUP_HEADING: &str = "odyssey::group-heading";
+const NO_MONITOR: &str = "No change notifications. Press F5 to refresh.";
 
 // Keep filenames in sorted order. GTK requests FileInfo objects only for the
 // rows it needs, and gets the same object while another consumer holds it.
@@ -189,6 +190,7 @@ mod imp {
         pub(super) file: RefCell<Option<gio::File>>,
         #[property(get)]
         pub(super) status: RefCell<String>,
+        pub(super) showing_count: Cell<bool>,
         pub(super) rows: RefCell<Rows>,
         pub(super) selection: glib::WeakRef<FileSelection>,
         pub(super) next_cache_sweep: Cell<usize>,
@@ -254,13 +256,14 @@ mod imp {
     #[glib::derived_properties]
     impl ObjectImpl for Directory {
         fn signals() -> &'static [glib::subclass::Signal] {
-            static SIGNAL: std::sync::OnceLock<[glib::subclass::Signal; 3]> =
+            static SIGNAL: std::sync::OnceLock<[glib::subclass::Signal; 4]> =
                 std::sync::OnceLock::new();
             SIGNAL.get_or_init(|| {
                 [
                     glib::subclass::Signal::builder("sort-applied").build(),
                     glib::subclass::Signal::builder("leaving").build(),
                     glib::subclass::Signal::builder("navigation-cancelled").build(),
+                    glib::subclass::Signal::builder("space-refresh").build(),
                 ]
             })
         }
@@ -455,8 +458,28 @@ impl Directory {
         (positions, hidden)
     }
 
+    pub(super) fn connect_space_refresh(
+        &self,
+        update: impl Fn(&Self) + 'static,
+    ) -> glib::SignalHandlerId {
+        self.connect_closure(
+            "space-refresh",
+            false,
+            glib::closure_local!(move |directory: Directory| update(&directory)),
+        )
+    }
+
+    // A filesystem can change while the visible rows stay identical.
+    // Conversely, filtering and sorting change rows without affecting space.
+    pub(super) fn refresh_space(&self) {
+        if self.is_local() || self.imp().remote.get() {
+            self.emit_by_name::<()>("space-refresh", &[]);
+        }
+    }
+
     pub(super) fn refresh(&self) {
         let Some(folder) = self.file() else { return };
+        self.refresh_space();
         if self.imp().remote.get()
             && let Some(location) = self.imp().location.borrow().upgrade()
         {
@@ -498,6 +521,7 @@ impl Directory {
     // A mapped pane returning to the foreground gets one bounded refresh.
     // No polling while visible, hidden or disconnected.
     pub(crate) fn refresh_on_return(&self) {
+        self.refresh_space();
         let state = self.imp();
         if state.remote.get()
             && state.ready.get()
@@ -516,6 +540,10 @@ impl Directory {
             && !self.is_library()
             && !self.has_error()
         {
+            if self.is_local() {
+                // Direct edits rely on this fallback when no monitor is available.
+                self.refresh_space();
+            }
             self.mark_rescan();
             self.schedule_refresh();
         }
@@ -873,6 +901,9 @@ impl Directory {
                 self.stop();
                 self.mark_rescan();
                 self.monitor_then_scan(folder, listing);
+                // Authentication or retry may have made an earlier, failed
+                // filesystem query possible without changing the URI.
+                self.refresh_space();
             }
             return;
         }
@@ -956,6 +987,7 @@ impl Directory {
         if self.imp().remote.get() && self.has_error() {
             return;
         }
+        self.refresh_space();
         let name = file.basename();
         if matches!(
             event,
@@ -1174,21 +1206,37 @@ impl Directory {
         state.monitor.take();
         // Setup may finish after the rows were published. Preserve a more
         // recent transfer, connection or reveal message in the same footer.
-        if state.remote.get() && state.ready.get() && *state.status.borrow() == self.count_text() {
+        if state.remote.get() && state.ready.get() && state.showing_count.get() {
             self.update_count();
         }
+    }
+
+    // The status bar renders numeric counts itself. Preserve other messages,
+    // including empty-folder explanations and the remote monitor warning.
+    pub(super) fn status_message(&self) -> String {
+        let state = self.imp();
+        if !state.showing_count.get() || self.n_items() == 0 {
+            return self.status();
+        }
+        if state.remote.get() && state.monitor.borrow().is_none() {
+            return NO_MONITOR.into();
+        }
+        String::new()
     }
 
     pub(super) fn update_count(&self) {
         let mut text = self.count_text();
         if self.imp().remote.get() && self.imp().monitor.borrow().is_none() {
-            text.push_str(" · No change notifications. Press F5 to refresh.");
+            text.push_str(" · ");
+            text.push_str(NO_MONITOR);
         }
+        self.imp().showing_count.set(true);
         self.imp().status.replace(text);
         self.notify_status();
     }
 
     pub(super) fn set_status_text(&self, message: &str) {
+        self.imp().showing_count.set(false);
         self.imp().status.replace(message.to_owned());
         self.notify_status();
     }

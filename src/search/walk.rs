@@ -8,6 +8,7 @@ use rustix::{
 };
 
 use super::{Paths, content::Filter};
+use crate::places::library::NoteMatches;
 use crate::{
     directory::{ItemKind, SearchQuery},
     scan::hidden_names,
@@ -57,19 +58,38 @@ pub(super) fn local(
     content: Option<&mut Filter>,
     show_hidden: bool,
     cancel: &gio::Cancellable,
+    emit: impl FnMut(Paths) -> bool,
+) -> usize {
+    filtered(root, query, content, None, show_hidden, cancel, emit)
+}
+
+pub(super) fn filtered(
+    root: PathBuf,
+    query: &SearchQuery,
+    content: Option<&mut Filter>,
+    notes: Option<&NoteMatches>,
+    show_hidden: bool,
+    cancel: &gio::Cancellable,
     mut emit: impl FnMut(Paths) -> bool,
 ) -> usize {
     let utf8 = glib::filename_charsets().0;
     // Select the common matcher once for the entire tree, outside the hot
     // loop. General queries can also filter links, files and directories.
     if utf8 && let Some(literal) = query.literal() {
-        return walk_local(root, content, show_hidden, cancel, &mut emit, |name, _| {
-            literal.matches_filename(name)
-        });
+        return walk_local(
+            root,
+            content,
+            notes,
+            show_hidden,
+            cancel,
+            &mut emit,
+            |name, _| literal.matches_filename(name),
+        );
     }
     walk_local(
         root,
         content,
+        notes,
         show_hidden,
         cancel,
         &mut emit,
@@ -93,6 +113,7 @@ pub(super) fn local(
 fn walk_local(
     root: PathBuf,
     mut content: Option<&mut Filter>,
+    notes: Option<&NoteMatches>,
     show_hidden: bool,
     cancel: &gio::Cancellable,
     emit: &mut dyn FnMut(Paths) -> bool,
@@ -112,8 +133,19 @@ fn walk_local(
     #[cfg(target_os = "linux")]
     let mut buffer = Vec::with_capacity(65_536 + std::mem::align_of::<u64>());
     let mut flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+    // A tree of excluded entries or empty folders may never open a file.
+    // Poll the writer at directory boundaries and in long directory runs.
+    let interrupted = |filter: &mut Option<&mut Filter>| {
+        #[cfg(feature = "content-index")]
+        if let Some(writer) = filter.as_mut().and_then(|f| f.writer.as_mut()) {
+            return writer.checkpoint(cancel).is_err();
+        }
+        #[cfg(not(feature = "content-index"))]
+        let _ = filter;
+        cancel.is_cancelled()
+    };
     while let Some(folder) = pending.pop() {
-        if cancel.is_cancelled() {
+        if interrupted(&mut content) {
             break;
         }
         let opened = match &content {
@@ -157,6 +189,10 @@ fn walk_local(
             skipped += 1;
             continue;
         };
+        // Linux dirent supplies the inode without stat. Delay a bounded number
+        // of low-priority siblings, then verify every one on the same pinned fd.
+        #[cfg(feature = "content-index")]
+        let mut deferred = Vec::new();
         let check_hidden = !hidden.is_empty();
         let mut polled = 0u8;
         loop {
@@ -172,7 +208,7 @@ fn walk_local(
             // Avoid an FFI call per name. Also check cancellation before
             // each flush, buffer refill and fallback metadata read.
             polled = polled.wrapping_add(1);
-            if polled == 0 && cancel.is_cancelled() {
+            if polled == 0 && interrupted(&mut content) {
                 return skipped;
             }
             let entry = match result {
@@ -187,6 +223,12 @@ fn walk_local(
             let name = OsStr::from_bytes(raw.to_bytes());
             if (raw.to_bytes().starts_with(b".") && (!show_hidden || name == "." || name == ".."))
                 || (check_hidden && hidden.contains(name))
+            {
+                continue;
+            }
+            #[cfg(feature = "content-index")]
+            if let Some(writer) = content.as_ref().and_then(|filter| filter.writer.as_ref())
+                && !writer.include(&folder, name)
             {
                 continue;
             }
@@ -206,13 +248,24 @@ fn walk_local(
             }
             // Type filters affect hits only. A file search must still
             // traverse directories that don't match the name or type.
-            if matches(name, kind) {
+            if matches(name, kind) && notes.is_none_or(|set| set.contains(&folder, name)) {
                 if let Some(filter) = &mut content {
                     if kind != FileType::RegularFile {
                         continue;
                     }
                     if cancel.is_cancelled() {
                         return skipped;
+                    }
+                    #[cfg(feature = "content-index")]
+                    if notes.is_none()
+                        && deferred.len() < 4096
+                        && filter
+                            .hints
+                            .as_ref()
+                            .is_some_and(|ids| !ids.contains(&entry.ino()))
+                    {
+                        deferred.push(name.to_owned());
+                        continue;
                     }
                     match filter.matches(&fd, name, cancel) {
                         Ok(true) => (),
@@ -233,6 +286,24 @@ fn walk_local(
                     if !flush(&mut packet) {
                         return skipped;
                     }
+                }
+            }
+        }
+        #[cfg(feature = "content-index")]
+        if let Some(filter) = &mut content {
+            for name in deferred {
+                if cancel.is_cancelled() {
+                    return skipped;
+                }
+                match filter.matches(&fd, &name, cancel) {
+                    Ok(true) => {
+                        packet.push(&folder, &name);
+                        if !flush(&mut packet) {
+                            return skipped;
+                        }
+                    }
+                    Ok(false) => (),
+                    Err(_) => skipped += 1,
                 }
             }
         }

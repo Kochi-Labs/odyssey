@@ -1,5 +1,5 @@
-//! Process-crash recovery only. The kernel retains completed writes across a
-//! process exit. Without fsync, power loss or a kernel crash can lose updates.
+//! Ordinary review hints cover process exit. Cross-drive moves additionally
+//! sync the inactive slot before switching selectors, then sync the directory.
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 use std::{
     fs::{self, File, Metadata},
@@ -110,6 +110,20 @@ impl Record {
     }
 
     pub(super) fn replace(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.write_slot(bytes, false)
+    }
+
+    pub(super) fn checkpoint(&mut self, root: &Path, bytes: &[u8]) -> io::Result<()> {
+        self.write_slot(bytes, true)?;
+        let named = fs::symlink_metadata(root)?;
+        let held = self.dir.metadata()?;
+        if (named.dev(), named.ino()) != (held.dev(), held.ino()) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(())
+    }
+
+    fn write_slot(&mut self, bytes: &[u8], durable: bool) -> io::Result<()> {
         if bytes.len() > MAX_BYTES {
             return Err(io::ErrorKind::InvalidInput.into());
         }
@@ -121,8 +135,42 @@ impl Record {
         if rustix::io::pwritev(&self.file, &parts, start)? != size.len() + bytes.len() {
             return Err(io::ErrorKind::WriteZero.into());
         }
+        if durable {
+            self.file.sync_all()?;
+        }
         // A partial write above can only affect the inactive slot. Commit last.
-        self.select(next, Outcome::Unknown)
+        self.select(next, Outcome::Unknown)?;
+        if durable {
+            self.file.sync_all()?;
+            self.dir.sync_all()?;
+            self.verify(&self.path)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn release(&self) -> io::Result<()> {
+        self.file.unlock()
+    }
+
+    pub(super) fn retire(&self) -> io::Result<()> {
+        self.discard()?;
+        self.dir.sync_all()
+    }
+
+    // Reopen under a fresh lock only for this decision. A review can be
+    // displayed concurrently, including in another Odyssey process.
+    pub(super) fn resolve(
+        &self,
+        expected: &[u8],
+        check: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<()> {
+        let (claimed, data) = Self::open(self.dir.clone(), self.path.clone())?;
+        self.verify(&self.path)?;
+        if data != expected {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        check()?;
+        claimed.retire()
     }
 
     fn select(&mut self, slot: u8, outcome: Outcome) -> io::Result<()> {
