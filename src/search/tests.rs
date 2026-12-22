@@ -260,7 +260,10 @@ fn options_follow_scope_hide_links_preserve_tabs_and_clear_on_reveal() {
             let run = |name| gtk::prelude::WidgetExt::activate_action(&window, name, None).unwrap();
             let page = tabs.initial_page();
             let bar = &page.search;
-            wait_for(|| directory.is_ready() && bar.entry.is_mapped());
+            wait_for(|| directory.is_ready() && bar.toggle.is_mapped());
+            assert!(!bar.entry.is_mapped());
+            bar.toggle.emit_clicked();
+            assert!(bar.entry.is_mapped());
             assert!(bar.options.popover().is_none());
             bar.options.popup();
             let panel = bar.options.popover().unwrap();
@@ -310,9 +313,11 @@ fn options_follow_scope_hide_links_preserve_tabs_and_clear_on_reveal() {
                 })
             };
             done(2);
+            assert_eq!(crate::tests::summary(window.upcast_ref()), "2 items");
             assert_eq!(directory.n_items(), 3);
             case.set_active(true);
             done(1);
+            assert_eq!(crate::tests::summary(window.upcast_ref()), "1 item");
             run("win.show-hidden");
             done(2);
             run("win.filter");
@@ -430,7 +435,7 @@ fn content_search_debounces_respects_case_and_clears_on_scope_change() {
             let tabs = crate::show_browser(&app, directory.clone(), &crate::jobs::Jobs::default());
             let page = tabs.initial_page();
             let bar = &page.search;
-            wait_for(|| directory.is_ready() && bar.entry.is_mapped());
+            wait_for(|| directory.is_ready() && bar.toggle.is_mapped());
             bar.focus(true);
             let panel = bar.panel.borrow().as_ref().unwrap().clone();
             let text = panel.content.as_ref().unwrap();
@@ -438,6 +443,15 @@ fn content_search_debounces_respects_case_and_clears_on_scope_change() {
             text.set_text("unique");
             let done =
                 |n| wait_for(|| panel.active.borrow().is_none() && panel.results.n_items() == n);
+            done(2);
+            let notes = panel.notes.as_ref().unwrap();
+            notes.tag.set_text("Invoices");
+            done(0);
+            notes.tag.set_text("");
+            done(2);
+            notes.rating.set_selected(4);
+            done(0);
+            notes.rating.set_selected(0);
             done(2);
             bar.set_settings(SearchOptions {
                 case_sensitive: true,

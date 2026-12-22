@@ -9,6 +9,7 @@ use std::{
 use gtk::{gio, glib, prelude::*};
 
 use crate::{
+    i18n::tr,
     jobs::Jobs,
     local_recovery::{self, Review},
 };
@@ -32,13 +33,35 @@ thread_local! {
     static BUSY: Cell<bool> = const { Cell::new(false) };
 }
 
-pub(super) fn install(button: &gtk::MenuButton) {
+const NORMAL_ICON: &str = "document-open-recent-symbolic";
+const NORMAL_TITLE: &str = "File Operations (Ctrl+J)";
+
+// Keep the compact toolbar width stable when a review becomes available.
+fn indicate_review(button: &gtk::MenuButton, available: bool) {
+    let (icon, title) = if available {
+        (
+            "dialog-warning-symbolic",
+            "File Operations (Ctrl+J) · Review interrupted operations",
+        )
+    } else {
+        (NORMAL_ICON, NORMAL_TITLE)
+    };
+    button.set_tooltip_text(Some(title));
+    if button.has_property("child") {
+        button.set_property("child", crate::finder_icons::image(icon, 19));
+    } else {
+        button.set_icon_name(icon);
+    }
+}
+
+pub(super) fn button() -> gtk::MenuButton {
+    let button = crate::icon_menu(NORMAL_TITLE, NORMAL_ICON, NORMAL_ICON);
     BUTTONS.with_borrow_mut(|buttons| {
         buttons.retain(|weak| weak.upgrade().is_some());
         buttons.push(button.downgrade());
     });
     if AVAILABLE.get() == Some(true) {
-        button.set_label("Operations · Review");
+        indicate_review(&button, true);
     }
     button.connect_map(|_| {
         if !SCHEDULED.replace(true) {
@@ -49,17 +72,14 @@ pub(super) fn install(button: &gtk::MenuButton) {
             });
         }
     });
+    button
 }
 
 fn announce(available: bool) {
     if AVAILABLE.replace(Some(available)).unwrap_or(false) != available {
         BUTTONS.with_borrow(|buttons| {
             for button in buttons.iter().filter_map(glib::WeakRef::upgrade) {
-                button.set_label(if available {
-                    "Operations · Review"
-                } else {
-                    "Operations"
-                });
+                indicate_review(&button, available);
             }
         });
     }
@@ -106,7 +126,12 @@ pub(super) fn panel(jobs: &Jobs, holding: &Rc<Cell<bool>>) -> gtk::Box {
     panel
 }
 
-fn refresh(dismiss: Option<Arc<Review>>) {
+enum Decision {
+    Dismiss(Arc<Review>),
+    KeepBoth(Arc<Review>),
+}
+
+fn refresh(dismiss: Option<Decision>) {
     if BUSY.replace(true) {
         return;
     }
@@ -116,13 +141,19 @@ fn refresh(dismiss: Option<Arc<Review>>) {
     }
     glib::spawn_future_local(async move {
         let mut error = None;
-        if let Some(record) = dismiss
+        if let Some(decision) = dismiss
             && !matches!(
-                gio::spawn_blocking(move || record.discard()).await,
+                gio::spawn_blocking(move || match decision {
+                    Decision::Dismiss(record) => record.discard(),
+                    Decision::KeepBoth(record) => record.keep_both(),
+                })
+                .await,
                 Ok(Ok(()))
             )
         {
-            error = Some("Could not dismiss the record.");
+            error = Some(tr(
+                "Could not resolve this record. Check both locations and try again.",
+            ));
         }
         if panels().is_empty()
             && let Ok(found) = gio::spawn_blocking(local_recovery::available).await
@@ -138,10 +169,10 @@ fn refresh(dismiss: Option<Arc<Review>>) {
                         RECORDS.replace(records.into_iter().map(Arc::new).collect());
                     }
                 }
-                _ => error = Some("Could not read interrupted operations."),
+                _ => error = Some(tr("Could not read interrupted operations.")),
             }
             for (panel, queue) in panels() {
-                render(&panel, &queue, error);
+                render(&panel, &queue, error.as_deref());
             }
         }
         BUSY.set(false);
@@ -177,7 +208,7 @@ fn render(panel: &gtk::Box, queue: &Queue, error: Option<&str>) {
                 .source
                 .file_name()
                 .unwrap_or(record.source.as_os_str());
-            let title = label(&format!("{} · {name:?}", record.operation));
+            let title = label(&format!("{} · {name:?}", tr(record.operation)));
             title.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
             title.set_lines(1);
             let body = gtk::Box::new(gtk::Orientation::Vertical, 4);
@@ -193,11 +224,12 @@ fn render(panel: &gtk::Box, queue: &Queue, error: Option<&str>) {
             if record.can_restart() {
                 add_restart(&body, queue, record);
             }
+            add_move_review(&body, record);
             let dismiss = gtk::Button::with_label("Dismiss record");
             let record = Arc::downgrade(record);
             dismiss.connect_clicked(move |_| {
                 if let Some(record) = record.upgrade() {
-                    refresh(Some(record));
+                    refresh(Some(Decision::Dismiss(record)));
                 }
             });
             body.append(&dismiss);
@@ -208,6 +240,71 @@ fn render(panel: &gtk::Box, queue: &Queue, error: Option<&str>) {
                     .build(),
             );
         }
+    });
+}
+
+fn add_move_review(body: &gtk::Box, record: &Arc<Review>) {
+    let Some(item) = &record.cross_drive else {
+        return;
+    };
+    let stage = item.stage(record.target.as_ref().unwrap());
+    let stage = label(&format!("{}  {stage:?}", tr("Staging folder")));
+    stage.set_selectable(true);
+    body.append(&stage);
+    let explanation = if item.cleaning {
+        tr(
+            "The copy was published. Some originals may be missing. Inspect both locations before dismissing.",
+        )
+    } else {
+        tr(
+            "Publication may have been interrupted. Inspect both locations and the staging folder. Recovery leaves your files unchanged.",
+        )
+    };
+    body.append(&label(&explanation));
+    let check = gtk::Button::with_label(&tr("Check locations"));
+    let status = label("");
+    let keep = gtk::Button::with_label(&tr("Keep Both"));
+    keep.set_visible(false);
+    body.append(&check);
+    body.append(&status);
+    body.append(&keep);
+    let later = gtk::Button::with_label(&tr("Decide Later"));
+    later.connect_clicked(|button| {
+        if let Some(panel) = button
+            .ancestor(gtk::Popover::static_type())
+            .and_downcast::<gtk::Popover>()
+        {
+            panel.popdown();
+        }
+    });
+    body.append(&later);
+    let weak = Arc::downgrade(record);
+    keep.connect_clicked(move |_| {
+        if let Some(record) = weak.upgrade() {
+            refresh(Some(Decision::KeepBoth(record)));
+        }
+    });
+    let weak = Arc::downgrade(record);
+    let cleaning = item.cleaning;
+    check.connect_clicked(move |button| {
+        let Some(record) = weak.upgrade() else { return };
+        button.set_sensitive(false);
+        keep.set_visible(false);
+        let (button, status, keep) = (button.clone(), status.clone(), keep.clone());
+        glib::spawn_future_local(async move {
+            let matched = matches!(
+                gio::spawn_blocking(move || record.check_move()).await,
+                Ok(Ok(()))
+            );
+            button.set_sensitive(true);
+            keep.set_visible(matched && !cleaning);
+            let message = if matched {
+                tr("Both locations match. Contents were not verified. Inspect both copies manually.")
+            } else {
+                tr("A location changed or is unavailable. Nothing was removed.")
+            };
+            status.set_text(&message);
+        });
     });
 }
 

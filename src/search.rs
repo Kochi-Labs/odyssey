@@ -1,10 +1,13 @@
 //! Both scopes share a filename entry. Only recursive search creates a results
 //! model or starts a worker.
 mod content;
+#[cfg(feature = "content-index")]
+mod index;
 mod options;
 mod results;
 mod walk;
 use crate::directory::{SearchOptions, SearchQuery};
+use crate::i18n::{counts, plural, tr};
 use results::{Paths, Results};
 #[cfg(test)]
 use walk::walk;
@@ -87,7 +90,13 @@ struct Run {
     task: glib::JoinHandle<()>,
 }
 
+struct AnnotationInputs {
+    tag: gtk::SearchEntry,
+    rating: gtk::DropDown,
+}
+
 struct Panel {
+    notes: Option<AnnotationInputs>,
     widget: gtk::Box,
     content: Option<gtk::SearchEntry>,
     list: gtk::ListView,
@@ -103,6 +112,10 @@ impl Drop for Panel {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+fn cancelled_message(n: u32) -> String {
+    counts(&tr("Search cancelled · {count} found"), n, 0)
 }
 
 impl Panel {
@@ -129,6 +142,16 @@ impl Panel {
             .as_ref()
             .map(|entry| entry.text())
             .filter(|s| !s.is_empty());
+        let notes = self.notes.as_ref().and_then(|inputs| {
+            let tag = inputs.tag.text().trim().to_owned();
+            let minimum = inputs.rating.selected();
+            (!tag.is_empty() || minimum != 0).then_some((tag, minimum))
+        });
+        if notes.is_some() && !root.is_native() {
+            self.status
+                .set_label(&tr("Tags and ratings require a local folder"));
+            return;
+        }
         let searching_text = text.is_some();
         if let Some(text) = &text {
             if !root.is_native()
@@ -138,23 +161,24 @@ impl Panel {
                 )
             {
                 self.status
-                    .set_label("Choose Files or All items to search file contents");
+                    .set_label(&tr("Choose Files or All items to search file contents"));
                 return;
             }
             if text.len() > content::MAX_QUERY {
-                self.status.set_label("Use at most 4 KiB of search text");
+                self.status
+                    .set_label(&tr("Use at most 4 KiB of search text"));
                 return;
             }
-        } else if !options.active(&query) {
+        } else if notes.is_none() && !options.active(&query) {
             self.last_edit.set(None);
-            self.status.set_label(if self.content.is_some() {
-                "Enter a name, text or type"
+            self.status.set_label(&if self.content.is_some() {
+                tr("Enter a name, text or type")
             } else {
-                "Enter a name or choose a type"
+                tr("Enter a name or choose a type")
             });
             return;
         }
-        self.status.set_label("Searching…");
+        self.status.set_label(&tr("Searching…"));
         self.cancel.set_sensitive(true);
         let cancel = gio::Cancellable::new();
         let worker_cancel = cancel.clone();
@@ -168,7 +192,7 @@ impl Panel {
         let incoming = matches.clone();
         let weak = Rc::downgrade(self);
         let task = glib::spawn_future_local(async move {
-            if searching_text {
+            if searching_text || notes.is_some() {
                 // Reading many files costs more than matching their names.
                 // Let typing settle before starting any local content I/O.
                 glib::timeout_future(Duration::from_millis(300)).await;
@@ -180,19 +204,49 @@ impl Panel {
             let worker = gio::spawn_blocking(move || {
                 let send = |paths| outgoing.push(paths, &wake);
                 let query = SearchQuery::new(&query, options);
-                if root.is_native() {
-                    let Some(path) = root.path() else { return 1 };
+                let skipped = if root.is_native() {
+                    let Some(path) = root.path() else {
+                        return Ok(1);
+                    };
                     let Ok(mut content) = text
                         .as_deref()
                         .map(|needle| content::Filter::new(&path, needle, options.case_sensitive))
                         .transpose()
                     else {
-                        return 1;
+                        return Ok(1);
                     };
-                    walk::local(path, &query, content.as_mut(), hidden, &worker_cancel, send)
+                    #[cfg(feature = "content-index")]
+                    if let (Some(filter), Some(needle)) = (&mut content, text.as_deref())
+                        && !hidden
+                        && !worker_cancel.is_cancelled()
+                    {
+                        filter.hints = index::lookup(&path, &glib::user_cache_dir(), needle);
+                    }
+                    if let Some((tag, minimum)) = notes {
+                        let Ok(matches) = crate::places::library::NoteMatches::load(
+                            &path,
+                            &tag,
+                            minimum,
+                            &worker_cancel,
+                        ) else {
+                            return Err(());
+                        };
+                        walk::filtered(
+                            path,
+                            &query,
+                            content.as_mut(),
+                            Some(&matches),
+                            hidden,
+                            &worker_cancel,
+                            send,
+                        )
+                    } else {
+                        walk::local(path, &query, content.as_mut(), hidden, &worker_cancel, send)
+                    }
                 } else {
                     walk::remote_query(root, &query, hidden, &worker_cancel, send)
-                }
+                };
+                Ok(skipped)
             });
             let mut slice = Instant::now();
             let mut sparse = false;
@@ -209,7 +263,9 @@ impl Panel {
                 let count = panel.results.n_items();
                 sparse = before > 0 && count.saturating_sub(before) < 32;
                 if count == 1 || slice.elapsed() >= Duration::from_millis(4) {
-                    panel.status.set_label(&format!("Searching… {count} found"));
+                    panel
+                        .status
+                        .set_label(&counts(&tr("Searching… {count} found"), count, 0));
                     drop(panel);
                     // Let GTK service input and render between bursts.
                     glib::timeout_future_with_priority(
@@ -226,11 +282,22 @@ impl Panel {
                 panel.cancel.set_sensitive(false);
                 let count = panel.results.n_items();
                 panel.status.set_label(&match finished {
-                    Ok(0) if count == 0 => "No matches".into(),
-                    Ok(0) => format!("{count} found"),
-                    Ok(n) if searching_text => format!("{count} found · {n} skipped"),
-                    Ok(n) => format!("{count} found, {n} inaccessible items skipped"),
-                    Err(_) => "Search failed".into(),
+                    Ok(Err(())) => tr("Could not load the annotation filter").to_string(),
+                    Ok(Ok(0)) if count == 0 => tr("No matches").to_string(),
+                    Ok(Ok(0)) => counts(&tr("{count} found"), count, 0),
+                    Ok(Ok(n)) if searching_text => {
+                        counts(&tr("{count} found · {skipped} skipped"), count, n)
+                    }
+                    Ok(Ok(n)) => counts(
+                        &plural(
+                            "{count} found, {skipped} inaccessible item skipped",
+                            "{count} found, {skipped} inaccessible items skipped",
+                            n,
+                        ),
+                        count,
+                        n,
+                    ),
+                    Err(_) => tr("Search failed").to_string(),
                 });
             }
         });
@@ -248,13 +315,38 @@ impl Panel {
         list.set_widget_name("odyssey-search-results");
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 8);
         widget.set_vexpand(true);
+        let mut notes = None;
         if let Some(entry) = &content {
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-            let label = gtk::Label::with_mnemonic("_Containing text");
+            let label = gtk::Label::with_mnemonic(&tr("_Containing text"));
             label.set_mnemonic_widget(Some(entry));
             row.append(&label);
             row.append(entry);
             widget.append(&row);
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+            let tag = gtk::SearchEntry::builder()
+                .placeholder_text(tr("Exact tag"))
+                .width_chars(8)
+                .hexpand(true)
+                .build();
+            tag.set_widget_name("odyssey-search-tag");
+            let rating = gtk::DropDown::from_strings(&[
+                &tr("Any rating"),
+                "1 ★ +",
+                "2 ★ +",
+                "3 ★ +",
+                "4 ★ +",
+                "5 ★",
+            ]);
+            rating.set_widget_name("odyssey-search-rating");
+            let label = gtk::Label::with_mnemonic(&tr("_Tag"));
+            label.set_mnemonic_widget(Some(&tag));
+            rating.set_tooltip_text(Some(&tr("Minimum rating")));
+            row.append(&label);
+            row.append(&tag);
+            row.append(&rating);
+            widget.append(&row);
+            notes = Some(AnnotationInputs { tag, rating });
         }
         widget.append(
             &gtk::ScrolledWindow::builder()
@@ -268,18 +360,21 @@ impl Panel {
             .hexpand(true)
             .xalign(0.)
             .wrap(true)
-            .label("Enter a name or choose a type")
+            .label(tr("Enter a name or choose a type"))
             .build();
-        let copy = gtk::Button::with_label("Copy Location (URI)");
-        let show = gtk::Button::with_label("Show in Folder");
-        let cancel = gtk::Button::with_label("Cancel");
+        let copy: gtk::Button =
+            crate::tool_button(&tr("Copy Location (URI)"), "edit-copy-symbolic");
+        let show = gtk::Button::with_label(&tr("Show in Folder"));
+        let cancel = gtk::Button::with_label(&tr("Cancel"));
         cancel.set_sensitive(false);
-        footer.append(&status);
+        widget.append(&status);
+        footer.set_halign(gtk::Align::End);
         footer.append(&cancel);
         footer.append(&copy);
         footer.append(&show);
         widget.append(&footer);
         let panel = Rc::new(Self {
+            notes,
             widget,
             content,
             list,
@@ -296,10 +391,9 @@ impl Panel {
             move |_| {
                 panel.stop();
                 panel.last_edit.set(None);
-                panel.status.set_label(&format!(
-                    "Search cancelled · {} found",
-                    panel.results.n_items()
-                ));
+                panel
+                    .status
+                    .set_label(&cancelled_message(panel.results.n_items()));
             }
         ));
         for (button, sharing) in [(&copy, true), (&show, false)] {
@@ -422,6 +516,7 @@ fn result_rows() -> gtk::SignalListItemFactory {
 }
 
 pub(super) struct SearchBar {
+    pub toggle: gtk::ToggleButton,
     pub entry: gtk::SearchEntry,
     pub scope: gtk::ToggleButton,
     pub options: gtk::MenuButton,
@@ -435,16 +530,14 @@ pub(super) struct SearchBar {
 impl SearchBar {
     pub fn new() -> Rc<Self> {
         let entry = gtk::SearchEntry::builder()
-            .placeholder_text("Search by name")
-            .tooltip_text("Search this folder (Ctrl+F)")
-            .width_chars(8)
-            .max_width_chars(26)
+            .placeholder_text(tr("Search by name"))
+            .tooltip_text(tr("Search this folder (Ctrl+F)"))
+            .width_chars(5)
             .hexpand(true)
-            .halign(gtk::Align::Center)
             .build();
         let scope = gtk::ToggleButton::builder()
-            .label("Subfolders")
-            .tooltip_text("Include subfolders (Ctrl+Shift+F)")
+            .label(tr("Subfolders"))
+            .tooltip_text(tr("Include subfolders (Ctrl+Shift+F)"))
             .build();
         scope.connect_clicked(glib::clone!(
             #[weak]
@@ -453,7 +546,20 @@ impl SearchBar {
                 entry.grab_focus();
             }
         ));
+        let toggle: gtk::ToggleButton = crate::tool_button(&tr("Search (Ctrl+F)"), "finder-search");
+        toggle.connect_clicked(glib::clone!(
+            #[weak]
+            entry,
+            move |button| {
+                if button.is_active() {
+                    entry.grab_focus();
+                } else {
+                    entry.emit_stop_search();
+                }
+            }
+        ));
         Rc::new(Self {
+            toggle,
             entry,
             scope,
             options: options::button(),
@@ -492,6 +598,7 @@ impl SearchBar {
     }
 
     pub fn reset(&self) {
+        self.toggle.set_active(false);
         if !self.has_query() {
             return;
         }
@@ -507,6 +614,7 @@ impl SearchBar {
     }
 
     pub fn focus(&self, recursive: bool) {
+        self.toggle.set_active(true);
         self.scope.set_active(recursive);
         self.entry.grab_focus();
         self.entry.select_region(0, -1);
@@ -539,7 +647,7 @@ impl SearchBar {
         directory: &Directory,
         body: &gtk::Box,
         hidden: &gtk::ToggleButton,
-        show_files: impl Fn(bool) + 'static,
+        show_results: impl Fn(Option<gtk::ListView>) + 'static,
         reveal: impl Fn(&gio::File) + 'static,
     ) {
         self.directory.set(Some(directory));
@@ -575,13 +683,41 @@ impl SearchBar {
                             }
                         ),
                     );
+                    if let Some(inputs) = &panel.notes {
+                        inputs.tag.add_controller(bar.search_keys());
+                        inputs.tag.connect_changed(glib::clone!(
+                            #[weak]
+                            bar,
+                            #[weak]
+                            directory,
+                            move |_| bar.update(&directory)
+                        ));
+                        inputs.tag.connect_stop_search(glib::clone!(
+                            #[weak]
+                            bar,
+                            move |_| bar.entry.emit_stop_search()
+                        ));
+                        inputs.rating.connect_selected_notify(glib::clone!(
+                            #[weak]
+                            bar,
+                            #[weak]
+                            directory,
+                            move |_| bar.update(&directory)
+                        ));
+                    }
+                    #[cfg(feature = "content-index")]
+                    if let Some(path) = directory.local_path() {
+                        index::install(&panel, path);
+                    }
                     body.append(&panel.widget);
                     bar.panel.replace(Some(panel));
                 } else if let Some(panel) = bar.panel.take() {
                     panel.stop();
                     body.remove(&panel.widget);
                 }
-                show_files(!scope.is_active() && !directory.is_library());
+                if !directory.is_library() {
+                    show_results(bar.result_list());
+                }
                 bar.update(&directory);
             }
         ));
@@ -613,6 +749,10 @@ impl SearchBar {
                 if !bar.scope.is_active() {
                     bar.sync_settings(dir.filter_options());
                     let text = dir.filter_text();
+                    // Reopening a tab restores its filter without focusing the entry.
+                    if !text.is_empty() || bar.settings() != SearchOptions::default() {
+                        bar.toggle.set_active(true);
+                    }
                     if bar.entry.text() != text {
                         bar.syncing.set(true);
                         bar.entry.set_text(&text);
@@ -641,12 +781,8 @@ impl SearchBar {
         let entry = gtk::SearchEntry::builder()
             .hexpand(true)
             .width_chars(8)
-            .placeholder_text("Optional · local UTF-8 files up to 8 MiB")
-            .tooltip_text(concat!(
-                "Literal text in local UTF-8 files up to 8 MiB. ",
-                "Match case applies to both fields. ",
-                "Skips links, nested mounts, binary and unreadable files."
-            ))
+            .placeholder_text(tr("Optional · local UTF-8 files up to 8 MiB"))
+            .tooltip_text(tr("Literal text in local UTF-8 files up to 8 MiB. Match case applies to both fields. Skips links, nested mounts, binary and unreadable files."))
             .build();
         entry.set_widget_name("odyssey-search-content");
         entry.add_controller(self.search_keys());
@@ -702,3 +838,29 @@ impl SearchBar {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+pub(crate) fn note_hits(
+    root: &Path,
+    name: &str,
+    options: SearchOptions,
+    text: &str,
+    notes: &crate::places::library::NoteMatches,
+) -> Vec<PathBuf> {
+    let mut hits = Vec::new();
+    let mut filter = content::Filter::new(root, text, false).unwrap();
+    let skipped = walk::filtered(
+        root.to_owned(),
+        &SearchQuery::new(name, options),
+        Some(&mut filter),
+        Some(notes),
+        false,
+        &gio::Cancellable::new(),
+        |paths| {
+            hits.extend((0..paths.len()).map(|i| paths.get(i).unwrap()));
+            true
+        },
+    );
+    assert_eq!(skipped, 0);
+    hits
+}

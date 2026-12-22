@@ -13,7 +13,10 @@ use std::{
 
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 
-use crate::trash::{self, TrashItem};
+use crate::{
+    places::library::track_move,
+    trash::{self, TrashItem},
+};
 
 const MAX_BATCHES: usize = 16;
 pub(crate) const MAX_ITEMS: usize = 100;
@@ -167,12 +170,7 @@ impl Item {
             Change::RestoreNewFolder(item) => self.redo_folder(item, committed)?,
             Change::Rename(current) | Change::Move { current, .. } => {
                 let other = match &self.change {
-                    Change::Move { destination, .. } => {
-                        if !same_object(destination, fs::metadata(current.parent().unwrap())?)? {
-                            return Err(io::Error::other("The destination folder has changed"));
-                        }
-                        destination.as_ref()
-                    }
+                    Change::Move { destination, .. } => destination.as_ref(),
                     _ => parent,
                 };
                 let original = (parent, name);
@@ -182,9 +180,25 @@ impl Item {
                 } else {
                     (changed, original)
                 };
-                self.pins
-                    .verify(&self.original, &fd_path(from.0).join(from.1))?;
-                renameat_with(from.0, from.1, to.0, to.1, RenameFlags::NOREPLACE)?;
+                let (source, target) = if redo {
+                    (&self.original, current)
+                } else {
+                    (current, &self.original)
+                };
+                track_move(source, target, || {
+                    if !same_object(other, fs::metadata(current.parent().unwrap())?)? {
+                        return Err(io::Error::other("The destination folder has changed"));
+                    }
+                    self.pins
+                        .verify(&self.original, &fd_path(from.0).join(from.1))?;
+                    Ok(renameat_with(
+                        from.0,
+                        from.1,
+                        to.0,
+                        to.1,
+                        RenameFlags::NOREPLACE,
+                    )?)
+                })?;
                 if !fs::symlink_metadata(fd_path(to.0).join(to.1))
                     .is_ok_and(|meta| same_object(&self.pins.item, meta).unwrap_or(false))
                 {
@@ -316,15 +330,17 @@ impl Batch {
             Some(folder) => Pins::open_with_parent(original, folder.clone())?,
             None => Pins::open(original)?,
         };
-        source.check()?;
-        pins.verify(original, original)?;
-        renameat_with(
-            pins.parent.as_ref(),
-            original.file_name().ok_or(io::ErrorKind::InvalidInput)?,
-            pins.parent.as_ref(),
-            target.file_name().ok_or(io::ErrorKind::InvalidInput)?,
-            RenameFlags::NOREPLACE,
-        )?;
+        track_move(original, &target, || {
+            source.check()?;
+            pins.verify(original, original)?;
+            Ok(renameat_with(
+                pins.parent.as_ref(),
+                original.file_name().ok_or(io::ErrorKind::InvalidInput)?,
+                pins.parent.as_ref(),
+                target.file_name().ok_or(io::ErrorKind::InvalidInput)?,
+                RenameFlags::NOREPLACE,
+            )?)
+        })?;
         self.record_rename(original, target, pins)
     }
 
@@ -349,7 +365,18 @@ impl Batch {
         // A filesystem operation can still succeed if recording identity
         // fails. In that case do not advertise an unsafe Undo.
         let pins = Pins::open(&original).ok();
-        renameat_with(CWD, &original, CWD, &target, RenameFlags::NOREPLACE)?;
+        track_move(&original, &target, || {
+            if let Some(pins) = &pins {
+                pins.verify(&original, &original)?;
+            }
+            Ok(renameat_with(
+                CWD,
+                &original,
+                CWD,
+                &target,
+                RenameFlags::NOREPLACE,
+            )?)
+        })?;
         let mut batch = Self::default();
         if let Some(pins) = pins
             && pins.verify(&original, &target).is_ok()

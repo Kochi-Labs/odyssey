@@ -1,10 +1,13 @@
+use crate::accessibility::slider_pixels;
 mod fields;
 mod grid;
 mod view;
 use fields::{FIELDS, Field, Widths};
 #[cfg(test)]
 pub(crate) use view::verify_display;
-pub(super) use view::{View, appearance, gallery_active, view_modes};
+pub(super) use view::{
+    View, appearance, customize, gallery_active, icon_layout, status_bar_action, view_modes,
+};
 
 use std::{
     cell::{Cell, OnceCell, RefCell},
@@ -29,6 +32,50 @@ pub(super) fn is_filmstrip(widget: &gtk::Widget) -> bool {
     widget
         .downcast_ref::<gtk::GridView>()
         .is_some_and(|grid| grid.orientation() == gtk::Orientation::Horizontal)
+}
+
+fn bind_folder_icon(icon: &gtk::Image) {
+    let folder = crate::finder_icons::folder_paintable();
+    if icon.paintable().as_ref() != Some(&folder) {
+        icon.set_paintable(Some(&folder));
+    }
+    icon.add_css_class("odyssey-folder-icon");
+}
+
+fn bind_file_icon(icon: &gtk::Image, mime: &str) {
+    icon.remove_css_class("odyssey-folder-icon");
+    // Reuse the icon description, not its pixels. GTK still resolves it
+    // against the current theme, scale and selection on every widget.
+    thread_local! {
+        static ICONS: RefCell<std::collections::HashMap<String, gio::ThemedIcon>> = RefCell::default();
+    }
+    let themed = ICONS.with_borrow_mut(|cache| {
+        if let Some(icon) = cache.get(mime) {
+            return icon.clone();
+        }
+        let icon = file_icon(mime);
+        if cache.len() == 64 {
+            cache.clear();
+        }
+        cache.insert(mime.to_owned(), icon.clone());
+        icon
+    });
+    if icon.gicon().as_ref() != Some(themed.upcast_ref()) {
+        icon.set_from_gicon(&themed);
+    }
+}
+
+fn file_icon(mime: &str) -> gio::ThemedIcon {
+    // Put a recolorable document before GIO's full-color fallbacks.
+    let generic = gio::content_type_get_generic_icon_name(mime);
+    gio::ThemedIcon::from_names(&[
+        &format!("{}-symbolic", mime.replace('/', "-")),
+        &format!(
+            "{}-symbolic",
+            generic.as_deref().unwrap_or("text-x-generic")
+        ),
+        "text-x-generic-symbolic",
+    ])
 }
 
 struct Columns {
@@ -241,27 +288,30 @@ impl Columns {
 
     fn bind_details(&self, info: &gio::FileInfo) {
         if let Some(icon) = self.icon.get() {
-            Self::bind_icon(icon, info);
+            Self::bind_icon(icon, info, &self.name);
         }
         if self.has_fields() {
             self.bind_fields(info);
         }
     }
 
-    fn bind_icon(icon: &gtk::Image, info: &gio::FileInfo) {
-        // Setting an unchanged icon name clears GTK's cached paintable.
+    fn bind_icon(icon: &gtk::Image, info: &gio::FileInfo, name: &gtk::Label) {
         if info.file_type() == gio::FileType::Directory {
-            if icon.icon_name().as_deref() != Some("folder-symbolic") {
-                icon.set_icon_name(Some("folder-symbolic"));
+            bind_folder_icon(icon);
+        } else if let Some(mime) =
+            info.attribute_string(gio::FILE_ATTRIBUTE_STANDARD_FAST_CONTENT_TYPE)
+        {
+            // Empty files have no useful content type. Use the extension
+            // from the bound row. Local metadata queries omit display-name.
+            if mime == "application/x-zerosize" || gio::content_type_is_unknown(&mime) {
+                let (guess, _) = gio::content_type_guess(Some(name.text().as_str()), None);
+                bind_file_icon(icon, &guess);
+            } else {
+                bind_file_icon(icon, &mime);
             }
-            icon.add_css_class("odyssey-folder-icon");
         } else {
             icon.remove_css_class("odyssey-folder-icon");
-            if let Some(content_type) =
-                info.attribute_string(gio::FILE_ATTRIBUTE_STANDARD_FAST_CONTENT_TYPE)
-            {
-                icon.set_from_gicon(&gio::content_type_get_symbolic_icon(&content_type));
-            } else if icon.icon_name().as_deref() != Some("text-x-generic-symbolic") {
+            if icon.icon_name().as_deref() != Some("text-x-generic-symbolic") {
                 icon.set_icon_name(Some("text-x-generic-symbolic"));
             }
         }
@@ -284,32 +334,6 @@ fn file_size(info: &gio::FileInfo) -> Option<glib::GString> {
         return None;
     }
     u64::try_from(info.size()).ok().map(glib::format_size)
-}
-
-// This GTK 4.0 function is exposed by gtk4-rs only with its GTK 4.10
-// Accessible interface bindings. Keep the existing runtime minimum.
-fn set_sort_accessibility(button: &gtk::Button, name: &str, direction: gtk::AccessibleSort) {
-    use glib::translate::IntoGlib;
-    unsafe extern "C" {
-        fn gtk_accessible_update_property(
-            widget: *mut gtk::ffi::GtkAccessible,
-            first: gtk::ffi::GtkAccessibleProperty,
-            ...
-        );
-    }
-    let name = glib::GString::from(name);
-    // SAFETY: GtkButton implements GtkAccessible. Each property is followed
-    // by its expected C type (NUL-terminated string or enum), then -1.
-    unsafe {
-        gtk_accessible_update_property(
-            button.as_ptr().cast(),
-            gtk::ffi::GTK_ACCESSIBLE_PROPERTY_LABEL,
-            name.as_ptr(),
-            gtk::ffi::GTK_ACCESSIBLE_PROPERTY_SORT,
-            direction.into_glib(),
-            -1i32,
-        );
-    }
 }
 
 fn show_sort_order(row: &gtk::Box, order: SortOrder) {
@@ -339,11 +363,11 @@ fn show_sort_order(row: &gtk::Box, order: SortOrder) {
             label.set_label(&format!("{title} {arrow}"));
             let full = format!("{title}, {direction}");
             button.set_tooltip_text(Some(&full));
-            set_sort_accessibility(&button, &full, sort);
+            crate::accessibility::set_sort_accessibility(&button, &full, sort);
         } else {
             label.set_label(title);
             button.set_tooltip_text(Some(title));
-            set_sort_accessibility(&button, title, gtk::AccessibleSort::None);
+            crate::accessibility::set_sort_accessibility(&button, title, gtk::AccessibleSort::None);
         }
     }
     if let Some(title) = hidden {
@@ -352,7 +376,7 @@ fn show_sort_order(row: &gtk::Box, order: SortOrder) {
         label.set_label(&format!("Name   ·   {title} {arrow}"));
         let full = format!("Name, sorted by {title}, {direction}");
         button.set_tooltip_text(Some(&full));
-        set_sort_accessibility(&button, &full, gtk::AccessibleSort::None);
+        crate::accessibility::set_sort_accessibility(&button, &full, gtk::AccessibleSort::None);
     }
 }
 
@@ -588,10 +612,16 @@ impl RowQuery {
         reads: &Rc<DetailReads>,
         rapid_scroll: bool,
     ) {
-        if !columns.content().is_mapped() || self.finished.get() {
+        if self.finished.get() {
             return;
         }
         let busy = self.request.borrow().is_some();
+        // When paging locally the next paint will retry metadata reads.
+        // Only new icons and cancellation still need geometry this frame.
+        if (rapid_scroll && !busy && columns.icon.get().is_some()) || !columns.content().is_mapped()
+        {
+            return;
+        }
         let Some(bounds) = columns.content().compute_bounds(list) else {
             return;
         };
@@ -624,9 +654,13 @@ impl RowQuery {
             return;
         };
         if columns.icon.get().is_none() {
-            Columns::bind_icon(columns.ensure_icon(&item, &info.display_name()), &info);
+            Columns::bind_icon(
+                columns.ensure_icon(&item, &info.display_name()),
+                &info,
+                &columns.name,
+            );
         }
-        if !visible || (rapid_scroll && !info.has_attribute(crate::directory::REMOTE_DETAILS)) {
+        if !visible || rapid_scroll {
             return;
         }
         let Some(file) = info
@@ -807,6 +841,46 @@ pub(super) fn entry_rows(view: &Rc<View>) -> gtk::SignalListItemFactory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires GTK and a private session bus"]
+    fn empty_files_resolve_to_symbolic_type_icons() {
+        crate::tests::in_private_trash_session(
+            "files::tests::empty_files_resolve_to_symbolic_type_icons",
+            |_| {
+                gtk::init().unwrap();
+                let theme = gtk::IconTheme::new();
+                theme.set_theme_name(Some("Adwaita"));
+                let icon = gtk::Image::new();
+                let info = gio::FileInfo::new();
+                info.set_file_type(gio::FileType::Regular);
+                info.set_attribute_string(
+                    gio::FILE_ATTRIBUTE_STANDARD_FAST_CONTENT_TYPE,
+                    "application/x-zerosize",
+                );
+                for name in ["photo.jpg", "unknown"] {
+                    Columns::bind_icon(&icon, &info, &gtk::Label::new(Some(name)));
+                    let resolved = theme.lookup_by_gicon(
+                        &icon.gicon().unwrap(),
+                        20,
+                        1,
+                        gtk::TextDirection::Ltr,
+                        gtk::IconLookupFlags::empty(),
+                    );
+                    assert!(resolved.is_symbolic(), "{name}: {:?}", resolved.icon_name());
+                    if name == "photo.jpg" {
+                        assert!(
+                            resolved
+                                .icon_name()
+                                .unwrap()
+                                .to_string_lossy()
+                                .starts_with("image-")
+                        );
+                    }
+                }
+            },
+        );
+    }
 
     #[test]
     fn native_reads_skip_recycled_rows_and_fill_each_free_slot() {

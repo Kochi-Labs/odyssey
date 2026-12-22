@@ -71,6 +71,10 @@ impl Strip {
         // Only the focused page supplies a toolbar. All other controls and
         // list factories continue to operate on their own page's directory.
         page.places.set_active(false);
+        page.view_switch.set_visible(tab.wide.get());
+        if self.mode == Mode::Columns {
+            page.view_switch.add_css_class("od-column-mode");
+        }
         page.pane.remove(&page.toolbar);
         self.bar.add_child(&page.toolbar);
         self.row.append(&page.content);
@@ -84,6 +88,7 @@ impl Strip {
         let page = self.pages.remove(i);
         page.list
             .insert_action_group("columns", None::<&gio::SimpleActionGroup>);
+        page.view_switch.remove_css_class("od-column-mode");
         self.bar.remove(&page.toolbar);
         self.row.remove(&page.content);
     }
@@ -91,6 +96,9 @@ impl Strip {
 
 pub(super) struct Tab {
     pub content: gtk::Box,
+    files: gtk::Box,
+    #[cfg(feature = "terminal-panel")]
+    pub(super) panel: crate::terminal::panel::Panel,
     pub title: gtk::Label,
     active: RefCell<Rc<Page>>,
     strip: RefCell<Option<Strip>>,
@@ -99,6 +107,7 @@ pub(super) struct Tab {
     switch: gio::SimpleAction,
     open_other: gio::SimpleAction,
     wide: Cell<bool>,
+    show_places: Cell<bool>,
     jobs: Jobs,
 }
 
@@ -111,8 +120,16 @@ impl Tab {
         history: FolderHistory,
     ) -> Rc<Self> {
         let page = Rc::new(crate::browser_page(app, window, directory, jobs, history));
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        #[cfg(feature = "terminal-panel")]
+        let files = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        #[cfg(not(feature = "terminal-panel"))]
+        let files = content.clone();
         let tab = Rc::new(Self {
-            content: gtk::Box::new(gtk::Orientation::Vertical, 0),
+            #[cfg(feature = "terminal-panel")]
+            panel: crate::terminal::panel::Panel::new(&content, &files),
+            content,
+            files,
             title: gtk::Label::builder()
                 .ellipsize(gtk::pango::EllipsizeMode::Middle)
                 .xalign(0.)
@@ -126,9 +143,10 @@ impl Tab {
             switch: gio::SimpleAction::new("switch-pane", None),
             open_other: gio::SimpleAction::new("open-folder-other-pane", None),
             wide: Cell::new(true),
+            show_places: Cell::new(true),
             jobs: jobs.clone(),
         });
-        tab.content.append(&page.content);
+        tab.files.append(&page.content);
         tab.watch(&page);
         tab.update_title(&page);
         for (action, mode) in [(&tab.columns, Mode::Columns), (&tab.split, Mode::Split)] {
@@ -157,6 +175,8 @@ impl Tab {
     }
 
     pub fn stop(&self) {
+        #[cfg(feature = "terminal-panel")]
+        self.panel.stop();
         if let Some(strip) = self.strip.borrow().as_ref() {
             for page in &strip.pages {
                 page.stop();
@@ -168,8 +188,14 @@ impl Tab {
 
     pub fn layout(&self, wide: bool) {
         self.wide.set(wide);
-        if self.strip.borrow().is_none() {
-            self.active().places.set_active(wide);
+        if let Some(strip) = self.strip.borrow().as_ref() {
+            for page in &strip.pages {
+                page.view_switch.set_visible(wide);
+            }
+        } else {
+            let page = self.active();
+            page.view_switch.set_visible(wide);
+            page.places.set_active(wide && self.show_places.get());
         }
     }
 
@@ -227,13 +253,12 @@ impl Tab {
         // Switching layouts always keeps the active page and its history.
         if let Some(mut strip) = self.strip.take() {
             strip.remove(strip.index(&page).unwrap());
-            self.content.remove(&strip.bar);
-            self.content.remove(&strip.scroll);
+            self.files.remove(&strip.bar);
+            self.files.remove(&strip.scroll);
             page.pane.prepend(&page.toolbar);
             page.content.set_width_request(-1);
         } else {
-            self.content.remove(&page.content);
-            self.wide.set(page.places.is_active());
+            self.files.remove(&page.content);
         }
         if let Some(mode) = mode {
             page.content.add_css_class("focused-column");
@@ -242,14 +267,15 @@ impl Tab {
             if let Some(second) = second {
                 strip.append(self, second);
             }
-            self.content.append(&strip.bar);
-            self.content.append(&strip.scroll);
+            self.files.append(&strip.bar);
+            self.files.append(&strip.scroll);
             self.strip.replace(Some(strip));
             self.refresh(&page);
         } else {
             page.content.remove_css_class("focused-column");
-            page.places.set_active(self.wide.get());
-            self.content.append(&page.content);
+            page.places
+                .set_active(self.wide.get() && self.show_places.get());
+            self.files.append(&page.content);
         }
         self.columns
             .set_state(&(mode == Some(Mode::Columns)).to_variant());
@@ -363,6 +389,32 @@ impl Tab {
     }
 
     fn watch(self: &Rc<Self>, page: &Rc<Page>) {
+        // Choosing a file layout leaves the column strip on its focused folder.
+        // Split panes retain independent layouts.
+        if let Some(view) = page
+            .actions
+            .lookup_action("view")
+            .and_downcast::<gio::SimpleAction>()
+        {
+            view.connect_activate(glib::clone!(
+                #[weak(rename_to = tab)]
+                self,
+                #[weak]
+                page,
+                move |_, _| {
+                    if tab.mode() == Some(Mode::Columns) && Rc::ptr_eq(&tab.active(), &page) {
+                        tab.set_view(None, None);
+                    }
+                }
+            ));
+        }
+        // A click or F9 changes the preference. Automatic hides on resize
+        // and split-view entry only change the toggle's active state.
+        page.places.connect_clicked(glib::clone!(
+            #[weak(rename_to = tab)]
+            self,
+            move |button| tab.show_places.set(button.is_active())
+        ));
         page.directory.connect_file_notify(glib::clone!(
             #[weak(rename_to = tab)]
             self,

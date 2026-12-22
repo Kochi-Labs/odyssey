@@ -88,6 +88,7 @@ fn watch_on(
                     break;
                 }
                 Event::Reconcile => {
+                    dir.refresh_space();
                     dir.mark_rescan();
                     dir.schedule_refresh();
                 }

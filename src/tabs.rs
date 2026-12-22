@@ -18,10 +18,12 @@ pub(super) struct Page {
     pub view: Rc<crate::files::View>,
     pub pane: gtk::Box,
     pub toolbar: gtk::Box,
+    pub view_switch: gtk::Box,
     pub history: Rc<RefCell<FolderHistory>>,
     pub content: gtk::Box,
     pub title: gtk::Label,
     pub places: gtk::ToggleButton,
+    pub mounts: Cell<Option<crate::places::MountWatch>>,
     pub list: gtk::ListView,
     pub rows: Rc<crate::context_menu::FileMenu>,
     pub directory: Directory,
@@ -30,6 +32,7 @@ pub(super) struct Page {
 
 impl Page {
     pub(super) fn stop(&self) {
+        self.mounts.take();
         crate::network::unwatch(&self.directory);
         self.directory.stop();
     }
@@ -96,29 +99,58 @@ pub(super) struct Tabs {
 }
 
 pub(super) fn menu() -> gtk::MenuButton {
-    let button = gtk::MenuButton::builder()
-        .icon_name("tab-new-symbolic")
-        .tooltip_text("Tabs")
-        .build();
+    let button = crate::icon_menu("More Actions", "finder-more", "view-more-symbolic");
     crate::menu_on_open(button, || {
         let items = gio::Menu::new();
+        let create = gio::Menu::new();
+        create.append(Some("New Folder…"), Some("win.new-folder"));
+        create.append(Some("New Tab"), Some("win.new-tab"));
+        create.append(Some("New Window"), Some("win.new-window"));
+        items.append_section(None, &create);
+
+        let files = gio::Menu::new();
+        for (title, action) in [
+            ("Get Info", "win.properties"),
+            ("Quick Look", "win.preview"),
+            ("Rename…", "win.rename"),
+            ("Compress…", "win.compress"),
+            ("Copy Path", "win.copy-location"),
+            ("Move to Trash", "win.move-to-trash"),
+        ] {
+            files.append(Some(title), Some(action));
+        }
+        items.append_section(None, &files);
+
+        let panes = gio::Menu::new();
         for (title, action) in [
             ("Split View", "win.split-view"),
             ("Switch Pane", "win.switch-pane"),
             ("Open Folder in Other Pane", "win.open-folder-other-pane"),
             ("Column View", "win.column-view"),
-            ("New Window", "win.new-window"),
-            ("New Tab", "win.new-tab"),
-            ("Reopen Closed Tab", "win.reopen-tab"),
+        ] {
+            panes.append(Some(title), Some(action));
+        }
+        #[cfg(feature = "terminal-panel")]
+        panes.append(
+            Some(&crate::i18n::tr("Terminal Panel")),
+            Some("win.terminal-panel"),
+        );
+        let tabs = gio::Menu::new();
+        for (title, action) in [
             ("Search Open Tabs…", "win.search-tabs"),
             ("Previous Tab", "win.previous-tab"),
             ("Next Tab", "win.next-tab"),
             ("Move Tab Left", "win.move-tab-left"),
             ("Move Tab Right", "win.move-tab-right"),
+            ("Reopen Closed Tab", "win.reopen-tab"),
             ("Close Tab", "win.close-tab"),
         ] {
-            items.append(Some(title), Some(action));
+            tabs.append(Some(title), Some(action));
         }
+        let navigation = gio::Menu::new();
+        navigation.append_submenu(Some("Panes"), &panes);
+        navigation.append_submenu(Some("Tabs"), &tabs);
+        items.append_section(None, &navigation);
         items
     })
 }
@@ -130,6 +162,7 @@ pub(super) fn install(
     jobs: &Jobs,
 ) -> Rc<Tabs> {
     let book = gtk::Notebook::builder()
+        .css_classes(["odyssey-tabs"])
         .show_border(false)
         .show_tabs(false)
         .scrollable(true)
@@ -150,13 +183,45 @@ pub(super) fn install(
         tabs,
         #[upgrade_or]
         glib::Propagation::Proceed,
-        move |_| {
+        move |_window| {
+            #[cfg(feature = "terminal-panel")]
+            if crate::terminal::panel::guard(
+                _window.upcast_ref(),
+                &tabs.pages.borrow(),
+                glib::clone!(
+                    #[weak(rename_to = window)]
+                    _window,
+                    move || window.close()
+                ),
+            ) {
+                return glib::Propagation::Stop;
+            }
             for tab in tabs.pages.borrow().iter() {
                 tab.stop();
             }
             glib::Propagation::Proceed
         }
     ));
+    #[cfg(feature = "terminal-panel")]
+    {
+        let keys = gtk::EventControllerKey::new();
+        keys.set_name(Some("odyssey-terminal"));
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        keys.connect_key_pressed(glib::clone!(
+            #[weak]
+            tabs,
+            #[upgrade_or]
+            glib::Propagation::Proceed,
+            move |keys, key, _, modifiers| {
+                let Some(index) = tabs.book.current_page() else {
+                    return glib::Propagation::Proceed;
+                };
+                let tab = tabs.pages.borrow()[index as usize].clone();
+                crate::terminal::panel::Panel::key(&tab, keys, key, modifiers)
+            }
+        ));
+        window.add_controller(keys);
+    }
     // One controller per window, independent of list length and tab count.
     let middle = gtk::GestureClick::new();
     middle.set_button(gtk::gdk::BUTTON_MIDDLE);
@@ -211,24 +276,23 @@ pub(super) fn install(
             page.install_actions(&window);
         }
     ));
-    // A single surface listener serves all pages, including future ones.
-    window.connect_realize(glib::clone!(
+    // A requested size is clamped to the current minimum before surface
+    // layout. Collapse the controls early for restored and programmatic sizes.
+    window.connect_default_width_notify(glib::clone!(
+        #[weak]
+        tabs,
+        move |window| tabs.layout(window.default_width())
+    ));
+    // GTK updates default-width for a normal resize. Maximizing is the
+    // exception: it preserves the last unmaximized size for restoration.
+    window.connect_maximized_notify(glib::clone!(
         #[weak]
         tabs,
         move |window| {
-            if let Some(surface) = window.surface() {
-                surface.connect_layout(glib::clone!(
-                    #[weak]
-                    tabs,
-                    move |_, width, _| {
-                        let wide = width >= 700;
-                        if tabs.wide.replace(Some(wide)) != Some(wide) {
-                            for page in tabs.pages.borrow().iter() {
-                                page.layout(wide);
-                            }
-                        }
-                    }
-                ));
+            if window.is_maximized() {
+                tabs.layout(window.width().max(820));
+            } else {
+                tabs.layout(window.default_width());
             }
         }
     ));
@@ -269,6 +333,8 @@ pub(super) fn install(
         ("reopen-tab", &["<Control><Shift>t"]),
         ("open-folder-tab", &["<Control>Return"]),
         ("open-background-tab", &[]),
+        #[cfg(feature = "terminal-panel")]
+        ("terminal-panel", &[]),
         ("next-tab", &["<Control>Page_Down", "<Control>Tab"]),
         ("previous-tab", &["<Control>Page_Up", "<Control><Shift>Tab"]),
         ("move-tab-left", &["<Control><Shift>Page_Up"]),
@@ -284,6 +350,11 @@ pub(super) fn install(
                 return;
             };
             match name {
+                #[cfg(feature = "terminal-panel")]
+                "terminal-panel" => {
+                    let tab = tabs.pages.borrow()[index as usize].clone();
+                    crate::terminal::panel::Panel::toggle(&tab);
+                }
                 "close-tab" => tabs.close(index),
                 "next-tab" => tabs.cycle(index, 1),
                 "previous-tab" => tabs.cycle(index, -1),
@@ -331,6 +402,15 @@ pub(super) fn install(
 }
 
 impl Tabs {
+    fn layout(&self, width: i32) {
+        let wide = width >= 820;
+        if width > 0 && self.wide.replace(Some(wide)) != Some(wide) {
+            for page in self.pages.borrow().iter() {
+                page.layout(wide);
+            }
+        }
+    }
+
     pub(super) fn initial_page(&self) -> Rc<Page> {
         self.pages.borrow()[0].active()
     }
@@ -449,13 +529,34 @@ impl Tabs {
         self.switch(next as u32);
     }
 
-    fn close(&self, index: u32) {
+    fn close(self: &Rc<Self>, index: u32) {
         let count = self.book.n_pages();
         if count == 1 {
             if let Some(window) = self.book.root().and_downcast::<gtk::Window>() {
                 window.close();
             }
             return;
+        }
+        #[cfg(feature = "terminal-panel")]
+        if let Some(window) = self.book.root().and_downcast::<gtk::Window>() {
+            let tab = self.pages.borrow()[index as usize].clone();
+            if crate::terminal::panel::guard(
+                &window,
+                std::slice::from_ref(&tab),
+                glib::clone!(
+                    #[weak(rename_to = tabs)]
+                    self,
+                    #[weak]
+                    tab,
+                    move || {
+                        if let Some(index) = tabs.book.page_num(&tab.content) {
+                            tabs.close(index);
+                        }
+                    }
+                ),
+            ) {
+                return;
+            }
         }
         self.closed
             .borrow_mut()

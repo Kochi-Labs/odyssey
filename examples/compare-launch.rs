@@ -14,17 +14,23 @@ use std::{
 };
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+#[path = "compare-launch/assessment.rs"]
+mod assessment;
+#[path = "compare-launch/evidence.rs"]
+mod evidence;
 #[path = "compare-launch/million.rs"]
 mod million;
 
 const HELP: &str = "compare-launch --million BINARY  (five launches, JSON lines to stdout)
+compare-launch --assess CONTROL1.jsonl CONTROL2.jsonl TRIAL.jsonl
+compare-launch BASELINE CANDIDATE --context RUN.json --ready-desktop --pairs 30 --output NEW.jsonl
 compare-launch BASELINE CANDIDATE --output NEW.jsonl
     [--ready-desktop] [--battery] [--pairs 10] [--max-load-ms N] [--max-cpu-ms N]
     [--max-settled-cpu-ms N] [--max-rss-mib N] [--max-p95-ms N] [--time-pct 10] [--cpu-pct 10] [--rss-pct 2]
 
 Alternate launches of 1,000 and 100,000 files. --battery requires discharge.
 Limits are exclusive for every launch and for median CPU and RSS per folder size.
-Exit codes: 0 passed, 1 missed budget or regression, 2 incomplete comparison.";
+Exit codes: 0 passed screening only, 1 missed budget or regression, 2 incomplete comparison.";
 const LOAD: &str = "launch_to_observed_count_ms";
 const CPU: &str = "launch_cpu_ms";
 const SETTLED: &str = "settled_cpu_ms";
@@ -49,6 +55,7 @@ const TIMES: [&str; 4] = [
 struct Options {
     binaries: [PathBuf; 2],
     output: PathBuf,
+    context: Option<Value>,
     ready: bool,
     battery: bool,
     pairs: NonZeroU32,
@@ -65,6 +72,7 @@ struct Options {
 fn options(mut args: impl Iterator<Item = OsString>) -> Result<Option<Options>> {
     let mut binaries = Vec::new();
     let mut output = None;
+    let mut context = None;
     let mut ready = false;
     let mut max_p95 = None;
     let mut max_settled = None;
@@ -83,6 +91,10 @@ fn options(mut args: impl Iterator<Item = OsString>) -> Result<Option<Options>> 
         match arg.to_str() {
             Some("--help" | "-h") => return Ok(None),
             Some("--ready-desktop") => ready = true,
+            Some("--context") => {
+                let path = args.next().ok_or("missing context path")?;
+                context = Some(serde_json::from_slice(&fs::read(path)?)?);
+            }
             Some("--battery") => battery = true,
             Some("--pairs") => pairs = number()?.parse()?,
             Some("--max-p95-ms") => max_p95 = Some(number()?.parse()?),
@@ -108,6 +120,7 @@ fn options(mut args: impl Iterator<Item = OsString>) -> Result<Option<Options>> 
     Ok(Some(Options {
         binaries: binaries.try_into().map_err(|_| HELP)?,
         output: output.ok_or(HELP)?,
+        context,
         ready,
         battery,
         pairs,
@@ -167,8 +180,18 @@ fn validate(
     Ok(())
 }
 
+// Keep exact page differences visible when replaying a log with rounded MiB.
+fn measurement(row: &Value, key: &str) -> f64 {
+    let bytes = match key {
+        RSS => row["resident_bytes"].as_u64(),
+        PEAK => row["peak_resident_bytes"].as_u64(),
+        _ => None,
+    };
+    bytes.map_or_else(|| row[key].as_f64().unwrap(), |b| b as f64 / 1_048_576.)
+}
+
 fn median(rows: &[Value], key: &str) -> f64 {
-    let mut values: Vec<_> = rows.iter().map(|r| r[key].as_f64().unwrap()).collect();
+    let mut values: Vec<_> = rows.iter().map(|r| measurement(r, key)).collect();
     values.sort_unstable_by(f64::total_cmp);
     let n = values.len();
     values[(n - 1) / 2].midpoint(values[n / 2])
@@ -198,9 +221,17 @@ fn compare(opts: &Options, files: u32, [base, new]: &[Vec<Value>; 2], hz: u32) -
         let before = median(base, key);
         let after = median(new, key);
         let limit = before + (before * pct / 100.).max(floor);
-        let verdict = if after > limit { " REGRESSION" } else { "" };
-        println!("{files} {key} median {before:.2} -> {after:.2} (limit {limit:.2}){verdict}");
-        failed |= after > limit;
+        let paired = evidence::interval(base, new, key);
+        let regression = after > limit || paired.is_some_and(|(lo, _)| lo > 0.);
+        let verdict = if regression { " REGRESSION" } else { "" };
+        let range = paired.map_or_else(
+            || "too few pairs".into(),
+            |(lo, hi)| format!("[{lo:+.4}, {hi:+.4}]"),
+        );
+        println!(
+            "{files} {key} median {before:.2} -> {after:.2} (limit {limit:.2}) paired delta {range}{verdict}"
+        );
+        failed |= regression;
     }
     for (i, row) in new.iter().enumerate() {
         let elapsed = row[LOAD].as_f64().unwrap();
@@ -265,6 +296,23 @@ fn benchmark(opts: Options) -> Result<ExitCode> {
         )
     });
     let hashes = [before?, after?];
+    if let Some(context) = &opts.context {
+        assessment::check_context(context, [&hashes[0], &hashes[1]])?;
+        if !opts.ready || opts.pairs.get() != 30 {
+            return Err("controlled series requires --ready-desktop --pairs 30".into());
+        }
+        for (path, field) in [
+            (smoke.clone(), "smoke_sha256"),
+            (env::current_exe()?, "harness_sha256"),
+        ] {
+            let hash =
+                glib::compute_checksum_for_data(glib::ChecksumType::Sha256, &fs::read(path)?)
+                    .ok_or("SHA256 unavailable")?;
+            if context[field] != hash.as_str() {
+                return Err(format!("incorrect {field}").into());
+            }
+        }
+    }
     let log = fs::File::create_new(&opts.output)?;
     collect(&opts, hz, &hashes, log, power, |files, arm| {
         let mut cmd = Command::new(&smoke);
@@ -303,33 +351,65 @@ fn collect(
         return Err("battery run requires discharge with mains disconnected".into());
     }
     let mut failed = false;
+    let series = glib::uuid_string_random();
     for files in [1000, 100000] {
+        let mut order = [0usize; 30];
+        if opts.context.is_some() {
+            order[15..].fill(1);
+            for i in (1..30).rev() {
+                order.swap(i, glib::random_int_range(0, i as i32 + 1) as usize);
+            }
+        }
+        let corpus = evidence::corpus(files);
         let mut samples = [Vec::new(), Vec::new()];
         for pair in 1..=opts.pairs.get() {
-            for arm in if pair % 2 == 1 { [0, 1] } else { [1, 0] } {
+            let first = if opts.context.is_some() {
+                order[pair as usize - 1]
+            } else {
+                (pair as usize - 1) % 2
+            };
+            for (position, arm) in [first, 1 - first].into_iter().enumerate() {
                 let start = power()?;
                 if start != profile {
                     return Err("power profile changed before launch".into());
                 }
-                let mut row = launch(files, arm)?;
-                let end = power()?;
-                if !row.is_object() {
-                    return Err("expected a smoke-linux JSON object".into());
-                }
+                let observation = launch(files, arm);
+                let mut row = observation
+                    .as_ref()
+                    .ok()
+                    .filter(|row| row.is_object())
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
+                let end = power();
+                let status: Result<()> = (|| {
+                    observation?;
+                    if end.as_ref().ok() != Some(&profile) {
+                        return Err(
+                            "power profile changed during launch or sample unavailable".into()
+                        );
+                    }
+                    validate(&row, files, &hashes[arm], opts.ready, hz, "generated")
+                })();
+                row["schema"] = json!(1);
+                row["series"] = json!(series.as_str());
+                row["context"] = json!(opts.context);
+                row["task"] = json!("launch-navigation");
+                row["corpus_sha256"] = json!(corpus);
+                row["order"] = json!(position + 1);
+                row["outcome"] = json!(if status.is_ok() { "valid" } else { "excluded" });
+                row["reason"] = json!(status.as_ref().err().map(ToString::to_string));
                 row["arm"] = json!(["baseline", "candidate"][arm]);
                 row["pair"] = json!(pair);
                 row["start"] = json!(start);
-                row["end"] = json!(end);
+                row["end"] = json!(end.ok());
                 writeln!(log, "{row}")?;
-                if end != profile {
-                    return Err("power profile changed during launch".into());
-                }
-                validate(&row, files, &hashes[arm], opts.ready, hz, "generated")?;
+                status?;
                 samples[arm].push(row);
             }
         }
         failed |= compare(opts, files, &samples, hz);
     }
+    println!("Launch screen only. Release assessment requires independent controls.");
     Ok(ExitCode::from(u8::from(failed)))
 }
 
@@ -345,6 +425,11 @@ fn main() -> ExitCode {
 
 fn run() -> Result<ExitCode> {
     let args: Vec<_> = env::args_os().skip(1).collect();
+    if let [mode, a, b, trial] = args.as_slice()
+        && mode == "--assess"
+    {
+        return assessment::run([a, b, trial]);
+    }
     if let [mode, binary] = args.as_slice()
         && mode == "--million"
     {

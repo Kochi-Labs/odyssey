@@ -1,6 +1,8 @@
 //! View preferences are snapshots. Only explicit menu actions write them.
 pub(crate) mod appearance;
+pub(crate) mod customize;
 mod grouping;
+pub(crate) mod icon_layout;
 
 use std::{
     cell::Cell,
@@ -66,12 +68,16 @@ fn save(path: &Path, layout: Layout) -> io::Result<()> {
     write_setting(path, &format!("v1 {} {}", layout.mode.key(), layout.zoom))
 }
 
-fn write_setting(path: &Path, setting: &str) -> io::Result<()> {
-    let parent = path.parent().unwrap();
+fn ensure_directory(parent: &Path) -> io::Result<()> {
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
-        .create(parent)?;
+        .create(parent)
+}
+
+fn write_setting(path: &Path, setting: &str) -> io::Result<()> {
+    let parent = path.parent().unwrap();
+    ensure_directory(parent)?;
     // A separate atomic replacement for each key keeps independent windows
     // and processes from overwriting each other's folder choices.
     let mut temp = tempfile::NamedTempFile::new_in(parent)?;
@@ -102,8 +108,12 @@ fn report(view: &View, error: io::Error) {
     let Some(window) = view.headings.root().and_downcast::<gtk::Window>() else {
         return;
     };
+    report_in_window(&window, error);
+}
+
+fn report_in_window(window: &gtk::Window, error: io::Error) {
     let dialog = gtk::MessageDialog::builder()
-        .transient_for(&window)
+        .transient_for(window)
         .modal(true)
         .destroy_with_parent(true)
         .text("Could not save view preferences")
@@ -118,6 +128,106 @@ const DEFAULT: &str = "default";
 
 fn config() -> PathBuf {
     glib::user_config_dir().join("odyssey/views")
+}
+
+fn read_status_bar(path: &Path) -> bool {
+    // A missing, corrupt or newer setting keeps the default visible.
+    read_setting(path).is_none_or(|data| data.trim() != "v1 false")
+}
+
+fn reload_status_bar(action: &gio::SimpleAction, revision: &Rc<Cell<u64>>) {
+    let request = revision.get() + 1;
+    revision.set(request);
+    let revision = revision.clone();
+    let action = action.downgrade();
+    enqueue(async move {
+        // Atomic replacements can deliver several notifications together.
+        if revision.get() != request {
+            return;
+        }
+        let visible = gio::spawn_blocking(|| read_status_bar(&config().join("status-bar")))
+            .await
+            .expect("status bar preference worker panicked");
+        if revision.get() == request
+            && let Some(action) = action.upgrade()
+        {
+            // Directly apply the saved value without asking for another save.
+            action.set_state(&visible.to_variant());
+        }
+    });
+}
+
+async fn watch_status_bar(action: glib::WeakRef<gio::SimpleAction>, revision: Rc<Cell<u64>>) {
+    // GIO falls back to periodically checking for a missing parent. Install
+    // the watch before the first read, even on a brand new profile.
+    if gio::spawn_blocking(|| ensure_directory(&config()))
+        .await
+        .expect("status bar preference worker panicked")
+        .is_err()
+    {
+        return;
+    }
+    let Some(action) = action.upgrade() else {
+        return;
+    };
+    let setting = gio::File::for_path(config().join("status-bar"));
+    if let Ok(monitor) = setting.monitor_file(gio::FileMonitorFlags::NONE, gio::Cancellable::NONE) {
+        monitor.connect_changed(glib::clone!(
+            #[weak]
+            action,
+            move |_, file, _, _| {
+                if file.equal(&setting) {
+                    reload_status_bar(&action, &revision);
+                }
+            }
+        ));
+        action.add_weak_ref_notify_local(move || {
+            monitor.cancel();
+        });
+    }
+}
+
+pub(crate) fn status_bar_action(app: &gtk::Application) -> gio::SimpleAction {
+    const NAME: &str = "show-status-bar";
+    if let Some(action) = app.lookup_action(NAME) {
+        return action.downcast().expect("status bar is a simple action");
+    }
+
+    let action = gio::SimpleAction::new_stateful(NAME, None, &true.to_variant());
+    let revision = Rc::new(Cell::new(0));
+    // Independent browser and FileManager1 processes share the same setting.
+    enqueue(watch_status_bar(action.downgrade(), revision.clone()));
+    reload_status_bar(&action, &revision);
+
+    action.connect_change_state(glib::clone!(
+        #[weak]
+        app,
+        move |action, value| {
+            let Some(visible) = value.and_then(|v| v.get::<bool>()) else {
+                return;
+            };
+            revision.set(revision.get() + 1);
+            action.set_state(&visible.to_variant());
+            let hold = app.hold();
+            enqueue(async move {
+                let result = gio::spawn_blocking(move || {
+                    write_setting(&config().join("status-bar"), &format!("v1 {visible}"))
+                })
+                .await
+                .expect("status bar preference worker panicked");
+                if let Err(error) = result {
+                    if let Some(window) = app.active_window() {
+                        report_in_window(&window, error);
+                    } else {
+                        eprintln!("Could not save status bar preference: {error}");
+                    }
+                }
+                drop(hold);
+            });
+        }
+    ));
+    app.add_action(&action);
+    action
 }
 
 pub(super) fn install(
@@ -284,7 +394,7 @@ pub(super) fn install(
         actions.add_action(action);
         menu.append(Some(label), Some(&format!("win.{}", action.name())));
     }
-    view.menu.append_section(None, &menu);
+    view.menu.append_submenu(Some("View Defaults"), &menu);
 }
 
 #[cfg(test)]
@@ -293,6 +403,19 @@ mod tests {
 
     use super::*;
     use crate::{Directory, tabs::Page, tests::wait_for};
+
+    #[test]
+    fn status_bar_defaults_to_visible_unless_explicitly_hidden() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("status-bar");
+        assert!(read_status_bar(&path));
+        for setting in ["v1 true", "v2 false", "v1 invalid", "v1 false extra", ""] {
+            write_setting(&path, setting).unwrap();
+            assert!(read_status_bar(&path), "{setting}");
+        }
+        write_setting(&path, "v1 false").unwrap();
+        assert!(!read_status_bar(&path));
+    }
 
     #[test]
     fn v1_view_settings_round_trip_every_mode_and_zoom() {
@@ -304,7 +427,7 @@ mod tests {
                 let layout = Layout {
                     mode,
                     zoom,
-                    thumbnails: true,
+                    thumbnails: false,
                 };
                 save(&path, layout).unwrap();
                 assert_eq!(
@@ -314,7 +437,7 @@ mod tests {
                 assert_eq!(
                     read(&path),
                     Some(Layout {
-                        thumbnails: false,
+                        thumbnails: true,
                         ..layout
                     })
                 );
@@ -407,10 +530,29 @@ mod tests {
             let first = open(&a);
             let second = open(&b);
             let activate = |page: &Page, name| page.actions.activate_action(name, None);
+            let check_status_bar = |visible: bool| {
+                assert_eq!(
+                    app.action_state("show-status-bar"),
+                    Some(visible.to_variant())
+                );
+                for page in [&first, &second] {
+                    let footer = crate::tests::find(page.pane.upcast_ref(), &|row: &gtk::Box| {
+                        row.has_css_class("odyssey-footer")
+                    })
+                    .unwrap();
+                    assert_eq!(footer.get_visible(), visible);
+                }
+            };
             if restart {
                 wait_for(|| second.directory.n_items() == 250);
                 check(&first, "icons", 1);
-                assert!(!first.view.layout.get().thumbnails);
+                check_status_bar(false);
+                second
+                    .pane
+                    .activate_action("app.show-status-bar", None)
+                    .unwrap();
+                check_status_bar(true);
+                assert!(first.view.layout.get().thumbnails);
                 check(&second, "compact", MIN);
                 let mut buffer = [std::mem::MaybeUninit::uninit(); 512];
                 let mut events = inotify::Reader::new(&reads, &mut buffer);
@@ -451,7 +593,18 @@ mod tests {
                 return;
             }
 
+            // Toggle before the queued startup read completes. Only the last
+            // choice should survive when another process opens the same profile.
+            check_status_bar(true);
+            for visible in [false, true, false] {
+                first
+                    .pane
+                    .activate_action("app.show-status-bar", None)
+                    .unwrap();
+                check_status_bar(visible);
+            }
             check(&first, "details", 0);
+            check_status_bar(false);
             check(&second, "details", 0);
             second
                 .actions
@@ -472,8 +625,8 @@ mod tests {
             let filter = root.focus().unwrap();
             check(&second, "icons", 1);
             assert_eq!(root.focus(), Some(filter));
-            assert!(!second.view.layout.get().thumbnails);
-            assert!(first.view.layout.get().thumbnails);
+            assert!(second.view.layout.get().thumbnails);
+            assert!(!first.view.layout.get().thumbnails);
             second.directory.open(&b);
             check(&second, "compact", MIN);
             check(&first, "icons", 1);
@@ -491,15 +644,19 @@ mod tests {
             activate(&second, "zoom-reset");
             activate(&second, "save-folder-view");
             check(&second, "gallery", 0);
-            for window in app.windows() {
-                window.close();
-            }
+            // The second process restores the hidden state and then enables the
+            // bar. Its atomic save must also update the two original windows.
             let status = Command::new(env::current_exe().unwrap())
                 .args(["--ignored", "--exact", TEST, "--nocapture"])
                 .env(RESTART, "1")
                 .status()
                 .unwrap();
             assert!(status.success());
+            wait_for(|| app.action_state("show-status-bar") == Some(true.to_variant()));
+            check_status_bar(true);
+            for window in app.windows() {
+                window.close();
+            }
             assert!(!config().join(folder_key(&a).unwrap()).exists());
         });
     }

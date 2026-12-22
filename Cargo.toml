@@ -13,7 +13,13 @@ default-members = [".", "crates/odyssey-core"]
 rustix = { version = "1.1", features = ["fs"] }
 tempfile = "3"
 
+[features]
+content-index = ["dep:rusqlite"]
+terminal-panel = ["dep:vte4-sys"]
+
 [dependencies]
+rusqlite = { version = "0.32.1", optional = true }
+vte4-sys = { version = "0.10", optional = true }
 odyssey-core = { path = "crates/odyssey-core" }
 png = "0.18"
 futures-channel = "0.3"
@@ -23,13 +29,25 @@ rustix.workspace = true
 gtk = { package = "gtk4", version = "0.11" }
 
 # The streaming archive browser uses zip's version-specific ZipIterable API.
-zip = { version = "=9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+zip = { version = "=9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs", "aes-crypto"] }
 tar = { version = "0.4", default-features = false }
+lzma-rust2 = { version = "0.26.1", default-features = false, features = ["std", "xz", "encoder"] }
+ruzstd = "0.9.1"
+rars = { version = "=0.13.5", default-features = false }
+sevenz-rust2 = { version = "0.29.0", default-features = false, features = ["compress", "aes256"] }
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 tempfile.workspace = true
 
 [[example]]
 name = "smoke-linux"
+test = true
+
+[[example]]
+name = "compare-archive"
+test = true
+
+[[example]]
+name = "bench-workflows"
 test = true
 
 [[example]]

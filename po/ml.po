@@ -1,0 +1,659 @@
+# Malayalam translation of Odyssey.
+# This file is distributed under the same license as the odyssey package.
+msgid ""
+msgstr ""
+"Project-Id-Version: odyssey\n"
+"Report-Msgid-Bugs-To: \n"
+"PO-Revision-Date: 2026-12-22 20:27+0530\n"
+"Last-Translator: Odyssey contributors\n"
+"Language-Team: Malayalam\n"
+"Language: ml\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#, rust-format
+msgid "Search cancelled · {count} found"
+msgstr "തിരയൽ റദ്ദാക്കി · {count} എണ്ണം കണ്ടെത്തി"
+
+msgid "Choose Files or All items to search file contents"
+msgstr "ഫയലുകളുടെ ഉള്ളടക്കത്തിൽ തിരയാൻ «ഫയലുകൾ» അല്ലെങ്കിൽ «എല്ലാ ഇനങ്ങളും» തിരഞ്ഞെടുക്കുക"
+
+msgid "Use at most 4 KiB of search text"
+msgstr "തിരയാനുള്ള വാചകം 4 KiB കവിയരുത്"
+
+msgid "Enter a name, text or type"
+msgstr "പേരോ വാചകമോ തരമോ നൽകുക"
+
+msgid "Enter a name or choose a type"
+msgstr "പേര് നൽകുക അല്ലെങ്കിൽ തരം തിരഞ്ഞെടുക്കുക"
+
+msgid "Searching…"
+msgstr "തിരയുന്നു…"
+
+#, rust-format
+msgid "Searching… {count} found"
+msgstr "തിരയുന്നു… {count} എണ്ണം കണ്ടെത്തി"
+
+msgid "No matches"
+msgstr "പൊരുത്തമൊന്നും കണ്ടെത്തിയില്ല"
+
+#, rust-format
+msgid "{count} found"
+msgstr "{count} എണ്ണം കണ്ടെത്തി"
+
+#, rust-format
+msgid "{count} found · {skipped} skipped"
+msgstr "{count} എണ്ണം കണ്ടെത്തി · {skipped} എണ്ണം ഒഴിവാക്കി"
+
+#, rust-format
+msgid "{count} found, {skipped} inaccessible item skipped"
+msgid_plural "{count} found, {skipped} inaccessible items skipped"
+msgstr[0] "{count} എണ്ണം കണ്ടെത്തി · ആക്‌സസ് ചെയ്യാനാകാത്ത {skipped} ഇനം ഒഴിവാക്കി"
+msgstr[1] "{count} എണ്ണം കണ്ടെത്തി · ആക്‌സസ് ചെയ്യാനാകാത്ത {skipped} ഇനങ്ങൾ ഒഴിവാക്കി"
+
+msgid "Search failed"
+msgstr "തിരയൽ പരാജയപ്പെട്ടു"
+
+msgid "_Containing text"
+msgstr "ഉൾപ്പെടേണ്ട വാചകം (_C)"
+
+msgid "Copy Location (URI)"
+msgstr "സ്ഥാനം പകർത്തുക (URI)"
+
+msgid "Show in Folder"
+msgstr "ഫോൾഡറിൽ കാണിക്കുക"
+
+msgid "Cancel"
+msgstr "റദ്ദാക്കുക"
+
+msgid "Search by name"
+msgstr "പേര് ഉപയോഗിച്ച് തിരയുക"
+
+msgid "Search this folder (Ctrl+F)"
+msgstr "ഈ ഫോൾഡറിൽ തിരയുക (Ctrl+F)"
+
+msgid "Subfolders"
+msgstr "ഉപഫോൾഡറുകൾ"
+
+msgid "Include subfolders (Ctrl+Shift+F)"
+msgstr "ഉപഫോൾഡറുകൾ ഉൾപ്പെടുത്തുക (Ctrl+Shift+F)"
+
+msgid "Search (Ctrl+F)"
+msgstr "തിരയുക (Ctrl+F)"
+
+msgid "Optional · local UTF-8 files up to 8 MiB"
+msgstr "ഐച്ഛികം · 8 MiB വരെയുള്ള പ്രാദേശിക UTF-8 ഫയലുകൾ"
+
+msgid "Literal text in local UTF-8 files up to 8 MiB. Match case applies to both fields. Skips links, nested mounts, binary and unreadable files."
+msgstr "8 MiB വരെയുള്ള പ്രാദേശിക UTF-8 ഫയലുകളിൽ നൽകിയ വാചകം അതേപടി തിരയുന്നു. «വലിയക്ഷരവും ചെറിയക്ഷരവും വേർതിരിക്കുക» എന്ന ക്രമീകരണം രണ്ട് കളങ്ങൾക്കും ബാധകമാണ്. കണ്ണികൾ, ഉള്ളിൽ മൗണ്ട് ചെയ്ത ഇടങ്ങൾ, ബൈനറി ഫയലുകൾ, വായിക്കാനാകാത്ത ഫയലുകൾ എന്നിവ ഒഴിവാക്കുന്നു."
+
+msgid "Contains"
+msgstr "ഉൾപ്പെടുന്നു"
+
+msgid "Starts with"
+msgstr "തുടങ്ങുന്നത്"
+
+msgid "Name starts with"
+msgstr "പേര് തുടങ്ങുന്നത്"
+
+msgid "Ends with"
+msgstr "അവസാനിക്കുന്നത്"
+
+msgid "Name ends with"
+msgstr "പേര് അവസാനിക്കുന്നത്"
+
+msgid "Exact name"
+msgstr "കൃത്യമായ പേര്"
+
+msgid "Enter the full name"
+msgstr "മുഴുവൻ പേരും നൽകുക"
+
+msgid "Wildcard pattern"
+msgstr "വൈൽഡ്കാർഡ് മാതൃക"
+
+msgid "Pattern, e.g. photo-??.png"
+msgstr "മാതൃക, ഉദാ. photo-??.png"
+
+msgid "Extension"
+msgstr "എക്സ്റ്റൻഷൻ"
+
+msgid "Extensions, e.g. jpg, png"
+msgstr "എക്സ്റ്റൻഷനുകൾ, ഉദാ. jpg, png"
+
+msgid "All items"
+msgstr "എല്ലാ ഇനങ്ങളും"
+
+msgid "Files"
+msgstr "ഫയലുകൾ"
+
+msgid "Folders"
+msgstr "ഫോൾഡറുകൾ"
+
+msgid "Symbolic links"
+msgstr "പ്രതീകാത്മക കണ്ണികൾ"
+
+msgid "Search options"
+msgstr "തിരയൽ ക്രമീകരണങ്ങൾ"
+
+msgid "_Name"
+msgstr "പേര് (_N)"
+
+msgid "_Type"
+msgstr "തരം (_T)"
+
+msgid "Match case"
+msgstr "വലിയക്ഷരവും ചെറിയക്ഷരവും വേർതിരിക്കുക"
+
+msgid "Reset options"
+msgstr "ക്രമീകരണങ്ങൾ പുനഃസ്ഥാപിക്കുക"
+
+msgid "Match the full name. Use * for any number of characters or ? for one."
+msgstr "മുഴുവൻ പേരും മാതൃകയുമായി പൊരുത്തപ്പെടണം. എത്ര അക്ഷരങ്ങൾക്കും * ഉപയോഗിക്കുക. ഒരക്ഷരത്തിന് ? ഉപയോഗിക്കുക."
+
+msgid "Separate extensions with commas, e.g. jpg, png. Leading dots are optional."
+msgstr "എക്സ്റ്റൻഷനുകൾ കോമ ഉപയോഗിച്ച് വേർതിരിക്കുക, ഉദാ. jpg, png. തുടക്കത്തിലെ കുത്ത് നിർബന്ധമില്ല."
+
+msgid "Leave the name blank to filter by type alone."
+msgstr "തരം മാത്രം പരിഗണിക്കാൻ പേരിന്റെ കളം ഒഴിച്ചിടുക."
+
+msgid "Enter folder location"
+msgstr "ഫോൾഡറിന്റെ സ്ഥാനം നൽകുക"
+
+msgid "Filter current folder"
+msgstr "നിലവിലെ ഫോൾഡർ ഫിൽട്ടർ ചെയ്യുക"
+
+msgid "Search subfolders"
+msgstr "ഉപഫോൾഡറുകളിൽ തിരയുക"
+
+msgid "Search open tabs and panes"
+msgstr "തുറന്ന ടാബുകളിലും പാളികളിലും തിരയുക"
+
+msgid "Toggle hidden files"
+msgstr "മറഞ്ഞ ഫയലുകൾ കാണിക്കുക അല്ലെങ്കിൽ മറയ്ക്കുക"
+
+msgid "Toggle Places sidebar"
+msgstr "സ്ഥാനങ്ങളുടെ പാർശ്വപട്ടി കാണിക്കുക അല്ലെങ്കിൽ മറയ്ക്കുക"
+
+msgid "Open in Terminal"
+msgstr "ടെർമിനലിൽ തുറക്കുക"
+
+msgid "New tab"
+msgstr "പുതിയ ടാബ്"
+
+msgid "Next tab"
+msgstr "അടുത്ത ടാബ്"
+
+msgid "Previous tab"
+msgstr "മുമ്പത്തെ ടാബ്"
+
+msgid "Reopen closed tab"
+msgstr "അടച്ച ടാബ് വീണ്ടും തുറക്കുക"
+
+msgid "New window"
+msgstr "പുതിയ ജാലകം"
+
+msgid "Toggle split view"
+msgstr "വിഭജിച്ച കാഴ്ച ഓണാക്കുക അല്ലെങ്കിൽ ഓഫാക്കുക"
+
+msgid "Toggle column view"
+msgstr "നിരകളായുള്ള കാഴ്ച ഓണാക്കുക അല്ലെങ്കിൽ ഓഫാക്കുക"
+
+msgid "Switch to other pane"
+msgstr "മറ്റേ പാളിയിലേക്ക് മാറുക"
+
+msgid "Refresh folder"
+msgstr "ഫോൾഡർ പുതുക്കുക"
+
+msgid "Go back"
+msgstr "പിന്നോട്ട് പോകുക"
+
+msgid "Go forward"
+msgstr "മുന്നോട്ട് പോകുക"
+
+msgid "Go to parent folder"
+msgstr "മുകളിലെ ഫോൾഡറിലേക്ക് പോകുക"
+
+msgid "Recent files"
+msgstr "സമീപകാല ഫയലുകൾ"
+
+msgid "Starred files"
+msgstr "നക്ഷത്രചിഹ്നമിട്ട ഫയലുകൾ"
+
+msgid "New folder…"
+msgstr "പുതിയ ഫോൾഡർ…"
+
+msgid "Select by pattern…"
+msgstr "മാതൃകയനുസരിച്ച് തിരഞ്ഞെടുക്കുക…"
+
+msgid "Invert selection"
+msgstr "തിരഞ്ഞെടുപ്പ് വിപരീതമാക്കുക"
+
+msgid "Find identical files…"
+msgstr "ഒരേ ഉള്ളടക്കമുള്ള ഫയലുകൾ കണ്ടെത്തുക…"
+
+msgid "File operations and transfer recovery"
+msgstr "ഫയൽ പ്രവർത്തനങ്ങളും കൈമാറ്റം വീണ്ടെടുക്കലും"
+
+msgid "Details columns…"
+msgstr "വിശദാംശങ്ങളുടെ നിരകൾ…"
+
+msgid "Toggle local image thumbnails"
+msgstr "പ്രാദേശിക ചിത്രങ്ങളുടെ ലഘുചിത്രങ്ങൾ കാണിക്കുക അല്ലെങ്കിൽ മറയ്ക്കുക"
+
+msgid "Zoom in"
+msgstr "വലുതാക്കുക"
+
+msgid "Zoom out"
+msgstr "ചെറുതാക്കുക"
+
+msgid "Reset zoom"
+msgstr "യഥാർഥ വലുപ്പത്തിലാക്കുക"
+
+msgid "Appearance…"
+msgstr "രൂപഭാവം…"
+
+msgid "Icon Layout…"
+msgstr "ഐക്കണുകളുടെ ക്രമീകരണം…"
+
+msgid "Customize Toolbar…"
+msgstr "ടൂൾബാർ ഇഷ്ടാനുസൃതമാക്കുക…"
+
+msgid "Customize Sidebar…"
+msgstr "സൈഡ്‌ബാർ ഇഷ്ടാനുസൃതമാക്കുക…"
+
+msgid "Desktop Integration…"
+msgstr "ഡെസ്ക്ടോപ്പുമായുള്ള സംയോജനം…"
+
+msgid "Keyboard shortcuts"
+msgstr "കീബോർഡ് കുറുക്കുവഴികൾ"
+
+msgid "About Odyssey and support"
+msgstr "Odyssey വിവരങ്ങളും പിന്തുണയും"
+
+msgid "Find a Command"
+msgstr "കമാൻഡ് കണ്ടെത്തുക"
+
+msgctxt "command"
+msgid "Run"
+msgstr "പ്രവർത്തിപ്പിക്കുക"
+
+msgid "Search commands and shortcuts"
+msgstr "കമാൻഡുകളും കുറുക്കുവഴികളും തിരയുക"
+
+msgid "No matching commands"
+msgstr "പൊരുത്തപ്പെടുന്ന കമാൻഡുകളില്ല"
+
+msgid "Preview PDF"
+msgstr "PDF പ്രിവ്യൂ കാണിക്കുക"
+
+msgid "Show video poster"
+msgstr "വീഡിയോയുടെ മുഖചിത്രം കാണിക്കുക"
+
+msgid "Previous page"
+msgstr "മുമ്പത്തെ പേജ്"
+
+msgid "Next page"
+msgstr "അടുത്ത പേജ്"
+
+msgid "Earlier frame"
+msgstr "മുമ്പത്തെ ഫ്രെയിം"
+
+msgid "Later frame"
+msgstr "അടുത്ത ഫ്രെയിം"
+
+msgid "Loading preview…"
+msgstr "പ്രിവ്യൂ ലോഡ് ചെയ്യുന്നു…"
+
+msgid "Open With…"
+msgstr "ഇതുപയോഗിച്ച് തുറക്കുക…"
+
+msgid "Isolated preview unavailable. Try Open With."
+msgstr "ഒറ്റപ്പെടുത്തിയ പ്രിവ്യൂ ലഭ്യമല്ല. «ഇതുപയോഗിച്ച് തുറക്കുക» പരീക്ഷിക്കുക."
+
+msgid "Page"
+msgstr "പേജ്"
+
+msgid "Video poster"
+msgstr "വീഡിയോയുടെ മുഖചിത്രം"
+
+msgid "The file changed. Refresh and try again."
+msgstr "ഫയൽ മാറിയിരിക്കുന്നു. പുതുക്കി വീണ്ടും ശ്രമിക്കുക."
+
+msgid "Text index"
+msgstr "ടെക്സ്റ്റ് സൂചിക"
+
+msgid "Store a private search index of visible local text files in this folder and its subfolders. The cache contains sensitive text fragments. Rebuild to refresh it."
+msgstr "ഈ ഫോൾഡറിലും ഉപഫോൾഡറുകളിലും കാണുന്ന പ്രാദേശിക ടെക്സ്റ്റ് ഫയലുകൾക്കായി ഒരു സ്വകാര്യ തിരയൽ സൂചിക സൂക്ഷിക്കുക. കാഷിൽ രഹസ്യസ്വഭാവമുള്ള വാചകഭാഗങ്ങളുണ്ട്. സൂചിക പുതുക്കാൻ അത് വീണ്ടും സൃഷ്ടിക്കുക."
+
+msgid "Build or refresh index"
+msgstr "സൂചിക സൃഷ്ടിക്കുക അല്ലെങ്കിൽ പുതുക്കുക"
+
+msgid "Delete index"
+msgstr "സൂചിക ഇല്ലാതാക്കുക"
+
+msgid "Updating text index…"
+msgstr "ടെക്സ്റ്റ് സൂചിക പുതുക്കുന്നു…"
+
+#, rust-format
+msgid "Indexed {files} · Skipped {skipped} · {size}"
+msgstr "സൂചികയിൽ ചേർത്തത് {files} · ഒഴിവാക്കിയത് {skipped} · {size}"
+
+msgid "Index deleted"
+msgstr "സൂചിക ഇല്ലാതാക്കി"
+
+msgid "Cannot delete the index. Check for a running build and try again."
+msgstr "സൂചിക ഇല്ലാതാക്കാനാകുന്നില്ല. സൂചികയുടെ നിർമാണം നടക്കുന്നുണ്ടോ എന്ന് പരിശോധിച്ച് വീണ്ടും ശ്രമിക്കുക."
+
+msgid "Index unavailable. You can still search by scanning files."
+msgstr "സൂചിക ലഭ്യമല്ല. ഫയലുകൾ നേരിട്ട് പരിശോധിച്ച് തുടർന്നും തിരയാം."
+
+msgid "Terminal Panel"
+msgstr "ടെർമിനൽ പാളി"
+
+msgid "Shell unavailable. Check SHELL or use Open in Terminal."
+msgstr "ഷെൽ ലഭ്യമല്ല. SHELL പരിശോധിക്കുക അല്ലെങ്കിൽ «ടെർമിനലിൽ തുറക്കുക» ഉപയോഗിക്കുക."
+
+msgid "Shell exited"
+msgstr "ഷെൽ അടച്ചു"
+
+msgid "Terminal"
+msgstr "ടെർമിനൽ"
+
+msgid "Paste multiple lines into the terminal?"
+msgstr "ടെർമിനലിൽ ഒന്നിലധികം വരികൾ ഒട്ടിക്കണോ?"
+
+msgid "Pasted lines may run commands immediately."
+msgstr "വരികൾ ഒട്ടിച്ചാൽ കമാൻഡുകൾ ഉടൻ പ്രവർത്തിച്ചേക്കാം."
+
+msgid "Paste"
+msgstr "ഒട്ടിക്കുക"
+
+msgid "Terminal Panel requires a local folder."
+msgstr "ടെർമിനൽ പാളിക്ക് ഒരു പ്രാദേശിക ഫോൾഡർ വേണം."
+
+msgid "Starting shell…"
+msgstr "ഷെൽ ആരംഭിക്കുന്നു…"
+
+msgid "Focus Files (Ctrl+Shift+F6)"
+msgstr "ഫയലുകളിലേക്ക് മടങ്ങുക (Ctrl+Shift+F6)"
+
+msgid "Copy (Ctrl+Shift+C)"
+msgstr "പകർത്തുക (Ctrl+Shift+C)"
+
+msgid "Paste (Ctrl+Shift+V)"
+msgstr "ഒട്ടിക്കുക (Ctrl+Shift+V)"
+
+msgid "Restart Here"
+msgstr "ഇവിടെ വീണ്ടും ആരംഭിക്കുക"
+
+msgid "Hide Terminal"
+msgstr "ടെർമിനൽ മറയ്ക്കുക"
+
+msgid "Close Terminal"
+msgstr "ടെർമിനൽ അടയ്ക്കുക"
+
+msgid "Terminal • Ctrl+Shift+F6 returns to files"
+msgstr "ടെർമിനൽ • ഫയലുകളിലേക്ക് മടങ്ങാൻ Ctrl+Shift+F6"
+
+#, rust-format
+msgid "End {count} terminal session?"
+msgid_plural "End {count} terminal sessions?"
+msgstr[0] "{count} ടെർമിനൽ സെഷൻ അവസാനിപ്പിക്കണോ?"
+msgstr[1] "{count} ടെർമിനൽ സെഷനുകൾ അവസാനിപ്പിക്കണോ?"
+
+msgid "Running commands may be interrupted."
+msgstr "പ്രവർത്തിച്ചുകൊണ്ടിരിക്കുന്ന കമാൻഡുകൾ തടസ്സപ്പെട്ടേക്കാം."
+
+msgid "End Sessions"
+msgstr "സെഷനുകൾ അവസാനിപ്പിക്കുക"
+
+msgid "Action packs"
+msgstr "പ്രവർത്തന പാക്കുകൾ"
+
+msgid "Import…"
+msgstr "ഇറക്കുമതി ചെയ്യുക…"
+
+msgid "Enable"
+msgstr "പ്രവർത്തനക്ഷമമാക്കുക"
+
+msgid "Disable"
+msgstr "പ്രവർത്തനരഹിതമാക്കുക"
+
+msgid "Remove"
+msgstr "നീക്കം ചെയ്യുക"
+
+msgid "Close"
+msgstr "അടയ്ക്കുക"
+
+msgid "No action packs installed."
+msgstr "പ്രവർത്തന പാക്കുകളൊന്നും ഇൻസ്റ്റാൾ ചെയ്തിട്ടില്ല."
+
+msgid "Review the command carefully. External programs run with your permissions. Odyssey cannot undo their changes."
+msgstr "കമാൻഡ് ശ്രദ്ധാപൂർവം പരിശോധിക്കുക. പുറമേയുള്ള പ്രോഗ്രാമുകൾ നിങ്ങളുടെ അനുമതികളോടെയാണ് പ്രവർത്തിക്കുന്നത്. അവ വരുത്തുന്ന മാറ്റങ്ങൾ പഴയപടിയാക്കാൻ Odyssey-ക്ക് കഴിയില്ല."
+
+msgid "Choose an action pack"
+msgstr "ഒരു പ്രവർത്തന പാക്ക് തിരഞ്ഞെടുക്കുക"
+
+msgid "Import"
+msgstr "ഇറക്കുമതി ചെയ്യുക"
+
+msgid "Action pack unavailable"
+msgstr "പ്രവർത്തന പാക്ക് ലഭ്യമല്ല"
+
+msgid "Manage Action Packs…"
+msgstr "പ്രവർത്തന പാക്കുകൾ കൈകാര്യം ചെയ്യുക…"
+
+msgid "Tags and Rating…"
+msgstr "ടാഗുകളും റേറ്റിങ്ങും…"
+
+msgid "Include unstarred items"
+msgstr "നക്ഷത്രചിഹ്നമില്ലാത്ത ഇനങ്ങളും ഉൾപ്പെടുത്തുക"
+
+msgid "Restore previous"
+msgstr "മുൻ പതിപ്പ് പുനഃസ്ഥാപിക്കുക"
+
+msgid "Thumbnail unavailable."
+msgstr "ലഘുചിത്രം ലഭ്യമല്ല."
+
+msgid "Update…"
+msgstr "പുതുക്കുക…"
+
+msgid "Pause"
+msgstr "താൽക്കാലികമായി നിർത്തുക"
+
+msgid "Paused"
+msgstr "താൽക്കാലികമായി നിർത്തി"
+
+msgid "Play muted"
+msgstr "ശബ്ദമില്ലാതെ പ്ലേ ചെയ്യുക"
+
+msgid "Playing muted"
+msgstr "ശബ്ദമില്ലാതെ പ്ലേ ചെയ്യുന്നു"
+
+msgid "Add tags"
+msgstr "ടാഗുകൾ ചേർക്കുക"
+
+msgid "Check the selected notes before retrying."
+msgstr "വീണ്ടും ശ്രമിക്കുന്നതിന് മുമ്പ് തിരഞ്ഞെടുത്ത കുറിപ്പുകൾ പരിശോധിക്കുക."
+
+msgid "Could not load the selected notes."
+msgstr "തിരഞ്ഞെടുത്ത കുറിപ്പുകൾ ലോഡ് ചെയ്യാനായില്ല."
+
+msgid "Keep each rating"
+msgstr "ഓരോ റേറ്റിങ്ങും നിലനിർത്തുക"
+
+msgid "Rating"
+msgstr "റേറ്റിങ്"
+
+msgid "Remove tags"
+msgstr "ടാഗുകൾ നീക്കം ചെയ്യുക"
+
+msgid "Save"
+msgstr "സംരക്ഷിക്കുക"
+
+msgid "Unrated"
+msgstr "റേറ്റിങ് ഇല്ല"
+
+msgid "Resume"
+msgstr "തുടരുക"
+
+msgid "GTK4 VTE is unavailable. Use Open in Terminal."
+msgstr "GTK4 VTE ലഭ്യമല്ല. ടെർമിനലിൽ തുറക്കുക എന്ന ഓപ്ഷൻ ഉപയോഗിക്കുക."
+
+msgid "Play"
+msgstr "പ്ലേ ചെയ്യുക"
+
+msgid "Playing"
+msgstr "പ്ലേ ചെയ്യുന്നു"
+
+msgid "Volume"
+msgstr "ശബ്ദനില"
+
+msgid "Saved filters"
+msgstr "സംരക്ഷിച്ച ഫിൽട്ടറുകൾ"
+
+msgid "Could not load saved filters."
+msgstr "സംരക്ഷിച്ച ഫിൽട്ടറുകൾ ലോഡ് ചെയ്യാനായില്ല."
+
+msgid "Apply"
+msgstr "പ്രയോഗിക്കുക"
+
+msgid "Filter name"
+msgstr "ഫിൽട്ടറിന്റെ പേര്"
+
+msgid "Exact tag"
+msgstr "കൃത്യമായ ടാഗ്"
+
+msgid "Save the current rating and unstarred setting with this tag."
+msgstr "നിലവിലെ റേറ്റിങ്ങും നക്ഷത്രമില്ലാത്തവ ഉൾപ്പെടുത്താനുള്ള ക്രമീകരണവും ഈ ടാഗിനൊപ്പം സംരക്ഷിക്കുക."
+
+msgid "Could not update saved filters. Reopen and try again."
+msgstr "സംരക്ഷിച്ച ഫിൽട്ടറുകൾ പുതുക്കാനായില്ല. വീണ്ടും തുറന്ന് ശ്രമിക്കുക."
+
+msgid "Tags and ratings require a local folder"
+msgstr "ടാഗുകൾക്കും റേറ്റിങ്ങുകൾക്കും ഒരു ലോക്കൽ ഫോൾഡർ ആവശ്യമാണ്"
+
+msgid "Could not load the annotation filter"
+msgstr "കുറിപ്പുകളുടെ ഫിൽട്ടർ ലോഡ് ചെയ്യാനായില്ല"
+
+msgid "Any rating"
+msgstr "ഏതു റേറ്റിങ്ങും"
+
+msgid "_Tag"
+msgstr "_ടാഗ്"
+
+msgid "Minimum rating"
+msgstr "കുറഞ്ഞ റേറ്റിങ്"
+
+msgid "This folder overlaps another index."
+msgstr "ഈ ഫോൾഡറിന്റെ പരിധി മറ്റൊരു ഇൻഡക്സുമായി ഓവർലാപ്പ് ചെയ്യുന്നു."
+
+msgid "Exclude files or folders (one relative path per line)"
+msgstr "ഫയലുകളോ ഫോൾഡറുകളോ ഒഴിവാക്കുക (ഓരോ വരിയിലും ഒരു ആപേക്ഷിക പാത)"
+
+msgid "Invalid exclusions. Enter one relative path per line."
+msgstr "ഒഴിവാക്കിയ പാതകൾ അസാധുവാണ്. ഓരോ വരിയിലും ഒരു ആപേക്ഷിക പാത നൽകുക."
+
+msgid "Other text indexes"
+msgstr "മറ്റ് ടെക്സ്റ്റ് ഇൻഡക്സുകൾ"
+
+msgid "Use a unique filter name and one tag of up to 64 characters each."
+msgstr "തനതായ ഫിൽട്ടർ പേരും ഒരു ടാഗും നൽകുക. ഓരോന്നിലും പരമാവധി 64 അക്ഷരങ്ങൾ അനുവദിക്കും."
+
+#, rust-format
+msgid "{size} available"
+msgstr "{size} ലഭ്യമാണ്"
+
+msgid "Free space unknown"
+msgstr "ലഭ്യമായ ഇടം അറിയില്ല"
+
+msgid "Size unknown"
+msgstr "വലുപ്പം അറിയില്ല"
+
+msgid "No regular files"
+msgstr "സാധാരണ ഫയലുകളില്ല"
+
+#, rust-format
+msgid "{size} (partial)"
+msgstr "{size} (ഭാഗികം)"
+
+#, rust-format
+msgid "{count} item"
+msgid_plural "{count} items"
+msgstr[0] "{count} ഇനം"
+msgstr[1] "{count} ഇനങ്ങൾ"
+
+#. Translators: agreement depends on the number selected, not the total.
+#, rust-format
+msgid "{selected} of {count} selected"
+msgid_plural "{selected} of {count} selected"
+msgstr[0] "{count} ഇനങ്ങളിൽ {selected} എണ്ണം തിരഞ്ഞെടുത്തു"
+msgstr[1] "{count} ഇനങ്ങളിൽ {selected} എണ്ണം തിരഞ്ഞെടുത്തു"
+
+#. Translators: {items} is a count or selection, {space} is a free space status.
+#, rust-format
+msgid "{items}, {space}"
+msgstr "{items}, {space}"
+
+msgid "Checking space…"
+msgstr "ലഭ്യമായ ഇടം പരിശോധിക്കുന്നു…"
+
+msgid "Calculating…"
+msgstr "കണക്കാക്കുന്നു…"
+
+#, rust-format
+msgid "Regular files counted: {files}. Total bytes: {bytes}."
+msgstr "എണ്ണിയ സാധാരണ ഫയലുകൾ: {files}. ആകെ ബൈറ്റുകൾ: {bytes}."
+
+msgid "Read only"
+msgstr "വായിക്കാൻ മാത്രം"
+
+msgid "Include folder contents"
+msgstr "ഫോൾഡറുകളിലെ ഉള്ളടക്കം ഉൾപ്പെടുത്തുക"
+
+#, rust-format
+msgid "Counting… {count} item"
+msgid_plural "Counting… {count} items"
+msgstr[0] "എണ്ണുന്നു… {count} ഇനം"
+msgstr[1] "എണ്ണുന്നു… {count} ഇനങ്ങൾ"
+
+msgid "Show Status Bar"
+msgstr "സ്ഥിതിപ്പട്ടി കാണിക്കുക"
+
+msgid "Could not resolve this record. Check both locations and try again."
+msgstr "ഈ രേഖയിലെ പ്രശ്നം പരിഹരിക്കാനായില്ല. രണ്ട് സ്ഥാനങ്ങളും പരിശോധിച്ച് വീണ്ടും ശ്രമിക്കുക."
+
+msgid "Could not read interrupted operations."
+msgstr "തടസ്സപ്പെട്ട പ്രവർത്തനങ്ങളുടെ വിവരങ്ങൾ വായിക്കാനായില്ല."
+
+msgid "Staging folder"
+msgstr "താൽക്കാലിക ഫോൾഡർ"
+
+msgid "The copy was published. Some originals may be missing. Inspect both locations before dismissing."
+msgstr "പകർപ്പ് ലക്ഷ്യസ്ഥാനത്ത് വച്ചു. ചില യഥാർത്ഥ ഫയലുകൾ നഷ്ടപ്പെട്ടിരിക്കാം. രേഖ ഒഴിവാക്കുന്നതിന് മുമ്പ് രണ്ട് സ്ഥാനങ്ങളും പരിശോധിക്കുക."
+
+msgid "Publication may have been interrupted. Inspect both locations and the staging folder. Recovery leaves your files unchanged."
+msgstr "പകർപ്പ് ലക്ഷ്യസ്ഥാനത്ത് വയ്ക്കുന്നത് തടസ്സപ്പെട്ടിരിക്കാം. രണ്ട് സ്ഥാനങ്ങളും താൽക്കാലിക ഫോൾഡറും പരിശോധിക്കുക. വീണ്ടെടുക്കൽ നിങ്ങളുടെ ഫയലുകളിൽ മാറ്റങ്ങൾ വരുത്തില്ല."
+
+msgid "Check locations"
+msgstr "സ്ഥാനങ്ങൾ പരിശോധിക്കുക"
+
+msgid "Keep Both"
+msgstr "രണ്ടും നിലനിർത്തുക"
+
+msgid "Decide Later"
+msgstr "പിന്നീട് തീരുമാനിക്കുക"
+
+msgid "Both locations match. Contents were not verified. Inspect both copies manually."
+msgstr "രണ്ട് സ്ഥാനങ്ങളും രേഖയുമായി പൊരുത്തപ്പെടുന്നു. ഉള്ളടക്കം പരിശോധിച്ചിട്ടില്ല. രണ്ട് പകർപ്പുകളും നേരിട്ട് പരിശോധിക്കുക."
+
+msgid "A location changed or is unavailable. Nothing was removed."
+msgstr "ഒരു സ്ഥാനം മാറിയിരിക്കുന്നു അല്ലെങ്കിൽ ലഭ്യമല്ല. ഒന്നും നീക്കം ചെയ്തിട്ടില്ല."
+
+msgid "Cross-drive move"
+msgstr "മറ്റൊരു ഡ്രൈവിലേക്ക് മാറ്റൽ"
+
+msgid "Cannot save a cross-drive move record. The original was kept."
+msgstr "മറ്റൊരു ഡ്രൈവിലേക്ക് മാറ്റിയതിന്റെ രേഖ സംരക്ഷിക്കാനായില്ല. യഥാർത്ഥ ഇനം നിലനിർത്തി."

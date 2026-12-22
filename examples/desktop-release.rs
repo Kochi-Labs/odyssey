@@ -1,4 +1,4 @@
-//! Collect native desktop checks in disposable logins. Verification runs headlessly.
+//! Collect desktop checks in disposable logins. Verification runs headlessly.
 use gtk::{gio, glib, prelude::*};
 use serde_json::{Value, json};
 use std::{
@@ -8,22 +8,29 @@ use std::{
     process::{Command, ExitCode},
 };
 
+#[path = "desktop-release/matrix.rs"]
+mod matrix;
+
 #[cfg(test)]
 #[path = "desktop-release/tests.rs"]
 mod tests;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 type Desktop = (&'static str, &'static str, &'static str);
-const USAGE: &str = "Usage: desktop-release start|check|verify REPORTS BINARY";
+const USAGE: &str = "Usage: desktop-release start|check REPORTS BINARY [MANIFEST TARGET ARTIFACT]
+       desktop-release verify|verify-six REPORTS BINARY
+       desktop-release verify-matrix REPORTS MANIFEST";
 const APP: &str = "io.github.kochi_labs.Odyssey";
 const HANDLER: &str = "io.github.kochi_labs.Odyssey.desktop";
 const MANAGER: &str = "org.freedesktop.FileManager1";
 const DBUS: &str = "org.freedesktop.DBus";
-const DESKTOPS: [Desktop; 4] = [
+const DESKTOPS: [Desktop; 6] = [
     ("KDE", "plasmashell", "dolphin"),
     ("GNOME", "gnome-shell", "nautilus"),
     ("XFCE", "xfce4-session", "thunar"),
     ("CINNAMON", "cinnamon", "nemo"),
+    ("HYPRLAND", "Hyprland", "thunar"),
+    ("SWAY", "sway", "thunar"),
 ];
 const CHECKS: [(&str, &str); 9] = [
     (
@@ -64,8 +71,35 @@ const CHECKS: [(&str, &str); 9] = [
     ),
 ];
 
-fn check_names() -> [&'static str; CHECKS.len()] {
-    CHECKS.map(|(key, _)| key)
+fn portable(target: &str) -> bool {
+    matches!(target, "flatpak" | "appimage")
+}
+
+fn valid_session(name: &str, session: &str) -> bool {
+    session == "wayland" || (session == "x11" && !matches!(name, "HYPRLAND" | "SWAY"))
+}
+
+fn checks(host_selected: bool) -> [(&'static str, &'static str); CHECKS.len()] {
+    let mut checks = CHECKS;
+    if host_selected {
+        checks[1] = (
+            "host-open",
+            "Check that the host opens the test folder in Odyssey.",
+        );
+        checks[2] = (
+            "host-browsers",
+            "In Firefox and Chromium reveal downloads via the host file manager, cold and warm.",
+        );
+        checks[8] = (
+            "host-restore",
+            "Restore the original host folder preference and close Odyssey.",
+        );
+    }
+    checks
+}
+
+fn check_names(host_selected: bool) -> [&'static str; CHECKS.len()] {
+    checks(host_selected).map(|(key, _)| key)
 }
 
 fn desktop(names: &str) -> Result<Desktop> {
@@ -106,16 +140,32 @@ fn write_new(path: &Path, value: &Value) -> Result<()> {
     Ok(())
 }
 
-fn read_json(path: &Path) -> Result<Value> {
+fn read_regular(path: &Path) -> Result<Vec<u8>> {
     if !path.symlink_metadata()?.is_file() {
         return Err(format!("Expected a regular file at {}", path.display()).into());
     }
-    Ok(serde_json::from_slice(&fs::read(path)?)?)
+    Ok(fs::read(path)?)
 }
 
-fn verify(folder: &Path, build: &str) -> Result<()> {
+fn read_json(path: &Path) -> Result<Value> {
+    Ok(serde_json::from_slice(&read_regular(path)?)?)
+}
+
+fn complete(data: &Value, name: &str, build: &str, host_selected: bool) -> bool {
+    data["desktop"] == name
+        && data["binary"] == build
+        && data["passed"] == json!(check_names(host_selected))
+        && data["session"]
+            .as_str()
+            .is_some_and(|s| valid_session(name, s))
+        && data["completed"]
+            .as_str()
+            .is_some_and(|s| !s.trim().is_empty())
+}
+
+fn verify(folder: &Path, build: &str, desktops: &[Desktop]) -> Result<()> {
     let mut failures = vec![];
-    for (name, ..) in DESKTOPS {
+    for &(name, ..) in desktops {
         let path = folder.join(format!("{name}.json"));
         let data = match read_json(&path) {
             Ok(data) => data,
@@ -124,14 +174,7 @@ fn verify(folder: &Path, build: &str) -> Result<()> {
                 continue;
             }
         };
-        if data["desktop"] != name
-            || data["binary"] != build
-            || data["passed"] != json!(check_names())
-            || !matches!(data["session"].as_str(), Some("wayland" | "x11"))
-            || data["completed"]
-                .as_str()
-                .is_none_or(|s| s.trim().is_empty())
-        {
+        if !complete(&data, name, build, false) {
             failures.push(format!("Incomplete or mismatched results for {name}"));
         }
     }
@@ -156,7 +199,7 @@ fn prior_handler<'a>(state: &'a Value, build: &str, pid: &str, bus: &str) -> Res
     }
     state["previous"]
         .as_str()
-        .filter(|s| !s.is_empty() && *s != HANDLER)
+        .filter(|s| *s != HANDLER)
         .ok_or_else(|| "Missing original folder handler.".into())
 }
 
@@ -212,24 +255,48 @@ fn owner(bus: &gio::DBusConnection, name: &str, build: &str) -> Result<()> {
     Ok(())
 }
 
-fn check_activation(bus: &gio::DBusConnection, build: &str, peer: &str) -> Result<()> {
-    let root = tempfile::Builder::new().prefix("Odyssey # ").tempdir()?;
+fn flatpak_owner(build: &str) -> Result<()> {
+    let processes = run("flatpak", &["ps", "--columns=application:full,child-pid"])?;
+    for line in processes.lines() {
+        let mut fields = line.split_whitespace();
+        if fields.next() == Some(APP) {
+            let pid = fields.next().ok_or("Missing Flatpak PID")?.parse::<u32>()?;
+            if digest(Path::new(&format!("/proc/{pid}/exe")))? == build {
+                return Ok(());
+            }
+        }
+    }
+    Err("No running Flatpak instance matches the installed binary".into())
+}
+
+fn check_activation(
+    bus: &gio::DBusConnection,
+    build: &str,
+    peer: &str,
+    target: &str,
+) -> Result<()> {
+    // Flatpak has a private /tmp and access to the disposable user's home.
+    let root = tempfile::Builder::new()
+        .prefix("Odyssey # ")
+        .tempdir_in(glib::home_dir())?;
     let path = root.path().canonicalize()?;
     let sample = path.join("Quarter Notes 旧 #1.txt");
     fs::write(&sample, "Odyssey desktop test")?;
-    let uri = gio::File::for_path(sample).uri();
-    bus.call_sync(
-        Some(MANAGER),
-        "/org/freedesktop/FileManager1",
-        MANAGER,
-        "ShowItems",
-        Some(&(vec![uri.as_str()], "").to_variant()),
-        None,
-        gio::DBusCallFlags::NONE,
-        15_000,
-        gio::Cancellable::NONE,
-    )?;
-    owner(bus, MANAGER, build)?;
+    if !portable(target) {
+        let uri = gio::File::for_path(sample).uri();
+        bus.call_sync(
+            Some(MANAGER),
+            "/org/freedesktop/FileManager1",
+            MANAGER,
+            "ShowItems",
+            Some(&(vec![uri.as_str()], "").to_variant()),
+            None,
+            gio::DBusCallFlags::NONE,
+            15_000,
+            gio::Cancellable::NONE,
+        )?;
+        owner(bus, MANAGER, build)?;
+    }
     let status = Command::new("timeout")
         .args(["15", "xdg-open"])
         .arg(path)
@@ -238,8 +305,13 @@ fn check_activation(bus: &gio::DBusConnection, build: &str, peer: &str) -> Resul
         return Err(format!("xdg-open failed ({status})").into());
     }
     run("gdbus", &["wait", "--session", "--timeout", "10", APP])?;
-    owner(bus, APP, build)?;
-    for (key, step) in CHECKS {
+    if target == "flatpak" {
+        // The host bus sees the sandbox proxy, not Odyssey's executable.
+        flatpak_owner(build)?;
+    } else {
+        owner(bus, APP, build)?;
+    }
+    for (key, step) in checks(portable(target)) {
         println!("{}", step.replace("{peer}", peer));
         print!("Type PASS after checking this step. ");
         io::stdout().flush()?;
@@ -252,45 +324,78 @@ fn check_activation(bus: &gio::DBusConnection, build: &str, peer: &str) -> Resul
     Ok(())
 }
 
-fn collect(step: &str, folder: &Path, build: &str) -> Result<()> {
+fn collect(step: &str, folder: &Path, build: &str, args: &[std::ffi::OsString]) -> Result<()> {
     let (name, shell, peer) = desktop(&env::var("XDG_CURRENT_DESKTOP").unwrap_or_default())?;
-    if glib::find_program_in_path(peer).is_none() {
+    let configured = env::var("ODYSSEY_RELEASE_PEER").ok();
+    let peer = configured.as_deref().unwrap_or(peer);
+    if peer.trim().is_empty() || glib::find_program_in_path(peer).is_none() {
         return Err(format!("Missing native file manager {peer}").into());
     }
     let protocol = env::var("XDG_SESSION_TYPE").unwrap_or_default();
-    if !matches!(protocol.as_str(), "wayland" | "x11") {
-        return Err("No graphical session found.".into());
+    if !valid_session(name, &protocol) {
+        return Err("Missing or unsupported graphical session.".into());
     }
+    let host = glib::os_info("ID").unwrap_or_default();
+    let (key, target, release) = match args {
+        [] => (name.to_owned(), "", Value::Null),
+        [manifest, target, artifact] => {
+            let target = target.to_str().ok_or(USAGE)?;
+            let key = format!("{target}-{name}-{protocol}");
+            let matrix = matrix::Matrix::read(Path::new(manifest))?;
+            let release = matrix.select(&key, build, Path::new(artifact))?;
+            if !matrix::valid_host(target, &host) {
+                return Err(format!("Wrong distribution for {key}").into());
+            }
+            (key, target, release.clone())
+        }
+        _ => return Err(USAGE.into()),
+    };
     let uid = gio::Credentials::new().unix_user()?.to_string();
     let pid = run("pgrep", &["-u", &uid, "-xo", shell])?;
     let bus = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE)?;
     // Keep the existing pending-file format, including the printed GVariant tuple.
     let id = bus_query(&bus, "GetId", None)?.print(true).to_string();
-    let pending = folder.join(format!("{name}.pending"));
-    let report = folder.join(format!("{name}.json"));
+    let pending = folder.join(format!("{key}.pending"));
+    let report = folder.join(format!("{key}.json"));
     if report.try_exists()? {
         return Err("Use a fresh results directory for a new run.".into());
     }
     if step == "start" {
         let previous = default_handler()?;
-        if previous.is_empty() || previous == HANDLER {
+        if previous == HANDLER {
             return Err("Start with the stock folder handler.".into());
         }
         fs::create_dir_all(folder)?;
         write_new(
             &pending,
-            &json!({"binary":build,"previous":previous,"shell":pid,"bus":id}),
+            &json!({
+                "binary": build, "previous": previous, "shell": pid, "bus": id,
+                "release": release, "session": protocol, "peer": peer, "host": host.as_str()
+            }),
         )?;
-        println!("Enable Odyssey for folders and Show in Folder. On Xfce select its helper too.");
+        if portable(target) {
+            println!("Select Odyssey for folders in the host desktop settings.");
+        } else {
+            println!(
+                "Enable Odyssey for folders and Show in Folder. On Xfce select its helper too."
+            );
+        }
         println!("Sign out, sign in, then run the check step before opening a file manager.");
         return Ok(());
     }
     let state = read_json(&pending)?;
+    if state["release"] != release
+        || state.get("session").is_some_and(|s| s != &protocol)
+        || state.get("peer").is_some_and(|s| s != peer)
+        || state.get("host").is_some_and(|s| s != host.as_str())
+    {
+        return Err("Release, session type, peer or host changed after setup.".into());
+    }
     let previous = prior_handler(&state, build, &pid, &id)?;
     if default_handler()? != HANDLER {
         return Err("Odyssey is not the effective folder handler.".into());
     }
-    check_activation(&bus, build, peer)?;
+    check_activation(&bus, build, peer, target)?;
     if default_handler()? != previous {
         return Err("Folder handler did not return to the original.".into());
     }
@@ -299,7 +404,8 @@ fn collect(step: &str, folder: &Path, build: &str) -> Result<()> {
         &report,
         &json!({
             "binary": build, "desktop": name, "session": protocol,
-            "passed": check_names(), "completed": completed.as_str(),
+            "release":release, "previous":previous, "peer":peer, "host":host.as_str(),
+            "passed": check_names(portable(target)), "completed": completed.as_str(),
         }),
     )?;
     fs::remove_file(pending)?;
@@ -312,17 +418,25 @@ fn cli() -> Result<()> {
         println!("{USAGE}");
         return Ok(());
     }
-    let [step, folder, binary] = args.as_slice() else {
+    let [step, folder, binary, extra @ ..] = args.as_slice() else {
         return Err(USAGE.into());
     };
     let folder = Path::new(folder);
     match step.to_str() {
-        Some("verify") => {
-            verify(folder, &digest(Path::new(binary))?)?;
-            println!("All four desktop reports match this binary.");
+        Some("verify-matrix") if extra.is_empty() => {
+            matrix::Matrix::read(Path::new(binary))?.verify(folder)?;
+            println!("All declared package and session reports match the release manifest.");
             Ok(())
         }
-        Some(action @ ("start" | "check")) => collect(action, folder, &digest(Path::new(binary))?),
+        Some(mode @ ("verify" | "verify-six")) if extra.is_empty() => {
+            let count = if mode == "verify" { 4 } else { DESKTOPS.len() };
+            verify(folder, &digest(Path::new(binary))?, &DESKTOPS[..count])?;
+            println!("Partial native check. {count} desktop reports match this binary.");
+            Ok(())
+        }
+        Some(action @ ("start" | "check")) => {
+            collect(action, folder, &digest(Path::new(binary))?, extra)
+        }
         _ => Err(USAGE.into()),
     }
 }

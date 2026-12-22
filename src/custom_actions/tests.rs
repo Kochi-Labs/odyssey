@@ -7,7 +7,7 @@ use std::{
     },
 };
 
-fn fixture(root: &Path) -> PathBuf {
+pub(crate) fn fixture(root: &Path) -> PathBuf {
     let dir = root.join("odyssey");
     fs::create_dir_all(&dir).unwrap();
     for path in [root, &dir] {
@@ -17,6 +17,10 @@ fn fixture(root: &Path) -> PathBuf {
     fs::write(&file, "").unwrap();
     fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
     file
+}
+
+pub(crate) fn assert_action_count(root: &Path, expected: usize) {
+    assert_eq!(config::load(root).unwrap().len(), expected);
 }
 
 #[test]
@@ -155,6 +159,285 @@ fn menu_reviews_literal_arguments_and_requires_confirmation() {
             open().response(gtk::ResponseType::Accept);
             wait_for(|| marker.exists());
             window.close();
+        },
+    );
+}
+
+const PACK: &str = include_str!("../../examples/actions/open-text.action");
+
+#[test]
+fn pack_grammar_and_selectors() {
+    let pack = manifest::parse(PACK).unwrap();
+    assert_eq!(pack.id, "org.example.open-text");
+    assert_eq!(pack.action.args, ["--new"]);
+    for bad in [
+        PACK.replace("Version=1", "Version=2"),
+        PACK.replace("Kind=file", "Kind=folder"),
+        PACK.replace("Program=/", "Program="),
+        PACK.replace("MinSelection=1", "MinSelection=0"),
+        PACK.replace("MaxSelection=16", "MaxSelection=65"),
+        PACK.replace("org.example.open-text", "../x"),
+        format!("{PACK}Version=1\n"),
+        format!("{PACK}Unknown=value\n"),
+        format!("{PACK}{}", "Arg=foo\n".repeat(64)),
+    ] {
+        assert!(manifest::parse(&bad).is_err(), "{bad}");
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let make = |name: &str| {
+        let p = tmp.path().join(name);
+        fs::write(&p, []).unwrap();
+        Target::read(p).unwrap()
+    };
+    assert!(pack.matches(&[make("a.txt")]));
+    assert!(!pack.matches(&[]));
+    assert!(!pack.matches(&[make("a.txt"), make("b.png")]));
+    assert!(!pack.matches(&[Target::read(tmp.path().into()).unwrap()]));
+    assert!(!pack.matches(&(0..17).map(|_| make("a.txt")).collect::<Vec<_>>()));
+}
+
+#[test]
+fn packs_require_explicit_approval_and_recheck_on_change() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let legacy = fixture(root);
+    fs::write(legacy, "[Legacy]\nProgram=/usr/bin/true").unwrap();
+    let file = root.join("from.action");
+    fs::write(&file, PACK.replace("/usr/bin/kate", "/usr/bin/true")).unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    let p = root.join("a.txt");
+    fs::write(&p, []).unwrap();
+    let targets = [Target::read(p).unwrap()];
+    let load = || catalog(root, &targets).unwrap();
+    manifest::import(root, &file).unwrap();
+    assert!(manifest::import(root, &file).is_err());
+    assert_eq!(load().len(), 1);
+    let change = |ch| manifest::change(root, &manifest::list(root).unwrap()[0], ch).unwrap();
+    change(manifest::Change::Enable);
+    assert_eq!(load().len(), 2);
+    let reviewed = load().pop().unwrap();
+    assert!(recheck(root, &reviewed, &targets).is_ok());
+    let dir = root.join("odyssey/actions.d");
+    let action = dir.join("org.example.open-text.action");
+    fs::write(&action, PACK).unwrap();
+    assert_eq!(load().len(), 1);
+    assert!(recheck(root, &reviewed, &targets).is_err());
+    change(manifest::Change::Enable);
+    change(manifest::Change::Disable);
+    assert_eq!(load().len(), 1);
+    change(manifest::Change::Remove);
+    assert!(!action.exists());
+    assert!(file.exists());
+    symlink(&file, &action).unwrap();
+    assert!(manifest::list(root).unwrap().is_empty());
+    assert_eq!(load().len(), 1);
+}
+
+#[test]
+fn pack_updates_are_disabled_reversible_and_conflict_checked() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fixture(root);
+    let path = root.join("tool.action");
+    fs::write(&path, PACK).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    manifest::import(root, &path).unwrap();
+    let current = || manifest::list(root).unwrap().remove(0);
+    let old = current();
+    fs::write(&path, PACK.replace("org.example", "org.other")).unwrap();
+    let update = || manifest::Change::Update(path.clone());
+    assert!(manifest::change(root, &old, update()).is_err());
+    fs::write(&path, PACK.replace("--new", "--updated")).unwrap();
+    manifest::change(root, &old, update()).unwrap();
+    assert!(!current().enabled);
+    assert_eq!(current().action.args, ["--updated"]);
+    assert!(manifest::change(root, &old, manifest::Change::Enable).is_err());
+    assert!(manifest::change(root, &current(), update()).is_err());
+    manifest::change(root, &current(), manifest::Change::Restore).unwrap();
+    assert_eq!(current().action, old.action);
+    assert!(!current().enabled);
+}
+
+#[test]
+fn occupied_pack_siblings_are_preserved() {
+    for suffix in ["previous", "approved"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fixture(root);
+        let source = root.join("pack.action");
+        fs::write(&source, PACK).unwrap();
+        fs::set_permissions(&source, fs::Permissions::from_mode(0o600)).unwrap();
+        let dir = root.join("odyssey/actions.d");
+        fs::create_dir(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        let sibling = dir.join(format!("org.example.open-text.{suffix}"));
+        let sentinel = PACK.replace("org.example", "org.other");
+        fs::write(&sibling, &sentinel).unwrap();
+        fs::set_permissions(&sibling, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(manifest::import(root, &source).is_err());
+        assert_eq!(fs::read_to_string(&sibling).unwrap(), sentinel);
+        fs::remove_file(&sibling).unwrap();
+        manifest::import(root, &source).unwrap();
+        fs::write(&sibling, &sentinel).unwrap();
+        fs::set_permissions(&sibling, fs::Permissions::from_mode(0o600)).unwrap();
+        let current = manifest::list(root).unwrap().remove(0);
+        fs::write(&source, PACK.replace("--new", "--updated")).unwrap();
+        assert!(manifest::change(root, &current, manifest::Change::Update(source)).is_err());
+        assert!(manifest::change(root, &current, manifest::Change::Remove).is_err());
+        assert_eq!(fs::read_to_string(&sibling).unwrap(), sentinel);
+    }
+}
+
+#[test]
+fn child_receives_literal_path_bytes_and_exit_status() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let path = fixture(root);
+    let recorder = root.join("recorder");
+    let captured = root.join("argv");
+    fs::write(
+        &recorder,
+        r#"#!/usr/bin/python3
+import os, sys
+with open(sys.argv[1], 'wb') as f:
+    for arg in sys.argv[2:]:
+        b = os.fsencode(arg)
+        f.write(len(b).to_bytes(4, 'little') + b)
+sys.exit(7)
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&recorder, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(
+        path,
+        format!(
+            "[Record]\nProgram={}\nArg={}\nArg=$HOME; 'x'",
+            recorder.display(),
+            captured.display()
+        ),
+    )
+    .unwrap();
+    let item = root.join(OsStr::from_bytes(b"--newline\n; $(text)'\xff"));
+    fs::write(&item, []).unwrap();
+    let targets = [Target::read(item.clone()).unwrap()];
+    let action = catalog(root, &targets).unwrap().remove(0);
+    let mut cmd = recheck(root, &action, &targets).unwrap();
+    assert!(!captured.exists());
+    assert_eq!(cmd.status().unwrap().code(), Some(7));
+    let mut expected = vec![];
+    for arg in [b"$HOME; 'x'".as_slice(), item.as_os_str().as_bytes()] {
+        expected.extend((arg.len() as u32).to_le_bytes());
+        expected.extend(arg);
+    }
+    assert_eq!(fs::read(captured).unwrap(), expected);
+    fs::set_permissions(&recorder, fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(recheck(root, &action, &targets).is_err());
+}
+
+#[test]
+#[ignore = "requires ODYSSEY_PACK_BENCH=1"]
+fn pack_catalog_benchmark() {
+    if std::env::var("ODYSSEY_PACK_BENCH").as_deref() != Ok("1") {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fixture(root);
+    let file = root.join("fixture.action");
+    let target = root.join("selected.txt");
+    fs::write(&target, []).unwrap();
+    let targets = [Target::read(target).unwrap()];
+    for i in 0..64 {
+        let id = format!("org.example.t{i:02}");
+        fs::write(
+            &file,
+            PACK.replace("org.example.open-text", &id)
+                .replace("/usr/bin/kate", "/usr/bin/true"),
+        )
+        .unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        manifest::import(root, &file).unwrap();
+        let pack = manifest::list(root).unwrap().pop().unwrap();
+        manifest::change(root, &pack, manifest::Change::Enable).unwrap();
+    }
+    assert_eq!(catalog(root, &targets).unwrap().len(), 64);
+    let mut us = [0; 100];
+    for value in &mut us {
+        let start = std::time::Instant::now();
+        let items = catalog(root, &targets).unwrap();
+        *value = start.elapsed().as_micros();
+        assert_eq!(items.len(), 64);
+    }
+    us.sort_unstable();
+    eprintln!(
+        "64 enabled packs, 1 text file, 100 warm catalog reads, median {} us, p95 {} us",
+        us[49], us[94]
+    );
+}
+
+#[test]
+#[ignore = "requires a private GTK display and D-Bus"]
+fn manager_reviews_enables_disables_and_removes_without_executing() {
+    use crate::tests::{find, in_private_trash_session, wait_for};
+    in_private_trash_session(
+        "custom_actions::tests::manager_reviews_enables_disables_and_removes_without_executing",
+        |home| {
+            gtk::init().unwrap();
+            let root = glib::user_config_dir();
+            fixture(&root);
+            let marker = home.join("no-auto-run");
+            let source = home.join("example.action");
+            fs::write(
+                &source,
+                PACK.replace("/usr/bin/kate", "/usr/bin/touch")
+                    .replace("--new", marker.to_str().unwrap()),
+            )
+            .unwrap();
+            fs::set_permissions(&source, fs::Permissions::from_mode(0o600)).unwrap();
+            manifest::import(&root, &source).unwrap();
+            let parent = gtk::Window::new();
+            parent.present();
+            wait_for(|| parent.is_mapped());
+            manage(&parent);
+            let dialog = || {
+                gtk::Window::list_toplevels()
+                    .into_iter()
+                    .filter_map(|w| w.downcast::<gtk::Dialog>().ok())
+                    .find(|d| d.is_visible() && d.title().as_deref() == Some("Action packs"))
+            };
+            let current = || {
+                wait_for(|| dialog().is_some());
+                dialog().unwrap()
+            };
+            for (enabled, button, response) in [
+                (false, "Enable", 1),
+                (true, "Disable", 1),
+                (false, "Enable", 2),
+            ] {
+                let d = current();
+                assert_eq!(manifest::list(&root).unwrap()[0].enabled, enabled);
+                let buffer = find(d.upcast_ref(), &|_: &gtk::TextView| true)
+                    .unwrap()
+                    .buffer();
+                assert!(
+                    buffer
+                        .text(&buffer.start_iter(), &buffer.end_iter(), false)
+                        .contains("no-auto-run")
+                );
+                assert!(
+                    find(d.upcast_ref(), &|b: &gtk::Button| b.label().as_deref()
+                        == Some(button))
+                    .is_some()
+                );
+                d.response(gtk::ResponseType::Other(response));
+                wait_for(|| !d.is_visible());
+            }
+            let empty = current();
+            assert!(manifest::list(&root).unwrap().is_empty());
+            assert!(source.exists() && !marker.exists());
+            empty.response(gtk::ResponseType::Close);
+            wait_for(|| !empty.is_visible());
+            parent.close();
         },
     );
 }

@@ -1,9 +1,9 @@
 //! File transfers, duplicates and symbolic links run on the jobs worker.
 pub(crate) mod siblings;
 mod staged;
-use staged::{Staged, Visit};
+use staged::{Staged, Stamp, Visit};
 use std::{
-    cell::OnceCell,
+    cell::{OnceCell, RefCell},
     ffi::{CString, OsStr, OsString},
     fs::{self, File, Metadata},
     io,
@@ -34,6 +34,7 @@ pub(crate) enum Action {
 #[derive(Default)]
 pub(crate) struct Batch {
     destination: OnceCell<io::Result<Arc<File>>>,
+    notes: RefCell<crate::places::library::MoveIndex>,
     guard: Option<DestinationGuard>,
 }
 
@@ -120,7 +121,10 @@ type VerifySource<'a> = &'a mut dyn FnMut(&Metadata) -> io::Result<()>;
 pub(super) enum Request<'a> {
     Copy(Option<VerifySource<'a>>),
     TrackedCopy(VerifySource<'a>, &'a mut crate::local_recovery::Journal),
-    Move(&'a mut crate::undo::Batch),
+    Move(
+        &'a mut crate::undo::Batch,
+        &'a mut crate::local_recovery::Journal,
+    ),
 }
 
 impl Batch {
@@ -142,9 +146,10 @@ impl Batch {
     ) -> io::Result<()> {
         let name = source.file_name().ok_or(io::ErrorKind::InvalidInput)?;
         let mut undo = crate::undo::Batch::default();
+        let mut journal = crate::local_recovery::Journal::new(false, 1);
         let request = match action {
             Action::Copy => Request::Copy(None),
-            Action::Move => Request::Move(&mut undo),
+            Action::Move => Request::Move(&mut undo, &mut journal),
         };
         self.transfer_checked(source, (destination, name), cancel, progress, request)
     }
@@ -162,7 +167,7 @@ impl Batch {
         let (mut verify, mut history, journal) = match request {
             Request::Copy(check) => (check, None, None),
             Request::TrackedCopy(check, journal) => (Some(check), None, Some(journal)),
-            Request::Move(undo) => (None, Some(undo), None),
+            Request::Move(undo, journal) => (None, Some(undo), Some(journal)),
         };
         let name = source.file_name().ok_or(io::ErrorKind::InvalidInput)?;
         let parent = directory(source.parent().ok_or(io::ErrorKind::InvalidInput)?, 0)?;
@@ -236,6 +241,7 @@ impl Batch {
                 "A folder cannot be transferred into itself or a subfolder.",
             ));
         }
+        let mut move_input = None;
         if let Some(undo) = history.as_deref_mut() {
             // Pin the source before publication, including dangling symlinks.
             // Hand off this exact parent and the batch's shared destination,
@@ -244,16 +250,40 @@ impl Batch {
                 .read(true)
                 .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
                 .open(&source)?;
-            if !same_file(&meta, &item.metadata()?) {
-                return Err(io::Error::other("Source changed before moving"));
-            }
-            check(cancel)?;
-            match publish(&source, &target) {
-                Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {}
+            let current = destination.join(target_name);
+            match self
+                .notes
+                .borrow_mut()
+                .track(original, &current, &|| check(cancel), || {
+                    check(cancel)?;
+                    if !same_file(&out.metadata()?, &fs::metadata(destination)?)
+                        || !same_file(
+                            &parent.metadata()?,
+                            &fs::metadata(original.parent().unwrap())?,
+                        )
+                    {
+                        return Err(io::Error::other("A folder changed before moving"));
+                    }
+                    if !same_file(&meta, &item.metadata()?)
+                        || !same_file(&meta, &fs::symlink_metadata(&source)?)
+                    {
+                        return Err(io::Error::other("Source changed before moving"));
+                    }
+                    check(cancel)?;
+                    publish(&source, &target)
+                }) {
+                Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {
+                    journal.as_ref().unwrap().preflight_move()?;
+                    move_input = Some(item);
+                    #[cfg(test)]
+                    if let Some(change) = tests::BEFORE_STAGING.take() {
+                        change();
+                    }
+                }
                 Err(e) => return Err(e),
                 Ok(()) => {
                     if fs::symlink_metadata(&target).is_ok_and(|m| same_file(&meta, &m)) {
-                        undo.moved(original, destination.join(target_name), parent, out, item);
+                        undo.moved(original, current, parent, out, item);
                     } else {
                         undo.omit();
                         return Err(io::Error::other(
@@ -273,6 +303,7 @@ impl Batch {
         stage.remove_if_empty();
         let staged = pinned(&stage.directory).join(name);
         let mut outputs = Staged::new();
+        let mut pending = None;
         let mut copy = TreeCopy {
             cancel,
             progress,
@@ -281,37 +312,98 @@ impl Batch {
             outputs: &mut outputs,
         };
         let publication = (|| {
-            let (root, manifest) = copy.copy(&source, &stage.directory, verify)?;
+            // Retain the original descriptor across EXDEV. A new occupant
+            // must never become the source just because rename failed.
+            let (root, manifest) = if let Some(item) = &move_input {
+                copy.copy(
+                    &source,
+                    &stage.directory,
+                    Some(&mut |current| {
+                        if !same_file(&item.metadata()?, current) {
+                            return Err(io::Error::other("Source changed before moving"));
+                        }
+                        Ok(())
+                    }),
+                )?
+            } else {
+                copy.copy(&source, &stage.directory, verify)?
+            };
             if let Some(node) = &manifest {
-                node.visit(&source, Some(cancel))?;
+                node.validate(&source, cancel)?;
             }
             copy.outputs.visit(&staged, Visit::Validate(cancel))?;
+            if let Some(node) = &manifest {
+                File::open(pinned(&stage.directory))?.sync_all()?;
+                File::open(&base)?.sync_all()?;
+                pending = journal.unwrap().ready_to_publish(
+                    stage.id(),
+                    &parent,
+                    &node.metadata,
+                    out,
+                    &root,
+                )?;
+            }
             check(cancel)?;
             verify_name(&staged, &root)?;
             publish(&staged, &target)?;
             Ok::<_, io::Error>((root, manifest))
         })();
-        let (root, manifest) = publication.inspect_err(|_| {
+        let (root, mut manifest) = publication.inspect_err(|_| {
             let _ = outputs.visit(&staged, Visit::Discard);
+            if let Some(record) = pending.take() {
+                let _ = record.retire();
+            }
         })?;
         // Rename changes the root's ctime. Its open descriptor still pins
         // the inode. Never clean up the source after an uncertain publication.
-        if manifest.is_some() {
-            outputs.visit(&target, Visit::Published)?;
+        if let Some(node) = &mut manifest {
+            node.output.published(&root.metadata()?)?;
+            File::open(pinned(&stage.directory))?.sync_all()?;
+            File::open(&base)?.sync_all()?;
         }
         verify_name(&target, &root)?;
-        drop(outputs);
         if let Some(node) = manifest {
+            #[cfg(test)]
+            if let Some(root) = std::env::var_os("ODYSSEY_TEST_MOVE_ROOT") {
+                fs::write(PathBuf::from(root).join("published"), b"")?;
+                std::thread::sleep(std::time::Duration::from_secs(30));
+            }
+            let cleanup = if let Some(record) = &mut pending {
+                let folder = File::open(pinned(&parent))?;
+                folder.sync_all()?;
+                record.cleaning()?;
+                Some(folder)
+            } else {
+                None
+            };
+            outputs.visit(&target, Visit::Published)?;
+            if !same_file(
+                &parent.metadata()?,
+                &fs::metadata(original.parent().unwrap())?,
+            ) {
+                return Err(io::Error::other("A folder changed before moving"));
+            }
+            verify_name(&target, &root)?;
+            verify_name(&destination.join(target_name), &root)?;
+            #[cfg(test)]
+            if let Some(change) = tests::BEFORE_CLEANUP.take() {
+                change();
+            }
             // Publication commits the move. Finish source cleanup rather than
             // interrupting it half way through a directory.
-            node.visit(&source, None).map_err(|error| {
-                io::Error::new(
-                    error.kind(),
-                    format!(
-                        "Copied successfully, but could not finish removing the source: {error}"
-                    ),
-                )
-            })?;
+            node.cleanup(&source, &target, &mut LinkChanges::new())
+                .map_err(|error| {
+                    io::Error::new(
+                        error.kind(),
+                        format!(
+                            "Copied successfully, but could not finish removing the source: {error}"
+                        ),
+                    )
+                })?;
+            if let (Some(record), Some(folder)) = (pending, cleanup) {
+                folder.sync_all()?;
+                record.retire()?;
+            }
         }
         // EXDEV moves are copy-and-remove operations. Their new inodes must
         // never be replayed as renames of the originals.
@@ -500,6 +592,9 @@ impl TreeCopy<'_> {
                 let folder = stack.pop().unwrap();
                 self.outputs.leave()?;
                 verify_name(&folder.target, &folder.output)?;
+                if self.moving {
+                    File::open(pinned(&folder.output))?.sync_all()?;
+                }
                 if stack.is_empty() {
                     return Ok((folder.output, folder.source));
                 }
@@ -572,14 +667,16 @@ impl TreeCopy<'_> {
                 .mode(metadata.mode() & 0o777 | 0o700)
                 .create(&target)?;
             let output = directory(&target, libc::O_NOFOLLOW)?;
-            self.outputs.record(name, &output.metadata()?)?;
+            let staged = output.metadata()?;
+            self.outputs.record(name, &staged)?;
             return Ok(Started::Folder(PendingFolder {
                 _input: dir,
                 entries,
                 target,
                 output,
-                source: self.moving.then_some(Node {
+                source: self.moving.then(|| Node {
                     metadata,
+                    output: Stamp::from(&staged),
                     children: Vec::new(),
                 }),
             }));
@@ -607,10 +704,14 @@ impl TreeCopy<'_> {
             return Err(io::Error::other("The staged file changed during transfer"));
         }
         self.outputs.record(name, &staged)?;
+        if self.moving && staged.is_file() {
+            output.sync_all()?;
+        }
         Ok(Started::Leaf(
             output,
-            self.moving.then_some(Node {
+            self.moving.then(|| Node {
                 metadata,
+                output: Stamp::from(&staged),
                 children: Vec::new(),
             }),
         ))
@@ -621,41 +722,87 @@ impl TreeCopy<'_> {
 // an item added during copying or a modified file must not be discarded.
 struct Node {
     metadata: Metadata,
+    output: Stamp,
     children: Vec<(OsString, Node)>,
 }
 
+// Removing a name changes the ctime of its surviving hard links. Carry
+// forward only transitions observed on the inode pinned across that unlink.
+type LinkChanges = std::collections::HashMap<(u64, u64), (u64, i64, i64)>;
+
+fn change(meta: &Metadata) -> (u64, i64, i64) {
+    (meta.nlink(), meta.ctime(), meta.ctime_nsec())
+}
+
 impl Node {
-    // First validate the complete tree (cancellable). After publication,
-    // recheck identities and remove only the names we actually copied.
-    fn visit(&self, path: &Path, verify: Option<&AtomicBool>) -> io::Result<()> {
-        if let Some(cancel) = verify {
-            check(cancel)?;
-        }
-        let current = fs::symlink_metadata(path)?;
-        if !same_file(&self.metadata, &current)
+    fn check_source(&self, current: &Metadata, links: Option<&LinkChanges>) -> io::Result<()> {
+        let expected = links
+            .and_then(|seen| seen.get(&(self.metadata.dev(), self.metadata.ino())))
+            .copied()
+            .unwrap_or_else(|| change(&self.metadata));
+        if !same_file(&self.metadata, current)
             || current.len() != self.metadata.len()
             || current.modified()? != self.metadata.modified()?
-            || (verify.is_some()
-                && (current.ctime(), current.ctime_nsec())
-                    != (self.metadata.ctime(), self.metadata.ctime_nsec()))
+            || change(current) != expected
         {
             return Err(io::Error::other("The source changed during transfer"));
         }
-        if current.is_dir() {
+        Ok(())
+    }
+
+    fn validate(&self, path: &Path, cancel: &AtomicBool) -> io::Result<()> {
+        check(cancel)?;
+        self.check_source(&fs::symlink_metadata(path)?, None)?;
+        if self.metadata.is_dir() {
             let dir = directory(path, libc::O_NOFOLLOW)?;
-            if !same_file(&current, &dir.metadata()?) {
-                return Err(io::Error::other("Source folder changed during transfer"));
-            }
+            self.check_source(&dir.metadata()?, None)?;
             let base = pinned(&dir);
             for (name, child) in &self.children {
-                child.visit(&base.join(name), verify)?;
+                child.validate(&base.join(name), cancel)?;
             }
-            if verify.is_none() {
-                verify_name(path, &dir)?;
-                fs::remove_dir(path)?;
+        }
+        Ok(())
+    }
+
+    fn cleanup(&self, path: &Path, target: &Path, links: &mut LinkChanges) -> io::Result<()> {
+        if self.metadata.is_dir() {
+            let dir = directory(path, libc::O_NOFOLLOW)?;
+            self.check_source(&dir.metadata()?, None)?;
+            let out = directory(target, libc::O_NOFOLLOW)?;
+            let dest = pinned(&out);
+            self.output.verify(target)?;
+            verify_name(target, &out)?;
+            let base = pinned(&dir);
+            for (name, child) in &self.children {
+                child.cleanup(&base.join(name), &dest.join(name), links)?;
             }
-        } else if verify.is_none() {
-            fs::remove_file(path)?;
+            verify_name(target, &out)?;
+            verify_name(path, &dir)?;
+            return fs::remove_dir(path);
+        }
+
+        let held = if self.metadata.nlink() > 1 {
+            let file = File::options()
+                .read(true)
+                .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
+                .open(path)?;
+            self.check_source(&file.metadata()?, Some(links))?;
+            Some(file)
+        } else {
+            None
+        };
+        // Another process can modify either leaf while earlier siblings
+        // are being removed. Recheck both versions at this removal too.
+        self.output.verify(target)?;
+        let current = fs::symlink_metadata(path)?;
+        self.check_source(&current, Some(links))?;
+        fs::remove_file(path)?;
+        if let Some(file) = held {
+            let after = file.metadata()?;
+            if after.nlink().checked_add(1) != Some(current.nlink()) {
+                return Err(io::Error::other("The source changed during transfer"));
+            }
+            links.insert((after.dev(), after.ino()), change(&after));
         }
         Ok(())
     }

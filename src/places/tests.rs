@@ -37,34 +37,94 @@ fn special_places_only_build_buttons_for_directories_in_sidebar_order() {
         "places::tests::special_places_only_build_buttons_for_directories_in_sidebar_order",
         |home| {
             gtk::init().unwrap();
+            fs::create_dir(home.join("Public")).unwrap();
+            fs::create_dir(home.join("Desktop")).unwrap();
             fs::create_dir(home.join("Documents")).unwrap();
             fs::write(home.join("Downloads"), b"regular file").unwrap();
             fs::create_dir(home.join("Videos")).unwrap();
             let directory = crate::Directory::for_folder(&gio::File::for_path(home.join("Videos")));
             let location = Location::new(&directory, || {});
-            let places = sidebar(&location, &crate::jobs::Jobs::default());
+            let (places, _watch) = sidebar(&location, &crate::jobs::Jobs::default());
             let button = |name: &str| {
                 find(places.upcast_ref(), &|button: &gtk::Button| {
                     button.has_css_class("odyssey-place")
                         && find(button.upcast_ref(), &|l: &gtk::Label| l.text() == name).is_some()
                 })
             };
-            wait_for(|| button("Documents").is_some() && button("Videos").is_some());
+            wait_for(|| {
+                ["Shared", "Applications", "Desktop", "Documents", "Movies"]
+                    .iter()
+                    .all(|name| button(name).is_some())
+            });
             assert!(button("Downloads").is_none());
             assert!(button("Music").is_none());
-            let names = ["Home", "Documents", "Videos", "File System"];
-            for pair in names.windows(2) {
-                assert_eq!(
-                    button(pair[0]).unwrap().next_sibling(),
-                    button(pair[1]).map(|b| b.upcast::<gtk::Widget>())
-                );
-            }
-            let videos = button("Videos").unwrap();
+            let menu = button("Home").unwrap().parent().unwrap();
+            let rows = std::iter::successors(menu.first_child(), |w| w.next_sibling())
+                .filter(|w| {
+                    w.has_css_class("odyssey-place") || w.has_css_class("odyssey-section-label")
+                })
+                .map(|w| find(&w, &|_: &gtk::Label| true).unwrap().text().to_string())
+                .collect::<Vec<_>>();
+            assert_eq!(
+                rows,
+                [
+                    "Recents",
+                    "Shared",
+                    "Favorites",
+                    "Applications",
+                    "Desktop",
+                    "Documents",
+                    "Movies",
+                    "Starred",
+                    "Locations",
+                    "Home",
+                    "File System",
+                    "Trash",
+                    "Connect to Server",
+                    "Pin Folder",
+                    "Tags",
+                    "Red",
+                    "Orange",
+                    "Yellow",
+                    "Green",
+                    "Blue",
+                    "Purple",
+                    "Gray",
+                    "All Tags…",
+                ]
+            );
+            let videos = button("Movies").unwrap();
             assert!(videos.has_css_class("current"));
             let documents = button("Documents").unwrap();
             documents.emit_clicked();
             wait_for(|| documents.has_css_class("current"));
             assert!(!videos.has_css_class("current"));
+            let shared = button("Shared").unwrap();
+            assert!(shared.is_sensitive());
+            shared.emit_clicked();
+            wait_for(|| shared.has_css_class("current"));
+            assert_eq!(directory.file().unwrap().path(), Some(home.join("Public")));
+            // Absent XDG folders must not keep a heading alive when the user
+            // hides every remaining shortcut, including async folder buttons.
+            for (title, names) in [
+                (
+                    "Favorites",
+                    &["Applications", "Desktop", "Documents", "Movies", "Starred"][..],
+                ),
+                (
+                    "Locations",
+                    &["Home", "File System", "Trash", "Connect to Server"][..],
+                ),
+            ] {
+                let heading = find(&menu, &|label: &gtk::Label| label.text() == title).unwrap();
+                assert!(heading.get_visible());
+                for name in names {
+                    button(name).unwrap().set_visible(false);
+                }
+                assert!(!heading.get_visible());
+                button(names[0]).unwrap().set_visible(true);
+                assert!(heading.get_visible());
+            }
         },
     );
 }
@@ -289,6 +349,10 @@ fn folder_tree_expands_one_level_and_discards_collapsed_requests() {
             assert_eq!(toggle.prev_sibling().unwrap(), scroll);
             assert_ne!(view().unwrap(), list);
             assert!(!previous.is_visible());
+            toggle.set_visible(false);
+            assert!(!toggle.is_active());
+            assert!(view().is_none());
+            assert!(previous.is_visible());
             window.close();
         },
     );

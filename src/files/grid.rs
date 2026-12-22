@@ -12,30 +12,107 @@ use gtk::{gio, glib, prelude::*};
 use super::view::Mode;
 use crate::{Directory, context_menu, jobs::Jobs};
 
-const MIN_TILE_WIDTH: i32 = 96;
-const MAX_COLUMNS: u32 = 16;
+const MAX_COLUMNS: u32 = 24;
+const TILE_MARGIN: i32 = 3;
 
-// GTK sizes its offscreen tile pool from max_columns. Round up in steps
-// so small resizes don't repeatedly rebuild the pool. Before allocation
-// allow the full layout.
-fn icon_columns(width: i32) -> u32 {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct IconLayout {
+    pub size: i32,
+    pub spacing: u32,
+    pub lines: i32,
+}
+
+impl Default for IconLayout {
+    fn default() -> Self {
+        Self {
+            size: 72,
+            spacing: 1,
+            lines: 2,
+        }
+    }
+}
+
+impl IconLayout {
+    fn tile_width(self, size: i32) -> i32 {
+        let padding = match self.spacing {
+            0 => 10,
+            2 => 64,
+            _ => 32,
+        };
+        (size + padding).max(74)
+    }
+
+    fn vertical_margin(self) -> i32 {
+        match self.spacing {
+            0 => 1,
+            2 => 10,
+            _ => 4,
+        }
+    }
+}
+
+thread_local! {
+    static LAYOUT: Cell<IconLayout> = Cell::default();
+    static GRIDS: RefCell<Vec<Weak<Active>>> = const { RefCell::new(Vec::new()) };
+}
+
+pub(crate) fn current_layout() -> IconLayout {
+    LAYOUT.get()
+}
+
+pub(crate) fn set_layout(layout: IconLayout) {
+    let previous = LAYOUT.replace(layout);
+    if previous == layout {
+        return;
+    }
+    GRIDS.with_borrow(|grids| {
+        for active in grids.iter().filter_map(Weak::upgrade) {
+            if active.grid.model().is_none()
+                || active.grid.orientation() == gtk::Orientation::Horizontal
+            {
+                continue;
+            }
+            // Preserve each pane's zoom offset from the saved default.
+            let size = active.tiles.size.get() + layout.size - previous.size;
+            active
+                .tiles
+                .apply(size, active.tiles.thumbnails.get(), layout);
+            if let Some(scale) = active.zoom.upgrade() {
+                super::slider_pixels(&scale, size);
+            }
+            update_columns(&active.grid, active.grid.width(), size);
+            active.grid.queue_resize();
+        }
+    });
+}
+
+// A file's name must never determine the width of every column. Bound the
+// offscreen tile pool using the same width request as the visible tiles.
+fn icon_columns(width: i32, size: i32) -> u32 {
     if width <= 0 {
         return MAX_COLUMNS;
     }
-    (width as u32)
-        .div_ceil(MIN_TILE_WIDTH as u32)
-        .next_power_of_two()
-        .min(MAX_COLUMNS)
+    let minimum = current_layout().tile_width(size) + 2 * TILE_MARGIN;
+    (width as u32 / minimum as u32).clamp(1, MAX_COLUMNS)
+}
+
+fn update_columns(grid: &gtk::GridView, width: i32, size: i32) {
+    let columns = icon_columns(width, size);
+    if columns != grid.max_columns() {
+        grid.set_max_columns(columns);
+    }
 }
 
 pub(super) struct Grid {
     directory: Directory,
     hidden: gtk::ToggleButton,
     jobs: Jobs,
-    active: OnceCell<Active>,
+    active: OnceCell<Rc<Active>>,
+    pub(super) zoom: glib::WeakRef<gtk::Scale>,
 }
 
 struct Active {
+    zoom: glib::WeakRef<gtk::Scale>,
     scroll: gtk::ScrolledWindow,
     grid: gtk::GridView,
     rows: Rc<context_menu::FileMenu>,
@@ -49,6 +126,7 @@ impl Grid {
             hidden: hidden.clone(),
             jobs: jobs.clone(),
             active: OnceCell::new(),
+            zoom: glib::WeakRef::new(),
         }
     }
 
@@ -96,6 +174,9 @@ impl Grid {
         let Some(details) = list.parent().and_downcast::<gtk::ScrolledWindow>() else {
             return;
         };
+        if let Some(scale) = self.zoom.upgrade() {
+            super::slider_pixels(&scale, size);
+        }
         if !mode.uses_grid() {
             if let Some(active) = self.active.get()
                 && active.grid.model().is_some()
@@ -135,12 +216,18 @@ impl Grid {
                 .build();
             tiles.watch_viewport(&grid, &scroll);
             body.insert_child_after(&scroll, Some(&details));
-            Active {
+            let active = Rc::new(Active {
+                zoom: self.zoom.clone(),
                 scroll,
                 grid,
                 rows,
                 tiles,
-            }
+            });
+            GRIDS.with_borrow_mut(|grids| {
+                grids.retain(|grid| grid.strong_count() > 0);
+                grids.push(Rc::downgrade(&active));
+            });
+            active
         });
         let strip = mode == Mode::Gallery;
         if strip != (active.grid.orientation() == gtk::Orientation::Horizontal) {
@@ -161,14 +248,21 @@ impl Grid {
                     .set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
             }
         }
-        active.tiles.apply(size, strip || thumbnails);
+        let layout = if strip {
+            IconLayout::default()
+        } else {
+            current_layout()
+        };
+        active.tiles.apply(size, strip || thumbnails, layout);
         if active.grid.model().is_none() {
             if !strip {
-                active.grid.set_max_columns(icon_columns(body.width()));
+                update_columns(&active.grid, body.width(), size);
             }
             details.set_visible(false);
             active.grid.set_model(list.model().as_ref());
             active.scroll.set_visible(true);
+        } else if !strip {
+            update_columns(&active.grid, active.grid.width(), size);
         }
         if !take_focus {
             return;
@@ -201,6 +295,7 @@ impl Grid {
 
 #[derive(Default)]
 struct Tiles {
+    layout: Cell<IconLayout>,
     thumbnails: Cell<bool>,
     remote: Cell<bool>,
     dirty: Cell<bool>,
@@ -209,12 +304,13 @@ struct Tiles {
 }
 
 impl Tiles {
-    fn apply(&self, size: i32, thumbnails: bool) {
+    fn apply(&self, size: i32, thumbnails: bool, layout: IconLayout) {
+        self.layout.set(layout);
         self.size.set(size);
         self.dirty.set(true);
         let changed = self.thumbnails.replace(thumbnails) != thumbnails;
         for tile in self.recycled.borrow().iter().filter_map(Weak::upgrade) {
-            tile.resize(size);
+            tile.resize(size, layout);
             if changed {
                 tile.bind(thumbnails, self.remote.get());
             }
@@ -251,10 +347,7 @@ impl Tiles {
                         }
                         tiles.dirty.set(false);
                         if grid.orientation() == gtk::Orientation::Vertical {
-                            let columns = icon_columns(grid.width());
-                            if columns != grid.max_columns() {
-                                grid.set_max_columns(columns);
-                            }
+                            update_columns(&grid, grid.width(), tiles.size.get());
                         }
                         if tiles.thumbnails.get() || tiles.remote.get() {
                             let mut deferred = false;
@@ -282,7 +375,7 @@ impl Tiles {
         let tiles = self.clone();
         factory.connect_setup(move |_, item| {
             let tile = Rc::new(Tile::new(item));
-            tile.resize(tiles.size.get());
+            tile.resize(tiles.size.get(), tiles.layout.get());
             let mut recycled = tiles.recycled.borrow_mut();
             if recycled.len() == recycled.capacity() {
                 recycled.retain(|tile| tile.strong_count() > 0);
@@ -314,30 +407,58 @@ impl Tiles {
 }
 
 struct Tile {
+    container: gtk::Box,
     item: glib::WeakRef<gtk::ListItem>,
     icon: gtk::Image,
     name: gtk::Label,
-    candidate: RefCell<Option<(gio::FileInfo, gio::File)>>,
+    candidate: RefCell<
+        Option<(
+            gio::FileInfo,
+            gio::File,
+            Option<crate::inspect::ThumbnailKind>,
+        )>,
+    >,
     request: RefCell<Option<thumbnails::Handle>>,
 }
 
 impl Tile {
+    fn fallback(&self, mime: &str) {
+        if let Some(paper) = crate::finder_icons::document(mime) {
+            self.icon.remove_css_class("odyssey-folder-icon");
+            if self.icon.paintable().as_ref() != Some(&paper) {
+                self.icon.set_paintable(Some(&paper));
+            }
+        } else {
+            super::bind_file_icon(&self.icon, mime);
+        }
+    }
+
     fn new(item: &gtk::ListItem) -> Self {
         let tile = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
-            .spacing(6)
-            .margin_top(10)
-            .margin_bottom(10)
-            .margin_start(6)
-            .margin_end(6)
+            .spacing(3)
+            .margin_start(TILE_MARGIN)
+            .margin_end(TILE_MARGIN)
             .build();
         let icon = gtk::Image::builder()
             .accessible_role(gtk::AccessibleRole::Presentation)
+            .halign(gtk::Align::Center)
+            .css_classes(["odyssey-file-icon"])
             .build();
+        // Unbroken names must wrap inside a tile as well. Otherwise GTK
+        // takes the longest token as the minimum width for every column.
+        let attributes = gtk::pango::AttrList::new();
+        attributes.insert(gtk::pango::AttrInt::new_insert_hyphens(false));
         let name = gtk::Label::builder()
-            .single_line_mode(true)
+            .css_classes(["od-grid-name"])
+            .attributes(&attributes)
+            .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
+            .halign(gtk::Align::Center)
+            .lines(2)
+            .justify(gtk::Justification::Center)
+            .yalign(0.)
             .ellipsize(gtk::pango::EllipsizeMode::Middle)
-            .max_width_chars(1)
             .build();
         tile.append(&icon);
         tile.append(&name);
@@ -350,6 +471,7 @@ impl Tile {
             });
         });
         Self {
+            container: tile,
             item: item.downgrade(),
             icon,
             name,
@@ -358,22 +480,31 @@ impl Tile {
         }
     }
 
-    fn resize(&self, size: i32) {
+    fn resize(&self, size: i32, layout: IconLayout) {
         self.icon.set_pixel_size(size);
-        self.name.set_width_request(size.max(MIN_TILE_WIDTH));
+        self.container.set_width_request(layout.tile_width(size));
+        self.container.set_margin_top(layout.vertical_margin());
+        self.container.set_margin_bottom(layout.vertical_margin());
+        self.name.set_lines(layout.lines);
+        self.name.set_wrap(layout.lines > 1);
     }
 
     fn clear(&self) {
+        self.cancel_preview();
+        self.icon.clear();
+    }
+
+    fn cancel_preview(&self) {
         self.candidate.take();
         self.request.take();
-        self.icon.clear();
+        self.icon.remove_css_class("od-page-preview");
     }
 
     // Only queue saturation needs a retry. A cache hit or failed decode
     // stays resolved until the tile leaves the viewport or is rebound.
     fn update_thumbnail(&self, grid: &gtk::GridView) -> bool {
         let candidate = self.candidate.borrow();
-        let Some((info, file)) = candidate.as_ref() else {
+        let Some((info, file, kind)) = candidate.as_ref() else {
             return false;
         };
         let visible = self.icon.compute_bounds(grid).is_some_and(|bounds| {
@@ -387,10 +518,10 @@ impl Tile {
         if !visible {
             if self.request.take().is_some() {
                 let (mime, _) = gio::content_type_guess(Some(info.display_name().as_str()), None);
-                self.icon.set_from_gicon(&gio::content_type_get_icon(&mime));
+                self.fallback(&mime);
             }
         } else if self.request.borrow().is_none() {
-            let Some(request) = thumbnails::request(info, file, &self.icon) else {
+            let Some(request) = thumbnails::request(info, file, &self.icon, *kind) else {
                 return true;
             };
             self.request.replace(Some(request));
@@ -399,29 +530,43 @@ impl Tile {
     }
 
     fn bind(&self, thumbnails: bool, remote: bool) {
-        self.clear();
+        self.cancel_preview();
         let Some(info) = self
             .item
             .upgrade()
             .and_then(|item| item.item())
             .and_downcast::<gio::FileInfo>()
         else {
+            self.icon.clear();
             self.name.set_label("");
             return;
         };
         let name = info.display_name();
-        self.name.set_label(&name);
-        self.name.set_tooltip_text(Some(&name));
+        // Pango limits lines per paragraph. Keep unusual filenames in one
+        // paragraph while retaining the original text in the tooltip.
+        let separators = ['\r', '\n', '\u{2028}', '\u{2029}'];
+        if self.name.text() != name {
+            let display = if name.contains(separators) {
+                std::borrow::Cow::Owned(name.replace(separators, "↵"))
+            } else {
+                std::borrow::Cow::Borrowed(name.as_str())
+            };
+            self.name.set_label(&display);
+            self.name.set_tooltip_text(Some(&name));
+        }
         if !self.icon.is_mapped() {
             return;
         }
         if info.file_type() == gio::FileType::Directory {
-            self.icon.set_icon_name(Some("folder"));
+            super::bind_folder_icon(&self.icon);
             return;
         }
         let (mime, _) = gio::content_type_guess(Some(name.as_str()), None);
-        self.icon.set_from_gicon(&gio::content_type_get_icon(&mime));
+        self.fallback(&mime);
+        let kind = crate::inspect::ThumbnailKind::from_mime(&mime);
+        let image = crate::inspect::image_mime(&mime);
         if (thumbnails || remote)
+            && (kind.is_some() || image)
             && !info.boolean(gio::FILE_ATTRIBUTE_STANDARD_IS_SYMLINK)
             && !crate::read_denied(&info)
             && info.file_type() == gio::FileType::Regular
@@ -430,13 +575,17 @@ impl Tile {
                 .and_downcast::<gio::File>()
             && ((thumbnails
                 && file.is_native()
-                && (crate::inspect::image_mime(&mime) || crate::inspect::desktop_thumbnail(&mime)))
+                && (kind.is_some() || (image && crate::inspect::local_image_candidate(&info))))
                 || (remote
-                    && crate::inspect::image_mime(&mime)
+                    && image
                     && crate::inspect::thumbnail_candidate(&info)
                     && crate::inspect::remote(&file)))
         {
-            self.candidate.replace(Some((info, file)));
+            use crate::inspect::ThumbnailKind::{Pdf, Word};
+            if matches!(kind, Some(Pdf | Word(_))) {
+                self.icon.add_css_class("od-page-preview");
+            }
+            self.candidate.replace(Some((info, file, kind)));
         }
     }
 }
@@ -471,6 +620,8 @@ pub(super) fn verify_thumbnails() {
     for n in 0..500 {
         fs::write(folder.join(format!("{n:03}.png")), &image).unwrap();
     }
+    let long_name = "002 release notes\nfor a project with a very long filename.png";
+    fs::rename(folder.join("002.png"), folder.join(long_name)).unwrap();
     let reads = inotify::init(inotify::CreateFlags::NONBLOCK).unwrap();
     inotify::add_watch(&reads, &first, inotify::WatchFlags::ACCESS).unwrap();
     let directory = Directory::for_folder(&gio::File::for_path(&folder));
@@ -507,6 +658,10 @@ pub(super) fn verify_thumbnails() {
         active.grid.height() > 0
             && tile("000.png").is_some_and(|t| t.icon.height() > 0 && t.icon.gicon().is_some())
     });
+    let caption = tile(&long_name.replace('\n', "↵")).unwrap().name.clone();
+    assert_eq!(caption.layout().line_count(), 2);
+    assert_eq!(caption.tooltip_text().as_deref(), Some(long_name));
+    drop(caption);
     let mut events = [0; 128];
     assert_eq!(
         rustix::io::read(&reads, &mut events),
@@ -565,9 +720,15 @@ pub(super) fn verify_thumbnails() {
     wait_for(|| tile("499.png").is_some_and(|t| t.icon.gicon().is_some()));
     model.select_item(499, true);
     window.set_default_size(810, 360);
-    wait_for(|| active.grid.width() > 768 && active.grid.max_columns() == 16);
+    let fitted = |size| active.grid.max_columns() == icon_columns(active.grid.width(), size);
+    wait_for(|| active.grid.width() > 768 && fitted(64));
+    let original = active.grid.max_columns();
+    grid.apply(&list, Mode::Icons, false, 128, None, true);
+    wait_for(|| fitted(128) && active.grid.max_columns() < original);
+    grid.apply(&list, Mode::Icons, false, 64, None, true);
+    wait_for(|| fitted(64) && active.grid.max_columns() == original);
     window.set_default_size(500, 360);
-    wait_for(|| active.grid.width() <= 768 && active.grid.max_columns() == 8);
+    wait_for(|| active.grid.width() <= 500 && fitted(64));
     assert!(model.is_selected(499));
     model.unselect_all();
     grid.apply(&list, Mode::Gallery, false, 64, None, true);
@@ -584,16 +745,22 @@ pub(super) fn verify_thumbnails() {
 
 #[test]
 fn icon_pool_allows_every_column_that_can_fit() {
-    for (width, expected) in [
-        (0, 16),
-        (1, 1),
-        (96, 1),
-        (97, 2),
-        (713, 8),
-        (768, 8),
-        (769, 16),
-        (3840, 16),
-    ] {
-        assert_eq!(icon_columns(width), expected, "width {width}");
+    assert_eq!(icon_columns(0, 96), MAX_COLUMNS);
+    assert_eq!(icon_columns(1, 96), 1);
+    assert_eq!(icon_columns(820, 72), 7);
+    for size in [48, 64, 72, 96, 112, 144] {
+        let width = current_layout().tile_width(size) + 2 * TILE_MARGIN;
+        for count in 2..=MAX_COLUMNS {
+            let boundary = width * count as i32;
+            assert_eq!(icon_columns(boundary - 1, size), count - 1);
+            assert_eq!(icon_columns(boundary, size), count);
+            assert_eq!(icon_columns(boundary + 1, size), count);
+        }
+        assert_eq!(
+            icon_columns(width * (MAX_COLUMNS as i32 + 1), size),
+            MAX_COLUMNS
+        );
     }
+    assert_eq!(icon_columns(3840, 144), 21);
+    assert_eq!(icon_columns(3840, 72), MAX_COLUMNS);
 }

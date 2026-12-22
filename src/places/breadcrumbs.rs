@@ -39,11 +39,18 @@ fn markup(folder: &gio::File, home: &gio::File) -> String {
             glib::markup_escape_text(&part),
         )
         .unwrap();
-        if !part.ends_with('/') {
+        if folder.is_native() {
+            path.push_str("  ›  ");
+        } else if !part.ends_with('/') {
             path.push('/');
         }
     }
-    path.push_str(&glib::markup_escape_text(&name(folder, home)));
+    write!(
+        path,
+        "<b>{}</b>",
+        glib::markup_escape_text(&name(folder, home))
+    )
+    .unwrap();
     path
 }
 
@@ -53,7 +60,8 @@ pub(super) fn install(bar: &gtk::Box, location: &Rc<Location>) {
     let label = gtk::Label::builder()
         .xalign(0.0)
         .single_line_mode(true)
-        .css_classes(["odyssey-path"])
+        .hexpand(true)
+        .css_classes(["odyssey-path", "odyssey-folder-title"])
         .ellipsize(gtk::pango::EllipsizeMode::Start)
         .build();
     label.connect_activate_link(glib::clone!(
@@ -67,7 +75,7 @@ pub(super) fn install(bar: &gtk::Box, location: &Rc<Location>) {
         }
     ));
     let parents = gtk::MenuButton::builder()
-        .label("Parents")
+        .icon_name("go-down-symbolic")
         .tooltip_text("Parent Folders")
         .has_frame(false)
         .build();
@@ -84,7 +92,7 @@ pub(super) fn install(bar: &gtk::Box, location: &Rc<Location>) {
                 return;
             };
             if let Some(title) = super::library::title(&folder) {
-                label.set_label(&format!("Places / {title}"));
+                label.set_label(title);
                 label.set_tooltip_text(None);
                 parents.set_visible(false);
                 return;
@@ -148,6 +156,15 @@ pub(super) fn install(bar: &gtk::Box, location: &Rc<Location>) {
             button.set_popover(Some(&gtk::Popover::builder().child(&scroll).build()));
         }
     ));
+    let edit: gtk::Button = crate::tool_button("Edit location (Ctrl+L)", "document-edit-symbolic");
+    // Assistive activation can target an unfocused split pane.
+    edit.connect_clicked(glib::clone!(
+        #[weak]
+        location,
+        move |_| location.edit()
+    ));
+    bar.add_css_class("odyssey-location");
     bar.append(&parents);
     bar.append(&label);
+    bar.append(&edit);
 }

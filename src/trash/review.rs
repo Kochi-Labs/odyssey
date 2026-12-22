@@ -11,7 +11,7 @@ use std::{
 use tempfile::SpooledTempFile;
 
 pub(crate) struct Review {
-    folder: (u64, u64),
+    folder: Option<(u64, u64)>,
     items: BufReader<SpooledTempFile>,
 }
 
@@ -40,27 +40,62 @@ impl Review {
         cancel: &AtomicBool,
     ) -> io::Result<Self> {
         use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
-        let parent = folder_id(folder)?;
+        Self::capture_paths(
+            Some(folder_id(folder)?),
+            names.map(|name| folder.join(OsStr::from_bytes(name.to_bytes()))),
+            cancel,
+        )
+    }
+
+    pub(crate) fn capture_drop(
+        paths: &[std::path::PathBuf],
+        cancel: &AtomicBool,
+    ) -> io::Result<Self> {
+        Self::capture_paths(None, paths, cancel)
+    }
+
+    fn capture_paths(
+        folder: Option<(u64, u64)>,
+        paths: impl IntoIterator<Item = impl AsRef<Path>>,
+        cancel: &AtomicBool,
+    ) -> io::Result<Self> {
         let mut data = BufWriter::new(tempfile::spooled_tempfile(256 * 1024));
-        for name in names {
+        for path in paths {
             if cancel.load(Ordering::Relaxed) {
                 return Err(io::ErrorKind::Interrupted.into());
             }
-            let path = folder.join(OsStr::from_bytes(name.to_bytes()));
-            for field in identity(&path)? {
+            let path = path.as_ref();
+            // Drops may span directories. Keep each parent identity with
+            // its item while retaining a single pin for normal selections.
+            if folder.is_none() {
+                let (dev, ino) = folder_id(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+                data.write_all(&dev.to_ne_bytes())?;
+                data.write_all(&ino.to_ne_bytes())?;
+            }
+            for field in identity(path)? {
                 data.write_all(&field.to_ne_bytes())?;
             }
         }
         let mut data = data.into_inner().map_err(|e| e.into_error())?;
         data.rewind()?;
         Ok(Self {
-            folder: parent,
+            folder,
             items: BufReader::new(data),
         })
     }
 
     pub(crate) fn verify_next(&mut self, path: &Path) -> io::Result<()> {
         // Consume the complete record even if the source has disappeared.
+        let folder = match self.folder {
+            Some(folder) => folder,
+            None => {
+                let mut dev = [0; 8];
+                let mut ino = [0; 8];
+                self.items.read_exact(&mut dev)?;
+                self.items.read_exact(&mut ino)?;
+                (u64::from_ne_bytes(dev), u64::from_ne_bytes(ino))
+            }
+        };
         let mut bytes = [0u8; 40];
         self.items.read_exact(&mut bytes)?;
         let expected = bytes
@@ -68,7 +103,7 @@ impl Review {
             .0
             .iter()
             .map(|&field| u64::from_ne_bytes(field));
-        if folder_id(path.parent().ok_or(io::ErrorKind::InvalidInput)?)? != self.folder
+        if folder_id(path.parent().ok_or(io::ErrorKind::InvalidInput)?)? != folder
             || !expected.eq(identity(path)?)
         {
             return Err(io::Error::other(

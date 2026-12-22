@@ -135,8 +135,18 @@ fn check_round_trip(home: &Path) {
         find(b.upcast_ref(), &|l: &gtk::Label| l.text() == "Trash").is_some()
     })
     .unwrap();
+    wait_for(|| {
+        find(trash.upcast_ref(), &|icon: &gtk::Image| {
+            icon.icon_name().as_deref() == Some("user-trash-full-symbolic")
+        })
+        .is_some()
+    });
     assert!(trash.grab_focus() && trash.activate());
     wait_for(|| directory.is_trash() && index(&download).is_some() && index(&folder).is_some());
+    assert_eq!(
+        crate::tests::summary(window.upcast_ref()),
+        format!("{} items", directory.n_items())
+    );
     let date = find(window.upcast_ref(), &|button: &gtk::Button| {
         button
             .child()
@@ -401,6 +411,127 @@ fn check_round_trip(home: &Path) {
     assert_eq!(fs::read(source.join("restored.part")).unwrap(), b"original");
     assert_eq!(directory.file().unwrap().path().as_deref(), Some(home));
     window.close();
+}
+
+#[test]
+fn drop_review_checks_each_parent_and_stays_in_order_after_a_replacement() {
+    use std::fs;
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join("other");
+    fs::create_dir(&folder).unwrap();
+    let first = root.path().join("one");
+    let second = folder.join("two");
+    let third = root.path().join("three");
+    let files = [first, second, third];
+    for file in &files {
+        fs::write(file, "original").unwrap();
+    }
+    let mut review = trash::review::Review::capture_drop(&files, &AtomicBool::new(false)).unwrap();
+    // Keep the original file identity, but put it under a new parent.
+    let old = root.path().join("old");
+    fs::rename(&folder, &old).unwrap();
+    fs::create_dir(&folder).unwrap();
+    fs::rename(old.join("two"), &files[1]).unwrap();
+    review.verify_next(&files[0]).unwrap();
+    assert!(review.verify_next(&files[1]).is_err());
+    review.verify_next(&files[2]).unwrap();
+}
+
+#[test]
+fn dropped_batches_must_be_entirely_local() {
+    let local = gio::File::for_path("/tmp/one");
+    let share = gio::File::for_uri("sftp://sam@example.invalid/two");
+    assert!(local_drop(vec![]).is_err());
+    assert!(local_drop(vec![local.clone(), share]).is_err());
+    assert!(local_drop(vec![gio::File::for_path("/")]).is_err());
+    assert!(local_drop(vec![local.clone(), local]).is_err());
+}
+
+#[test]
+#[ignore = "requires a private GTK display and D-Bus session"]
+fn dropped_files_require_confirmation_before_trashing() {
+    crate::tests::in_private_trash_session(
+        "trash_ui::tests::dropped_files_require_confirmation_before_trashing",
+        |home| {
+            gtk::init().unwrap();
+            let app = gtk::Application::builder()
+                .flags(gio::ApplicationFlags::NON_UNIQUE)
+                .build();
+            app.register(gio::Cancellable::NONE).unwrap();
+            let window = gtk::ApplicationWindow::new(&app);
+            window.present();
+            let jobs = Jobs::default();
+            let actions = Actions {
+                window: window.downgrade(),
+                jobs: jobs.clone(),
+                holding: Rc::default(),
+                prompts: OnceCell::new(),
+            };
+            let many = (0..=crate::undo::MAX_ITEMS)
+                .map(|i| home.join(format!("batch-{i}")))
+                .collect::<Vec<_>>();
+            for file in &many {
+                std::fs::write(file, "keep").unwrap();
+            }
+            glib::MainContext::default().block_on(async {
+                let cancel = async {
+                    let started = std::time::Instant::now();
+                    loop {
+                        glib::timeout_future(std::time::Duration::from_millis(5)).await;
+                        assert!(
+                            started.elapsed().as_secs() < 8,
+                            "missing oversized drop confirmation"
+                        );
+                        if let Some(prompt) = gtk::Window::list_toplevels()
+                            .into_iter()
+                            .filter_map(|w| w.downcast::<gtk::MessageDialog>().ok())
+                            .find(|d| {
+                                d.is_visible()
+                                    && d.widget_for_response(gtk::ResponseType::Accept).is_some()
+                            })
+                        {
+                            assert!(
+                                prompt
+                                    .secondary_text()
+                                    .unwrap()
+                                    .contains(&format!("last {}", crate::undo::MAX_ITEMS))
+                            );
+                            prompt.response(gtk::ResponseType::Cancel);
+                            break;
+                        }
+                    }
+                };
+                futures_util::future::join(confirm_drop(&window, &actions, many), cancel).await;
+            });
+            assert!(jobs.snapshots().is_empty());
+            let path = home.join("test #1");
+            std::fs::write(&path, "drop").unwrap();
+            for response in [gtk::ResponseType::Cancel, gtk::ResponseType::Accept] {
+                let files = local_drop(vec![gio::File::for_path(&path)]).unwrap();
+                glib::idle_add_local_once(move || {
+                    let dialog = gtk::Window::list_toplevels()
+                        .into_iter()
+                        .find_map(|w| w.downcast::<gtk::MessageDialog>().ok())
+                        .unwrap();
+                    assert_eq!(dialog.text().as_deref(), Some("Move 1 item to Trash?"));
+                    dialog.response(response);
+                });
+                glib::MainContext::default().block_on(confirm_drop(&window, &actions, files));
+                wait_for(|| jobs.is_idle());
+                if response == gtk::ResponseType::Cancel {
+                    assert!(jobs.snapshots().is_empty());
+                    assert!(path.exists());
+                } else {
+                    let submitted = jobs.snapshots();
+                    assert_eq!(submitted.len(), 1);
+                    assert_eq!(submitted[0].operation, Operation::Trash);
+                    assert_eq!(submitted[0].completed, 1);
+                    assert!(!path.exists());
+                }
+            }
+            window.close();
+        },
+    );
 }
 
 #[test]

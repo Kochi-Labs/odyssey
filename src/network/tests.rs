@@ -1,6 +1,30 @@
 use super::*;
 use copy::Outcome;
 
+#[test]
+fn space_updates_reach_sibling_panes_on_the_same_share() {
+    let file = |uri| gio::Vfs::local().file_for_uri(uri);
+    let sibling = Directory::for_folder(&file("smb://nas/public/sibling"));
+    let other = Directory::for_folder(&file("smb://nas/private/other"));
+    let updates = Rc::new(Cell::new(0));
+    let seen = updates.clone();
+    sibling.connect_space_refresh(move |_| seen.set(seen.get() + 1));
+    let unrelated = Rc::new(Cell::new(false));
+    let sent = unrelated.clone();
+    other.connect_space_refresh(move |_| sent.set(true));
+    watch(&sibling);
+    watch(&other);
+    refresh_local_space();
+    assert_eq!(updates.get(), 0);
+    refresh_space_at(&file("smb://nas/public/output"));
+    assert_eq!(updates.get(), 1);
+    unwatch(&sibling);
+    refresh_space_at(&file("smb://nas/public/output"));
+    assert_eq!(updates.get(), 1);
+    assert!(!unrelated.get());
+    unwatch(&other);
+}
+
 fn transfer(
     item: &mut Item,
     journal: Option<&Journal>,

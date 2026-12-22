@@ -92,6 +92,10 @@ pub(super) struct Filter {
     sensitive: bool,
     raw: Vec<u8>,
     window: String,
+    #[cfg(feature = "content-index")]
+    pub(super) writer: Option<super::index::Writer>,
+    #[cfg(feature = "content-index")]
+    pub(super) hints: Option<super::index::Hints>,
 }
 
 // Use a bitwise reduction so LLVM can check many bytes per instruction.
@@ -114,6 +118,14 @@ impl Filter {
             OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
             Mode::empty(),
         )?;
+        Self::pinned(root, text, sensitive, anchor)
+    }
+    pub(super) fn pinned(
+        root: &Path,
+        text: &str,
+        sensitive: bool,
+        anchor: OwnedFd,
+    ) -> io::Result<Self> {
         let needle = if sensitive {
             text.to_owned()
         } else {
@@ -122,6 +134,10 @@ impl Filter {
         Ok(Self {
             root: root.to_owned(),
             anchor,
+            #[cfg(feature = "content-index")]
+            writer: None,
+            #[cfg(feature = "content-index")]
+            hints: None,
             window: String::with_capacity(CHUNK + needle.len()),
             raw: vec![0; CHUNK],
             needle,
@@ -153,9 +169,19 @@ impl Filter {
         name: &OsStr,
         cancel: &gio::Cancellable,
     ) -> io::Result<bool> {
+        #[cfg(feature = "content-index")]
+        if let Some(writer) = &mut self.writer {
+            writer.checkpoint(cancel)?;
+        }
+        #[cfg(test)]
+        crate::tests::scroll::CONTENT.hit();
         let (mut file, meta) = regular_file(parent, name, MAX_BYTES)?;
         let found = self.scan(&mut file, meta.len(), cancel)?;
-        if found {
+        #[cfg(feature = "content-index")]
+        let building = self.writer.is_some();
+        #[cfg(not(feature = "content-index"))]
+        let building = false;
+        if found || building {
             let after = file.metadata()?;
             if meta.len() != after.len()
                 || meta.ctime() != after.ctime()
@@ -163,6 +189,11 @@ impl Filter {
             {
                 return Err(io::ErrorKind::InvalidData.into());
             }
+        }
+        #[cfg(feature = "content-index")]
+        if let Some(writer) = &mut self.writer {
+            writer.add(&meta, cancel);
+            return Ok(false);
         }
         Ok(found)
     }
@@ -174,6 +205,10 @@ impl Filter {
         cancel: &gio::Cancellable,
     ) -> io::Result<bool> {
         self.window.clear();
+        #[cfg(feature = "content-index")]
+        if let Some(writer) = &mut self.writer {
+            writer.text.clear();
+        }
         let mut carry = 0;
         let mut found = false;
         while left > 0 {
@@ -196,6 +231,18 @@ impl Filter {
             };
             if binary_controls(valid) {
                 return Err(io::ErrorKind::InvalidData.into());
+            }
+            #[cfg(feature = "content-index")]
+            if let Some(writer) = &mut self.writer {
+                if valid.is_ascii() {
+                    let start = writer.text.len();
+                    writer.text.push_str(valid);
+                    writer.text[start..].make_ascii_lowercase();
+                } else {
+                    writer.text.push_str(&glib::casefold(valid));
+                }
+                // Suppress matching while validating all chunks for the builder.
+                found = true;
             }
             if !found {
                 if self.sensitive {

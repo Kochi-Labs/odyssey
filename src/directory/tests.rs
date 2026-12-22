@@ -37,11 +37,46 @@ fn library_navigation_cancels_folder_work_and_skips_filesystem_reads() {
 }
 
 #[test]
+fn space_refresh_is_independent_of_visible_rows() {
+    let context = glib::MainContext::new();
+    context
+        .with_thread_default(|| {
+            let local = tempfile::tempdir().unwrap();
+            let folder = gio::File::for_path(local.path());
+            let directory = Directory::for_folder(&folder);
+            wait_for_scan(&context, &directory);
+            assert_eq!(directory.n_items(), 0);
+            let calls = Rc::new(Cell::new(0));
+            let observed = calls.clone();
+            directory.connect_space_refresh(move |_| observed.set(observed.get() + 1));
+            directory.set_filter_text("missing");
+            directory.show_hidden(true);
+            assert_eq!(calls.get(), 0);
+            directory.refresh_on_return();
+            assert_eq!(calls.get(), 1);
+            directory.changed(
+                &folder.child("unbound"),
+                None,
+                gio::FileMonitorEvent::Changed,
+            );
+            assert_eq!(calls.get(), 2);
+            directory.refresh();
+            assert_eq!(calls.get(), 3);
+            directory.open(&gio::File::for_uri("odyssey-library:///recent"));
+            directory.refresh();
+            directory.refresh_on_return();
+            assert_eq!(calls.get(), 3);
+        })
+        .unwrap();
+}
+
+#[test]
 fn remote_monitor_fallback_preserves_errors_and_stays_idle() {
     let model: Directory = glib::Object::new();
     model.imp().ready.set(true);
     model.update_count();
     assert_eq!(model.status(), "Empty folder");
+    assert_eq!(model.status_message(), "Empty folder");
     model.imp().remote.set(true);
     model.monitor_unsupported();
     assert!(model.status().contains("F5"));
@@ -49,8 +84,15 @@ fn remote_monitor_fallback_preserves_errors_and_stays_idle() {
     model.set_status_text("Connection interrupted");
     model.monitor_unsupported();
     assert_eq!(model.status(), "Connection interrupted");
+    assert_eq!(model.status_message(), "Connection interrupted");
     model.update_count();
     assert!(model.status().contains("F5"));
+    let info = gio::FileInfo::new();
+    info.set_name("visible");
+    let snapshot = Snapshot::names(vec![Entry::from_info(&info)]);
+    model.publish(model.rows_for(snapshot), &HashSet::new());
+    model.update_count();
+    assert_eq!(model.status_message(), NO_MONITOR);
 }
 
 #[test]
@@ -201,11 +243,13 @@ fn filename_filter_matches_literal_display_text_and_reuses_the_snapshot() {
     model.show_hidden(false);
     model.set_filter_text("*.txt");
     assert_eq!(model.status(), "No matches");
+    assert_eq!(model.status_message(), "No matches");
     model.set_filter_text("REPORT");
     model.show_hidden(true);
     assert_eq!(model.n_items(), 2);
     model.set_filter_text("");
     assert_eq!(model.n_items(), 4);
+    assert_eq!(model.status_message(), "");
     assert!(Arc::ptr_eq(&snapshot, &model.imp().rows.borrow().snapshot));
     assert!(model.imp().scan.borrow().is_none());
     assert!(model.imp().objects.borrow().is_empty());
@@ -702,7 +746,7 @@ fn stale_share_exits_recursive_search_and_drops_selected_hits() {
             let tabs = crate::show_browser(&app, directory.clone(), &crate::jobs::Jobs::default());
             let window = app.active_window().unwrap();
             let page = tabs.initial_page();
-            wait_for(|| directory.is_ready() && page.search.entry.is_mapped());
+            wait_for(|| directory.is_ready() && page.search.toggle.is_mapped());
             page.search.focus(true);
             page.search.entry.set_text("report.pdf");
             wait_for(|| {

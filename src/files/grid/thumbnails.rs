@@ -3,6 +3,7 @@ use std::{
     collections::{HashMap, VecDeque},
     io,
     rc::{Rc, Weak},
+    time::{Duration, Instant},
 };
 
 use gtk::{gdk, gio, glib, prelude::*};
@@ -49,6 +50,8 @@ impl Drop for Handle {
 }
 
 struct Request {
+    kind: Option<crate::inspect::ThumbnailKind>,
+    queued: Instant,
     info: gio::FileInfo,
     file: gio::File,
     cancel: gio::Cancellable,
@@ -134,12 +137,19 @@ struct Pool {
     registry: Rc<Registry>,
     queue: RefCell<VecDeque<Rc<Request>>>,
     active: Cell<usize>,
+    rendering: Cell<bool>,
+    wake_pending: Cell<bool>,
     waiting: RefCell<Vec<WaitingGrid>>,
 }
 
 thread_local! { static POOL: Pool = Pool::default(); }
 
-pub(super) fn request(info: &gio::FileInfo, file: &gio::File, icon: &gtk::Image) -> Option<Handle> {
+pub(super) fn request(
+    info: &gio::FileInfo,
+    file: &gio::File,
+    icon: &gtk::Image,
+    kind: Option<crate::inspect::ThumbnailKind>,
+) -> Option<Handle> {
     POOL.with(|pool| {
         let local = file.is_native();
         if local {
@@ -165,6 +175,8 @@ pub(super) fn request(info: &gio::FileInfo, file: &gio::File, icon: &gtk::Image)
             return Some(work.subscribe(icon));
         }
         let work = Rc::new(Request {
+            kind,
+            queued: Instant::now(),
             info: info.clone(),
             file: file.clone(),
             cancel: gio::Cancellable::new(),
@@ -231,30 +243,71 @@ impl Pool {
         }
     }
 
+    fn next(&self) -> Option<Rc<Request>> {
+        let mut queue = self.queue.borrow_mut();
+        let mut word = None;
+        let mut delay = None;
+        let now = Instant::now();
+        for (index, work) in queue.iter().enumerate() {
+            if work.cancel.is_cancelled() || work.kind.is_none() {
+                return queue.remove(index);
+            }
+            if self.rendering.get() {
+                continue;
+            }
+            // Let the viewport settle before launching a helper. One timer
+            // covers the batch and leaves both image workers available.
+            if let Some(remaining) =
+                Duration::from_millis(90).checked_sub(now.duration_since(work.queued))
+            {
+                delay.get_or_insert(remaining);
+                continue;
+            }
+            // A Writer startup is expensive. Prefer ready pages and posters.
+            if matches!(work.kind, Some(crate::inspect::ThumbnailKind::Word(_))) {
+                word.get_or_insert(index);
+            } else {
+                return queue.remove(index);
+            }
+        }
+        if let Some(index) = word {
+            return queue.remove(index);
+        }
+        if let Some(delay) = delay
+            && !self.wake_pending.replace(true)
+        {
+            glib::timeout_add_local_once(delay + Duration::from_millis(1), || {
+                POOL.with(|pool| {
+                    pool.wake_pending.set(false);
+                    pool.dispatch();
+                })
+            });
+        }
+        None
+    }
+
     fn dispatch(&self) {
         while self.active.get() < WORKERS {
-            let Some(work) = self.queue.borrow_mut().pop_front() else {
+            let Some(work) = self.next() else {
                 break;
             };
             if work.cancel.is_cancelled() {
                 continue;
             }
             self.active.set(self.active.get() + 1);
+            let kind = work.kind;
+            if kind.is_some() {
+                self.rendering.set(true);
+            }
             glib::spawn_future_local(async move {
-                let cancel = work.cancel.clone();
-                let file = work.file.clone();
-                let result = gio::spawn_blocking(move || {
-                    if file.is_native() {
-                        let path = file.path().ok_or(io::ErrorKind::InvalidInput)?;
-                        crate::inspect::thumbnail(&path, &cancel)
-                    } else {
-                        crate::inspect::remote_thumbnail(&file, &cancel)
-                    }
-                })
-                .await;
+                let result =
+                    crate::inspect::thumbnail(work.file.clone(), kind, work.cancel.clone()).await;
                 POOL.with(|pool| {
+                    if kind.is_some() {
+                        pool.rendering.set(false);
+                    }
                     pool.active.set(pool.active.get() - 1);
-                    pool.finish(&work, result.ok());
+                    pool.finish(&work, Some(result));
                     pool.dispatch();
                 });
             });
@@ -268,6 +321,29 @@ impl Pool {
             }
         }
     }
+}
+
+#[test]
+fn document_queue_keeps_images_moving_and_prioritizes_fast_previews() {
+    use crate::inspect::ThumbnailKind::{Pdf, Word};
+    let pool = Pool::default();
+    for kind in [Some(Word("/input.doc")), Some(Pdf), None] {
+        pool.queue.borrow_mut().push_back(Rc::new(Request {
+            kind,
+            queued: Instant::now() - Duration::from_secs(1),
+            info: gio::FileInfo::new(),
+            file: gio::File::for_path("unused"),
+            cancel: gio::Cancellable::new(),
+            tickets: RefCell::default(),
+            registry: pool.registry.clone(),
+        }));
+    }
+    pool.rendering.set(true);
+    assert!(pool.next().unwrap().kind.is_none());
+    assert!(pool.next().is_none());
+    pool.rendering.set(false);
+    assert!(matches!(pool.next().unwrap().kind, Some(Pdf)));
+    assert!(matches!(pool.next().unwrap().kind, Some(Word(_))));
 }
 
 #[test]
@@ -314,15 +390,15 @@ fn local_decode_subscriptions_cancel_independently() {
             let info = gio::FileInfo::new();
             let recycled = gtk::Image::new();
             let visible = gtk::Image::new();
-            let first = request(&info, &file, &recycled).unwrap();
-            let _second = request(&info, &file, &visible).unwrap();
+            let first = request(&info, &file, &recycled, None).unwrap();
+            let _second = request(&info, &file, &visible, None).unwrap();
             POOL.with(|pool| assert_eq!(pool.active.get(), 1));
             drop(first);
             crate::tests::wait_for(|| POOL.with(|pool| pool.active.get() == 0));
             assert!(recycled.paintable().is_none());
             assert!(visible.paintable().is_some());
             assert!(matches!(
-                request(&info, &file, &recycled),
+                request(&info, &file, &recycled, None),
                 Some(Handle::Cached)
             ));
             assert_eq!(visible.paintable(), recycled.paintable());
@@ -334,8 +410,8 @@ fn local_decode_subscriptions_cancel_independently() {
                 let remote = gio::File::for_uri("sftp://example.invalid/remote.png");
                 let remote_info = gio::FileInfo::new();
                 let icon = gtk::Image::new();
-                let _one = request(&remote_info, &remote, &icon).unwrap();
-                let _two = request(&remote_info, &remote, &gtk::Image::new()).unwrap();
+                let _one = request(&remote_info, &remote, &icon, None).unwrap();
+                let _two = request(&remote_info, &remote, &gtk::Image::new(), None).unwrap();
                 assert_eq!(pool.queue.borrow().len(), 2);
                 let work = pool.queue.borrow_mut().pop_front().unwrap();
                 let texture = visible.paintable().and_downcast::<gdk::Texture>().unwrap();
@@ -352,10 +428,10 @@ fn local_decode_subscriptions_cancel_independently() {
             std::fs::write(path, b"invalid image").unwrap();
             let changed = gio::FileInfo::new();
             let icon = gtk::Image::new();
-            let _bad = request(&changed, &file, &icon).unwrap();
+            let _bad = request(&changed, &file, &icon, None).unwrap();
             crate::tests::wait_for(|| POOL.with(|pool| pool.active.get() == 0));
             assert!(matches!(
-                request(&changed, &file, &icon),
+                request(&changed, &file, &icon, None),
                 Some(Handle::Cached)
             ));
             assert!(icon.paintable().is_none());
@@ -379,12 +455,12 @@ fn cancelled_queue_wakes_waiting_grid_once() {
                 // Occupy both slots without launching decoders or reading files.
                 pool.active.set(WORKERS);
                 let queued: Vec<_> = (0..QUEUE_LIMIT)
-                    .map(|_| request(&info, &file, &icon).unwrap())
+                    .map(|_| request(&info, &file, &icon, None).unwrap())
                     .collect();
                 assert_eq!(pool.queue.borrow().len(), 1);
                 assert_eq!(pool.registry.pending.get(), QUEUE_LIMIT);
                 for _ in 0..2 {
-                    assert!(request(&info, &file, &icon).is_none());
+                    assert!(request(&info, &file, &icon, None).is_none());
                     when_available(&tiles, &grid);
                 }
                 assert_eq!(pool.waiting.borrow().len(), 1);

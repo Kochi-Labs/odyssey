@@ -7,7 +7,7 @@ fn parse(flags: &str) -> Options {
         .unwrap()
 }
 
-fn sample(files: u32, arm: usize) -> Value {
+pub(super) fn sample(files: u32, arm: usize) -> Value {
     json!({
         "application": "Odyssey", "fixture_source": "generated",
         "binary_sha256": (["before", "after"][arm]), "ready_desktop": true,
@@ -44,6 +44,47 @@ fn run(flags: &str, mut candidate: impl FnMut(u32, &mut Value)) -> (ExitCode, Ve
         .collect::<serde_json::Result<_>>()
         .unwrap();
     (code, rows)
+}
+
+#[test]
+fn one_page_cost_is_visible_even_when_rounded_mib_is_unchanged() {
+    for (key, bytes, mib) in [
+        (RSS, "resident_bytes", 60),
+        (PEAK, "peak_resident_bytes", 61),
+    ] {
+        let mut base = sample(1000, 0);
+        base[bytes] = json!(mib * 1_048_576);
+        let mut new = base.clone();
+        new[bytes] = json!(mib * 1_048_576 + 4096);
+        let arms = [vec![base; 30], vec![new; 30]];
+        assert_eq!(median(&arms[1], key) - median(&arms[0], key), 1. / 256.);
+        assert!(compare(&parse(""), 1000, &arms, 100));
+    }
+}
+
+#[test]
+fn stable_losses_inside_legacy_allowances_never_pass_screening() {
+    for (key, from, to) in [
+        (LOAD, 164.1, 176.05),
+        (LOAD, 171.1, 183.55),
+        (RSS, 60.0, 60.6),
+        (CPU, 100.0, 110.0),
+    ] {
+        let code = collect(
+            &parse(""),
+            100,
+            &["before".into(), "after".into()],
+            io::sink(),
+            || Ok(BTreeMap::new()),
+            |files, arm| {
+                let mut row = sample(files, arm);
+                row[key] = json!([from, to][arm]);
+                Ok(row)
+            },
+        )
+        .unwrap();
+        assert_ne!(code, ExitCode::SUCCESS, "{key}: {from} to {to}");
+    }
 }
 
 #[test]
@@ -209,7 +250,8 @@ fn rejects_a_power_transition() {
 #[test]
 fn total_cpu_budget_catches_work_deferred_past_count() {
     for (ms, expected) in [(119, 0), (120, 1)] {
-        let (verdict, _) = run("--max-settled-cpu-ms 120", |files, row| {
+        // Isolate the absolute ceiling from the repeatable-loss check.
+        let (verdict, _) = run("--pairs 3 --max-settled-cpu-ms 120", |files, row| {
             if files == 100000 {
                 row[SETTLED] = json!(ms);
             }
@@ -243,4 +285,22 @@ fn million_fixture_requires_navigation_and_scroll_samples() {
     validate(&row, 1_000_000, "before", true, 100, "existing").unwrap();
     row["post_scroll_resident_mib"] = Value::Null;
     assert!(validate(&row, 1_000_000, "before", true, 100, "existing").is_err());
+}
+
+#[test]
+fn failed_launch_is_in_the_raw_log() {
+    let mut log = Vec::new();
+    let result = collect(
+        &parse(""),
+        100,
+        &["before".into(), "after".into()],
+        &mut log,
+        || Ok(BTreeMap::new()),
+        |_, _| Err("missing frame".into()),
+    );
+    assert!(result.is_err());
+    let row: Value = serde_json::from_slice(&log).unwrap();
+    assert_eq!(row["outcome"], "excluded");
+    assert_eq!(row["reason"], "missing frame");
+    assert_eq!(row["order"], 1);
 }

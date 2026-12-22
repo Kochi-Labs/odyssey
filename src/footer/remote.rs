@@ -1,7 +1,7 @@
 //! Selection changes consume the existing listing only. A user-requested
 //! walk runs on one worker, with a bounded stack and no file-content reads.
 use super::Sizes;
-use crate::Directory;
+use crate::{Directory, i18n::plural};
 use futures_channel::mpsc;
 use futures_util::StreamExt;
 use gtk::{gio, prelude::*};
@@ -58,7 +58,8 @@ pub(super) async fn measure(
         })
     });
     while let Some(count) = events.next().await {
-        label.set_label(&format!("Counting… {count} items"));
+        let progress = plural("Counting… {count} item", "Counting… {count} items", count);
+        label.set_label(&progress.replace("{count}", &count.to_string()));
     }
     worker.await.ok().flatten()
 }

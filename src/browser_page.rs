@@ -1,5 +1,6 @@
 //! Build one browser page for a tab, split pane or folder column.
 mod actions;
+mod chrome;
 mod navigation;
 
 use gtk::{gio, glib, prelude::*};
@@ -34,11 +35,13 @@ struct Controls {
     toolbar: gtk::Box,
     buttons: gtk::Box,
     file_controls: gtk::Box,
+    view_switch: gtk::Box,
     hidden: gtk::ToggleButton,
     view: Rc<files::View>,
     search: Rc<SearchBar>,
     address: Rc<places::Location>,
     sidebar: gtk::Box,
+    mounts: places::MountWatch,
     places: gtk::ToggleButton,
     navigation: Navigation,
     focus_filter: gio::SimpleAction,
@@ -49,8 +52,7 @@ struct Layout {
     pane: gtk::Box,
     body: gtk::Box,
     files: gtk::Box,
-    footer: gtk::Box,
-    footer_line: gtk::Separator,
+    result_count: gtk::Box,
 }
 
 pub(super) fn browser_page(
@@ -68,10 +70,7 @@ pub(super) fn browser_page(
     let status = gtk::Label::builder()
         .xalign(0.0)
         .wrap(true)
-        .margin_start(24)
-        .margin_end(24)
-        .margin_top(8)
-        .margin_bottom(8)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
         .css_classes(["odyssey-status"])
         .build();
     let page = PageSetup {
@@ -98,10 +97,12 @@ pub(super) fn browser_page(
         view: controls.view,
         pane: layout.pane,
         toolbar: controls.toolbar,
+        view_switch: controls.view_switch,
         history: page.history,
         content: layout.content,
         title: controls.navigation.title,
         places: controls.places,
+        mounts: Some(controls.mounts).into(),
         list: page.list,
         rows,
         directory: page.directory,
@@ -118,13 +119,13 @@ impl PageSetup<'_> {
             .build();
         let controls = gtk::Box::builder()
             .spacing(3)
-            .margin_start(10)
-            .margin_end(10)
-            .margin_top(6)
-            .margin_bottom(6)
+            .margin_start(12)
+            .margin_end(8)
+            .margin_top(9)
+            .margin_bottom(9)
             .hexpand(true)
             .build();
-        toolbar.append(&controls);
+        toolbar.append(&chrome::handle(&controls));
         let hidden: gtk::ToggleButton = tool_button("Show hidden", "view-reveal-symbolic");
         let view = files::View::new(&self.directory, &hidden, self.jobs);
         let search = SearchBar::new();
@@ -152,31 +153,49 @@ impl PageSetup<'_> {
         );
         let address = places::Location::new(&self.directory, focus_files.clone());
         network::watch(&self.directory);
-        let sidebar = places::sidebar(&address, self.jobs);
-        let places: gtk::ToggleButton = tool_button("Places", "sidebar-show-symbolic");
+        let (sidebar, mounts) = places::sidebar(&address, self.jobs);
+        crate::customize::sidebar(&sidebar);
+        crate::customize::toolbar_menu(&toolbar);
+        let places: gtk::ToggleButton = tool_button("Places", "finder-sidebar");
         places.set_active(true);
         places
             .bind_property("active", &sidebar, "visible")
             .sync_create()
             .build();
-        controls.append(&places);
-        let divider = gtk::Separator::new(gtk::Orientation::Vertical);
-        divider.set_margin_top(6);
-        divider.set_margin_bottom(6);
-        divider.set_margin_start(5);
-        divider.set_margin_end(5);
-        controls.append(&divider);
+        chrome::install_controls(self.window, &sidebar, &places, &controls);
         let navigation = self.navigation(&controls);
-        let file_controls = gtk::Box::new(gtk::Orientation::Horizontal, 3);
-        file_controls.set_hexpand(true);
+        controls.append(&navigation.title);
+        let file_controls = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         controls.append(&file_controls);
-        file_controls.append(&search.entry);
-        file_controls.append(&search.options);
-        file_controls.append(&search.scope);
         let focus_filter = self.search_actions(&search, focus_files);
         self.visibility_actions(&hidden, &search);
-        file_controls.append(&hidden);
+        let modes = gtk::Box::builder()
+            .css_classes(["odyssey-view-switch"])
+            .margin_start(6)
+            .margin_end(4)
+            .build();
+        for (key, name, icon) in [
+            ("icons", "Icons", "finder-icons"),
+            ("details", "Details", "finder-list"),
+            ("columns", "Column View (F4)", "finder-columns"),
+            ("gallery", "Gallery", "finder-gallery"),
+        ] {
+            let button: gtk::ToggleButton = tool_button(name, icon);
+            if key == "columns" {
+                button.add_css_class("od-columns-button");
+                button.set_action_name(Some("win.column-view"));
+            } else {
+                button.set_action_target_value(Some(&key.to_variant()));
+                button.set_action_name(Some("win.view"));
+            }
+            modes.append(&button);
+        }
+        // Responsive and archive visibility are separate from the user's choices.
+        let view_switch = gtk::Box::new(gtk::Orientation::Horizontal, 3);
+        view_switch.append(&modes);
+        file_controls.append(&view_switch);
         Controls {
+            view_switch,
             toolbar,
             buttons: controls,
             file_controls,
@@ -185,6 +204,7 @@ impl PageSetup<'_> {
             search,
             address,
             sidebar,
+            mounts,
             places,
             navigation,
             focus_filter,
@@ -242,20 +262,37 @@ impl PageSetup<'_> {
         pane.append(&controls.toolbar);
         let body = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
-            .margin_start(24)
-            .margin_end(24)
+            .margin_start(12)
+            .margin_end(12)
             .vexpand(true)
             .build();
         let heading = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(3)
-            .margin_top(20)
-            .margin_bottom(18)
+            .hexpand(true)
             .css_classes(["odyssey-folder-header"])
             .build();
-        heading.append(&controls.navigation.title);
         controls.address.append_to(&heading);
-        body.append(&heading);
+        body.set_margin_top(6);
+
+        // The query belongs to the pane even when its toolbar moves into
+        // the shared split-view stack.
+        let search = &controls.search;
+        let filters = gtk::Box::builder()
+            .spacing(6)
+            .margin_start(8)
+            .margin_end(8)
+            .margin_bottom(10)
+            .build();
+        filters.append(&search.entry);
+        filters.append(&search.options);
+        filters.append(&search.scope);
+        search
+            .toggle
+            .bind_property("active", &filters, "visible")
+            .sync_create()
+            .build();
+        body.append(&filters);
         let files = gtk::Box::new(gtk::Orientation::Vertical, 0);
         body.append(&files);
         files.append(&controls.view.headings);
@@ -264,7 +301,53 @@ impl PageSetup<'_> {
         pane.append(&body);
         let footer_line = gtk::Separator::new(gtk::Orientation::Horizontal);
         pane.append(&footer_line);
-        let footer = self.footer();
+        let path_bar = gtk::Box::builder()
+            .css_classes(["od-path-bar"])
+            .spacing(2)
+            .build();
+        let up: gtk::Button = tool_button("Up", "go-up-symbolic");
+        up.set_action_name(Some("win.up"));
+        path_bar.append(&up);
+        path_bar.append(&heading);
+        path_bar.append(&controls.hidden);
+        pane.append(&path_bar);
+        let tools = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        files
+            .bind_property("visible", &tools, "visible")
+            .sync_create()
+            .build();
+        path_bar.append(&tools);
+        self.status
+            .connect_label_notify(|label| label.set_visible(!label.label().is_empty()));
+        self.status.set_visible(!self.status.label().is_empty());
+        files.append(&self.status);
+
+        let footer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        footer.add_css_class("odyssey-footer");
+        files::status_bar_action(self.app)
+            .bind_property("state", &footer, "visible")
+            .transform_to(|_, value: glib::Variant| value.get::<bool>())
+            .sync_create()
+            .build();
+        let summary = footer::install(&tools, &self.directory, &self.selection);
+        let status = gtk::CenterBox::new();
+        status.set_hexpand(true);
+        summary.set_hexpand(false);
+        status.set_center_widget(Some(&summary));
+        status.set_end_widget(Some(&controls.view.zoom_controls()));
+        files
+            .bind_property("visible", &status, "visible")
+            .sync_create()
+            .build();
+        footer.append(&status);
+        tools.append(&pattern::menu(
+            self.app,
+            self.window,
+            &self.actions,
+            &self.directory,
+        ));
+        let result_count = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        footer.append(&result_count);
         pane.append(&footer);
         let content = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         content.append(&controls.sidebar);
@@ -274,65 +357,50 @@ impl PageSetup<'_> {
             pane,
             body,
             files,
-            footer,
-            footer_line,
+            result_count,
         }
-    }
-
-    fn footer(&self) -> gtk::Box {
-        let selected = gtk::Label::builder()
-            .css_classes(["odyssey-status"])
-            .margin_end(24)
-            .visible(false)
-            .build();
-        let update_selected = glib::clone!(
-            #[weak]
-            selected,
-            move |model: &FileSelection| {
-                let count = model.selection().size();
-                selected.set_visible(count > 0);
-                if count > 0 {
-                    selected.set_label(&format!("{count} selected"));
-                }
-            }
-        );
-        self.selection.connect_selection_changed({
-            let update_selected = update_selected.clone();
-            move |model, _, _| update_selected(model)
-        });
-        self.selection
-            .connect_items_changed(move |model, _, _, _| update_selected(model));
-        let footer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        self.status.set_hexpand(true);
-        footer.append(&self.status);
-        footer.append(&selected);
-        footer::install(&footer, &self.directory, &self.selection);
-        footer.append(&pattern::menu(
-            self.app,
-            self.window,
-            &self.actions,
-            &self.directory,
-        ));
-        footer
     }
 }
 
-pub(super) fn tool_button<T: IsA<gtk::Button> + IsA<glib::Object>>(
-    label: &'static str,
+fn named_button<T: IsA<gtk::Widget> + Default>(label: &str) -> T {
+    let button = T::default();
+    crate::accessibility::set_label(button.upcast_ref(), label);
+    button
+}
+
+pub(super) fn tool_button<T: IsA<gtk::Button> + IsA<gtk::Widget> + Default>(
+    label: &str,
     icon: &str,
 ) -> T {
-    // GTK 4.0 supports accessibility properties in Builder markup; gtk4-rs exposes
-    // the corresponding Rust setter with its GTK 4.10 feature. Labels are constants.
-    let class = T::static_type().name();
-    let builder = gtk::Builder::from_string(&format!(
-        r#"<interface><object class="{class}" id="button"><accessibility>
-        <property name="label">{label}</property></accessibility></object></interface>"#
-    ));
-    let button = builder.object::<T>("button").expect("toolbar button");
+    tool_button_sized(label, icon, 19)
+}
+
+pub(super) fn tool_button_sized<T: IsA<gtk::Button> + IsA<gtk::Widget> + Default>(
+    label: &str,
+    icon: &str,
+    pixels: i32,
+) -> T {
+    let button = named_button::<T>(label);
     let base: &gtk::Button = button.upcast_ref();
-    base.set_icon_name(icon);
+    if icon.starts_with("finder-") {
+        base.set_child(Some(&crate::finder_icons::image(icon, pixels)));
+    } else {
+        base.set_icon_name(icon);
+    }
     base.set_tooltip_text(Some(label));
     base.add_css_class("odyssey-tool");
+    button
+}
+
+pub(super) fn icon_menu(label: &str, icon: &str, fallback: &str) -> gtk::MenuButton {
+    let button = named_button::<gtk::MenuButton>(label);
+    button.set_tooltip_text(Some(label));
+    // GtkMenuButton gained custom children in GTK 4.6.
+    if button.has_property("child") {
+        button.set_property("child", crate::finder_icons::image(icon, 19));
+    } else {
+        button.set_icon_name(fallback);
+    }
     button
 }
 
@@ -344,7 +412,9 @@ pub(super) fn menu_on_open(
 ) -> gtk::MenuButton {
     button.set_create_popup_func(move |button| {
         if button.popover().is_none() {
-            button.set_menu_model(Some(&model()));
+            let popup = gtk::PopoverMenu::from_model_full(&model(), gtk::PopoverMenuFlags::NESTED);
+            popup.set_has_arrow(false);
+            button.set_popover(Some(&popup));
         }
     });
     button

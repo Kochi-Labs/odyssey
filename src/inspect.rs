@@ -6,31 +6,40 @@ mod image_view;
 mod permissions;
 mod preview;
 mod remote_permissions;
+mod rich;
+#[cfg(all(test, feature = "content-index"))]
+pub(crate) use rich::benchmark_player;
 mod thumbnail_cache;
 use odyssey_core::backend::{Action, Backend};
-pub(crate) fn desktop_thumbnail(mime: &str) -> bool {
-    thumbnail_cache::supports(mime)
-}
-pub(crate) use preview::{image_mime, thumbnail_candidate};
+pub(crate) use preview::{image_mime, local_image_candidate, thumbnail_candidate};
+pub(crate) use rich::Kind as ThumbnailKind;
 
-fn cached_type(path: &std::path::Path) -> bool {
-    let (mime, _) = gio::content_type_guess(Some(path), None);
-    desktop_thumbnail(&mime)
-}
-
-pub(crate) fn thumbnail(
-    path: &std::path::Path,
-    cancel: &gio::Cancellable,
+pub(crate) async fn thumbnail(
+    file: gio::File,
+    kind: Option<ThumbnailKind>,
+    cancel: gio::Cancellable,
 ) -> std::io::Result<gdk::Texture> {
-    if cached_type(path) {
-        thumbnail_cache::read(path, cancel)
+    use std::io::ErrorKind;
+    if cancel.is_cancelled() {
+        return Err(ErrorKind::Interrupted.into());
+    }
+    if file.is_native() {
+        let path = file.path().ok_or(ErrorKind::InvalidInput)?;
+        if let Some(kind) = kind {
+            return rich::thumbnail(path, kind, cancel).await;
+        }
+        gio::spawn_blocking(move || preview::thumbnail(&path, &cancel))
+            .await
+            .map_err(|_| ErrorKind::Other)?
     } else {
-        preview::thumbnail(path, cancel)
+        gio::spawn_blocking(move || remote_thumbnail(&file, &cancel))
+            .await
+            .map_err(|_| ErrorKind::Other)?
     }
 }
 
 const GALLERY_HINT: &str =
-    "Select a PNG, JPEG, GIF, WebP or BMP image, or a local PDF or video with a desktop thumbnail.";
+    "Select a PNG, JPEG, GIF, WebP or BMP image, or a local PDF, Word document or video.";
 
 pub(crate) fn remote(file: &gio::File) -> bool {
     crate::places::backend(file) == Backend::Remote
@@ -125,6 +134,15 @@ fn details(file: &gio::File, info: &gio::FileInfo) -> Vec<(&'static str, String)
     rows
 }
 
+fn properties_scroll(grid: &gtk::Grid) -> gtk::ScrolledWindow {
+    gtk::ScrolledWindow::builder()
+        .child(grid)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .min_content_height(208)
+        .vexpand(true)
+        .build()
+}
+
 pub(super) fn properties(list: &gtk::ListView, directory: &Directory, file: gio::File) {
     let Some(parent) = list.root().and_downcast::<gtk::Window>() else {
         return;
@@ -147,13 +165,7 @@ pub(super) fn properties(list: &gtk::ListView, directory: &Directory, file: gio:
         .margin_start(16)
         .margin_end(16)
         .build();
-    let scroll = gtk::ScrolledWindow::builder()
-        .child(&grid)
-        .hscrollbar_policy(gtk::PolicyType::Never)
-        .min_content_height(208)
-        .vexpand(true)
-        .build();
-    dialog.content_area().append(&scroll);
+    dialog.content_area().append(&properties_scroll(&grid));
     let request = gio::Cancellable::new();
     let row = gtk::prelude::RootExt::focus(&parent).map(|row| row.downgrade());
     dialog.connect_response(glib::clone!(
@@ -364,7 +376,8 @@ impl Preview {
         };
         if self.gallery {
             let (mime, _) = gio::content_type_guess(file.basename(), None);
-            if !(image_mime(&mime) || file.is_native() && desktop_thumbnail(&mime)) {
+            if !(image_mime(&mime) || file.is_native() && ThumbnailKind::from_mime(&mime).is_some())
+            {
                 self.view
                     .set_child(Some(&gtk::Label::new(Some(GALLERY_HINT))));
                 return;
@@ -416,18 +429,19 @@ impl Preview {
             if request.is_cancelled() {
                 return;
             }
-            let desktop =
-                file.is_native() && file.basename().is_some_and(|name| cached_type(&name));
+            if file.is_native()
+                && let Some(kind) =
+                    ThumbnailKind::from_mime(&gio::content_type_guess(file.basename(), None).0)
+            {
+                rich::load(view, file, kind, request).await;
+                return;
+            }
             let name = file.basename().map(glib::filename_display_basename);
             let cancel = request.clone();
             let result = gio::spawn_blocking(move || {
                 if file.is_native() {
                     let path = file.path().ok_or(std::io::ErrorKind::InvalidInput)?;
-                    if desktop {
-                        thumbnail_cache::read(&path, &cancel).map(Content::Image)
-                    } else {
-                        preview::read(&path, &cancel)
-                    }
+                    preview::read(&path, &cancel)
                 } else {
                     preview::remote(&file, &cancel, false)
                 }
@@ -470,14 +484,7 @@ impl Preview {
                     }
                 }
                 Ok(Ok(Content::Image(texture))) => {
-                    let title = name.map(|name| {
-                        if desktop {
-                            format!("Desktop thumbnail · {name}")
-                        } else {
-                            name.to_string()
-                        }
-                    });
-                    image_view::show(&view, texture, title.as_deref());
+                    image_view::show(&view, texture, name.as_deref());
                 }
                 result => {
                     let message = result.ok().and_then(Result::err).map_or_else(
@@ -506,6 +513,7 @@ pub(super) fn install(
     list: &gtk::ListView,
     directory: &Directory,
     mode: &gio::SimpleAction,
+    actions: &impl IsA<gio::ActionMap>,
 ) {
     let group = gio::SimpleActionGroup::new();
     let show = gio::SimpleAction::new("properties", None);
@@ -657,6 +665,18 @@ pub(super) fn install(
             }
         }
     ));
+    // The toolbar and the in-pane keyboard shortcuts share the same targets.
+    let update_properties = glib::clone!(
+        #[weak]
+        show,
+        move |model: &gtk::SelectionModel| {
+            show.set_enabled(selected(model).is_some());
+        }
+    );
+    update_properties(&model);
+    model.connect_selection_changed(move |model, _, _| update_properties(model));
+    actions.add_action(&show);
+    actions.add_action(&toggle);
     group.add_action(&toggle);
     body.insert_action_group("inspect", Some(&group));
     let shortcuts = gtk::ShortcutController::new();

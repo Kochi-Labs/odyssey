@@ -1,10 +1,15 @@
 //! Built only while Starred is visible. Filter the in-memory snapshot and
 //! never resolve URIs or touch referenced documents.
+mod menu;
+mod saved;
+#[cfg(test)]
+mod tests;
 use super::{
     StarRead, View, display_component, label_for_uri,
     stars::{self, Annotation, Item},
     stars_dir,
 };
+use crate::i18n::tr;
 use gtk::{gio, glib, prelude::*};
 use std::{
     cell::{OnceCell, RefCell},
@@ -15,11 +20,29 @@ pub(super) struct Filters {
     rows: RefCell<Vec<Row>>,
     query: gtk::SearchEntry,
     minimum: gtk::DropDown,
+    include: gtk::CheckButton,
 }
 
 struct Row {
     item: glib::BoxedAnyObject,
     terms: OnceCell<(String, String)>,
+}
+
+fn words(query: &str) -> Vec<&str> {
+    // Filename words can precede a tag. Keep spaces inside the exact
+    // tag, including when selected by the sidebar or a saved filter.
+    let mut terms = Vec::new();
+    let mut rest = query.trim();
+    while !rest.is_empty() {
+        if rest.starts_with('#') {
+            terms.push(rest);
+            break;
+        }
+        let (term, suffix) = rest.split_at(rest.find(char::is_whitespace).unwrap_or(rest.len()));
+        terms.push(term);
+        rest = suffix.trim_start();
+    }
+    terms
 }
 
 impl Row {
@@ -39,7 +62,7 @@ impl Row {
             )
         });
         words.iter().all(|word| match word.strip_prefix('#') {
-            Some(tag) => !tags.is_empty() && tags.contains(tag),
+            Some(tag) => !tags.is_empty() && (tag.is_empty() || tags.split(", ").any(|t| t == tag)),
             None => name.contains(*word) || tags.contains(*word),
         })
     }
@@ -66,8 +89,20 @@ impl Filters {
         minimum.set_widget_name("odyssey-star-minimum");
         Self {
             query,
+            include: gtk::CheckButton::with_label(&tr("Include unstarred items")),
             minimum,
             rows: RefCell::default(),
+        }
+    }
+
+    pub(super) fn show_tag(&self, tag: &str) {
+        self.include.set_active(true);
+        self.minimum.set_selected(0);
+        if tag.is_empty() {
+            self.query.set_text("");
+            self.query.grab_focus();
+        } else {
+            self.query.set_text(&format!("#{tag}"));
         }
     }
 
@@ -85,12 +120,13 @@ impl Filters {
 
     pub(super) fn show(&self, view: &View) {
         let needle = glib::casefold(self.query.text().as_str());
-        let words: Vec<_> = needle.split_whitespace().collect();
+        let words = words(&needle);
         let minimum = self.minimum.selected();
         let rows: Vec<_> = self
             .rows
             .borrow()
             .iter()
+            .filter(|row| self.include.is_active() || row.item.borrow::<Item>().starred)
             .filter(|row| row.matches(&words, minimum))
             .map(|row| row.item.clone())
             .collect();
@@ -108,7 +144,16 @@ impl Filters {
         bar.append(&self.query);
         bar.append(&self.minimum);
         bar.append(&edit);
+        let options = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        options.append(&self.include);
+        options.append(&menu::button(view));
+        content.prepend(&options);
         content.prepend(&bar);
+        self.include.connect_toggled(glib::clone!(
+            #[weak]
+            view,
+            move |_| view.refilter()
+        ));
         self.query.connect_changed(glib::clone!(
             #[weak]
             view,
@@ -141,18 +186,60 @@ impl Filters {
                 if view.star_read.get() != StarRead::Closed
                     && let Some(item) = view.selected_item()
                 {
-                    glib::spawn_future_local(editor(parent, view, item));
+                    glib::spawn_future_local(async move {
+                        if let Ok(bound) =
+                            gio::spawn_blocking(move || stars::bind_if_available(item)).await
+                        {
+                            editor(parent, Some(view), bound).await;
+                        }
+                    });
                 }
             }
         ));
     }
 }
 
-async fn editor(parent: gtk::ApplicationWindow, view: Rc<View>, item: Item) {
-    if view.star_read.get() == StarRead::Closed {
+pub(crate) fn annotate(parent: gtk::ApplicationWindow, file: gio::File) {
+    let uri = file.uri();
+    let parent = parent.downgrade();
+    glib::spawn_future_local(async move {
+        let result = gio::spawn_blocking(move || stars::for_edit(&stars_dir(), &uri)).await;
+        let Some(parent) = parent.upgrade().filter(|w| w.is_visible()) else {
+            return;
+        };
+        match result {
+            Ok(Ok(item)) => editor(parent, None, item).await,
+            other => {
+                let reason = match other {
+                    Ok(Err(e)) => e.to_string(),
+                    _ => "The editor is unavailable.".to_owned(),
+                };
+                let dialog = gtk::MessageDialog::builder()
+                    .transient_for(&parent)
+                    .modal(true)
+                    .destroy_with_parent(true)
+                    .buttons(gtk::ButtonsType::Close)
+                    .text("Cannot edit tags and rating")
+                    .secondary_text(reason)
+                    .build();
+                dialog.run_future().await;
+                dialog.close();
+            }
+        }
+    });
+}
+
+async fn editor(parent: gtk::ApplicationWindow, view: Option<Rc<View>>, item: Item) {
+    let closed = || {
+        view.as_ref()
+            .is_some_and(|view| view.star_read.get() == StarRead::Closed)
+    };
+    if closed() {
         return;
     }
-    if let Some(dialog) = view.confirmation.borrow().as_ref() {
+    if let Some(view) = &view
+        && let Some(dialog) = view.confirmation.borrow().as_ref()
+    {
         dialog.present();
         return;
     }
@@ -162,7 +249,9 @@ async fn editor(parent: gtk::ApplicationWindow, view: Rc<View>, item: Item) {
         .destroy_with_parent(true)
         .modal(true)
         .build();
-    view.confirmation.replace(Some(dialog.clone()));
+    if let Some(view) = &view {
+        view.confirmation.replace(Some(dialog.clone()));
+    }
     dialog.add_button("Cancel", gtk::ResponseType::Cancel);
     dialog
         .add_button("Save", gtk::ResponseType::Accept)
@@ -204,7 +293,7 @@ async fn editor(parent: gtk::ApplicationWindow, view: Rc<View>, item: Item) {
         content.append(field);
     }
     let note = gtk::Label::builder()
-        .label("Saved in Odyssey only. Unstar removes tags and rating.")
+        .label("Saved in Odyssey only. Unstarring keeps these details. Clear tags and choose Unrated to remove them.")
         .wrap(true)
         .max_width_chars(42)
         .xalign(0.)
@@ -212,9 +301,7 @@ async fn editor(parent: gtk::ApplicationWindow, view: Rc<View>, item: Item) {
     note.add_css_class("dim-label");
     content.append(&note);
     loop {
-        if dialog.run_future().await != gtk::ResponseType::Accept
-            || view.star_read.get() == StarRead::Closed
-        {
+        if dialog.run_future().await != gtk::ResponseType::Accept || closed() {
             break;
         }
         let error = match Annotation::parse(rating.selected() as u8, tags.text().as_str()) {
@@ -229,12 +316,14 @@ async fn editor(parent: gtk::ApplicationWindow, view: Rc<View>, item: Item) {
                         .await;
                 dialog.set_deletable(true);
                 dialog.set_sensitive(true);
-                if view.star_read.get() == StarRead::Closed {
+                if closed() {
                     break;
                 }
                 match result {
                     Ok(Ok(())) => {
-                        view.reload();
+                        if let Some(view) = &view {
+                            view.reload();
+                        }
                         break;
                     }
                     Ok(Err(e)) => format!("Could not save tags and rating: {e}"),
@@ -248,6 +337,51 @@ async fn editor(parent: gtk::ApplicationWindow, view: Rc<View>, item: Item) {
         note.set_label(&error);
         tags.grab_focus();
     }
-    view.confirmation.take();
+    if let Some(view) = &view {
+        view.confirmation.take();
+    }
     dialog.close();
+}
+
+#[test]
+#[ignore = "set ODYSSEY_NOTES_BENCH=1 for 10,000 in-memory annotations"]
+fn filter_ten_thousand_notes() {
+    if std::env::var("ODYSSEY_NOTES_BENCH").as_deref() != Ok("1") {
+        return;
+    }
+    let rows: Vec<_> = (0..10_000)
+        .map(|i| {
+            let mut item = Item::recent(format!("file:///folder/report-{i}"));
+            item.annotation = Annotation::parse(
+                4,
+                if i % 4 == 0 {
+                    "Work, Red"
+                } else {
+                    "Work, Redwood"
+                },
+            )
+            .unwrap();
+            Row {
+                item: glib::BoxedAnyObject::new(item),
+                terms: OnceCell::new(),
+            }
+        })
+        .collect();
+    let mut samples = Vec::new();
+    for _ in 0..101 {
+        let start = std::time::Instant::now();
+        assert_eq!(
+            rows.iter()
+                .filter(|r| r.matches(&["report", "#red"], 4))
+                .count(),
+            2500
+        );
+        samples.push(start.elapsed());
+    }
+    let first = samples.remove(0);
+    samples.sort_unstable();
+    println!(
+        "10k filters first {first:.2?} warm median {:.2?} p95 {:.2?}",
+        samples[49], samples[94]
+    );
 }

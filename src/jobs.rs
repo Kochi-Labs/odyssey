@@ -36,6 +36,8 @@ pub(crate) enum Operation {
     CreateLinks,
     Compress(Arc<Path>),
     Extract(Arc<Path>),
+    SaveArchive(Arc<Path>),
+    TestArchive(Arc<Path>),
     ConvertTo(Arc<Path>),
     Trash,
     Restore,
@@ -58,6 +60,29 @@ pub(crate) struct JobSnapshot {
     pub undo_omitted: usize,
     pub recovery_unavailable: bool,
     pub current_bytes: Option<(u64, u64)>,
+    pub archive_progress: Option<ArchiveProgress>,
+    pub retry_archive: bool,
+}
+
+// The archive writers report an absolute byte count within each member.
+// Keep the accumulator local to the worker, even when the UI is closed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ArchiveProgress {
+    pub members: u64,
+    pub bytes: u64,
+}
+
+impl ArchiveProgress {
+    fn report(&mut self, previous: &mut u64, bytes: u64, size: u64) {
+        self.bytes = self.bytes.saturating_add(bytes.saturating_sub(*previous));
+        if bytes == size {
+            // In particular (0, 0) completes one empty member.
+            self.members += 1;
+            *previous = 0;
+        } else {
+            *previous = bytes;
+        }
+    }
 }
 
 struct Failure {
@@ -76,7 +101,11 @@ enum Publication {
     Finished(Option<(PathBuf, CopyIdentity)>, usize, bool),
 }
 
+type CheckedArchive =
+    dyn Fn(&Path, &AtomicBool, &mut dyn FnMut(u64, u64)) -> io::Result<()> + Send + Sync;
+
 struct Job {
+    archive_retry: Option<Arc<CheckedArchive>>,
     view: JobSnapshot,
     cancel: Arc<AtomicBool>,
     errors: Vec<Failure>,
@@ -102,6 +131,7 @@ struct Work {
 #[derive(Default)]
 struct State {
     next_id: JobId,
+    finished_runs: u64,
     jobs: BTreeMap<JobId, Job>,
     pending: VecDeque<Work>,
     worker_live: bool,
@@ -162,13 +192,30 @@ impl Jobs {
     }
 
     pub fn snapshots(&self) -> Vec<JobSnapshot> {
-        self.0
-            .lock()
-            .unwrap()
-            .jobs
-            .values()
-            .map(|job| job.view.clone())
-            .collect()
+        self.snapshots_with_finished_runs().0
+    }
+
+    // Completion must survive coalesced updates and immediate dismissal.
+    // A cancelled queued job never reached the worker or touched a drive.
+    pub fn snapshots_with_finished_runs(&self) -> (Vec<JobSnapshot>, u64) {
+        let state = self.0.lock().unwrap();
+        let snapshots = state.jobs.values().map(|job| job.view.clone()).collect();
+        (snapshots, state.finished_runs)
+    }
+
+    pub async fn wait_for_success(&self, id: JobId) -> bool {
+        let mut updates = self.subscribe();
+        while updates.next().await.is_some() {
+            let state = self.0.lock().unwrap();
+            let Some(job) = state.jobs.get(&id) else {
+                return false;
+            };
+            let view = &job.view;
+            if view.phase == Phase::Finished {
+                return !view.cancelled && view.failed == 0 && view.completed == view.total;
+            }
+        }
+        false
     }
 
     pub fn errors(&self, id: JobId, start: usize, limit: usize) -> Vec<(PathBuf, String)> {
@@ -224,7 +271,7 @@ impl Jobs {
                             (&destination, name),
                             cancel,
                             progress,
-                            crate::transfer::Request::Move(undo),
+                            crate::transfer::Request::Move(undo, journal),
                         )
                     }
                     None => Err(io::ErrorKind::InvalidInput.into()),
@@ -339,6 +386,67 @@ impl Jobs {
         let id = self.submit_locked(&mut state, Operation::CopyTo(job_destination), total, next)?;
         state.jobs.get_mut(&id).unwrap().destination_guard = Some(guard);
         Ok(id)
+    }
+
+    // Only single-output requests that recheck their captured source versions
+    // and refuse to overwrite a destination may opt into retry.
+    pub(crate) fn enqueue_archive(
+        &self,
+        operation: Operation,
+        [output]: [PathBuf; 1],
+        execute: impl Fn(&Path, &AtomicBool, &mut dyn FnMut(u64, u64)) -> io::Result<()>
+        + Send
+        + Sync
+        + 'static,
+    ) -> io::Result<JobId> {
+        if !matches!(operation, Operation::Extract(_) | Operation::Compress(_)) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let mut state = self.0.lock().unwrap();
+        self.submit_archive(&mut state, operation, output, Arc::new(execute))
+    }
+
+    fn submit_archive(
+        &self,
+        state: &mut State,
+        operation: Operation,
+        output: PathBuf,
+        execute: Arc<CheckedArchive>,
+    ) -> io::Result<JobId> {
+        let mut item = Some(output);
+        let task = execute.clone();
+        let id = self.submit_locked(
+            state,
+            operation,
+            1,
+            Box::new(move |cancel, progress, _, _| {
+                let path = item.take()?;
+                if cancel.load(Ordering::Relaxed) {
+                    return None;
+                }
+                let result = task(&path, cancel, progress);
+                Some((path, result, None))
+            }),
+        )?;
+        state.jobs.get_mut(&id).unwrap().archive_retry = Some(execute);
+        Ok(id)
+    }
+
+    pub(crate) fn retry_archive(&self, id: JobId) -> io::Result<JobId> {
+        let mut state = self.0.lock().unwrap();
+        let job = state
+            .jobs
+            .get(&id)
+            .filter(|job| job.view.retry_archive)
+            .ok_or_else(|| io::Error::other("This operation is no longer available for retry."))?;
+        let operation = job.view.operation.clone();
+        let output = job.errors[0].path.clone();
+        let execute = job.archive_retry.as_ref().unwrap().clone();
+        let retry = self.submit_archive(&mut state, operation, output, execute)?;
+        let job = state.jobs.get_mut(&id).unwrap();
+        job.archive_retry = None;
+        job.view.retry_archive = false;
+        Ok(retry)
     }
 
     pub(crate) fn enqueue_operation<I, F>(
@@ -517,8 +625,18 @@ impl Jobs {
         state.jobs.insert(
             id,
             Job {
+                archive_retry: None,
                 view: JobSnapshot {
                     id,
+                    archive_progress: matches!(
+                        operation,
+                        Operation::Compress(_)
+                            | Operation::Extract(_)
+                            | Operation::SaveArchive(_)
+                            | Operation::TestArchive(_)
+                    )
+                    .then(ArchiveProgress::default),
+                    retry_archive: false,
                     operation,
                     phase: Phase::Queued,
                     total,
@@ -550,6 +668,7 @@ impl Jobs {
             Phase::Queued => {
                 job.view.phase = Phase::Finished;
                 job.view.cancelled = true;
+                job.archive_retry = None;
                 if matches!(job.view.operation, Operation::Undo | Operation::Redo) {
                     state.undo.finish();
                 }
@@ -578,7 +697,7 @@ impl Jobs {
 
     fn drain(self) {
         loop {
-            let (work, cancel, total, supports_review) = {
+            let (work, cancel, archive, total, supports_review) = {
                 let mut state = self.0.lock().unwrap();
                 let Some(work) = state.pending.pop_front() else {
                     state.worker_live = false;
@@ -588,6 +707,7 @@ impl Jobs {
                 let job = state.jobs.get_mut(&work.id).unwrap();
                 job.view.phase = Phase::Running;
                 let cancel = job.cancel.clone();
+                let archive = job.view.archive_progress;
                 let total = job.view.total;
                 let supports_review = matches!(
                     job.view.operation,
@@ -597,15 +717,22 @@ impl Jobs {
                         | Operation::Rename
                 );
                 state.notify();
-                (work, cancel, total, supports_review)
+                (work, cancel, archive, total, supports_review)
             };
             // Read the preference once, off GTK and outside the queue lock.
             let record = self.1 && supports_review && crate::local_recovery::enabled();
-            self.run(work, &cancel, Journal::new(record, total));
+            self.run(work, &cancel, archive, Journal::new(record, total));
         }
     }
 
-    fn run(&self, mut work: Work, cancel: &AtomicBool, mut journal: Journal) {
+    fn run(
+        &self,
+        mut work: Work,
+        cancel: &AtomicBool,
+        mut archive: Option<ArchiveProgress>,
+        mut journal: Journal,
+    ) {
+        let mut previous = 0;
         let id = work.id;
         let mut batch = Batch::default();
         let mut completed = 0;
@@ -614,17 +741,27 @@ impl Jobs {
         let mut next_update = Instant::now();
         // Small batches always flush at completion. Long batches share one
         // publication deadline for file counts and individual-file byte reports.
-        let mut publish_if_due = |completed: &mut usize, errors: &mut Vec<_>, current_bytes| {
-            let now = Instant::now();
-            if now >= next_update {
-                self.progress(id, completed, errors, Publication::Progress(current_bytes));
-                next_update = now + Duration::from_millis(100);
-            }
-        };
+        let mut publish_if_due =
+            |completed: &mut usize, errors: &mut Vec<_>, current_bytes, archive| {
+                let now = Instant::now();
+                if now >= next_update {
+                    self.progress(
+                        id,
+                        completed,
+                        errors,
+                        Publication::Progress(current_bytes),
+                        archive,
+                    );
+                    next_update = now + Duration::from_millis(100);
+                }
+            };
         while let Some((path, result, source)) = (work.next)(
             cancel,
             &mut |bytes, total| {
-                publish_if_due(&mut completed, &mut errors, Some((bytes, total)));
+                if let Some(summary) = &mut archive {
+                    summary.report(&mut previous, bytes, total);
+                }
+                publish_if_due(&mut completed, &mut errors, Some((bytes, total)), archive);
             },
             &mut batch,
             &mut journal,
@@ -644,7 +781,7 @@ impl Jobs {
                     source,
                 }),
             }
-            publish_if_due(&mut completed, &mut errors, None);
+            publish_if_due(&mut completed, &mut errors, None, archive);
         }
         let omitted = batch.omitted();
         self.remember(batch);
@@ -653,6 +790,7 @@ impl Jobs {
             &mut completed,
             &mut errors,
             Publication::Finished(interrupted, omitted, journal.finish()),
+            archive,
         );
     }
 
@@ -662,9 +800,11 @@ impl Jobs {
         completed: &mut usize,
         errors: &mut Vec<Failure>,
         publication: Publication,
+        archive: Option<ArchiveProgress>,
     ) {
         let mut state = self.0.lock().unwrap();
         let job = state.jobs.get_mut(&id).unwrap();
+        job.view.archive_progress = archive;
         job.view.completed += std::mem::take(completed);
         job.errors.append(errors);
         job.view.failed = job.errors.len();
@@ -672,6 +812,10 @@ impl Jobs {
             Publication::Progress(bytes) => job.view.current_bytes = bytes,
             Publication::Finished(interrupted, omitted, recovery_unavailable) => {
                 job.view.recovery_unavailable = recovery_unavailable;
+                job.view.retry_archive = job.archive_retry.is_some() && job.view.failed != 0;
+                if !job.view.retry_archive {
+                    job.archive_retry = None;
+                }
                 job.view.undo_omitted = omitted;
                 job.view.current_bytes = None;
                 job.view.interrupted_copy = interrupted.is_some();
@@ -687,6 +831,7 @@ impl Jobs {
                 if matches!(job.view.operation, Operation::Undo | Operation::Redo) {
                     state.undo.finish();
                 }
+                state.finished_runs += 1;
             }
         }
         state.notify();
@@ -699,3 +844,55 @@ mod tests;
 #[cfg(test)]
 #[path = "undo/queue_tests.rs"]
 mod undo_queue_tests;
+
+#[test]
+fn archive_progress_flushes_empty_entries_and_retries_only_failed_requests() {
+    let jobs = Jobs::default();
+    let output = PathBuf::from("archive");
+    let available = Arc::new(AtomicBool::new(false));
+    let ready = available.clone();
+    let id = jobs
+        .enqueue_archive(
+            Operation::Extract(output.clone().into()),
+            [output],
+            move |_, _, progress| {
+                if !ready.load(Ordering::Relaxed) {
+                    return Err(io::ErrorKind::AlreadyExists.into());
+                }
+                progress(2, 3);
+                progress(3, 3);
+                progress(4, 4);
+                for _ in 0..10_000 {
+                    progress(0, 0);
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+    let wait = |id| {
+        gtk::glib::MainContext::new().block_on(async {
+            gtk::glib::future_with_timeout(Duration::from_secs(5), jobs.wait_for_success(id))
+                .await
+                .unwrap()
+        })
+    };
+    assert!(!wait(id));
+    available.store(true, Ordering::Relaxed);
+    let retry = jobs.retry_archive(id).unwrap();
+    assert!(wait(retry));
+    assert!(jobs.retry_archive(id).is_err());
+    assert!(jobs.retry_archive(retry).is_err());
+    let done = jobs
+        .snapshots()
+        .into_iter()
+        .find(|job| job.id == retry)
+        .unwrap();
+    assert_eq!(
+        done.archive_progress,
+        Some(ArchiveProgress {
+            members: 10_002,
+            bytes: 7
+        })
+    );
+    assert_eq!(done.completed, 1);
+}

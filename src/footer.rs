@@ -2,7 +2,7 @@
 mod remote;
 
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     collections::HashSet,
     ffi::{CStr, OsStr},
     os::fd::AsFd,
@@ -17,10 +17,14 @@ use rustix::fs::{
     AtFlags, CWD, Dir, FileType, Mode, OFlags, Stat, fstat, lstat, open, openat, statat,
 };
 
-use crate::{Directory, selection::FileSelection};
+use crate::{
+    Directory,
+    i18n::{plural, tr},
+    selection::FileSelection,
+};
 
 #[derive(Default)]
-struct Pending(Cell<Option<(gio::Cancellable, glib::JoinHandle<()>)>>);
+struct Pending(RefCell<Option<(gio::Cancellable, glib::JoinHandle<()>)>>);
 
 impl Pending {
     fn cancel(&self) {
@@ -40,7 +44,7 @@ impl Pending {
             glib::timeout_future(Duration::from_millis(100)).await;
             read(worker).await;
         });
-        self.0.set(Some((cancel, task)));
+        self.0.replace(Some((cancel, task)));
     }
 }
 
@@ -51,18 +55,13 @@ impl Drop for Pending {
 }
 
 fn free_space(info: Option<&gio::FileInfo>) -> String {
-    let mut label =
-        match info.filter(|info| info.has_attribute(gio::FILE_ATTRIBUTE_FILESYSTEM_FREE)) {
-            Some(info) => {
-                let bytes = info.attribute_uint64(gio::FILE_ATTRIBUTE_FILESYSTEM_FREE);
-                format!("{} free", glib::format_size(bytes))
-            }
-            None => "Free space unknown".into(),
-        };
-    if info.is_some_and(|info| info.boolean(gio::FILE_ATTRIBUTE_FILESYSTEM_READONLY)) {
-        label.push_str(" · Read only");
+    match info.filter(|info| info.has_attribute(gio::FILE_ATTRIBUTE_FILESYSTEM_FREE)) {
+        Some(info) => {
+            let bytes = info.attribute_uint64(gio::FILE_ATTRIBUTE_FILESYSTEM_FREE);
+            tr("{size} available").replace("{size}", &glib::format_size(bytes))
+        }
+        None => tr("Free space unknown").to_string(),
     }
-    label
 }
 
 #[derive(Default, Debug)]
@@ -180,66 +179,181 @@ impl Sizes {
 
     fn summary(&self, recursive: bool) -> String {
         if self.bytes > u128::from(u64::MAX) || self.files == 0 && self.unavailable {
-            return "Size unknown".into();
+            return tr("Size unknown").to_string();
         }
         if self.files == 0 && !recursive {
-            return "No regular files".into();
+            return tr("No regular files").to_string();
         }
         let size = glib::format_size(self.bytes as u64);
         if self.skipped || self.unavailable {
-            format!("{size} (partial)")
+            tr("{size} (partial)").replace("{size}", &size)
         } else {
             size.to_string()
         }
     }
 }
 
+fn item_count(count: u32) -> String {
+    plural("{count} item", "{count} items", count as usize).replace("{count}", &count.to_string())
+}
+
+fn status_text(count: u32, selected: u64, space: &str) -> String {
+    let items = if selected == 0 {
+        item_count(count)
+    } else {
+        plural(
+            // Translators: agreement depends on the number selected, not the total.
+            "{selected} of {count} selected",
+            "{selected} of {count} selected",
+            selected as usize,
+        )
+        .replace("{selected}", &selected.to_string())
+        .replace("{count}", &count.to_string())
+    };
+    // Translators: {items} is a count or selection, {space} is a free space status.
+    tr("{items}, {space}")
+        .replace("{items}", &items)
+        .replace("{space}", space)
+}
+
+fn summary_label() -> gtk::Label {
+    gtk::Label::builder()
+        .css_classes(["odyssey-status"])
+        .name("odyssey-summary")
+        .hexpand(true)
+        .justify(gtk::Justification::Center)
+        .wrap(true)
+        .margin_start(8)
+        .margin_end(8)
+        .build()
+}
+
+// Each panel owns a different result model. Its count label goes away with
+// the panel, so a late search packet cannot replace the next view's summary.
+pub(super) fn show_results(host: &gtk::Box, list: Option<gtk::ListView>) {
+    if let Some(previous) = host.first_child() {
+        host.remove(&previous);
+    }
+    let Some(model) = list.and_then(|list| list.model()) else {
+        return;
+    };
+    let label = summary_label();
+    label.set_label(&item_count(model.n_items()));
+    model.connect_items_changed(glib::clone!(
+        #[weak]
+        label,
+        move |model, _, _, _| label.set_label(&item_count(model.n_items()))
+    ));
+    host.append(&label);
+}
+
 struct Indicators {
     directory: glib::WeakRef<Directory>,
-    space: gtk::Label,
+    tools: glib::WeakRef<gtk::Box>,
+    summary: gtk::Label,
+    space: RefCell<String>,
+    read_only: gtk::Label,
     total: gtk::Label,
     folders: gtk::ToggleButton,
     capacity: Pending,
+    capacity_dirty: Cell<bool>,
     sizes: Pending,
 }
 
 impl Indicators {
-    fn refresh(&self) {
-        self.selection(false);
-        if !self.space.is_mapped() {
+    fn render(&self) {
+        let Some(dir) = self.directory.upgrade() else {
+            return;
+        };
+        let count = dir.n_items();
+        if dir.is_trash() || dir.is_library() {
+            self.summary.set_label(&item_count(count));
             return;
         }
-        let folder = self.directory.upgrade().and_then(|dir| dir.file());
-        let directory = self.directory.clone();
-        let space = self.space.clone();
-        self.capacity.start(async move |_| {
-            let info = match &folder {
-                Some(folder) if folder.is_native() || crate::inspect::remote(folder) => folder
-                    .query_filesystem_info_future(
-                        "filesystem::free,filesystem::readonly",
-                        glib::Priority::LOW,
-                    )
+        let selected = dir.selection_model().selection().size();
+        self.summary
+            .set_label(&status_text(count, selected, &self.space.borrow()));
+    }
+
+    fn reset_space(self: &Rc<Self>) {
+        self.capacity.cancel();
+        self.space.replace(tr("Checking space…").to_string());
+        self.render();
+        self.refresh_space();
+    }
+
+    fn refresh_space(self: &Rc<Self>) {
+        // Don't postpone a reading indefinitely in a busy folder. A change
+        // during the query queues just one follow-up after it finishes.
+        if self.capacity.0.borrow().is_some() {
+            self.capacity_dirty.set(true);
+            return;
+        }
+        let Some(dir) = self.directory.upgrade() else {
+            return;
+        };
+        let Some(folder) = dir.file() else { return };
+        if dir.is_trash()
+            || dir.is_library()
+            || !self.tools.upgrade().is_some_and(|t| t.is_mapped())
+        {
+            return;
+        }
+        // Keep the read-only warning independent of the optional summary.
+        let visible = self.summary.is_mapped();
+        let remote = crate::inspect::remote(&folder);
+        let attributes = if visible {
+            "filesystem::free,filesystem::readonly"
+        } else {
+            "filesystem::readonly"
+        };
+        let weak = Rc::downgrade(self);
+        self.capacity.start(async move |cancel| {
+            let Some(state) = weak.upgrade() else { return };
+            state.capacity_dirty.set(false);
+            drop(state);
+            let info = if folder.is_native() || remote {
+                #[cfg(test)]
+                if visible {
+                    tests::SPACE_QUERIES.set(tests::SPACE_QUERIES.get() + 1);
+                }
+                folder
+                    .query_filesystem_info_future(attributes, glib::Priority::LOW)
                     .await
-                    .ok(),
-                _ => None,
+                    .ok()
+            } else {
+                None
             };
-            if let (Some(dir), Some(folder), Some(info)) =
-                (directory.upgrade(), folder, info.as_ref())
-                && !folder.is_native()
-                && dir.file().is_some_and(|f| f.equal(&folder))
+            let Some(state) = weak.upgrade() else { return };
+            let Some(dir) = state.directory.upgrade() else {
+                return;
+            };
+            if cancel.is_cancelled() || !dir.file().is_some_and(|file| file.equal(&folder)) {
+                return;
+            }
+            state.capacity.0.take();
+            if let Some(info) = &info
+                && info.has_attribute(gio::FILE_ATTRIBUTE_FILESYSTEM_READONLY)
             {
                 let read_only = info.boolean(gio::FILE_ATTRIBUTE_FILESYSTEM_READONLY);
-                if read_only != dir.read_only() {
+                if remote && dir.read_only() != read_only {
                     dir.set_read_only(read_only);
                 }
+                state.read_only.set_visible(read_only);
             }
-            space.set_label(&free_space(info.as_ref()));
+            if visible {
+                state.space.replace(free_space(info.as_ref()));
+                state.render();
+            }
+            if state.capacity_dirty.get() {
+                state.refresh_space();
+            }
         });
     }
 
     fn selection(&self, recursive: bool) {
         self.sizes.cancel();
-        if !self.space.is_mapped() {
+        if !self.tools.upgrade().is_some_and(|t| t.is_mapped()) {
             return;
         }
         self.folders.set_active(recursive);
@@ -253,7 +367,7 @@ impl Indicators {
         if empty {
             return;
         }
-        self.total.set_label("Calculating…");
+        self.total.set_label(&tr("Calculating…"));
         self.total.set_tooltip_text(None);
         let total = self.total.clone();
         let folders = self.folders.clone();
@@ -272,56 +386,66 @@ impl Indicators {
                 .await
                 .expect("selection measurement worker panicked")
             } else {
-                total.set_label("Size unknown");
+                total.set_label(&tr("Size unknown"));
                 return;
             };
             if let Some(sizes) = measured {
                 folders.set_visible(sizes.folders);
                 total.set_label(&sizes.summary(recursive));
                 if sizes.files > 0 {
-                    total.set_tooltip_text(Some(&format!(
-                        "Regular files counted: {}. Total bytes: {}.",
-                        sizes.files, sizes.bytes
-                    )));
+                    let detail = tr("Regular files counted: {files}. Total bytes: {bytes}.")
+                        .replace("{files}", &sizes.files.to_string())
+                        .replace("{bytes}", &sizes.bytes.to_string());
+                    total.set_tooltip_text(Some(&detail));
                 }
             }
         });
     }
 }
 
-pub(super) fn install(footer: &gtk::Box, directory: &Directory, selection: &FileSelection) {
-    let label = || {
-        gtk::Label::builder()
-            .css_classes(["odyssey-status"])
-            .margin_end(16)
-            .wrap(true)
-            .build()
-    };
+pub(super) fn install(
+    tools: &gtk::Box,
+    directory: &Directory,
+    selection: &FileSelection,
+) -> gtk::Label {
     let state = Rc::new(Indicators {
         directory: directory.downgrade(),
-        space: label(),
-        total: label(),
-        folders: crate::tool_button("Include folder contents", "accessories-calculator-symbolic"),
+        tools: tools.downgrade(),
+        summary: summary_label(),
+        space: RefCell::new(tr("Checking space…").to_string()),
+        read_only: gtk::Label::new(Some(&tr("Read only"))),
+        total: gtk::Label::builder()
+            .css_classes(["odyssey-status"])
+            .wrap(true)
+            .build(),
+        folders: crate::tool_button(
+            &tr("Include folder contents"),
+            "accessories-calculator-symbolic",
+        ),
         capacity: Pending::default(),
+        capacity_dirty: Cell::new(false),
         sizes: Pending::default(),
     });
-    state.space.set_label("Checking space…");
+    state.read_only.set_visible(false);
     state.folders.set_visible(false);
     state.total.set_visible(false);
-    footer.append(&state.folders);
-    footer.append(&state.total);
-    footer.append(&state.space);
+    tools.append(&state.read_only);
+    tools.append(&state.folders);
+    tools.append(&state.total);
     state.folders.connect_clicked(glib::clone!(
         #[weak]
         state,
         move |button| state.selection(button.is_active())
     ));
-    state.space.connect_map(glib::clone!(
+    tools.connect_map(glib::clone!(
         #[weak]
         state,
-        move |_| state.refresh()
+        move |_| {
+            state.selection(false);
+            state.refresh_space();
+        }
     ));
-    state.space.connect_unmap(glib::clone!(
+    tools.connect_unmap(glib::clone!(
         #[weak]
         state,
         move |_| {
@@ -329,32 +453,184 @@ pub(super) fn install(footer: &gtk::Box, directory: &Directory, selection: &File
             state.sizes.cancel();
         }
     ));
+    state.summary.connect_map(glib::clone!(
+        #[weak]
+        state,
+        move |_| state.reset_space()
+    ));
+    state.summary.connect_unmap(glib::clone!(
+        #[weak]
+        state,
+        move |_| state.reset_space()
+    ));
     directory.connect_file_notify(glib::clone!(
         #[strong]
         state,
         move |_| {
-            state.space.set_label("Checking space…");
-            state.refresh();
+            state.read_only.set_visible(false);
+            state.reset_space();
         }
+    ));
+    directory.connect_space_refresh(glib::clone!(
+        #[strong]
+        state,
+        move |_| state.refresh_space()
     ));
     selection.connect_selection_changed(glib::clone!(
         #[strong]
         state,
         move |_, _, _| {
-            if state.directory.upgrade().is_some_and(|d| d.is_local()) {
-                state.refresh();
-            } else {
-                state.selection(false);
-            }
+            state.render();
+            state.selection(false);
         }
     ));
-    selection.connect_items_changed(move |_, _, _, _| state.refresh());
+    let summary = state.summary.clone();
+    selection.connect_items_changed(move |_, _, _, _| {
+        state.render();
+        state.selection(false);
+    });
+    summary
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::{ffi::CString, fs};
+
+    thread_local! {
+        pub(super) static SPACE_QUERIES: Cell<u32> = const { Cell::new(0) };
+    }
+
+    #[test]
+    fn translated_storage_counts_and_selection_use_catalog_order() {
+        use crate::i18n::tests::with_catalog;
+
+        assert_eq!(status_text(0, 0, "…"), "0 items, …");
+        assert_eq!(status_text(1, 0, "…"), "1 item, …");
+        assert_eq!(status_text(7, 2, "…"), "2 of 7 selected, …");
+        with_catalog("de", || {
+            assert_eq!(
+                status_text(1, 0, &free_space(None)),
+                "1 Eintrag, Freier Speicherplatz unbekannt"
+            );
+            assert_eq!(tr("Read only"), "Schreibgeschützt");
+            assert_eq!(tr("Show Status Bar"), "Statusleiste anzeigen");
+        });
+        with_catalog("fr", || {
+            assert_eq!(item_count(0), "0 élément");
+            assert_eq!(item_count(1), "1 élément");
+            assert_eq!(item_count(2), "2 éléments");
+        });
+        with_catalog("es", || {
+            assert_eq!(status_text(7, 1, "…"), "1 de 7 seleccionado, …");
+            assert_eq!(status_text(7, 2, "…"), "2 de 7 seleccionados, …");
+            let full = gio::FileInfo::new();
+            full.set_attribute_uint64(gio::FILE_ATTRIBUTE_FILESYSTEM_FREE, 0);
+            assert_eq!(
+                free_space(Some(&full)),
+                format!("Espacio disponible: {}", glib::format_size(0))
+            );
+            assert_eq!(free_space(None), "Espacio libre desconocido");
+        });
+        with_catalog("ml", || {
+            assert_eq!(
+                status_text(7, 2, &free_space(None)),
+                "7 ഇനങ്ങളിൽ 2 എണ്ണം തിരഞ്ഞെടുത്തു, ലഭ്യമായ ഇടം അറിയില്ല"
+            );
+        });
+    }
+
+    #[test]
+    #[ignore = "requires a private GTK display and D-Bus"]
+    fn status_bar_reads_space_only_when_needed() {
+        use crate::tests::{find, in_private_trash_session, summary, wait_for};
+
+        in_private_trash_session(
+            "footer::tests::status_bar_reads_space_only_when_needed",
+            |home| {
+                gtk::init().unwrap();
+                let app = gtk::Application::builder()
+                    .application_id("io.github.kochi_labs.Odyssey.StatusTest")
+                    .flags(gio::ApplicationFlags::NON_UNIQUE)
+                    .build();
+                app.register(gio::Cancellable::NONE).unwrap();
+                let folder = home.join("folder");
+                fs::create_dir(&folder).unwrap();
+                fs::write(folder.join("file"), b"entry").unwrap();
+                let directory = Directory::for_folder(&gio::File::for_path(&folder));
+                let tabs =
+                    crate::show_browser(&app, directory.clone(), &crate::jobs::Jobs::default());
+                let page = tabs.initial_page();
+                let pane = page.pane.upcast_ref::<gtk::Widget>();
+                let settle = || {
+                    glib::MainContext::default()
+                        .block_on(glib::timeout_future(Duration::from_millis(250)))
+                };
+                wait_for(|| summary(pane).ends_with(" available") && directory.is_ready());
+                settle();
+                let initial = SPACE_QUERIES.get();
+                assert!(initial > 0);
+                directory.selection_model().select_item(0, true);
+                assert!(summary(pane).starts_with("1 of 1 selected,"));
+                directory.selection_model().unselect_all();
+                settle();
+                assert_eq!(SPACE_QUERIES.get(), initial, "selection and idle");
+                for _ in 0..20 {
+                    directory.refresh_space();
+                }
+                settle();
+                assert_eq!(SPACE_QUERIES.get(), initial + 1, "burst");
+                for _ in 0..10 {
+                    directory.refresh_space();
+                    glib::MainContext::default()
+                        .block_on(glib::timeout_future(Duration::from_millis(50)));
+                }
+                let busy = SPACE_QUERIES.get();
+                assert!(busy > initial + 1, "continuous changes starved space reads");
+
+                pane.activate_action("app.show-status-bar", None).unwrap();
+                directory.set_status_text("Transfer failed");
+                assert!(summary(pane).is_empty());
+                assert!(
+                    find(pane, &|l: &gtk::Label| l.is_mapped()
+                        && l.text() == "Transfer failed")
+                    .is_some()
+                );
+                assert!(
+                    find(pane, &|row: &gtk::Box| row.is_mapped()
+                        && row.has_css_class("od-path-bar"))
+                    .is_some()
+                );
+                directory.refresh_space();
+                settle();
+                assert_eq!(SPACE_QUERIES.get(), busy, "hidden bar");
+                pane.activate_action("app.show-status-bar", None).unwrap();
+                wait_for(|| summary(pane).ends_with(" available"));
+
+                // Build output and the private home can be on different filesystems.
+                let binary = std::env::current_exe().unwrap();
+                let empty = tempfile::tempdir_in(binary.parent().unwrap()).unwrap();
+                let drive = gio::File::for_path(empty.path());
+                directory.open(&drive);
+                assert!(!summary(pane).contains("available"));
+                wait_for(|| directory.is_ready() && summary(pane).ends_with(" available"));
+                let space = drive
+                    .query_filesystem_info("filesystem::free", gio::Cancellable::NONE)
+                    .unwrap();
+                assert_eq!(
+                    summary(pane),
+                    format!("0 items, {}", free_space(Some(&space)))
+                );
+                let before = SPACE_QUERIES.get();
+                pane.activate_action("win.refresh", None).unwrap();
+                wait_for(|| SPACE_QUERIES.get() > before);
+                directory.open(&gio::File::for_uri("odyssey-library:///starred"));
+                settle();
+                assert_eq!(summary(pane), "0 items");
+                assert_eq!(SPACE_QUERIES.get(), before + 1);
+            },
+        );
+    }
 
     #[test]
     fn missing_free_space_differs_from_a_full_filesystem() {
@@ -364,10 +640,13 @@ mod tests {
         info.set_attribute_uint64(gio::FILE_ATTRIBUTE_FILESYSTEM_FREE, 0);
         assert_eq!(
             free_space(Some(&info)),
-            format!("{} free", glib::format_size(0))
+            format!("{} available", glib::format_size(0))
         );
         info.set_attribute_boolean(gio::FILE_ATTRIBUTE_FILESYSTEM_READONLY, true);
-        assert!(free_space(Some(&info)).ends_with("Read only"));
+        assert_eq!(
+            free_space(Some(&info)),
+            format!("{} available", glib::format_size(0))
+        );
     }
 
     #[test]

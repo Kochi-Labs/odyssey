@@ -366,7 +366,36 @@ fn retired_accessible(error: &(dyn Error + 'static)) -> bool {
 }
 
 fn has_name(bus: &gio::DBusConnection, node: &Accessible, name: &str) -> Result<bool> {
-    Ok(property(bus, node, ACCESSIBLE, "Name")?.str() == Some(name))
+    let value = property(bus, node, ACCESSIBLE, "Name")?;
+    Ok(value.str().is_some_and(|actual| matches_name(actual, name)))
+}
+
+// Compare builds with either the former path label or the linked breadcrumb
+// label. Require every component, including the root of the generated fixture.
+fn matches_name(actual: &str, expected: &str) -> bool {
+    actual == expected
+        || actual.split_once(", ").is_some_and(|(count, _)| {
+            // Odyssey's status bar adds drive space and selects the folder
+            // we just left on Up. Match the full count, never a prefix.
+            (count == expected
+                && count.split_once(' ').is_some_and(|(n, unit)| {
+                    n.parse::<usize>().is_ok() && matches!(unit, "item" | "items")
+                }))
+                || (expected == "1 item" && count == "1 of 1 selected")
+        })
+        || (expected.starts_with('/')
+            && actual
+                .split("  ›  ")
+                .eq(expected
+                    .split_inclusive('/')
+                    .enumerate()
+                    .map(|(index, part)| {
+                        if index == 0 {
+                            part
+                        } else {
+                            part.trim_end_matches('/')
+                        }
+                    })))
 }
 
 fn lookup(
@@ -479,9 +508,16 @@ fn odyssey_actions(
     let revealed = count_label(files + 1);
     let action_start = Instant::now();
     click(bus, &hidden, "Show hidden")?;
-    app.wait_for(&revealed, || {
-        Ok(has_name(bus, count, &revealed)?.then_some(()))
-    })?;
+    // For zero visible entries "Only hidden items" is a separate
+    // explanation. Follow the numeric label once it is revealed.
+    let numeric = if files == 0 {
+        lookup(app, bus, LABEL, &revealed)?
+    } else {
+        app.wait_for(&revealed, || {
+            Ok(has_name(bus, count, &revealed)?.then_some(()))
+        })?;
+        count.clone()
+    };
     let show_hidden_ms = action_start.elapsed().as_secs_f64() * 1000.;
     if restore_hidden {
         click(bus, &hidden, "Show hidden")?;
@@ -494,25 +530,53 @@ fn odyssey_actions(
     let action_start = Instant::now();
     click(bus, &up, "Up")?;
     app.wait_for("parent path and item count", || {
-        Ok((has_name(bus, &location, &parent)? && has_name(bus, count, "1 item")?).then_some(()))
+        Ok(
+            (has_name(bus, &location, &parent)? && has_name(bus, &numeric, "1 item")?)
+                .then_some(()),
+        )
     })?;
     let up_ms = action_start.elapsed().as_secs_f64() * 1000.;
 
     Ok((show_hidden_ms, up_ms))
 }
 
+// During a permutation GTK can briefly have no realized children at all.
+// Only retry this specific C-locale reply to GetChildAtIndex(0).
+fn first_child_pending(error: &(dyn Error + 'static)) -> bool {
+    error.downcast_ref::<glib::Error>().is_some_and(|e| {
+        e.matches(gio::IOErrorEnum::InvalidArgument)
+            && e.message().ends_with(": No child with index 0")
+    })
+}
+
+#[derive(Clone, Copy)]
+enum FirstRow<'a> {
+    Sorted(&'a str),
+    Generated,
+    Existing(usize),
+}
+
 // Read just the first realized row. The header changes as soon as the sort is
 // requested, before a worker has returned the ordered directory.
-fn first_row_has(bus: &gio::DBusConnection, view: &Accessible, name: &str) -> Result<bool> {
-    let (row,) = call(
+fn first_row_has(
+    bus: &gio::DBusConnection,
+    view: &Accessible,
+    first: FirstRow<'_>,
+) -> Result<bool> {
+    let reply = match call(
         bus,
         view,
         ACCESSIBLE,
         "GetChildAtIndex",
         Some(&(0_i32,).to_variant()),
-    )?
-    .get::<(Accessible,)>()
-    .ok_or("unexpected first row reply")?;
+    ) {
+        Ok(reply) => reply,
+        Err(error) if first_child_pending(error.as_ref()) => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    let (row,) = reply
+        .get::<(Accessible,)>()
+        .ok_or("unexpected first row reply")?;
     if row.0.is_empty() || row.1.as_str() == "/org/a11y/atspi/null" {
         return Ok(false);
     }
@@ -521,48 +585,46 @@ fn first_row_has(bus: &gio::DBusConnection, view: &Accessible, name: &str) -> Re
     let (attributes,) = call(bus, &row, ACCESSIBLE, "GetAttributes", None)?
         .get::<(HashMap<String, String>,)>()
         .ok_or("unexpected AT-SPI row attributes")?;
-    if attributes.get("posinset").map(String::as_str) != Some("1") {
+    // Existing folders can contain arbitrary names. Check the model size
+    // without enumerating the list or counting GTK's recycled widgets.
+    if let FirstRow::Existing(files) = first {
+        return Ok(attributes.get("setsize").and_then(|s| s.parse().ok()) == Some(files));
+    }
+    if matches!(first, FirstRow::Sorted(_))
+        && attributes.get("posinset").map(String::as_str) != Some("1")
+    {
         return Ok(false);
     }
     Ok(find_node(bus, row, |role, node| {
-        Ok(role == LABEL && has_name(bus, node, name)?)
+        if role != LABEL {
+            return Ok(false);
+        }
+        if let FirstRow::Sorted(name) = first {
+            return has_name(bus, node, name);
+        }
+        Ok(property(bus, node, ACCESSIBLE, "Name")?
+            .str()
+            .is_some_and(|s| s.starts_with("entry-")))
     })?
     .is_some())
 }
 
-// The sidebar also exposes a list. Identify the file view by its model
-// size without enumerating rows or counting GTK's recycled widgets.
-fn file_list(app: &mut Process, bus: &gio::DBusConnection, files: usize) -> Result<Accessible> {
-    let expected = files.to_string();
-    app.wait_for("file list", || {
-        find_node(bus, registry_root()?, |role, view| {
-            if role != LIST
-                || property(bus, view, ACCESSIBLE, "ChildCount")?.get::<i32>() == Some(0)
-            {
-                return Ok(false);
-            }
-            let (row,) = call(
-                bus,
-                view,
-                ACCESSIBLE,
-                "GetChildAtIndex",
-                Some(&(0_i32,).to_variant()),
-            )?
-            .get::<(Accessible,)>()
-            .ok_or("unexpected file list child")?;
-            if row.0.is_empty() || row.1.as_str() == "/org/a11y/atspi/null" {
-                return Ok(false);
-            }
-            let (attrs,) = call(bus, &row, ACCESSIBLE, "GetAttributes", None)?
-                .get::<(HashMap<String, String>,)>()
-                .ok_or("unexpected file row attributes")?;
-            Ok(attrs.get("setsize") == Some(&expected))
+// Another list can appear before the file pane. Identify the generated
+// fixture by its content. Back navigation can restore a different sort.
+fn fixture_list(
+    app: &mut Process,
+    bus: &gio::DBusConnection,
+    first: FirstRow<'_>,
+) -> Result<Accessible> {
+    app.wait_for("fixture file list", || {
+        find_node(bus, registry_root()?, |role, node| {
+            Ok(role == LIST && first_row_has(bus, node, first)?)
         })
     })
 }
 
 fn measure_sorts(app: &mut Process, bus: &gio::DBusConnection, files: usize) -> Result<String> {
-    let view = file_list(app, bus, files)?;
+    let view = fixture_list(app, bus, FirstRow::Sorted("entry-000000"))?;
     let size = lookup(app, bus, BUTTON, "Size")?;
     let modified = lookup(app, bus, BUTTON, "Modified")?;
     let mut fields = String::new();
@@ -582,7 +644,7 @@ fn measure_sorts(app: &mut Process, bus: &gio::DBusConnection, files: usize) -> 
         let start = Instant::now();
         click(bus, button, action)?;
         app.wait_for(&expected, || {
-            match first_row_has(bus, &view, &expected) {
+            match first_row_has(bus, &view, FirstRow::Sorted(&expected)) {
                 Ok(matches) => Ok(matches.then_some(())),
                 // GTK can retire a row between the child and label requests.
                 Err(error) if retired_accessible(error.as_ref()) => Ok(None),
@@ -629,8 +691,13 @@ fn first_frame_ms(app: &mut Process, log: &Path, uri: &str, start_us: i64) -> Re
 
 // The list's own scrolled window contains a single vertical scrollbar. Avoid
 // enumerating file rows over AT-SPI, which would change the memory sample.
-fn scroll_to_end(app: &mut Process, bus: &gio::DBusConnection, files: usize) -> Result<bool> {
-    let list = file_list(app, bus, files)?;
+fn scroll_to_end(app: &mut Process, bus: &gio::DBusConnection, opts: &Options) -> Result<bool> {
+    let first = if opts.existing_folder.is_some() {
+        FirstRow::Existing(opts.files)
+    } else {
+        FirstRow::Generated
+    };
+    let list = fixture_list(app, bus, first)?;
     let parent = property(bus, &list, ACCESSIBLE, "Parent")?
         .get::<Accessible>()
         .ok_or("invalid list parent")?;
@@ -723,6 +790,8 @@ fn measure(
     let status = fs::read_to_string(format!("/proc/{pid}/status"))?;
     let resident_mib = memory_mib(&status, "VmRSS:")?;
     let peak_resident_mib = memory_mib(&status, "VmHWM:")?;
+    let resident_bytes = (resident_mib * 1_048_576.) as u64;
+    let peak_resident_bytes = (peak_resident_mib * 1_048_576.) as u64;
     let settled_memory = memory::snapshot(pid, &status);
 
     let launch_frame = if let Some(log) = &frame_log {
@@ -782,15 +851,13 @@ fn measure(
             "VmRSS:",
         )?;
         let navigation_frame_ms = first_frame_ms(&mut app, &frame_log, &uri, navigation_us)?;
-        let scrolled_rss = if scroll_to_end(&mut app, bus, opts.files)? {
+        let scrolled_rss = if scroll_to_end(&mut app, bus, opts)? {
             thread::sleep(Duration::from_secs(1));
-            format!(
-                "{:.2}",
-                memory_mib(
-                    &fs::read_to_string(format!("/proc/{pid}/status"))?,
-                    "VmRSS:"
-                )?
-            )
+            memory_mib(
+                &fs::read_to_string(format!("/proc/{pid}/status"))?,
+                "VmRSS:",
+            )?
+            .to_string()
         } else {
             "null".to_owned()
         };
@@ -817,13 +884,13 @@ fn measure(
         let navigation_peak = memory_mib(&returned, "VmHWM:")?;
         format!(
             r#",
-  "return_resident_mib": {returned_rss:.2},
+  "return_resident_mib": {returned_rss},
   "return_memory": {returned_memory},
-  "navigation_peak_resident_mib": {navigation_peak:.2},
+  "navigation_peak_resident_mib": {navigation_peak},
   "navigation_to_observed_count_ms": {navigation_ms:.1},
   "navigation_to_first_populated_frame_ms": {navigation_frame_ms:.1},
   "navigation_cpu_s": {navigation_cpu_s:.2},
-  "navigation_resident_mib": {navigation_rss:.2},
+  "navigation_resident_mib": {navigation_rss},
   "post_scroll_resident_mib": {scrolled_rss}"#
         )
     } else {
@@ -857,8 +924,10 @@ fn measure(
   "launch_cpu_ms": {launch_cpu_ms:.1},
   "settled_cpu_ms": {settled_cpu_ms:.1},
   "launch_cpu_s": {launch_cpu_s:.2},
-  "resident_mib": {resident_mib:.2},
-  "peak_resident_mib": {peak_resident_mib:.2},
+  "resident_mib": {resident_mib},
+  "peak_resident_mib": {peak_resident_mib},
+  "resident_bytes": {resident_bytes},
+  "peak_resident_bytes": {peak_resident_bytes},
   "settled_memory": {settled_memory},
   "show_hidden_to_observed_count_ms": {show_hidden_ms},
   "up_to_observed_parent_ms": {up_ms},
@@ -1003,7 +1072,7 @@ fn isolate(opts: &Options) -> Result<()> {
         .arg("--files")
         .arg(opts.files.to_string());
     if opts.compare {
-        command.arg("--compare-managers").env_remove("NO_AT_BRIDGE");
+        command.arg("--compare-managers");
     }
     if opts.ready_desktop {
         command.arg("--ready-desktop");
@@ -1031,6 +1100,7 @@ fn isolate(opts: &Options) -> Result<()> {
     let result = command
         .env_remove("DISPLAY")
         .env_remove("AT_SPI_BUS_ADDRESS")
+        .env_remove("NO_AT_BRIDGE")
         .env_remove("LANGUAGE")
         .env("HOME", &home_dir)
         .env("XDG_STATE_HOME", tmp.join("state"))
@@ -1090,7 +1160,52 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn folder_counts_accept_the_status_bar_but_require_the_exact_total() {
+        assert!(super::matches_name("12 items, 5 GB available", "12 items"));
+        assert!(super::matches_name("1 item, Checking space…", "1 item"));
+        assert!(super::matches_name(
+            "1 of 1 selected, Free space unknown",
+            "1 item"
+        ));
+        assert!(!super::matches_name("12 items, 5 GB available", "2 items"));
+        assert!(!super::matches_name(
+            "1 of 12 selected, 5 GB available",
+            "1 item"
+        ));
+        assert!(!super::matches_name("/tmp, other", "/tmp"));
+    }
+
+    #[test]
+    fn breadcrumb_match_requires_the_entire_fixture_path() {
+        assert!(super::matches_name("/  ›  tmp  ›  listing", "/tmp/listing"));
+        assert!(super::matches_name("/tmp/listing", "/tmp/listing"));
+        assert!(!super::matches_name(
+            "/  ›  home  ›  listing",
+            "/tmp/listing"
+        ));
+        assert!(!super::matches_name("listing", "/tmp/listing"));
+    }
     use super::*;
+
+    #[test]
+    fn sorting_only_retries_a_missing_first_child() {
+        let code = "org.gtk.GDBus.UnmappedGError.Quark._g_2dio_2derror_2dquark.Code13";
+        let missing = gio::DBusError::new_for_dbus_error(code, "No child with index 0");
+        assert!(first_child_pending(&missing));
+        for (kind, text) in [
+            (code, "No child with index 10"),
+            (code, "Invalid argument"),
+            (
+                "org.freedesktop.DBus.Error.AccessDenied",
+                "No child with index 0",
+            ),
+        ] {
+            assert!(!first_child_pending(&gio::DBusError::new_for_dbus_error(
+                kind, text
+            )));
+        }
+    }
 
     #[test]
     fn lookup_reaches_live_sibling_after_gtk_retires_a_queued_child() {

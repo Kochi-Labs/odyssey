@@ -1,6 +1,6 @@
 use super::*;
 use crate::archive::compress;
-use std::{fs, io::Write, os::unix::fs::symlink};
+use std::{fs, io::Write, os::unix::fs::symlink, path::PathBuf};
 
 fn fixture(folder: &Path, suffix: &str) -> PathBuf {
     let source = folder.join("Bücher");
@@ -8,6 +8,8 @@ fn fixture(folder: &Path, suffix: &str) -> PathBuf {
     fs::write(source.join("π.txt"), b"data").unwrap();
     let path = folder.join(format!("example.{suffix}"));
     let mut transfer = Transfer {
+        creation: None,
+        reviewed: None,
         cancel: &AtomicBool::new(false),
         progress: &mut |_, _| {},
         buffer: Vec::new(),
@@ -18,13 +20,23 @@ fn fixture(folder: &Path, suffix: &str) -> PathBuf {
 
 #[test]
 fn lists_folders_and_sizes_without_extracting_or_following_links() {
-    for suffix in ["zip", "tar", "tar.gz", "tgz"] {
+    for suffix in ["zip", "tar", "tar.gz", "tgz", "tar.xz", "7z"] {
         let temp = tempfile::tempdir().unwrap();
         let path = fixture(temp.path(), suffix);
         let listing = scan(&path, &AtomicBool::new(false)).unwrap();
         assert_eq!(listing.total, 4);
-        assert_eq!(listing.entries[Path::new("Bücher/empty")], None);
-        assert_eq!(listing.entries[Path::new("Bücher/π.txt")], Some(4));
+        let children = listing.try_children(Path::new("Bücher"), "", true).unwrap();
+        assert_eq!(children.len(), 2);
+        assert_eq!(
+            listing.try_path(children[0]).unwrap(),
+            Path::new("Bücher/empty")
+        );
+        assert_eq!(listing.size(children[0]), None);
+        assert_eq!(
+            listing.try_path(children[1]).unwrap(),
+            Path::new("Bücher/π.txt")
+        );
+        assert_eq!(listing.size(children[1]), Some(4));
         assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 2);
         let link = temp.path().join(format!("link.{suffix}"));
         symlink(&path, &link).unwrap();
@@ -74,20 +86,25 @@ fn zip_header_seeks_do_not_read_ahead_outside_the_budget() {
 
 #[test]
 fn entry_limits_and_cancellation_apply_before_publishing_results() {
-    let mut listing = Listing::default();
-    listing.add(PathBuf::from("item"), false, u64::MAX).unwrap();
-    assert!(listing.add(PathBuf::from("item"), false, 0).is_err());
-    assert!(listing.add(PathBuf::from("overflow"), false, 1).is_err());
-    assert!(listing.add(PathBuf::from("large"), true, 1).is_err());
-    assert!(
-        listing
-            .add(PathBuf::from("a".repeat(4097)), false, 0)
-            .is_err()
-    );
-    listing.names = MAX_NAMES;
-    assert!(listing.add(PathBuf::from("one"), false, 0).is_err());
-
     let cancel = AtomicBool::new(false);
+    let mut listing = Builder::new(&cancel);
+    listing.add(Path::new("item"), false, u64::MAX).unwrap();
+    assert!(listing.add(Path::new("item"), false, 0).is_err());
+    assert!(listing.add(Path::new("overflow"), false, 1).is_err());
+    assert!(listing.add(Path::new("large"), true, 1).is_err());
+    assert!(listing.add(Path::new(&"a".repeat(4097)), false, 0).is_err());
+    listing.protected = true;
+    listing.memory_limit = 4;
+    assert!(listing.add(Path::new("one"), false, 0).is_err());
+    let mut exact = Limited {
+        inner: io::Cursor::new(b"12"),
+        remaining: 2,
+        cancel: &cancel,
+    };
+    let mut decoded = Vec::new();
+    exact.read_to_end(&mut decoded).unwrap();
+    assert_eq!(decoded, b"12");
+
     let mut limited = Limited {
         inner: io::Cursor::new(b"1234"),
         remaining: 2,
@@ -100,6 +117,146 @@ fn entry_limits_and_cancellation_apply_before_publishing_results() {
     assert!(limited.rewind().is_err());
     limited.remaining = 2;
     assert!(limited.read(&mut block).is_err());
+}
+
+#[test]
+fn spilled_and_resident_indices_preserve_identity_and_selection() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    let cancel = AtomicBool::new(false);
+    for limit in [18, 8192] {
+        let mut listing = Builder::new(&cancel);
+        listing.memory_limit = limit;
+        let raw = Path::new(OsStr::from_bytes(b"d/report-\xff"));
+        let other = Path::new(OsStr::from_bytes(b"d/report-\xfe"));
+        listing.add(raw, false, 17).unwrap();
+        let first = listing
+            .index
+            .try_children(Path::new(""), "REPORT", false)
+            .unwrap()[0];
+        for path in [
+            other,
+            Path::new(".cache/data"),
+            Path::new("z.txt"),
+            Path::new("d/.x/inner"),
+            Path::new("aa/π.txt"),
+        ] {
+            listing.add(path, false, 4).unwrap();
+        }
+        listing.add(Path::new("d/"), true, 0).unwrap();
+        assert!(listing.add(Path::new("d"), true, 0).is_err());
+        assert!(listing.add(Path::new("aa"), false, 0).is_err());
+        assert!(listing.add(Path::new("z.txt/child"), false, 0).is_err());
+        let index = listing.finish();
+        let find = |parent: &str, q: &str, hidden: bool| {
+            index
+                .try_children(Path::new(parent), q, hidden)
+                .unwrap()
+                .into_iter()
+                .map(|id| index.try_path(id).unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(index.try_path(first).unwrap(), raw);
+        assert_eq!(find("", "REPORT", false), [other, raw]);
+        assert_eq!(
+            find("", "", false),
+            [Path::new("aa"), Path::new("d"), Path::new("z.txt")]
+        );
+        assert_eq!(find("", "inner", false).len(), 0);
+        assert_eq!(find("", "inner", true).len(), 1);
+        assert_eq!(find("", "Π.TXT", false), [Path::new("aa/π.txt")]);
+        assert_eq!(find("d", "file", false), [other, raw]);
+        assert_eq!(find("d", &glib::format_size(17), false), [raw]);
+    }
+}
+
+#[test]
+fn provisional_listing_never_publishes_a_changed_source() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = fixture(temp.path(), "zip");
+    let cancel = AtomicBool::new(false);
+    let mut called = false;
+    let result = scan_progress(&source, &cancel, |partial| {
+        assert!(partial.len() > 0);
+        called = true;
+        fs::rename(&source, temp.path().join("moved.zip"))?;
+        fs::write(&source, b"replacement")
+    });
+    assert!(called && result.is_err());
+}
+
+#[test]
+#[ignore = "set ODYSSEY_ARCHIVE_BENCH=1 to measure generated ZIP64 listings in release mode"]
+fn zip_index_benchmark() {
+    use std::{process::Command, time::Instant};
+    if std::env::var_os("ODYSSEY_ARCHIVE_BENCH").is_none() {
+        return;
+    }
+    if let Some(input) = std::env::var_os("ODYSSEY_BENCH_ZIP") {
+        let source = Path::new(&input);
+        let memory = |key: &str| {
+            fs::read_to_string("/proc/self/status")
+                .unwrap()
+                .lines()
+                .find(|v| v.starts_with(key))
+                .unwrap()
+                .split_whitespace()
+                .nth(1)
+                .unwrap()
+                .parse::<u64>()
+                .unwrap()
+        };
+        let before = memory("VmRSS:");
+        let start = Instant::now();
+        let mut first = None;
+        let index = scan_progress(source, &AtomicBool::new(false), |_| {
+            first.get_or_insert_with(|| start.elapsed());
+            Ok(())
+        })
+        .unwrap();
+        let root = Path::new("");
+        let rows = index.try_children(root, "", true).unwrap();
+        let complete = start.elapsed();
+        let t = Instant::now();
+        let found = index.try_children(root, "099999.TXT", false).unwrap();
+        let search = t.elapsed();
+        assert_eq!(found.len(), 1);
+        assert_eq!(rows.len(), 100_000);
+        eprintln!(
+            "{} first_header={:?} complete={complete:?} search={search:?} peak_delta_KiB={}",
+            source.display(),
+            first.unwrap(),
+            memory("VmHWM:").saturating_sub(before)
+        );
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    for n in [0, 80] {
+        let path = tmp.path().join(format!("prefix-{n}.zip"));
+        let mut zip = zip::ZipWriter::new(io::BufWriter::new(fs::File::create(&path).unwrap()));
+        let prefix = "a".repeat(n);
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        for i in 0..100_000 {
+            zip.start_file(
+                format!("{prefix}{:06}.txt", (i * 7919u64) % 100_000),
+                options,
+            )
+            .unwrap();
+        }
+        zip.finish().unwrap().flush().unwrap();
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "archive::browse::tests::zip_index_benchmark",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env("ODYSSEY_BENCH_ZIP", path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
 }
 
 #[test]
@@ -129,36 +286,63 @@ fn browse_archive_action_filters_the_selected_local_file() {
                 .unwrap();
             model.select_item(pos, true);
             gtk::prelude::WidgetExt::activate_action(&win, "win.browse-archive", None).unwrap();
-            let dialog = gtk::Window::list_toplevels()
-                .into_iter()
-                .filter_map(|w| w.downcast::<gtk::Dialog>().ok())
-                .find(|d| d.title().as_deref() == Some("Browse Archive"))
-                .unwrap();
-            let widget = dialog.upcast_ref::<gtk::Widget>();
+            let widget = win.upcast_ref::<gtk::Widget>();
             let search = || find(widget, &|s: &gtk::SearchEntry| s.is_mapped());
             wait_for(|| search().is_some());
+            let view = find(widget, &|v: &gtk::ListView| {
+                v.widget_name() == "archive-members"
+            })
+            .unwrap();
+            assert!(view.enables_rubberband());
+            assert!(view.activate_action("transfer.paste", None).is_err());
+            let list = view.model().unwrap();
+            wait_for(|| {
+                find(widget, &|s: &gtk::Label| {
+                    s.text().contains("Listing complete")
+                })
+                .is_some()
+            });
             assert!(
                 find(widget, &|label: &gtk::Label| label
                     .text()
                     .ends_with("Read only"))
                 .is_some()
             );
-            assert!(widget.activate_action("transfer.paste", None).is_err());
-            let list = find(widget, &|_: &gtk::ListView| true)
-                .unwrap()
-                .model()
-                .unwrap();
-            assert!(list.n_items() >= 2);
+            assert!(!page.list.is_mapped());
+            assert_eq!(list.n_items(), 1);
+            view.emit_by_name::<()>("activate", &[&0u32]);
+            wait_for(|| list.n_items() == 2);
             search().unwrap().set_text(".TXT");
             wait_for(|| list.n_items() == 1);
-            assert!(
-                list.item(0)
-                    .and_downcast::<gtk::StringObject>()
-                    .unwrap()
-                    .string()
-                    .contains("π.txt")
-            );
-            dialog.response(gtk::ResponseType::Close);
+            view.emit_by_name::<()>("activate", &[&0u32]);
+            wait_for(|| {
+                find(widget, &|s: &gtk::TextView| {
+                    s.is_mapped() && s.buffer().char_count() == 4
+                })
+                .is_some()
+            });
+            list.select_item(0, true);
+            let toggle = find(widget, &|button: &gtk::ToggleButton| {
+                button.is_mapped() && button.tooltip_text().as_deref() == Some("Toggle grid view")
+            })
+            .unwrap();
+            toggle.set_active(true);
+            wait_for(|| {
+                find(widget, &|v: &gtk::GridView| {
+                    v.widget_name() == "archive-members" && v.is_mapped() && v.enables_rubberband()
+                })
+                .is_some()
+            });
+            assert!(list.is_selected(0));
+            search().unwrap().set_text("no match");
+            wait_for(|| list.n_items() == 0);
+            search().unwrap().set_text("");
+            wait_for(|| list.n_items() == 2);
+            for _ in 0..2 {
+                gtk::prelude::WidgetExt::activate_action(&win, "win.back", None).unwrap();
+            }
+            wait_for(|| page.list.is_mapped());
+            assert!(model.is_selected(pos));
             assert!(source.is_file());
             assert_eq!(fs::read_dir(&folder).unwrap().count(), 2);
             win.close();

@@ -359,8 +359,7 @@ fn interrupted_local_record_is_reviewed_without_touching_either_path() {
             drop(journal);
             assert!(available());
 
-            let button = gtk::MenuButton::builder().label("Operations").build();
-            recovery::install(&button);
+            let button = recovery::button();
             let jobs = Jobs::default();
             let popover = panel(&jobs, &Rc::new(Cell::new(false)));
             button.set_popover(Some(&popover));
@@ -369,7 +368,11 @@ fn interrupted_local_record_is_reviewed_without_touching_either_path() {
                 .default_width(540)
                 .build();
             window.present();
-            wait_for(|| button.label().as_deref() == Some("Operations · Review"));
+            wait_for(|| {
+                button
+                    .tooltip_text()
+                    .is_some_and(|s| s.contains("Review interrupted operations"))
+            });
             button.popup();
             let toggle = find(popover.upcast_ref(), &|button: &gtk::CheckButton| {
                 button.label().as_deref() == Some("Keep interruption records")
@@ -396,7 +399,10 @@ fn interrupted_local_record_is_reviewed_without_touching_either_path() {
             toggle.set_active(false);
             wait_for(|| toggle.is_sensitive() && !crate::local_recovery::enabled());
             dismiss.emit_clicked();
-            wait_for(|| button.label().as_deref() == Some("Operations") && row().is_none());
+            wait_for(|| {
+                button.tooltip_text().as_deref() == Some("File Operations (Ctrl+J)")
+                    && row().is_none()
+            });
             button.popdown();
             window.close();
             assert!(!available());
@@ -429,8 +435,7 @@ fn restart_button_queues_one_copy_only_on_explicit_click() {
             drop(journal);
             assert!(available());
             let jobs = Jobs::default();
-            let button = gtk::MenuButton::builder().label("Operations").build();
-            recovery::install(&button);
+            let button = recovery::button();
             let popover = panel(&jobs, &Rc::new(Cell::new(false)));
             button.set_popover(Some(&popover));
             let window = gtk::Window::builder()
@@ -459,6 +464,77 @@ fn restart_button_queues_one_copy_only_on_explicit_click() {
             }
             button.popdown();
             wait_for(available);
+            window.close();
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires a display and a private session bus"]
+fn cross_drive_review_defers_then_keeps_both() {
+    crate::tests::in_private_trash_session(
+        "job_ui::tests::cross_drive_review_defers_then_keeps_both",
+        |home| {
+            use crate::local_recovery::{Action, Journal, available};
+            use std::fs::{self, File};
+            gtk::init().unwrap();
+            let source = home.join("item");
+            let folder = home.join("dest");
+            let target = folder.join("item");
+            fs::create_dir(&folder).unwrap();
+            fs::write(&source, b"original").unwrap();
+            fs::write(&target, b"copy").unwrap();
+            let mut journal = Journal::new(true, 1);
+            journal.begin(Action::Move, &source, Some(&target));
+            let pending = journal
+                .ready_to_publish(
+                    &glib::uuid_string_random(),
+                    &File::open(home).unwrap(),
+                    &source.metadata().unwrap(),
+                    &File::open(&folder).unwrap(),
+                    &File::open(&target).unwrap(),
+                )
+                .unwrap()
+                .unwrap();
+            drop(pending);
+            assert!(available());
+
+            let button = recovery::button();
+            let jobs = Jobs::default();
+            let popup = panel(&jobs, &Rc::new(Cell::new(false)));
+            button.set_popover(Some(&popup));
+            let window = gtk::Window::builder()
+                .child(&button)
+                .default_width(540)
+                .build();
+            window.present();
+            let action = |name: &str| {
+                find(popup.upcast_ref(), &|b: &gtk::Button| {
+                    b.label().as_deref() == Some(name)
+                })
+            };
+            let row = || find(popup.upcast_ref(), &|_: &gtk::Expander| true);
+            for later in [true, false] {
+                button.popup();
+                wait_for(|| row().is_some());
+                row().unwrap().set_expanded(true);
+                assert!(action("Finish Move").is_none());
+                assert!(!action("Keep Both").unwrap().is_visible());
+                if later {
+                    action("Decide Later").unwrap().emit_clicked();
+                    wait_for(|| !popup.is_mapped());
+                    assert!(available());
+                } else {
+                    action("Check locations").unwrap().emit_clicked();
+                    wait_for(|| action("Keep Both").is_some_and(|b| b.is_visible()));
+                    action("Keep Both").unwrap().emit_clicked();
+                    wait_for(|| !available() && row().is_none());
+                }
+            }
+            assert!(jobs.snapshots().is_empty());
+            assert_eq!(fs::read(source).unwrap(), b"original");
+            assert_eq!(fs::read(target).unwrap(), b"copy");
+            button.popdown();
             window.close();
         },
     );
