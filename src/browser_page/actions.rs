@@ -1,10 +1,11 @@
 //! Route actions and shortcuts to this page, including its search and library views.
 use super::{Controls, Layout, PageSetup};
 use crate::{
-    Directory, context_menu::FileMenu, duplicates, edit, job_ui, network, places,
-    search::SearchBar, siblings, tabs, transfer_ui,
+    Directory, context_menu::FileMenu, duplicates, edit, job_ui, places, search::SearchBar,
+    siblings, tabs, transfer_ui,
 };
 use gtk::{gio, glib, prelude::*};
+use odyssey_core::backend::{Action, Backend};
 use std::rc::Rc;
 
 impl PageSetup<'_> {
@@ -37,7 +38,7 @@ impl PageSetup<'_> {
             #[weak]
             recursive,
             move |dir: &Directory| {
-                let enabled = dir.is_local() || network::remote(dir);
+                let enabled = dir.capabilities().allows(Action::SearchSubfolders);
                 // An offline share can still have an old result selected.
                 // Leave recursive mode before disabling it, so Enter cannot
                 // reveal a stale hit and F5 retries the actual listing.
@@ -261,7 +262,8 @@ impl PageSetup<'_> {
             actions,
             move |directory: &Directory| {
                 let visible = files.get_visible();
-                let local = visible && directory.is_local();
+                let access = directory.capabilities();
+                let local = visible && access.backend == Backend::Native;
                 let trash = visible
                     && directory.is_trash()
                     && directory.file().is_some_and(|f| f.parent().is_none());
@@ -269,18 +271,21 @@ impl PageSetup<'_> {
                     (&["select-pattern", "invert-selection"][..], visible),
                     (
                         &["rename", "new-folder"][..],
-                        local || (visible && network::writable(directory)),
+                        visible && access.allows(Action::Modify),
                     ),
                     (
                         &["copy-files-to"][..],
-                        local || (visible && network::remote(directory)),
+                        visible && access.allows(Action::Copy),
+                    ),
+                    (
+                        &["browse-archive"][..],
+                        visible && access.allows(Action::BrowseArchive),
                     ),
                     (
                         &[
                             "move-to-trash",
                             "compress",
                             "extract",
-                            "browse-archive",
                             "find-duplicates",
                             "open-terminal",
                         ][..],

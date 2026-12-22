@@ -461,6 +461,15 @@ Right-click a local selection and choose **Compress Selection…**. Save the fil
 
 ZIP creation requires UTF-8 names. TAR preserves non-UTF-8 Linux filenames. ZIP extraction supports stored and deflated files. Odyssey accepts regular files and folders, checks available space and rejects links, special files and unsafe paths. It stages the entire result before publishing it and leaves existing destinations untouched.
 
+
+### Which file actions are available
+
+A supported share can stay readable after it becomes read-only. You can still copy files from it. Cut, rename and paste into the share are disabled. A stale listing must be refreshed before acting on it. Archive contents are read-only. Extract selected entries to work on local copies.
+
+Odyssey rechecks the destination after a confirmation dialog. If a share denies a direct rename, a supported copy can still finish while leaving the original in place. Check Operations for the outcome. Local file permissions are enforced when the worker opens or publishes the item.
+
+The [shared Rust policy](crates/odyssey-core/src/backend.rs) uses the current folder state without fetching more metadata for each row. [Directory](src/directory/listing.rs) owns cancellation and publishes local and remote listings. [Visible rows](src/files.rs) request metadata, [previews](src/inspect/preview.rs) own cancellable reads, and the [archive browser](src/archive/browse.rs) validates the enclosing file. [Local](src/transfer.rs) and [remote](src/network/copy.rs) workers check actual permissions and identity before committing a transfer.
+
 ### How listing works
 
 [Directory listing](src/directory/listing.rs) runs in three stages. The GTK thread captures a request with the current sort order, snapshot and pending changes. A worker builds the next snapshot without touching widgets. GTK publishes it only if the request still belongs to the open folder. If a sort cancels a scan, Odyssey combines the captured edits with any newer changes before trying again.

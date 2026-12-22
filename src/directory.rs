@@ -25,6 +25,7 @@ use std::{
 
 use gtk::{gio, glib, prelude::*, subclass::prelude::*};
 use odyssey_core::VisibleRows;
+use odyssey_core::backend::{Backend, Capabilities};
 
 #[cfg(test)]
 use crate::scan::scan_sorted;
@@ -577,7 +578,24 @@ impl Directory {
         self.snapshot_names(selected, self.local_path()?, |_| {})
     }
 
-    // A GVfs mount can expose a FUSE path even for a non-native URI.
+    // Always consult the current listing. A delayed read or dialog may have
+    // outlived the share's availability or a filesystem read-only update.
+    pub(crate) fn capabilities(&self) -> Capabilities {
+        let state = self.imp();
+        let backend = state
+            .file
+            .borrow()
+            .as_ref()
+            .map(crate::places::backend)
+            .unwrap_or_default();
+        let mut access = backend.capabilities();
+        if backend == Backend::Remote {
+            access.stale = !self.is_ready() || self.has_error();
+            access.read_only = self.read_only();
+        }
+        access
+    }
+
     pub(super) fn is_local(&self) -> bool {
         self.imp()
             .file

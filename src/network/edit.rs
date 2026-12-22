@@ -31,7 +31,7 @@ fn editable(meta: &gio::FileInfo) -> bool {
     ) && !meta.boolean("standard::is-symlink")
 }
 
-fn may_rename(meta: &gio::FileInfo) -> bool {
+pub(super) fn may_rename(meta: &gio::FileInfo) -> bool {
     editable(meta)
         && (!meta.has_attribute("access::can-rename") || meta.boolean("access::can-rename"))
 }

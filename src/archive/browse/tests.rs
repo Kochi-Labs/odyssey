@@ -137,6 +137,13 @@ fn browse_archive_action_filters_the_selected_local_file() {
             let widget = dialog.upcast_ref::<gtk::Widget>();
             let search = || find(widget, &|s: &gtk::SearchEntry| s.is_mapped());
             wait_for(|| search().is_some());
+            assert!(
+                find(widget, &|label: &gtk::Label| label
+                    .text()
+                    .ends_with("Read only"))
+                .is_some()
+            );
+            assert!(widget.activate_action("transfer.paste", None).is_err());
             let list = find(widget, &|_: &gtk::ListView| true)
                 .unwrap()
                 .model()

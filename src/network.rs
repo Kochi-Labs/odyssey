@@ -12,6 +12,7 @@ use futures_channel::mpsc;
 use futures_util::StreamExt;
 use gtk::{gdk, gio, glib, prelude::*};
 use journal::Journal;
+use odyssey_core::backend::{Action, Backend};
 use std::{
     cell::{Cell, RefCell},
     collections::VecDeque,
@@ -142,16 +143,13 @@ pub(crate) fn busy(root: &gio::File) -> bool {
 }
 
 pub(crate) fn remote(dir: &Directory) -> bool {
-    !dir.is_local()
-        && dir.is_ready()
-        && !dir.has_error()
-        && dir
-            .file()
-            .is_some_and(|f| crate::places::remote_folder(&f.uri()).is_ok())
+    let access = dir.capabilities();
+    access.backend == Backend::Remote && access.allows(Action::Copy)
 }
 
 pub(crate) fn writable(dir: &Directory) -> bool {
-    remote(dir) && !dir.read_only()
+    let access = dir.capabilities();
+    access.backend == Backend::Remote && access.allows(Action::Modify)
 }
 
 pub(crate) fn selection(dir: &Directory) -> Option<Vec<gio::File>> {
@@ -184,16 +182,22 @@ pub(crate) fn submit_with_owner(
     moving: bool,
     owner: Option<&gdk::ContentProvider>,
 ) -> bool {
-    let safe =
-        |file: &gio::File| file.is_native() || crate::places::remote_folder(&file.uri()).is_ok();
-    if !safe(&destination) || sources.is_empty() {
+    if !crate::places::backend(&destination)
+        .capabilities()
+        .allows(Action::Modify)
+        || sources.is_empty()
+    {
         return false;
     }
     let items: Option<VecDeque<_>> = sources
         .into_iter()
         .map(|source| {
             let name = source.basename()?;
-            if !safe(&source) || !copy::valid_component(&name) {
+            if !crate::places::backend(&source)
+                .capabilities()
+                .allows(Action::Copy)
+                || !copy::valid_component(&name)
+            {
                 return None;
             }
             Some(Item {
@@ -658,13 +662,17 @@ pub(crate) fn bind(directory: &Directory, group: &gio::SimpleActionGroup) {
         #[weak]
         group,
         move |dir: &Directory| {
-            let enabled = dir.is_local() || writable(dir);
+            let access = dir.capabilities();
             for name in group.list_actions() {
                 if let Some(action) = group
                     .lookup_action(&name)
                     .and_downcast::<gio::SimpleAction>()
                 {
-                    action.set_enabled(enabled || (name == "copy" && remote(dir)));
+                    action.set_enabled(access.allows(if name == "copy" {
+                        Action::Copy
+                    } else {
+                        Action::Modify
+                    }));
                 }
             }
         }

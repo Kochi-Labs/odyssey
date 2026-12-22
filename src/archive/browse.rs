@@ -6,6 +6,7 @@ use super::{Format, Transfer, extract, regular};
 use crate::Directory;
 use flate2::read::MultiGzDecoder;
 use gtk::{gio, glib, prelude::*};
+use odyssey_core::backend::{Action, Backend, Capabilities, Identity};
 use std::{
     collections::BTreeMap,
     io::{self, BufReader, Read, Seek, SeekFrom},
@@ -20,7 +21,10 @@ const TAR_BUDGET: u64 = 256 * 1024 * 1024;
 const ZIP_BUDGET: u64 = 32 * 1024 * 1024;
 
 fn archive_path(dir: &Directory, pos: u32) -> Option<PathBuf> {
-    if !dir.is_local() || !dir.is_regular_file_at(pos) || !dir.may_open(pos) {
+    if !dir.capabilities().allows(Action::BrowseArchive)
+        || !dir.is_regular_file_at(pos)
+        || !dir.may_open(pos)
+    {
         return None;
     }
     let path = dir.file_at(pos)?.path()?;
@@ -110,6 +114,9 @@ struct Listing {
 }
 
 impl Listing {
+    // The container can be writable while every entry in this view is read-only.
+    const ACCESS: Capabilities = Backend::Archive.capabilities();
+
     fn add(&mut self, path: PathBuf, dir: bool, size: u64) -> io::Result<()> {
         if dir && size != 0 {
             return Err(io::Error::other(
@@ -197,8 +204,7 @@ fn scan(source: &Path, cancel: &AtomicBool) -> io::Result<Listing> {
     transfer.checkpoint()?;
     let unchanged = |after: std::fs::Metadata| {
         after.is_file()
-            && after.dev() == before.dev()
-            && after.ino() == before.ino()
+            && Identity::native(&after) == Identity::native(&before)
             && after.len() == before.len()
             && after.ctime() == before.ctime()
             && after.ctime_nsec() == before.ctime_nsec()

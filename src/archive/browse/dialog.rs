@@ -1,4 +1,4 @@
-use super::{Listing, scan};
+use super::{Action, Listing, scan};
 use gtk::{gio, glib, prelude::*};
 use std::{
     path::{Path, PathBuf},
@@ -51,12 +51,17 @@ fn show_rows(content: &gtk::Box, status: &gtk::Label, rows: Vec<String>, total: 
     let model = gtk::FilterListModel::new(Some(store), Some(filter.clone()));
     let count = rows.len();
     let total = glib::format_size(total);
+    let restriction = Listing::ACCESS
+        .check(Action::Modify)
+        .err()
+        .map(|reason| format!(" · {reason}"))
+        .unwrap_or_default();
     let update = glib::clone!(
         #[weak]
         status,
         move |model: &gtk::FilterListModel| {
             status.set_label(&format!(
-                "{} of {count} entries · {total} total · Read only",
+                "{} of {count} entries · {total} total{restriction}",
                 model.n_items()
             ));
         }
