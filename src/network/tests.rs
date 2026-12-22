@@ -949,6 +949,93 @@ fn transfer_probe() {
 }
 
 #[test]
+fn native_download_only_discards_its_own_outputs() {
+    for case in [
+        "cancel", "sibling", "replace", "edited", "append", "extra", "publish",
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let folder = gio::File::for_path(dir);
+        fs::create_dir_all(dir.join("src/sub")).unwrap();
+        fs::write(dir.join("src/sub/file"), b"original").unwrap();
+        let mut request = item(folder.child("src"), folder.child("out"));
+        let cancel = gio::Cancellable::new();
+        let mut stage = None;
+        let result = transfer(&mut request, None, &cancel, &mut |_, _| {
+            let path = fs::read_dir(dir)
+                .unwrap()
+                .flatten()
+                .find(|entry| {
+                    entry
+                        .file_name()
+                        .to_string_lossy()
+                        .starts_with(".odyssey-transfer-")
+                })
+                .unwrap()
+                .path();
+            let file = path.join("payload/sub/file");
+            match case {
+                "sibling" => {
+                    fs::write(path.join("keep"), b"mine").unwrap();
+                    fs::write(path.join("payload/sub/keep"), b"mine").unwrap();
+                    cancel.cancel();
+                }
+                "replace" => {
+                    fs::remove_file(&file).unwrap();
+                    fs::write(&file, b"replaced").unwrap();
+                }
+                "append" => {
+                    use std::io::Write;
+                    fs::File::options()
+                        .append(true)
+                        .open(&file)
+                        .unwrap()
+                        .write_all(b"-mine")
+                        .unwrap();
+                    cancel.cancel();
+                }
+                "edited" => {
+                    fs::write(&file, b"changed by someone else").unwrap();
+                    cancel.cancel();
+                }
+                "extra" => fs::write(path.join("payload/sub/extra"), b"mine").unwrap(),
+                "cancel" => cancel.cancel(),
+                "publish" => (),
+                _ => unreachable!(),
+            }
+            stage = Some(path);
+        });
+        let stage = stage.unwrap();
+        let file = stage.join("payload/sub/file");
+        assert_eq!(fs::read(dir.join("src/sub/file")).unwrap(), b"original");
+        if case == "publish" {
+            assert!(matches!(result, Ok(Outcome::Done)));
+            assert_eq!(fs::read(dir.join("out/sub/file")).unwrap(), b"original");
+            assert!(!stage.exists());
+            continue;
+        }
+        assert!(result.is_err(), "{case}");
+        assert!(!dir.join("out").exists());
+        match case {
+            "sibling" => {
+                assert_eq!(fs::read(stage.join("keep")).unwrap(), b"mine");
+                assert_eq!(fs::read(stage.join("payload/sub/keep")).unwrap(), b"mine");
+                assert!(!file.exists());
+            }
+            "replace" => assert_eq!(fs::read(file).unwrap(), b"replaced"),
+            "edited" => assert_eq!(fs::read(file).unwrap(), b"changed by someone else"),
+            "append" => assert_eq!(fs::read(file).unwrap(), b"original-mine"),
+            "extra" => {
+                assert_eq!(fs::read(stage.join("payload/sub/extra")).unwrap(), b"mine");
+                assert!(!file.exists());
+            }
+            "cancel" => assert!(!stage.exists()),
+            _ => unreachable!(),
+        }
+    }
+}
+
+#[test]
 fn small_transfer_uses_one_page_and_keeps_raw_names() {
     use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
     let temp = tempfile::tempdir().unwrap();
