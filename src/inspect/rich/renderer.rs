@@ -449,6 +449,13 @@ fn isolated(
             .arg(executable)
             .args([tool, "--ro-bind-fd", "0", "/input"]);
     }
+    // --ro-bind-fd consumes stdin. Rust's startup code repairs closed
+    // standard descriptors via /dev/null before it enters the test probe.
+    // Expose just that device, exclusively for this synthetic executable.
+    #[cfg(test)]
+    if tool == "/probe" {
+        cmd.args(["--dev-bind", "/dev/null", "/dev/null"]);
+    }
     if !video {
         for path in [
             "/etc/fonts",
