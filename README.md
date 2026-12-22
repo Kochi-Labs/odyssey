@@ -746,7 +746,14 @@ bench=target/release/examples/smoke-linux
 
 The timer starts when the harness launches the file manager on a running desktop. It stops when the complete sorted count is accessible. The `--navigation` flag also records the first populated frame and the time to return with **Back**. Omit `--max-load-ms 450` to record timings regardless of duration.
 
-To check startup stability, run `"$bench" --stress 1000 --files 1000 target/release/odyssey`. Each fresh process must show the exact visible count, paint the requested folder and exit successfully after closing the only tab. The run stops at the first failure and reports its launch number. The desktop and folder are reused. On Fedora 44 with GTK 4.22.5, release build `daefaa1` completed 1,000 consecutive launches with 1,000 visible files and one hidden file.
+To check startup stability, run `"$bench" --stress 1000 --files 1000 target/release/odyssey`. Each fresh process must show the exact visible count, paint the requested folder and exit successfully after closing the only tab. The run stops at the first failure and reports its launch number. The desktop and folder are reused. The JSON keeps count and first-frame samples in launch order and reports the median, nearest-rank p95 and extremes in milliseconds.
+
+On battery, release `c6b320a` (SHA-256 prefix `b4fe8e358381`) ran on a Core Ultra 5 125H with Fedora 44, GTK 4.22.5, Cairo, Adwaita and AT-SPI. Each fixture also contained one hidden file.
+
+- **1,000 visible files** passed 1,000 consecutive launches with zero failures. The full count took 157.98 ms by median, 183.74 ms at p95 and 277.13 ms at worst. First paint took 127.71 ms by median and 145.86 ms at p95.
+- **100,000 visible files** passed a separate 500 consecutive launches with zero failures. The full count took 157.63 ms by median, 184.06 ms at p95 and 250.69 ms at worst. First paint took 128.50 ms by median and 146.62 ms at p95.
+
+One launch in each series exceeded 200 ms. These stress runs reuse a warm desktop and close each process promptly. The [paired launch comparisons](#launch-on-ac-and-battery) also check four-second CPU, memory and navigation.
 
 To test a million visible files, run `target/release/examples/compare-launch --million target/release/odyssey`. This creates 1,000,000 empty files and one hidden file under `TMPDIR`, runs five fresh processes against that folder and removes the temporary directory. Allow space for the directory entries and inodes. Creation and cleanup are outside the timer. Each line of standard output is a JSON measurement.
 

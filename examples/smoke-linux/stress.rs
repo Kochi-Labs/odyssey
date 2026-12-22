@@ -21,18 +21,24 @@ pub(super) fn run(
     let digest =
         glib::compute_checksum_for_data(glib::ChecksumType::Sha256, &fs::read(&opts.binary)?)
             .ok_or("SHA256 unavailable")?;
-    let mut launch = || -> Result<()> {
+    let mut launch = || -> Result<(f64, f64)> {
         fs::write(&log, [])?;
         let started = glib::monotonic_time();
         let mut app = Process::start(&mut command)?;
         let count = lookup(&mut app, bus, LABEL, &expected)?;
-        first_frame_ms(&mut app, &log, &uri, started)?;
+        let count_ms = (glib::monotonic_time() - started) as f64 / 1000.;
+        let frame_ms = first_frame_ms(&mut app, &log, &uri, started)?;
         close_window(bus, app.0.id(), &count.0)?;
-        wait_for_exit(&mut app, Duration::from_secs(10))
+        wait_for_exit(&mut app, Duration::from_secs(10))?;
+        Ok((count_ms, frame_ms))
     };
+    let mut counts = Vec::new();
+    let mut frames = Vec::new();
     let mut meter = opts.energy.then(energy::Meter::start).transpose()?;
     for i in 1..=runs.get() {
-        launch().map_err(|e| format!("launch {i}/{runs}: {e}"))?;
+        let (count, frame) = launch().map_err(|e| format!("launch {i}/{runs}: {e}"))?;
+        counts.push(count);
+        frames.push(frame);
         if let Some(meter) = &mut meter {
             meter.sample()?;
         }
@@ -44,8 +50,24 @@ pub(super) fn run(
     if let Some(meter) = meter {
         report["battery"] = meter.finish(runs)?;
     }
+    report["observed_count_ms"] = latencies(&mut counts);
+    report["first_populated_frame_ms"] = latencies(&mut frames);
     println!("{report}");
     Ok(())
+}
+
+// Runs are nonzero and a failed launch aborts the whole report. Preserve
+// the original pairing before sorting in place, outside the energy windows.
+fn latencies(samples: &mut [f64]) -> serde_json::Value {
+    let mut report = serde_json::json!({ "samples": samples });
+    samples.sort_unstable_by(f64::total_cmp);
+    let n = samples.len();
+    report["min"] = samples[0].into();
+    report["median"] = samples[(n - 1) / 2].midpoint(samples[n / 2]).into();
+    // Nearest rank ceil(0.95 * n), without overflowing the product.
+    report["p95"] = samples[n - 1 - n / 20].into();
+    report["max"] = samples[n - 1].into();
+    report
 }
 
 // A NON_UNIQUE GTK application exports window actions on a different
@@ -103,6 +125,19 @@ fn wait_for_exit(app: &mut Process, timeout: Duration) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn latencies_keep_launch_order_and_report_nearest_rank_p95() {
+        let mut samples: Vec<f64> = (1..=20).rev().map(f64::from).collect();
+        let report = latencies(&mut samples);
+        assert_eq!(report["samples"][0], 20.);
+        assert_eq!(report["min"], 1.);
+        assert_eq!(report["median"], 10.5);
+        assert_eq!(report["p95"], 19.);
+        assert_eq!(report["max"], 20.);
+        assert_eq!(latencies(&mut [3.])["p95"], 3.);
+        assert_eq!(latencies(&mut [4., 1., 3.])["median"], 3.);
+    }
+
     #[test]
     fn abnormal_or_hung_exit_fails_the_series() {
         let mut failed = Process::start(&mut Command::new("false")).unwrap();
