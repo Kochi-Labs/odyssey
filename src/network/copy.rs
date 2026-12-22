@@ -1,6 +1,7 @@
 //! The target name is never opened for writing. Publish a complete sibling
 //! with no overwrite and no copy/delete fallback, even across two servers.
 use super::{Item, Journal};
+use crate::transfer::staged::{Staged, Visit};
 use gtk::{gio, glib, prelude::*};
 use odyssey_core::backend::{Action, Identity};
 use std::path::Path;
@@ -124,9 +125,22 @@ pub(super) fn prepare_buffer(buffer: &mut Vec<u8>, total: i64) {
     }
 }
 
+enum Target<'a> {
+    Native(&'a Path, &'a mut Staged),
+    Remote(&'a gio::File),
+}
+
+fn staging_error(cause: std::io::Error) -> glib::Error {
+    const MESSAGE: &str = "Cannot write or verify the private download. Check the destination.";
+    match cause.raw_os_error() {
+        Some(code) => glib::Error::new(gio::io_error_from_errno(code), MESSAGE),
+        None => error(MESSAGE),
+    }
+}
+
 fn copy_tree(
     from: &gio::File,
-    to: &gio::File,
+    to: Target<'_>,
     meta: &gio::FileInfo,
     depth: usize,
     buffer: &mut Vec<u8>,
@@ -157,66 +171,156 @@ fn copy_tree(
         } else {
             remote = Some(from.read(Some(cancel))?);
         }
-        let output = to.create(gio::FileCreateFlags::PRIVATE, Some(cancel))?;
-        let mut bytes = 0;
+
         let total = if meta.has_attribute("standard::size") {
             meta.size()
         } else {
             -1
         };
         prepare_buffer(buffer, total);
-        loop {
-            cancel.set_error_if_cancelled()?;
-            let n = if let Some(file) = &mut local {
-                std::io::Read::read(file, buffer).map_err(|_| error("Cannot read local source."))?
-            } else {
-                remote
-                    .as_ref()
-                    .unwrap()
-                    .read(buffer.as_mut_slice(), Some(cancel))?
-            };
-            if n == 0 {
-                break;
+        let mut bytes = 0;
+        let mut pump = |write: &mut dyn FnMut(&[u8]) -> Result<()>| -> Result<()> {
+            loop {
+                cancel.set_error_if_cancelled()?;
+                let n = if let Some(file) = &mut local {
+                    std::io::Read::read(file, buffer)
+                        .map_err(|_| error("Cannot read local source."))?
+                } else {
+                    remote
+                        .as_ref()
+                        .unwrap()
+                        .read(buffer.as_mut_slice(), Some(cancel))?
+                };
+                if n == 0 {
+                    break;
+                }
+                write(&buffer[..n])?;
+                bytes += n as i64;
+                progress(bytes, total, n);
             }
-            let (written, partial) = output.write_all(&buffer[..n], Some(cancel))?;
-            if let Some(e) = partial {
-                return Err(e);
+            Ok(())
+        };
+        match to {
+            Target::Native(path, manifest) => {
+                use std::{fs::File, io::Write, os::unix::fs::OpenOptionsExt};
+                let mut file = File::options()
+                    // Never overwrite an unexpected suffix between a metadata
+                    // check and the write. An extra byte also fails the size check.
+                    .append(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(path)
+                    .map_err(staging_error)?;
+                let mut stamp = None;
+                let mut written = 0_u64;
+                let result = pump(&mut |mut chunk| {
+                    // Keep an exact byte count even if the disk fills mid-chunk.
+                    while !chunk.is_empty() {
+                        if let Some(previous) = &stamp
+                            && !Staged::same_version(
+                                previous,
+                                &file.metadata().map_err(staging_error)?,
+                            )
+                        {
+                            return Err(error("The downloaded file changed during transfer."));
+                        }
+                        let n = match file.write(chunk) {
+                            Ok(0) => return Err(error("Short write.")),
+                            Ok(n) => n,
+                            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                            Err(e) => return Err(staging_error(e)),
+                        };
+                        written += n as u64;
+                        chunk = &chunk[n..];
+                        // Stamp the open descriptor before the progress callback.
+                        // A subsequent edit or substitution must survive rollback.
+                        stamp = Some(file.metadata().map_err(staging_error)?);
+                    }
+                    Ok(())
+                });
+                let meta = match stamp {
+                    Some(meta) => meta,
+                    None => file.metadata().map_err(staging_error)?,
+                };
+                if meta.len() != written {
+                    return Err(error("The downloaded file changed during transfer."));
+                }
+                manifest
+                    .record(path.file_name().unwrap(), &meta)
+                    .map_err(staging_error)?;
+                result?;
+                super::download::close_output(file)?;
             }
-            if written != n {
-                return Err(error("Short write."));
+            Target::Remote(to) => {
+                let output = to.create(gio::FileCreateFlags::PRIVATE, Some(cancel))?;
+                pump(&mut |chunk| {
+                    let (written, partial) = output.write_all(chunk, Some(cancel))?;
+                    if let Some(e) = partial {
+                        return Err(e);
+                    }
+                    if written != chunk.len() {
+                        return Err(error("Short write."));
+                    }
+                    Ok(())
+                })?;
+                output.close(Some(cancel))?;
+                let target = info(to, cancel)?;
+                if target.file_type() != gio::FileType::Regular
+                    || (meta.has_attribute("standard::size")
+                        && target.has_attribute("standard::size")
+                        && meta.size() != target.size())
+                {
+                    return Err(error("The copy could not be verified."));
+                }
             }
-            bytes += n as i64;
-            progress(bytes, total, n);
         }
-        output.close(Some(cancel))?;
         if total >= 0 && bytes != total {
             return Err(error("The source size changed during transfer."));
         }
-        let target = info(to, cancel)?;
-        if target.file_type() != gio::FileType::Regular
-            || (meta.has_attribute("standard::size")
-                && target.has_attribute("standard::size")
-                && meta.size() != target.size())
-        {
-            return Err(error("The copy could not be verified."));
-        }
     } else {
-        to.make_directory(Some(cancel))?;
-        let children = from.enumerate_children(ATTRS, NO_FOLLOW, Some(cancel))?;
-        while let Some(child) = children.next_file(Some(cancel))? {
-            let name = child.name();
-            if !valid_component(&name) {
-                return Err(error("Invalid filename returned by server."));
+        let mut descend = |mut parent: Target<'_>| -> Result<()> {
+            let children = from.enumerate_children(ATTRS, NO_FOLLOW, Some(cancel))?;
+            while let Some(child) = children.next_file(Some(cancel))? {
+                let name = child.name();
+                if !valid_component(&name) {
+                    return Err(error("Invalid filename returned by server."));
+                }
+                let local;
+                let remote;
+                let child_target = match &mut parent {
+                    Target::Native(path, manifest) => {
+                        local = path.join(&name);
+                        Target::Native(&local, manifest)
+                    }
+                    Target::Remote(file) => {
+                        remote = file.child(&name);
+                        Target::Remote(&remote)
+                    }
+                };
+                copy_tree(
+                    &from.child(&name),
+                    child_target,
+                    &child,
+                    depth + 1,
+                    buffer,
+                    cancel,
+                    progress,
+                )?;
             }
-            copy_tree(
-                &from.child(&name),
-                &to.child(&name),
-                &child,
-                depth + 1,
-                buffer,
-                cancel,
-                progress,
-            )?;
+            Ok(())
+        };
+        match to {
+            Target::Native(path, manifest) => {
+                let (_pin, base) = manifest.download_folder(path).map_err(staging_error)?;
+                let result = descend(Target::Native(&base, manifest));
+                // Close incomplete subtrees too, so rollback can visit their children.
+                manifest.leave().map_err(staging_error)?;
+                result?;
+            }
+            Target::Remote(file) => {
+                file.make_directory(Some(cancel))?;
+                descend(Target::Remote(file))?;
+            }
         }
     }
     if (meta.has_attribute("time::modified") || meta.has_attribute("etag::value"))
@@ -401,22 +505,51 @@ pub(super) fn transfer(
         }
     }
     if parent.is_native() {
-        let (_parent, _stage, base, path) =
-            crate::transfer::Stage::download(&parent.path().unwrap(), None)
-                .map_err(|_| error("Could not create a private local staging folder."))?;
-        let data = gio::File::for_path(path);
-        copy_tree(source, &data, &meta, 0, buffer, cancel, progress)?;
-        cancel.set_error_if_cancelled()?;
-        publish(
-            &data,
-            &gio::File::for_path(base.join(target.basename().unwrap())),
-        )?;
+        let destination = parent.path().unwrap();
+        let (folder, _stage, base, path) = crate::transfer::Stage::download(&destination, None)
+            .map_err(|_| error("Could not create a private local staging folder."))?;
+        let mut manifest = Staged::new();
+        let result = (|| {
+            copy_tree(
+                source,
+                Target::Native(&path, &mut manifest),
+                &meta,
+                0,
+                buffer,
+                cancel,
+                progress,
+            )?;
+            let checked = manifest.visit(&path, Visit::Download(&|| cancel.is_cancelled()));
+            cancel.set_error_if_cancelled()?;
+            checked.map_err(staging_error)?;
+            let named = std::fs::metadata(&destination).map_err(staging_error)?;
+            if !crate::transfer::same_file(&named, &folder.metadata().map_err(staging_error)?) {
+                return Err(error("The download destination changed."));
+            }
+            cancel.set_error_if_cancelled()?;
+            publish(
+                &gio::File::for_path(&path),
+                &gio::File::for_path(base.join(target.basename().unwrap())),
+            )
+        })();
+        if result.is_err() {
+            let _ = manifest.visit(&path, Visit::Discard);
+        }
+        result?;
     } else {
         // A random sibling needs just one server rename. Never recursively
         // remove a share path after failure: it may have been replaced.
         let data = parent.child(format!(".odyssey-{}", glib::uuid_string_random()));
         let result = (|| {
-            copy_tree(source, &data, &meta, 0, buffer, cancel, progress)?;
+            copy_tree(
+                source,
+                Target::Remote(&data),
+                &meta,
+                0,
+                buffer,
+                cancel,
+                progress,
+            )?;
             cancel.set_error_if_cancelled()?;
             publish(&data, target)
         })();

@@ -11,19 +11,24 @@ use std::{
     time::UNIX_EPOCH,
 };
 
-pub(super) struct Staged(BufWriter<tempfile::SpooledTempFile>);
+pub(crate) struct Staged(BufWriter<tempfile::SpooledTempFile>);
 
 #[derive(Clone, Copy)]
-pub(super) enum Visit<'a> {
+pub(crate) enum Visit<'a> {
     Validate(&'a AtomicBool),
+    Download(&'a dyn Fn() -> bool),
     Published,
     Discard,
 }
 
 impl Visit<'_> {
     fn check(self) -> io::Result<()> {
-        if let Self::Validate(cancel) = self {
-            check(cancel)?;
+        match self {
+            Self::Validate(cancel) => check(cancel)?,
+            Self::Download(cancelled) if cancelled() => {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            _ => {}
         }
         Ok(())
     }
@@ -148,24 +153,38 @@ fn basename(bytes: &[u8]) -> io::Result<&OsStr> {
 }
 
 impl Staged {
-    pub(super) fn new() -> Self {
+    pub(crate) fn same_version(previous: &Metadata, current: &Metadata) -> bool {
+        Stamp::from(previous) == Stamp::from(current)
+    }
+
+    pub(crate) fn new() -> Self {
         Self(BufWriter::new(tempfile::spooled_tempfile(256 * 1024)))
     }
 
     // Preorder: nonempty basename and stamp, then children and a zero
     // name length for directories. No native struct layout is serialized.
-    pub(super) fn record(&mut self, name: &OsStr, meta: &Metadata) -> io::Result<()> {
+    pub(crate) fn record(&mut self, name: &OsStr, meta: &Metadata) -> io::Result<()> {
         let bytes = basename(name.as_bytes())?.as_bytes();
         self.0.write_all(&(bytes.len() as u16).to_le_bytes())?;
         self.0.write_all(bytes)?;
         Stamp::from(meta).write(&mut self.0)
     }
 
-    pub(super) fn leave(&mut self) -> io::Result<()> {
+    // Descend relative to the opened folder even if its name changes.
+    pub(crate) fn download_folder(&mut self, path: &Path) -> io::Result<(File, PathBuf)> {
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new().mode(0o700).create(path)?;
+        let handle = directory(path, libc::O_NOFOLLOW)?;
+        self.record(path.file_name().ok_or_else(changed)?, &handle.metadata()?)?;
+        let base = pinned(&handle);
+        Ok((handle, base))
+    }
+
+    pub(crate) fn leave(&mut self) -> io::Result<()> {
         self.0.write_all(&0u16.to_le_bytes())
     }
 
-    pub(super) fn visit(&mut self, root: &Path, visit: Visit<'_>) -> io::Result<()> {
+    pub(crate) fn visit(&mut self, root: &Path, visit: Visit<'_>) -> io::Result<()> {
         self.0.flush()?;
         let spool = self.0.get_mut();
         spool.rewind()?;
