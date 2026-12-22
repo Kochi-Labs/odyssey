@@ -13,6 +13,8 @@ use std::{
 use futures_channel::mpsc;
 use futures_util::StreamExt;
 
+use crate::job_copy::CopyIdentity;
+use crate::transfer::DestinationGuard;
 use crate::undo::{Batch, History};
 
 pub(crate) type JobId = u64;
@@ -62,29 +64,9 @@ struct Failure {
     source: Option<CopyIdentity>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct CopyIdentity(u64, u64, CopyGeneration);
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum CopyGeneration {
-    Created(std::time::SystemTime),
-    Changed(i64, i64),
-}
-
 enum CopyAttempt {
     Initial,
     Retry(Option<CopyIdentity>),
-}
-
-impl CopyIdentity {
-    fn from_meta(meta: &std::fs::Metadata) -> Self {
-        use std::os::unix::fs::MetadataExt;
-        let generation = meta
-            .created()
-            .map(CopyGeneration::Created)
-            .unwrap_or_else(|_| CopyGeneration::Changed(meta.ctime(), meta.ctime_nsec()));
-        Self(meta.dev(), meta.ino(), generation)
-    }
 }
 
 enum Publication {
@@ -97,6 +79,7 @@ struct Job {
     cancel: Arc<AtomicBool>,
     errors: Vec<Failure>,
     interrupted: Option<Box<(PathBuf, CopyIdentity)>>,
+    destination_guard: Option<DestinationGuard>,
 }
 
 // Keep the queue and progress loop shared by all operations. The iterator
@@ -212,6 +195,7 @@ impl Jobs {
         if action == crate::transfer::Action::Copy {
             return self.submit_copies(
                 destination,
+                DestinationGuard::default(),
                 items.into_iter().map(|path| (path, CopyAttempt::Initial)),
             );
         }
@@ -241,7 +225,7 @@ impl Jobs {
     }
 
     pub fn retry_copy(&self, id: JobId) -> io::Result<JobId> {
-        let (destination, items) = {
+        let (destination, guard, items) = {
             let state = self.0.lock().unwrap();
             let Some(job) = state.jobs.get(&id) else {
                 return Err(io::Error::other("The job was dismissed."));
@@ -256,6 +240,14 @@ impl Jobs {
                     "There are no failed or interrupted copies to retry.",
                 ));
             }
+            let guard = job
+                .destination_guard
+                .as_ref()
+                .filter(|guard| guard.identified())
+                .ok_or_else(|| {
+                    io::Error::other("Could not verify the original destination. Select it again.")
+                })?
+                .clone();
             let items: Vec<_> = job
                 .errors
                 .iter()
@@ -269,9 +261,9 @@ impl Jobs {
                         }),
                 )
                 .collect();
-            (destination.clone(), items)
+            (destination.clone(), guard, items)
         };
-        self.submit_copies(destination, items.into_iter())
+        self.submit_copies(destination, guard, items.into_iter())
     }
 
     // A retry carries the original identity, even if
@@ -279,9 +271,10 @@ impl Jobs {
     fn submit_copies(
         &self,
         destination: Arc<Path>,
+        guard: DestinationGuard,
         mut items: impl ExactSizeIterator<Item = (PathBuf, CopyAttempt)> + Send + 'static,
     ) -> io::Result<JobId> {
-        let batch = crate::transfer::Batch::default();
+        let batch = crate::transfer::Batch::guarded(guard.clone());
         let job_destination = destination.clone();
         let total = items.len();
         let next: Box<NextItem> = Box::new(move |cancel, progress, _| {
@@ -318,7 +311,10 @@ impl Jobs {
             };
             Some((path, result, expected))
         });
-        self.submit(Operation::CopyTo(job_destination), total, next)
+        let mut state = self.0.lock().unwrap();
+        let id = self.submit_locked(&mut state, Operation::CopyTo(job_destination), total, next)?;
+        state.jobs.get_mut(&id).unwrap().destination_guard = Some(guard);
+        Ok(id)
     }
 
     pub(crate) fn enqueue_operation<I, F>(
@@ -499,6 +495,7 @@ impl Jobs {
                 cancel: Arc::new(AtomicBool::new(false)),
                 errors: Vec::new(),
                 interrupted: None,
+                destination_guard: None,
             },
         );
         state.pending.push_back(Work { id, next });
@@ -628,6 +625,9 @@ impl Jobs {
                 job.view.current_bytes = None;
                 job.view.interrupted_copy = interrupted.is_some();
                 job.interrupted = interrupted.map(Box::new);
+                if job.errors.is_empty() && job.interrupted.is_none() {
+                    job.destination_guard = None;
+                }
                 // A successful operation has already committed. A late cancellation
                 // never turns an already committed last item into a cancelled one.
                 job.view.cancelled = job.view.phase == Phase::Cancelling
