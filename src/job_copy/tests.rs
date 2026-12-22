@@ -279,6 +279,30 @@ fn named_fallback_handles_cancel_and_atomic_publication() {
 }
 
 #[test]
+fn named_fallback_neither_publishes_nor_discards_a_substituted_part() {
+    let f = Fixture::new();
+    let dest = f.0.join("out");
+    let dir = open_stage_directory(&dest).unwrap();
+    for publish in [false, true] {
+        let staging = dest.join(if publish { "publish" } else { "cancel" });
+        fs::create_dir(&staging).unwrap();
+        let (mut file, stage) = Stage::open_named(staging.clone(), 0o600).unwrap();
+        file.write_all(b"original").unwrap();
+        let part = staging.join("part");
+        let parked = staging.join("parked");
+        fs::rename(&part, &parked).unwrap();
+        fs::write(&part, b"unrelated").unwrap();
+        if publish {
+            assert!(stage.publish(&file, &dir, c"new").is_err());
+        }
+        drop((file, stage));
+        assert!(fs::symlink_metadata(dest.join("new")).is_err());
+        assert_eq!(fs::read(&part).unwrap(), b"unrelated");
+        assert_eq!(fs::read(&parked).unwrap(), b"original");
+    }
+}
+
+#[test]
 fn failed_destination_is_not_reopened_mid_batch() {
     let f = Fixture::new();
     let source = f.0.join("source");
@@ -381,4 +405,35 @@ fn unverified_short_read_fails_even_if_metadata_recovers() {
     );
     assert!(result.is_err());
     assert_eq!(fs::read_dir(destination).unwrap().count(), 0);
+}
+
+#[test]
+fn named_part_truncated_before_publication_stays_unpublished() {
+    let f = Fixture::new();
+    let dest = f.0.join("out");
+    let dir = open_stage_directory(&dest).unwrap();
+    let staging = dest.join("stage");
+    fs::create_dir(&staging).unwrap();
+    let (mut file, stage) = Stage::open_named(staging.clone(), 0o600).unwrap();
+    file.write_all(b"original").unwrap();
+    fs::write(staging.join("part"), b"short").unwrap();
+    assert!(stage.publish_copy(&file, &dir, c"new", 8).is_err());
+    drop((file, stage));
+    assert_eq!(fs::read_dir(dest).unwrap().count(), 0);
+}
+
+#[test]
+fn named_output_cannot_grow_over_a_truncated_prefix() {
+    let fixture = Fixture::new();
+    let source = fixture.0.join("input");
+    fs::write(&source, b"abcdefgh").unwrap();
+    let mut input = File::open(&source).unwrap();
+    let staging = fixture.0.join("out/stage");
+    fs::create_dir(&staging).unwrap();
+    let (mut file, stage) = Stage::open_named(staging.clone(), 0o600).unwrap();
+    assert_eq!(stage.copy_chunk(&mut input, &mut file, 0, 4).unwrap(), 4);
+    fs::write(staging.join("part"), b"").unwrap();
+    assert!(stage.copy_chunk(&mut input, &mut file, 4, 4).is_err());
+    assert_eq!(file.metadata().unwrap().len(), 0);
+    assert_eq!(fs::read(source).unwrap(), b"abcdefgh");
 }
