@@ -1,19 +1,31 @@
 use std::{
     cell::{Cell, RefCell},
     path::Path,
+    rc::Rc,
     sync::Arc,
     time::Duration,
 };
 
 use gtk::{gio, glib, prelude::*};
 
-use crate::local_recovery::{self, Review};
+use crate::{
+    jobs::Jobs,
+    local_recovery::{self, Review},
+};
+
+#[derive(Clone)]
+struct Queue {
+    jobs: Jobs,
+    holding: Rc<Cell<bool>>,
+}
+
+type Panel = (glib::WeakRef<gtk::Box>, Queue);
 
 // All tabs share a single reader. A second read would skip records locked by
 // the first one. Only mapped panels own records, never their button callbacks.
 thread_local! {
     static BUTTONS: RefCell<Vec<glib::WeakRef<gtk::MenuButton>>> = const { RefCell::new(Vec::new()) };
-    static PANELS: RefCell<Vec<glib::WeakRef<gtk::Box>>> = const { RefCell::new(Vec::new()) };
+    static PANELS: RefCell<Vec<Panel>> = const { RefCell::new(Vec::new()) };
     static RECORDS: RefCell<Vec<Arc<Review>>> = const { RefCell::new(Vec::new()) };
     static SCHEDULED: Cell<bool> = const { Cell::new(false) };
     static AVAILABLE: Cell<Option<bool>> = const { Cell::new(None) };
@@ -53,8 +65,13 @@ fn announce(available: bool) {
     }
 }
 
-fn panels() -> Vec<gtk::Box> {
-    PANELS.with_borrow(|panels| panels.iter().filter_map(glib::WeakRef::upgrade).collect())
+fn panels() -> Vec<(gtk::Box, Queue)> {
+    PANELS.with_borrow(|panels| {
+        panels
+            .iter()
+            .filter_map(|(weak, queue)| Some((weak.upgrade()?, queue.clone())))
+            .collect()
+    })
 }
 
 fn clear(panel: &gtk::Box) {
@@ -63,19 +80,23 @@ fn clear(panel: &gtk::Box) {
     }
 }
 
-pub(super) fn panel() -> gtk::Box {
+pub(super) fn panel(jobs: &Jobs, holding: &Rc<Cell<bool>>) -> gtk::Box {
     let panel = gtk::Box::new(gtk::Orientation::Vertical, 6);
-    panel.connect_map(|panel| {
-        PANELS.with_borrow_mut(|panels| panels.push(panel.downgrade()));
+    let queue = Queue {
+        jobs: jobs.clone(),
+        holding: holding.clone(),
+    };
+    panel.connect_map(move |panel| {
+        PANELS.with_borrow_mut(|panels| panels.push((panel.downgrade(), queue.clone())));
         if RECORDS.with_borrow(Vec::is_empty) {
             refresh(None);
         } else {
-            render(panel, None);
+            render(panel, &queue, None);
         }
     });
     panel.connect_unmap(|panel| {
         PANELS.with_borrow_mut(|panels| {
-            panels.retain(|weak| weak.upgrade().is_some_and(|p| p != *panel));
+            panels.retain(|(weak, _)| weak.upgrade().is_some_and(|p| p != *panel));
             if panels.is_empty() {
                 RECORDS.take();
             }
@@ -90,7 +111,7 @@ fn refresh(dismiss: Option<Arc<Review>>) {
         return;
     }
     RECORDS.take();
-    for panel in panels() {
+    for (panel, _) in panels() {
         clear(&panel);
     }
     glib::spawn_future_local(async move {
@@ -119,8 +140,8 @@ fn refresh(dismiss: Option<Arc<Review>>) {
                 }
                 _ => error = Some("Could not read interrupted operations."),
             }
-            for panel in panels() {
-                render(&panel, error);
+            for (panel, queue) in panels() {
+                render(&panel, &queue, error);
             }
         }
         BUSY.set(false);
@@ -137,7 +158,7 @@ fn label(text: &str) -> gtk::Label {
         .build()
 }
 
-fn render(panel: &gtk::Box, error: Option<&str>) {
+fn render(panel: &gtk::Box, queue: &Queue, error: Option<&str>) {
     if let Some(message) = error {
         panel.append(&label(message));
     }
@@ -169,6 +190,9 @@ fn render(panel: &gtk::Box, error: Option<&str>) {
             ));
             text.set_selectable(true);
             body.append(&text);
+            if record.can_restart() {
+                add_restart(&body, queue, record);
+            }
             let dismiss = gtk::Button::with_label("Dismiss record");
             let record = Arc::downgrade(record);
             dismiss.connect_clicked(move |_| {
@@ -184,6 +208,38 @@ fn render(panel: &gtk::Box, error: Option<&str>) {
                     .build(),
             );
         }
+    });
+}
+
+fn add_restart(body: &gtk::Box, queue: &Queue, record: &Arc<Review>) {
+    body.append(&label(
+        "Start a new copy of this item from the beginning. Existing files won't be overwritten. This record stays until you dismiss it.",
+    ));
+    let restart = gtk::Button::with_label("Restart copy from beginning");
+    body.append(&restart);
+    let status = label("");
+    status.set_visible(false);
+    body.append(&status);
+    let queue = queue.clone();
+    let record = Arc::downgrade(record);
+    restart.connect_clicked(move |button| {
+        let Some(window) = button.root().and_downcast::<gtk::Window>() else {
+            return;
+        };
+        let Some(record) = record.upgrade() else {
+            return;
+        };
+        match queue.jobs.restart_copy(&record) {
+            Ok(_) => {
+                if let Some(app) = window.application() {
+                    super::track(&app, &queue.jobs, &queue.holding);
+                }
+                button.set_sensitive(false);
+                status.set_text("New copy queued.");
+            }
+            Err(error) => status.set_text(&format!("Could not restart the copy. {error}")),
+        }
+        status.set_visible(true);
     });
 }
 
@@ -212,7 +268,7 @@ pub(super) fn preference() -> gtk::Box {
     warning.set_visible(false);
     row.append(&toggle);
     row.append(&warning);
-    let saving = std::rc::Rc::new(Cell::new(false));
+    let saving = Rc::new(Cell::new(false));
     let busy = saving.clone();
     toggle.connect_map(move |toggle| {
         if busy.get() {

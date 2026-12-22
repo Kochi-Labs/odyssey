@@ -234,6 +234,17 @@ impl Jobs {
         )
     }
 
+    pub fn restart_copy(&self, record: &crate::local_recovery::Review) -> io::Result<JobId> {
+        let (destination, guard, identity) = record
+            .restart()
+            .ok_or_else(|| io::Error::other("Select the original file and destination again."))?;
+        self.submit_copies(
+            destination.into(),
+            guard,
+            std::iter::once((record.source.clone(), CopyAttempt::Retry(Some(identity)))),
+        )
+    }
+
     pub fn retry_copy(&self, id: JobId) -> io::Result<JobId> {
         let (destination, guard, items) = {
             let state = self.0.lock().unwrap();
@@ -317,7 +328,7 @@ impl Jobs {
                         (&destination, name),
                         cancel,
                         progress,
-                        crate::transfer::Request::Copy(Some(&mut verify)),
+                        crate::transfer::Request::TrackedCopy(&mut verify, journal),
                     )
                 }
                 None => Err(io::ErrorKind::InvalidInput.into()),

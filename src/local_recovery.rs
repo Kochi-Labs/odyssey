@@ -1,5 +1,8 @@
 //! A worker records only its active local item. This is a review hint after a
-//! process exit. No path from disk is ever passed to an operation or queried.
+//! process exit. Only an explicit user action can submit a guarded copy.
+mod restart;
+use restart::Restart;
+pub(crate) use restart::supported;
 mod preference;
 mod store;
 pub(crate) use preference::{enabled, set_enabled};
@@ -29,6 +32,7 @@ pub(crate) enum Action {
 
 pub(crate) struct Review {
     handle: Record,
+    restart: Option<Restart>,
     pub operation: &'static str,
     pub source: PathBuf,
     pub target: Option<PathBuf>,
@@ -43,7 +47,16 @@ impl Review {
     }
 
     fn decode(handle: Record, bytes: &[u8]) -> Option<Self> {
-        let (&action, mut remaining) = bytes.strip_prefix(b"ODL1")?.split_first()?;
+        let (data, restart) = if let Some(data) = bytes.strip_prefix(b"ODL2") {
+            let (body, proof) = data.split_at_checked(data.len().checked_sub(restart::SIZE)?)?;
+            (body, Some(Restart::decode(proof)?))
+        } else {
+            (bytes.strip_prefix(b"ODL1")?, None)
+        };
+        let (&action, mut remaining) = data.split_first()?;
+        if restart.is_some() && action != Action::Copy as u8 {
+            return None;
+        }
         let operation = match action {
             1 => "Copy",
             2 => "Move",
@@ -74,8 +87,16 @@ impl Review {
         {
             return None;
         }
+        // Older records and paths that are safe to display but ambiguous to
+        // replay remain available for a manual inspection.
+        let restart = restart.filter(|_| {
+            target
+                .as_ref()
+                .is_some_and(|dest| restart::valid_paths(&source, dest))
+        });
         Some(Self {
             handle,
+            restart,
             operation,
             source,
             target,

@@ -32,6 +32,24 @@ pub(crate) struct CopyIdentity {
 }
 
 impl CopyIdentity {
+    pub(crate) fn from_checkpoint(
+        device: u64,
+        inode: u64,
+        created: std::time::SystemTime,
+        changed: (i64, i64),
+        modified: (i64, i64),
+        size: u64,
+    ) -> Self {
+        Self {
+            device,
+            inode,
+            created: Some(created),
+            changed,
+            modified,
+            size,
+        }
+    }
+
     pub(crate) fn from_meta(meta: &fs::Metadata) -> Self {
         Self {
             device: meta.dev(),
