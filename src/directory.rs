@@ -286,6 +286,8 @@ mod imp {
             if let Some(info) = objects.get(entry.name()).and_then(glib::WeakRef::upgrade)
                 && entry.file_type() == info.file_type()
                 && info.is_hidden() == entry.hidden()
+                && info.boolean(gio::FILE_ATTRIBUTE_STANDARD_IS_SYMLINK) == entry.is_symlink()
+                && crate::read_denied(&info) == entry.read_denied()
                 && info.display_name().as_str() == entry.display_name()
                 && info.attribute_string(GROUP_HEADING).as_deref() == heading
             {
@@ -296,6 +298,12 @@ mod imp {
             info.set_display_name(entry.display_name());
             info.set_file_type(entry.file_type());
             info.set_is_hidden(entry.hidden());
+            if entry.is_symlink() {
+                info.set_is_symlink(true);
+            }
+            if entry.read_denied() {
+                info.set_attribute_boolean("access::can-read", false);
+            }
             if self.remote.get() {
                 // Presence marks a remote row. The value records whether
                 // the detail view has requested this row's fields yet.

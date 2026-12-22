@@ -725,3 +725,101 @@ fn stale_share_exits_recursive_search_and_drops_selected_hits() {
         },
     );
 }
+
+#[test]
+fn preview_candidates_exclude_linked_and_denied_regular_rows() {
+    let dir: Directory = glib::Object::new();
+    dir.imp()
+        .file
+        .replace(Some(gio::File::for_uri("sftp://private.invalid/album")));
+    let entries = [("link.png", true), ("private.jpg", false)].map(|(name, link)| {
+        let info = gio::FileInfo::new();
+        info.set_file_type(gio::FileType::Regular);
+        info.set_is_symlink(link);
+        info.set_attribute_boolean("access::can-read", link);
+        info.set_name(name);
+        Entry::from_info(&info)
+    });
+    dir.publish(
+        dir.rows_for(Snapshot::names(entries.into())),
+        &HashSet::new(),
+    );
+    for i in 0..2 {
+        let info = dir.item(i).and_downcast::<gio::FileInfo>().unwrap();
+        assert!(!crate::inspect::thumbnail_candidate(&info));
+    }
+}
+
+#[test]
+#[ignore = "requires a private GTK display and D-Bus"]
+fn large_text_scrolls_and_stale_shares_release_previews() {
+    crate::tests::in_private_trash_session(
+        "directory::tests::large_text_scrolls_and_stale_shares_release_previews",
+        |home| {
+            use crate::tests::{find, wait_for};
+            gtk::init().unwrap();
+            let app = gtk::Application::builder()
+                .application_id("io.github.kochi_labs.Odyssey.PreviewTest")
+                .flags(gio::ApplicationFlags::NON_UNIQUE)
+                .build();
+            app.register(gio::Cancellable::NONE).unwrap();
+            let folder = home.join("folder");
+            std::fs::create_dir(&folder).unwrap();
+            std::fs::write(folder.join("notes.txt"), "12345678\n".repeat(8192)).unwrap();
+            let dir = Directory::for_folder(&gio::File::for_path(&folder));
+            let page = crate::show_browser(&app, dir.clone(), &crate::jobs::Jobs::default())
+                .initial_page();
+            let win = app.active_window().unwrap();
+            let widget = win.upcast_ref::<gtk::Widget>();
+            wait_for(|| dir.is_ready() && page.list.is_mapped());
+            dir.selection_model().select_item(0, true);
+            let toggle = || page.list.activate_action("inspect.preview", None).unwrap();
+            toggle();
+            let text = || find(widget, &|t: &gtk::TextView| t.is_mapped());
+            wait_for(|| {
+                text().is_some_and(|t| {
+                    t.height() > 0 && t.vadjustment().is_some_and(|a| a.upper() > a.page_size())
+                })
+            });
+            assert!(
+                find(widget, &|l: &gtk::Label| l
+                    .text()
+                    .contains("Partial preview"))
+                .is_some()
+            );
+            dir.stop();
+            dir.imp().remote.set(true);
+            dir.imp()
+                .file
+                .replace(Some(gio::File::for_uri("sftp://private.invalid/folder")));
+            dir.update_count();
+            widget
+                .activate_action("win.view", Some(&"icons".to_variant()))
+                .unwrap();
+            let action = win
+                .clone()
+                .downcast::<gtk::ApplicationWindow>()
+                .unwrap()
+                .lookup_action("remote-thumbnails")
+                .unwrap();
+            assert!(action.is_enabled());
+            action.activate(None);
+            assert_eq!(action.state(), Some(true.to_variant()));
+            dir.mark_stale();
+            assert!(!action.is_enabled());
+            assert_eq!(action.state(), Some(false.to_variant()));
+            assert!(text().is_none());
+            let close = || {
+                find(widget, &|b: &gtk::Button| {
+                    b.label().as_deref() == Some("Close Preview")
+                })
+            };
+            assert!(close().unwrap().is_sensitive());
+            toggle();
+            assert!(close().is_none());
+            let _ = page.list.activate_action("inspect.preview", None);
+            assert!(close().is_none());
+            win.close();
+        },
+    );
+}

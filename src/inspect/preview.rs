@@ -1,8 +1,9 @@
+mod formats;
 use std::{
     cell::Cell,
     fs::File,
     io::{self, BufRead, BufReader, Read},
-    os::unix::fs::OpenOptionsExt,
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::Path,
     rc::Rc,
 };
@@ -16,6 +17,7 @@ const PIXELS: i64 = 8_000_000;
 
 pub(super) enum Content {
     Text(String),
+    TextPrefix(String),
     Image(gdk::Texture),
 }
 
@@ -26,7 +28,7 @@ pub(super) fn read(path: &Path, cancel: &gio::Cancellable) -> io::Result<Content
 pub(crate) fn thumbnail(path: &Path, cancel: &gio::Cancellable) -> io::Result<gdk::Texture> {
     match load(path, cancel, true)? {
         Content::Image(texture) => Ok(texture),
-        Content::Text(_) => Err(io::ErrorKind::InvalidData.into()),
+        Content::Text(_) | Content::TextPrefix(_) => Err(io::ErrorKind::InvalidData.into()),
     }
 }
 
@@ -42,7 +44,72 @@ fn load(path: &Path, cancel: &gio::Cancellable, thumbnail: bool) -> io::Result<C
     if !meta.is_file() {
         return Err(io::Error::other("Select a local regular file."));
     }
-    render(file, meta.len(), cancel, thumbnail)
+    let result = render(&file, meta.len(), cancel, thumbnail, Some(path));
+    cancel.set_error_if_cancelled().map_err(io::Error::other)?;
+    verify_local(path, &file, &meta)?;
+    result
+}
+
+fn verify_local(path: &Path, file: &File, before: &std::fs::Metadata) -> io::Result<()> {
+    let unchanged = |m: std::fs::Metadata| {
+        m.is_file()
+            && m.dev() == before.dev()
+            && m.ino() == before.ino()
+            && m.len() == before.len()
+            && m.mtime() == before.mtime()
+            && m.mtime_nsec() == before.mtime_nsec()
+            && m.ctime() == before.ctime()
+            && m.ctime_nsec() == before.ctime_nsec()
+    };
+    if !unchanged(file.metadata()?) || !unchanged(std::fs::symlink_metadata(path)?) {
+        return Err(io::Error::other("The file changed. Refresh and try again."));
+    }
+    Ok(())
+}
+
+pub(crate) fn image_mime(mime: &str) -> bool {
+    matches!(
+        mime,
+        "image/png"
+            | "image/jpeg"
+            | "image/bmp"
+            | "image/x-bmp"
+            | "image/x-ms-bmp"
+            | "image/gif"
+            | "image/webp"
+    )
+}
+
+fn invalid(reason: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, reason)
+}
+
+fn text_prefix(mut reader: impl Read, cancel: &gio::Cancellable) -> io::Result<Content> {
+    cancel.set_error_if_cancelled().map_err(io::Error::other)?;
+    let mut bytes = vec![0; TEXT_BYTES as usize];
+    reader.read_exact(&mut bytes)?;
+    text(bytes, true)
+}
+
+fn text(mut data: Vec<u8>, partial: bool) -> io::Result<Content> {
+    if partial
+        && let Err(err) = std::str::from_utf8(&data)
+        && err.error_len().is_none()
+    {
+        data.truncate(err.valid_up_to());
+    }
+    let text = String::from_utf8(data).map_err(|_| invalid("Unsupported text encoding."))?;
+    if text
+        .chars()
+        .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+    {
+        return Err(invalid("Unsupported file type."));
+    }
+    Ok(if partial {
+        Content::TextPrefix(text)
+    } else {
+        Content::Text(text)
+    })
 }
 
 // Keep cancellation attached to every backend read, including short reads
@@ -67,7 +134,8 @@ pub(crate) fn thumbnail_candidate(info: &gio::FileInfo) -> bool {
 }
 
 fn remote_length(info: &gio::FileInfo, thumbnail: bool) -> io::Result<u64> {
-    if info.file_type() != gio::FileType::Regular
+    if !info.has_attribute(gio::FILE_ATTRIBUTE_STANDARD_TYPE)
+        || info.file_type() != gio::FileType::Regular
         || info.boolean(gio::FILE_ATTRIBUTE_STANDARD_IS_SYMLINK)
         || crate::read_denied(info)
     {
@@ -81,7 +149,8 @@ fn remote_length(info: &gio::FileInfo, thumbnail: bool) -> io::Result<u64> {
         return Err(io::Error::other("Remote thumbnails are limited to 1 MiB."));
     }
     if bytes > IMAGE_BYTES {
-        return Err(io::Error::other(
+        return Err(io::Error::new(
+            io::ErrorKind::FileTooLarge,
             "Images are limited to 8 MiB and text to 64 KiB.",
         ));
     }
@@ -126,7 +195,13 @@ pub(super) fn remote(
     let stream = file
         .read(Some(cancel))
         .map_err(|_| io::Error::other("Could not open the remote file."))?;
-    let result = render(RemoteReader(&stream, cancel), bytes, cancel, thumbnail);
+    let result = render(
+        RemoteReader(&stream, cancel),
+        bytes,
+        cancel,
+        thumbnail,
+        None,
+    );
     let _ = stream.close(Some(cancel));
     let content = result?;
     let after = query()?;
@@ -141,9 +216,21 @@ fn render(
     bytes: u64,
     cancel: &gio::Cancellable,
     thumbnail: bool,
+    local: Option<&Path>,
 ) -> io::Result<Content> {
+    let known_text = || {
+        !thumbnail
+            && local.is_some_and(|path| {
+                let (mime, _) = gio::content_type_guess(Some(path), None);
+                mime.starts_with("text/") || gio::content_type_is_a(&mime, "text/plain")
+            })
+    };
     if bytes > IMAGE_BYTES {
-        return Err(io::Error::other(
+        if known_text() {
+            return text_prefix(file, cancel);
+        }
+        return Err(io::Error::new(
+            io::ErrorKind::FileTooLarge,
             "Images are limited to 8 MiB and text to 64 KiB.",
         ));
     }
@@ -162,41 +249,71 @@ fn render(
         input.read_exact(&mut prefix)?;
         &prefix
     };
-    let decode_image = |format| {
-        let remaining = input.limit().min(32 * 1024) as usize;
-        let mut stream = header.chain(BufReader::with_capacity(remaining, input));
-        decode(&mut stream, bytes, format, cancel, thumbnail)
-    };
-    if header.starts_with(b"\x89PNG\r\n\x1a\n") {
-        // PNG decoders can allocate the full raster before downscaling.
-        // Reject oversized IHDR dimensions before passing data to the loader.
+    let format = if header.starts_with(b"\x89PNG\r\n\x1a\n") {
         let Some([a, b, c, d, e, f, g, h]) = header.get(16..24) else {
-            return Err(io::Error::other("Incomplete PNG header."));
+            return Err(invalid("Incomplete PNG header."));
         };
-        let width = u32::from_be_bytes([*a, *b, *c, *d]);
-        let height = u32::from_be_bytes([*e, *f, *g, *h]);
-        if u64::from(width) * u64::from(height) > PIXELS as u64 {
-            return Err(io::Error::other("Image exceeds 8 million pixels."));
-        }
-        decode_image("png")
+        formats::dimensions(
+            u32::from_be_bytes([*a, *b, *c, *d]),
+            u32::from_be_bytes([*e, *f, *g, *h]),
+        )?;
+        "png"
     } else if header.starts_with(&[0xff, 0xd8, 0xff]) {
-        decode_image("jpeg")
+        "jpeg"
+    } else if header.starts_with(b"BM") && header.get(6..10) == Some(&[0; 4]) {
+        // BITMAPINFOHEADER includes a signed height at offset 22.
+        if bytes > TEXT_BYTES {
+            let mut bmp = [0; 26];
+            bmp[..24].copy_from_slice(header);
+            input.read_exact(&mut bmp[24..])?;
+            formats::bmp(&bmp)?;
+            let mut stream = bmp
+                .as_slice()
+                .chain(BufReader::with_capacity(32 * 1024, input));
+            return decode(&mut stream, bytes, "bmp", cancel, thumbnail);
+        }
+        formats::bmp(header)?;
+        "bmp"
     } else {
-        if thumbnail || bytes > TEXT_BYTES {
-            return Err(io::Error::other(
-                "Choose a PNG, JPEG or UTF-8 text file up to 64 KiB.",
-            ));
+        let gif = header.starts_with(b"GIF87a") || header.starts_with(b"GIF89a");
+        let webp = header.starts_with(b"RIFF") && header.get(8..12) == Some(b"WEBP");
+        if !gif && !webp {
+            if bytes > TEXT_BYTES && known_text() {
+                return text_prefix(header.chain(input), cancel);
+            }
+            if thumbnail || bytes > TEXT_BYTES {
+                return Err(invalid("Choose a supported image or a UTF-8 text file."));
+            }
+            return text(small, false);
         }
-        let text =
-            String::from_utf8(small).map_err(|_| io::Error::other("Unsupported text encoding."))?;
-        if text
-            .chars()
-            .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
-        {
-            return Err(io::Error::other("Unsupported file type."));
+        // Inspect container boundaries before decoding. Only these two
+        // formats require buffering the compressed data (at most 8 MiB).
+        if bytes > TEXT_BYTES {
+            small.resize(bytes as usize, 0);
+            small[..prefix.len()].copy_from_slice(&prefix);
+            for chunk in small[prefix.len()..].chunks_mut(32 * 1024) {
+                cancel.set_error_if_cancelled().map_err(io::Error::other)?;
+                input.read_exact(chunk)?;
+            }
         }
-        Ok(Content::Text(text))
-    }
+        let format = if gif {
+            formats::first_gif_frame(&mut small)?;
+            "gif"
+        } else {
+            formats::webp(&small)?;
+            "webp"
+        };
+        return decode(
+            &mut small.as_slice(),
+            small.len() as u64,
+            format,
+            cancel,
+            thumbnail,
+        );
+    };
+    let remaining = input.limit().min(32 * 1024) as usize;
+    let mut stream = header.chain(BufReader::with_capacity(remaining, input));
+    decode(&mut stream, bytes, format, cancel, thumbnail)
 }
 
 fn decode(
@@ -206,12 +323,17 @@ fn decode(
     cancel: &gio::Cancellable,
     thumbnail: bool,
 ) -> io::Result<Content> {
-    let loader = PixbufLoader::with_type(format).map_err(io::Error::other)?;
+    let loader = PixbufLoader::with_type(format).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::Unsupported,
+            format!("No {format} decoder is installed."),
+        )
+    })?;
     let oversized = Rc::new(Cell::new(false));
     loader.connect_size_prepared({
         let oversized = oversized.clone();
         move |loader, width, height| {
-            if i64::from(width) * i64::from(height) > PIXELS {
+            if width <= 0 || height <= 0 || i64::from(width) * i64::from(height) > PIXELS {
                 oversized.set(true);
                 loader.set_size(1, 1);
             } else if thumbnail && width.max(height) > 128 {
@@ -231,13 +353,13 @@ fn decode(
                 }
                 break;
             }
-            let count = chunk.len();
+            let count = chunk.len().min(32 * 1024);
             remaining -= count as u64;
-            let written = loader.write(chunk);
+            let written = loader.write(&chunk[..count]);
             if oversized.get() {
-                return Err(io::Error::other("Image exceeds 8 million pixels."));
+                return Err(invalid("Image exceeds 8 million pixels."));
             }
-            written.map_err(io::Error::other)?;
+            written.map_err(|_| invalid("Invalid image."))?;
             input.consume(count);
         }
         Ok(())
@@ -245,14 +367,24 @@ fn decode(
     // PixbufLoader requires close even if reading was cancelled or failed.
     let finished = loader.close();
     result?;
-    finished.map_err(io::Error::other)?;
-    let pixbuf = loader
-        .pixbuf()
-        .ok_or_else(|| io::Error::other("Invalid image."))?;
-    if thumbnail && pixbuf.width().max(pixbuf.height()) > 128 {
-        return Err(io::Error::other(
-            "Image decoder did not resize the thumbnail.",
-        ));
+    cancel.set_error_if_cancelled().map_err(io::Error::other)?;
+    if oversized.get() {
+        return Err(invalid("Image exceeds 8 million pixels."));
+    }
+    finished.map_err(|_| invalid("Invalid image."))?;
+    let mut pixbuf = loader.pixbuf().ok_or_else(|| invalid("Invalid image."))?;
+    let (w, h) = (pixbuf.width(), pixbuf.height());
+    formats::dimensions(w as u32, h as u32)?;
+    if thumbnail && w.max(h) > 128 {
+        let size = |d: i32| (d * 128 / w.max(h)).max(1);
+        pixbuf = pixbuf
+            .scale_simple(size(w), size(h), gtk::gdk_pixbuf::InterpType::Bilinear)
+            .ok_or_else(|| io::Error::other("Could not scale image."))?;
+    }
+    if pixbuf.option("orientation").is_some() {
+        pixbuf = pixbuf
+            .apply_embedded_orientation()
+            .ok_or_else(|| invalid("Invalid image orientation."))?;
     }
     Ok(Content::Image(gdk::Texture::for_pixbuf(&pixbuf)))
 }
@@ -275,11 +407,32 @@ mod tests {
     fn rejected_and_cancelled_requests_avoid_read_ahead() {
         let cancel = gio::Cancellable::new();
         let mut data = io::Cursor::new([b'x'; 8192]);
-        assert!(render(&mut data, TEXT_BYTES + 1, &cancel, false).is_err());
+        assert!(render(&mut data, TEXT_BYTES + 1, &cancel, false, None).is_err());
         assert_eq!(data.position(), 24);
         cancel.cancel();
-        assert!(render(&mut data, 24, &cancel, true).is_err());
+        assert!(render(&mut data, 24, &cancel, true, None).is_err());
         assert_eq!(data.position(), 24);
+    }
+
+    #[test]
+    fn local_reads_reject_rewrites_replacements_and_links() {
+        use std::{fs, os::unix::fs::symlink};
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("image");
+        let old = root.path().join("old");
+        fs::write(&path, "old").unwrap();
+        let file = File::open(&path).unwrap();
+        let before = file.metadata().unwrap();
+        verify_local(&path, &file, &before).unwrap();
+        fs::write(&path, "updated").unwrap();
+        assert!(verify_local(&path, &file, &before).is_err());
+        fs::rename(&path, &old).unwrap();
+        let before = file.metadata().unwrap();
+        fs::write(&path, "updated").unwrap();
+        assert!(verify_local(&path, &file, &before).is_err());
+        fs::remove_file(&path).unwrap();
+        symlink(old, &path).unwrap();
+        assert!(verify_local(&path, &file, &before).is_err());
     }
 
     #[test]
@@ -299,7 +452,13 @@ mod tests {
         let pixels = Pixbuf::new(Colorspace::Rgb, false, 8, 8, 8).unwrap();
         pixels.fill(0x00ff00ff);
         let data = pixels.save_to_bufferv("png", &[]).unwrap();
-        let result = render(&data[..], TEXT_BYTES + 1, &gio::Cancellable::new(), true);
+        let result = render(
+            &data[..],
+            TEXT_BYTES + 1,
+            &gio::Cancellable::new(),
+            true,
+            None,
+        );
         assert!(matches!(result, Err(e) if e.to_string() == "Incomplete image."));
     }
 
@@ -334,10 +493,10 @@ mod tests {
         }
         let mut input = OneByte(b"Short reads can happen with any backend.");
         let cancel = gio::Cancellable::new();
-        let result = render(&mut input, 26, &cancel, false);
+        let result = render(&mut input, 26, &cancel, false, None);
         assert!(matches!(result, Ok(Content::Text(s)) if s == "Short reads can happen wit"));
         assert_eq!(input.0, b"h any backend.");
-        assert!(render(&mut input, 42, &cancel, false).is_err());
+        assert!(render(&mut input, 42, &cancel, false, None).is_err());
     }
 
     #[test]

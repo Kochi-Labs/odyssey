@@ -247,7 +247,10 @@ Use the checkboxes or enter three octal digits, such as `750` for full owner acc
 
 Only the owner or an administrator can edit local permissions. Odyssey checks identity, ownership and the current mode before saving and verifies the result afterward. If the item changed or the result is uncertain, reopen **Properties** to review the latest permissions. Symbolic links show their target without offering permission edits.
 
-Press **Alt+P** in the file list or choose **Preview** to toggle a pane that follows the selection. It reads local and remote UTF-8 text up to 64 KiB and PNG or JPEG images up to 8 MiB and 8 million pixels. Selecting a different file or closing the pane cancels the previous request. Preview skips symbolic links and special files. Remote files need a known size.
+Press **Alt+P** in the file list or choose **Preview** to follow the selection. Changing the selection or closing the pane cancels the previous request. Preview skips symbolic links and special files, rejects incomplete reads and checks for changes during a read. Remote files need a known size.
+
+- **Images** support PNG, JPEG, BMP, the first frame of a GIF and static WebP when the corresponding system decoder is installed. Images are limited to 8 MiB and 8 million pixels. Odyssey applies embedded orientation when available. Use **Fit**, **100%**, **−** and **+** below the image to inspect details without rereading the file.
+- **Text** supports UTF-8 up to 64 KiB. For larger local files with a recognized text type, the pane labels the first 64 KiB as a partial preview and stops at a complete character. Larger remote text files show no preview.
 
 ### Adjust the view
 
@@ -261,7 +264,9 @@ Choose **View → Details Columns…** to show or hide Size, Modified and Type. 
 
 Trash has its own column choices. **Date Deleted** shows when the item entered Trash and sorts by that timestamp. **Original Location** shows its former parent folder, so entries with the same name can be distinguished. A dash means the information is unavailable. Leaving a Trash view sorted by deletion date resets the order to Name.
 
-Choose **View → Icons** for a grid of files. Turn on **View → Image Thumbnails** to see PNG and JPEG images up to 8 MiB locally or 1 MiB remotely, with an 8 million pixel limit. Local and remote thumbnail reads start only when the image area enters the viewport. Themed icons appear immediately and stay in place for unsupported or unreadable images. Known oversized remote thumbnails are skipped before opening a stream. Preview discards incomplete reads and files whose reported revision changed during the read. Scrolling away, changing folders or switching off thumbnails cancels pending requests. Two workers decode images in the background. The local in-memory cache holds up to 96 thumbnails of at most 128 × 128 pixels each (6 MiB of pixel data).
+Choose **View → Icons** and turn on **View → Image Thumbnails** for local images. Thumbnails use the same formats and pixel limit as Preview. Choose **Remote Thumbnails (1 MiB each)** separately for a network folder. That choice resets when you change folders or the connection becomes unavailable. Odyssey keeps remote images out of the thumbnail cache.
+
+Reads start when an image enters the viewport. Scrolling away or switching off thumbnails cancels work that no visible tile needs. Two background workers share duplicate local requests. The in-memory cache keeps up to 96 recently used local results, including failed decodes of malformed images. Each thumbnail is at most 128 × 128 pixels, for up to 6 MiB of cached pixel data. Unreadable or unsupported files keep their themed icons.
 
 On GTK 4.18.6 under Xvfb, a launch with 100,000 PNG filenames (50,000 hard links to each of two files) produced zero inotify access events on either file through 500 ms after the first populated frame. Opening **Icons** kept the count at zero for another 800 ms. Enabling **Image Thumbnails** generated an access event within 800 ms.
 
@@ -269,7 +274,7 @@ On GTK 4.18.6 under Xvfb, a launch with 100,000 PNG filenames (50,000 hard links
 
 Select an image and choose **View → Gallery**. The large preview follows the selection. Click a thumbnail or press **Left** or **Right** to move along the filmstrip in the current sort order. Zoom changes the thumbnail size. Choose **View → Details** to return with the same selection.
 
-Gallery uses the same size limits as Preview and shows thumbnails for local PNG and JPEG files. Other entries keep their place in the strip and show a message when selected. Moving on cancels the previous preview. Leaving Gallery releases the large image and keeps your separate **Image Thumbnails** choice for Icons.
+Gallery uses the same image formats, size limits and image controls as Preview. The filmstrip shows local thumbnails automatically. For a network image, choose **Load Remote Preview** to read the selected file. Other entries keep their place in the strip and show a message when selected. Leaving Gallery releases the large image and keeps your separate **Image Thumbnails** choice for Icons.
 
 ### Compare two folders
 

@@ -411,7 +411,9 @@ impl Tile {
         let (mime, _) = gio::content_type_guess(Some(name.as_str()), None);
         self.icon.set_from_gicon(&gio::content_type_get_icon(&mime));
         if (thumbnails || remote)
-            && matches!(mime.as_str(), "image/png" | "image/jpeg")
+            && crate::inspect::image_mime(&mime)
+            && !info.boolean(gio::FILE_ATTRIBUTE_STANDARD_IS_SYMLINK)
+            && !crate::read_denied(&info)
             && info.file_type() == gio::FileType::Regular
             && let Some(file) = info
                 .attribute_object("standard::file")

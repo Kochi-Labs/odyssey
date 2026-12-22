@@ -83,3 +83,59 @@ fn preview_rejects_invalid_text_large_images_and_cancelled_reads() {
     assert!(read().is_err());
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn local_large_text_stops_on_a_character_boundary_and_rejects_binary_data() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("report.txt");
+    let request = gio::Cancellable::new();
+    let content = "x".repeat(65535);
+    fs::write(&path, format!("{content}日")).unwrap();
+    assert!(matches!(preview::read(&path,&request),Ok(Content::TextPrefix(s)) if s==content));
+    assert!(preview::thumbnail(&path, &request).is_err());
+    fs::write(&path, vec![0; 65538]).unwrap();
+    assert!(preview::read(&path, &request).is_err());
+}
+
+#[test]
+fn preview_and_thumbnails_apply_exif_and_detect_images_by_content() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("image");
+    let request = gio::Cancellable::new();
+    let pixels = Pixbuf::new(Colorspace::Rgb, false, 8, 512, 300).unwrap();
+    pixels.fill(0x00ff00ff);
+    let mut data = pixels.save_to_bufferv("jpeg", &[]).unwrap();
+    // EXIF orientation 6 rotates the image clockwise.
+    let exif = b"\xff\xe1\x00\x22Exif\x00\x00II*\x00\x08\x00\x00\x00\x01\x00\x12\x01\x03\x00\x01\x00\x00\x00\x06\x00\x00\x00\x00\x00\x00\x00";
+    data.splice(2..2, exif.iter().copied());
+    fs::write(&path, data).unwrap();
+    assert!(
+        matches!(preview::read(&path,&request),Ok(Content::Image(t)) if (t.width(),t.height())==(300,512))
+    );
+    let thumb = preview::thumbnail(&path, &request).unwrap();
+    assert_eq!((thumb.width(), thumb.height()), (75, 128));
+
+    let bmp = pixels.save_to_bufferv("bmp", &[]).unwrap();
+    fs::write(&path, &bmp).unwrap();
+    let disguised = root.path().join("photo.txt");
+    fs::write(&disguised, &bmp).unwrap();
+    assert!(matches!(
+        preview::read(&disguised, &request),
+        Ok(Content::Image(_))
+    ));
+    let thumb = preview::thumbnail(&path, &request).unwrap();
+    assert_eq!((thumb.width(), thumb.height()), (128, 75));
+    assert!(
+        matches!(preview::read(&path,&request),Ok(Content::Image(t)) if (t.width(),t.height())==(512,300))
+    );
+
+    let gif=b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;";
+    fs::write(&path, gif).unwrap();
+    assert_eq!(preview::thumbnail(&path, &request).unwrap().width(), 1);
+    let webp = glib::base64_decode("UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==");
+    fs::write(&path, webp).unwrap();
+    match preview::thumbnail(&path, &request) {
+        Err(e) if e.kind() == std::io::ErrorKind::Unsupported => (),
+        result => assert_eq!(result.unwrap().width(), 1),
+    }
+}

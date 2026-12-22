@@ -1,10 +1,13 @@
 //! Properties and previews are both requested explicitly. Listing a directory
 //! does not inspect file contents or create preview widgets.
 mod checksum;
+mod image_view;
 mod permissions;
 mod preview;
 mod remote_permissions;
-pub(crate) use preview::{thumbnail, thumbnail_candidate};
+pub(crate) use preview::{image_mime, thumbnail, thumbnail_candidate};
+
+const GALLERY_HINT: &str = "Select a PNG, JPEG, GIF, WebP or BMP image for Gallery.";
 
 pub(crate) fn remote(file: &gio::File) -> bool {
     !file.is_native() && crate::places::remote_folder(&file.uri()).is_ok()
@@ -16,11 +19,15 @@ pub(crate) fn remote_thumbnail(
 ) -> std::io::Result<gdk::Texture> {
     match preview::remote(file, cancel, true)? {
         Content::Image(texture) => Ok(texture),
-        Content::Text(_) => Err(std::io::ErrorKind::InvalidData.into()),
+        Content::Text(_) | Content::TextPrefix(_) => Err(std::io::ErrorKind::InvalidData.into()),
     }
 }
 
-use std::{cell::RefCell, rc::Rc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use gtk::{gdk, gio, glib, prelude::*};
 
@@ -235,6 +242,8 @@ struct Preview {
     panel: gtk::Box,
     view: gtk::ScrolledWindow,
     pending: RefCell<Option<gio::Cancellable>>,
+    current: RefCell<Option<gio::FileInfo>>,
+    last_read: Cell<Option<Instant>>,
 }
 
 impl Drop for Preview {
@@ -281,10 +290,13 @@ impl Preview {
             panel,
             view,
             pending: RefCell::default(),
+            current: RefCell::default(),
+            last_read: Cell::default(),
         }
     }
 
     fn clear(&self) {
+        self.current.take();
         if let Some(request) = self.pending.take() {
             request.cancel();
         }
@@ -295,12 +307,27 @@ impl Preview {
         if !self.panel.is_mapped() {
             return;
         }
-        self.clear();
+        if !directory.is_local() && !crate::network::remote(directory) {
+            self.clear();
+            self.view.set_child(Some(&gtk::Label::new(Some(
+                "Preview unavailable offline. Press F5 to retry.",
+            ))));
+            return;
+        }
         let Some(position) = selected(model) else {
+            self.clear();
             self.view
                 .set_child(Some(&gtk::Label::new(Some("Select one file to preview."))));
             return;
         };
+        // Refresh replaces the FileInfo for a changed item. A sibling edit
+        // or resort can keep the same selected object and its zoom level.
+        let info = model.item(position).and_downcast::<gio::FileInfo>();
+        if info.is_some() && self.current.borrow().as_ref() == info.as_ref() {
+            return;
+        }
+        self.clear();
+        self.current.replace(info);
         let Some(file) = directory.file_at(position).filter(|file| {
             (file.is_native() || remote(file))
                 && directory.may_open(position)
@@ -312,11 +339,10 @@ impl Preview {
             return;
         };
         if self.gallery {
-            let unsupported = "Select a PNG or JPEG image for Gallery.";
             let (mime, _) = gio::content_type_guess(file.basename(), None);
-            if !matches!(mime.as_str(), "image/png" | "image/jpeg") {
+            if !image_mime(&mime) {
                 self.view
-                    .set_child(Some(&gtk::Label::new(Some(unsupported))));
+                    .set_child(Some(&gtk::Label::new(Some(GALLERY_HINT))));
                 return;
             }
         }
@@ -328,12 +354,19 @@ impl Preview {
             load.connect_clicked(glib::clone!(
                 #[weak(rename_to = view)]
                 self.view,
-                move |_| Self::load(&view, file.clone(), true, request.clone())
+                move |_| Self::load(&view, file.clone(), true, request.clone(), false)
             ));
             self.view.set_child(Some(&load));
             return;
         }
-        Self::load(&self.view, file, self.gallery, self.begin());
+        // An isolated selection can load on the next main-loop turn. Delay
+        // only rapid changes so keyboard repeats don't queue a decode per key.
+        let now = Instant::now();
+        let rapid = self
+            .last_read
+            .replace(Some(now))
+            .is_some_and(|last| now.duration_since(last) < Duration::from_millis(90));
+        Self::load(&self.view, file, self.gallery, self.begin(), rapid);
     }
 
     fn begin(&self) -> gio::Cancellable {
@@ -342,13 +375,20 @@ impl Preview {
         request
     }
 
-    fn load(view: &gtk::ScrolledWindow, file: gio::File, gallery: bool, request: gio::Cancellable) {
-        let unsupported = "Select a PNG or JPEG image for Gallery.";
+    fn load(
+        view: &gtk::ScrolledWindow,
+        file: gio::File,
+        gallery: bool,
+        request: gio::Cancellable,
+        rapid: bool,
+    ) {
         view.set_child(Some(&gtk::Label::new(Some("Loading preview…"))));
         let view = view.downgrade();
         glib::spawn_future_local(async move {
             // A burst of arrow keys should start only the last read.
-            glib::timeout_future(Duration::from_millis(80)).await;
+            if rapid {
+                glib::timeout_future(Duration::from_millis(60)).await;
+            }
             if request.is_cancelled() {
                 return;
             }
@@ -368,22 +408,39 @@ impl Preview {
             }
             let Some(view) = view.upgrade() else { return };
             match result {
-                Ok(Ok(Content::Text(_))) if gallery => {
-                    view.set_child(Some(&gtk::Label::new(Some(unsupported))));
+                Ok(Ok(Content::Text(_) | Content::TextPrefix(_))) if gallery => {
+                    view.set_child(Some(&gtk::Label::new(Some(GALLERY_HINT))));
                 }
-                Ok(Ok(Content::Text(text))) => {
+                Ok(Ok(content @ (Content::Text(_) | Content::TextPrefix(_)))) => {
+                    let (text, partial) = match content {
+                        Content::Text(text) => (text, false),
+                        Content::TextPrefix(text) => (text, true),
+                        _ => unreachable!(),
+                    };
                     let widget = gtk::TextView::builder()
                         .editable(false)
                         .monospace(true)
                         .wrap_mode(gtk::WrapMode::WordChar)
                         .build();
                     widget.buffer().set_text(&text);
-                    view.set_child(Some(&widget));
+                    if partial {
+                        let content = gtk::Box::new(gtk::Orientation::Vertical, 4);
+                        let note = gtk::Label::new(Some("Partial preview · first 64 KiB"));
+                        note.add_css_class("dim-label");
+                        content.append(&note);
+                        let scroll = gtk::ScrolledWindow::builder()
+                            .vexpand(true)
+                            .hscrollbar_policy(gtk::PolicyType::Never)
+                            .child(&widget)
+                            .build();
+                        content.append(&scroll);
+                        view.set_child(Some(&content));
+                    } else {
+                        view.set_child(Some(&widget));
+                    }
                 }
                 Ok(Ok(Content::Image(texture))) => {
-                    let picture = gtk::Picture::for_paintable(&texture);
-                    picture.set_alternative_text(name.as_deref());
-                    view.set_child(Some(&picture));
+                    image_view::show(&view, texture, name.as_deref());
                 }
                 result => {
                     let message = result.ok().and_then(Result::err).map_or_else(
@@ -477,14 +534,35 @@ pub(super) fn install(
         body,
         move |dir| {
             let gallery = gallery_active(&mode);
-            toggle.set_enabled(
-                !gallery && (dir.is_local() || dir.file().as_ref().is_some_and(remote)),
-            );
+            toggle.set_enabled(!gallery && (dir.is_local() || crate::network::remote(dir)));
             if !dir.is_local()
                 && !gallery
                 && let Some(panel) = preview.take()
             {
                 body.remove(&panel.panel);
+            }
+        }
+    ));
+    directory.connect_status_notify(glib::clone!(
+        #[weak]
+        preview,
+        #[weak]
+        toggle,
+        #[weak]
+        mode,
+        #[weak]
+        model,
+        move |dir| {
+            if dir.is_local() {
+                return;
+            }
+            let available = crate::network::remote(dir);
+            // Keep Close Preview usable if a mounted share goes offline.
+            toggle.set_enabled(!gallery_active(&mode) && (available || preview.borrow().is_some()));
+            if let Some(panel) = preview.borrow().as_ref()
+                && (!available || panel.current.borrow().is_none())
+            {
+                panel.update(&model, dir);
             }
         }
     ));
@@ -499,9 +577,10 @@ pub(super) fn install(
         model,
         #[weak]
         directory,
-        move |_, _| {
+        move |action, _| {
             if let Some(panel) = preview.take() {
                 body.remove(&panel.panel);
+                action.set_enabled(directory.is_local() || crate::network::remote(&directory));
                 list.grab_focus();
             } else {
                 let panel = Preview::new(false);
@@ -533,7 +612,7 @@ pub(super) fn install(
                 body.remove(&panel.panel);
             }
             toggle.set_enabled(
-                !gallery && (directory.is_local() || directory.file().as_ref().is_some_and(remote)),
+                !gallery && (directory.is_local() || crate::network::remote(&directory)),
             );
             if gallery {
                 let panel = Preview::new(true);

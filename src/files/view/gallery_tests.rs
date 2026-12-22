@@ -77,7 +77,14 @@ fn gallery_follows_selection_and_releases_images() {
                 })
                 .is_some()
             });
+            // A sibling monitor event must preserve zoom and the original texture.
             let first = preview().unwrap().downgrade();
+            fs::write(folder.join("d.txt"), "unrelated").unwrap();
+            wait_for(|| model.n_items() == 4);
+            fs::remove_file(folder.join("d.txt")).unwrap();
+            wait_for(|| model.n_items() == 3);
+            glib::MainContext::default().block_on(glib::timeout_future(Duration::from_millis(155)));
+            assert!(first.upgrade().is_some() && preview() == first.upgrade());
             for pos in [0, 1, 2, 1, 0] {
                 model.select_item(pos, true);
             }
