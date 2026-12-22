@@ -1,7 +1,85 @@
 //! Build the shortcut reference on demand, using GTK's current window bindings.
-use gtk::{gio, glib, prelude::*};
+mod commands;
+use gtk::{gdk, gio, glib, prelude::*};
+// Keyboard selection keeps text focus in the entry, so GTK won't scroll the
+// list for us. Recheck the selected row when filtering changes its allocation.
+fn reveal(list: &gtk::ListBox, adjustment: &gtk::Adjustment) {
+    if let Some(row) = list.selected_row()
+        && let Some(bounds) = row.compute_bounds(list)
+    {
+        adjustment.clamp_page(bounds.y().into(), (bounds.y() + bounds.height()).into());
+    }
+}
+
+pub(crate) fn wire_picker(
+    dialog: &gtk::Dialog,
+    search: &gtk::SearchEntry,
+    list: &gtk::ListBox,
+    scroll: &gtk::ScrolledWindow,
+) {
+    let adjustment = scroll.vadjustment();
+    adjustment.connect_changed(glib::clone!(
+        #[weak]
+        list,
+        move |adj| reveal(&list, adj)
+    ));
+    // A numeric query may change only the selection, not the list height.
+    list.connect_row_selected(glib::clone!(
+        #[weak]
+        adjustment,
+        move |list, _| reveal(list, &adjustment)
+    ));
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    keys.connect_key_pressed(glib::clone!(
+        #[weak]
+        list,
+        #[upgrade_or]
+        glib::Propagation::Proceed,
+        move |_, key, _, _| {
+            let step = match key {
+                gdk::Key::Down | gdk::Key::KP_Down => 1,
+                gdk::Key::Up | gdk::Key::KP_Up => -1,
+                _ => return glib::Propagation::Proceed,
+            };
+            if let Some(selected) = list.selected_row() {
+                let mut index = selected.index() + step;
+                while index >= 0
+                    && let Some(row) = list.row_at_index(index)
+                {
+                    if row.get_visible() {
+                        list.select_row(Some(&row));
+                        break;
+                    }
+                    index += step;
+                }
+            }
+            glib::Propagation::Stop
+        }
+    ));
+    search.add_controller(keys);
+    search.connect_activate(glib::clone!(
+        #[weak]
+        dialog,
+        move |_| dialog.response(gtk::ResponseType::Accept)
+    ));
+    search.connect_stop_search(glib::clone!(
+        #[weak]
+        dialog,
+        move |_| dialog.response(gtk::ResponseType::Cancel)
+    ));
+    list.connect_row_activated(glib::clone!(
+        #[weak]
+        dialog,
+        move |list, row| {
+            list.select_row(Some(row));
+            dialog.response(gtk::ResponseType::Accept);
+        }
+    ));
+}
 
 pub(super) fn install(app: &gtk::Application, window: &gtk::ApplicationWindow) {
+    commands::install(app, window);
     let guide = gio::SimpleAction::new("shortcut-guide", None);
     guide.connect_activate(glib::clone!(
         #[weak]
@@ -12,23 +90,27 @@ pub(super) fn install(app: &gtk::Application, window: &gtk::ApplicationWindow) {
     app.set_accels_for_action("win.shortcut-guide", &["F1"]);
 }
 
+fn accelerator_labels(app: &gtk::Application, action: &str) -> String {
+    app.accels_for_action(&format!("win.{action}"))
+        .iter()
+        .filter_map(|key| gtk::accelerator_parse(key.as_str()))
+        .map(|(key, mods)| gtk::accelerator_get_label(key, mods).to_string())
+        .collect::<Vec<_>>()
+        .join(" / ")
+}
+
 fn guide_rows(window: &gtk::ApplicationWindow) -> Vec<(String, String)> {
     let app = window.application().expect("browser window");
     let mut rows = Vec::new();
     for action in window.list_actions() {
-        let keys = app.accels_for_action(&format!("win.{action}"));
+        let keys = accelerator_labels(&app, &action);
         if keys.is_empty() {
             continue;
         }
-        let keys = keys
-            .iter()
-            .filter_map(|key| {
-                let (key, mods) = gtk::accelerator_parse(key.as_str())?;
-                Some(gtk::accelerator_get_label(key, mods).to_string())
-            })
-            .collect::<Vec<_>>()
-            .join(" / ");
         let name = match action.as_str() {
+            "commands" => "Find a command".into(),
+            "toggle-places" => "Toggle Places sidebar".into(),
+            "open-terminal" => "Open in Terminal".into(),
             "up" => "Up to parent folder".into(),
             "refresh" => "Refresh folder".into(),
             "show-hidden" => "Show hidden files".into(),

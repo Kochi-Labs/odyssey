@@ -2,7 +2,7 @@
 //! display strings, never identities: two panes may show the same directory.
 use super::{Page, Tab, Tabs};
 use crate::places::library;
-use gtk::{gdk, gio, glib, prelude::*};
+use gtk::{gio, glib, prelude::*};
 use std::rc::{Rc, Weak};
 
 const TITLE: &str = "Search Open Tabs";
@@ -106,16 +106,6 @@ fn populate(tabs: &Tabs, list: &gtk::ListBox) -> Vec<Target> {
     targets
 }
 
-// Keyboard selection keeps text focus in the entry, so GTK won't scroll the
-// list for us. Recheck the selected row when filtering changes its allocation.
-fn reveal(list: &gtk::ListBox, adjustment: &gtk::Adjustment) {
-    if let Some(row) = list.selected_row()
-        && let Some(bounds) = row.compute_bounds(list)
-    {
-        adjustment.clamp_page(bounds.y().into(), (bounds.y() + bounds.height()).into());
-    }
-}
-
 pub(super) fn show(tabs: &Rc<Tabs>, window: &gtk::ApplicationWindow) {
     if let Some(open) = gtk::Window::list_toplevels()
         .into_iter()
@@ -155,18 +145,7 @@ pub(super) fn show(tabs: &Rc<Tabs>, window: &gtk::ApplicationWindow) {
         .vexpand(true)
         .build();
     content.append(&scroll);
-    let adjustment = scroll.vadjustment();
-    adjustment.connect_changed(glib::clone!(
-        #[weak]
-        list,
-        move |adj| reveal(&list, adj)
-    ));
-    // A numeric query may change only the selection, not the list height.
-    list.connect_row_selected(glib::clone!(
-        #[weak]
-        adjustment,
-        move |list, _| reveal(list, &adjustment)
-    ));
+    crate::shortcuts::wire_picker(&dialog, &search, &list, &scroll);
     let targets = Rc::new(populate(tabs, &list));
     let initial = list.selected_row().map(|row| row.index());
     search.connect_changed(glib::clone!(
@@ -198,53 +177,6 @@ pub(super) fn show(tabs: &Rc<Tabs>, window: &gtk::ApplicationWindow) {
             }
             list.select_row(first.as_ref());
             dialog.set_response_sensitive(gtk::ResponseType::Accept, first.is_some());
-        }
-    ));
-    let keys = gtk::EventControllerKey::new();
-    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
-    keys.connect_key_pressed(glib::clone!(
-        #[weak]
-        list,
-        #[upgrade_or]
-        glib::Propagation::Proceed,
-        move |_, key, _, _| {
-            let step = match key {
-                gdk::Key::Down | gdk::Key::KP_Down => 1,
-                gdk::Key::Up | gdk::Key::KP_Up => -1,
-                _ => return glib::Propagation::Proceed,
-            };
-            if let Some(selected) = list.selected_row() {
-                let mut index = selected.index() + step;
-                while index >= 0
-                    && let Some(row) = list.row_at_index(index)
-                {
-                    if row.get_visible() {
-                        list.select_row(Some(&row));
-                        break;
-                    }
-                    index += step;
-                }
-            }
-            glib::Propagation::Stop
-        }
-    ));
-    search.add_controller(keys);
-    search.connect_activate(glib::clone!(
-        #[weak]
-        dialog,
-        move |_| dialog.response(gtk::ResponseType::Accept)
-    ));
-    search.connect_stop_search(glib::clone!(
-        #[weak]
-        dialog,
-        move |_| dialog.response(gtk::ResponseType::Cancel)
-    ));
-    list.connect_row_activated(glib::clone!(
-        #[weak]
-        dialog,
-        move |list, row| {
-            list.select_row(Some(row));
-            dialog.response(gtk::ResponseType::Accept);
         }
     ));
     let tabs = Rc::downgrade(tabs);

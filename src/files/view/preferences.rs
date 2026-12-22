@@ -1,4 +1,5 @@
 //! View preferences are snapshots. Only explicit menu actions write them.
+pub(crate) mod appearance;
 mod grouping;
 
 use std::{

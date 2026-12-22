@@ -142,6 +142,29 @@ impl PageSetup<'_> {
         self.app
             .set_accels_for_action("win.location", &["<Control>l"]);
         actions.add_action(&controls.address.action());
+        let sidebar = gio::SimpleAction::new("toggle-places", None);
+        sidebar.connect_activate(glib::clone!(
+            #[weak(rename_to = places)]
+            controls.places,
+            move |_, _| places.set_active(!places.is_active())
+        ));
+        actions.add_action(&sidebar);
+        self.app.set_accels_for_action("win.toggle-places", &["F9"]);
+        let terminal = gio::SimpleAction::new("open-terminal", None);
+        terminal.connect_activate(glib::clone!(
+            #[weak]
+            directory,
+            #[weak]
+            list,
+            move |_, _| {
+                if let Some(folder) = directory.file().filter(|file| file.is_native()) {
+                    crate::terminal::open(list.upcast_ref(), &folder);
+                }
+            }
+        ));
+        actions.add_action(&terminal);
+        self.app
+            .set_accels_for_action("win.open-terminal", &["<Control><Shift>o"]);
         edit::install(
             self.window,
             actions,
@@ -253,7 +276,14 @@ impl PageSetup<'_> {
                         local || (visible && network::remote(directory)),
                     ),
                     (
-                        &["move-to-trash", "compress", "extract", "find-duplicates"][..],
+                        &[
+                            "move-to-trash",
+                            "compress",
+                            "extract",
+                            "browse-archive",
+                            "find-duplicates",
+                            "open-terminal",
+                        ][..],
                         local,
                     ),
                     (

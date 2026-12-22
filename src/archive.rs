@@ -8,8 +8,10 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
+mod browse;
 mod create;
 mod extract;
+pub(super) use browse::can_browse;
 
 use create::compress;
 use extract::extract;
@@ -250,6 +252,7 @@ pub(super) fn install(
     jobs: &Jobs,
     holding: Rc<Cell<bool>>,
 ) {
+    browse::install(window, actions, directory);
     for (name, extracting) in [("compress", false), ("extract", true)] {
         let action = gio::SimpleAction::new(name, None);
         action.connect_activate(glib::clone!(

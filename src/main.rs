@@ -4,6 +4,7 @@ mod clipboard_file;
 mod columns;
 mod context_menu;
 mod convert;
+mod custom_actions;
 mod directory;
 mod document;
 mod duplicates;
@@ -27,6 +28,7 @@ mod selection;
 mod shortcuts;
 mod siblings;
 mod style;
+mod support;
 mod tabs;
 mod terminal;
 mod transfer;
@@ -64,7 +66,8 @@ fn launch_folder(arg: &std::ffi::OsStr) -> Result<gio::File, &'static str> {
 }
 
 fn main() -> glib::ExitCode {
-    const USAGE: &str = "Usage: odyssey [DIRECTORY | URI | --file-manager1]";
+    const USAGE: &str =
+        "Usage: odyssey [DIRECTORY | URI | --file-manager1 | --version | --diagnostics | --help]";
     let mut args = env::args_os().skip(1);
     let mut initial = args.next();
     // Desktop handlers may receive a URI from another application. Never
@@ -76,6 +79,14 @@ fn main() -> glib::ExitCode {
     if args.next().is_some() {
         eprintln!("{USAGE}");
         return glib::ExitCode::FAILURE;
+    }
+    if !desktop && initial.as_deref() == Some(std::ffi::OsStr::new("--diagnostics")) {
+        println!("{}", support::summary());
+        return glib::ExitCode::SUCCESS;
+    }
+    if !desktop && initial.as_deref() == Some(std::ffi::OsStr::new("--version")) {
+        println!("Odyssey {}", env!("CARGO_PKG_VERSION"));
+        return glib::ExitCode::SUCCESS;
     }
     if !desktop && initial.as_deref() == Some(std::ffi::OsStr::new("--help")) {
         println!(
@@ -155,6 +166,8 @@ fn show_browser_with_id(
     }
     frame_probe::install(&window, &directory);
     shortcuts::install(app, &window);
+    support::install(&window);
+    files::appearance::install(app, &window);
     undo::install(&window, jobs);
     let tabs = tabs::install(app, &window, directory, jobs);
     window.present();

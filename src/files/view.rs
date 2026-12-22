@@ -1,5 +1,6 @@
 //! Display changes update only GTK's bounded set of recycled rows.
 mod preferences;
+pub(crate) use preferences::appearance;
 
 use std::{
     cell::{Cell, RefCell},
@@ -27,6 +28,10 @@ pub(super) enum Mode {
     Compact,
     Icons,
     Gallery,
+}
+
+pub(crate) fn view_modes() -> impl Iterator<Item = (&'static str, &'static str)> {
+    Mode::ALL.into_iter().map(Mode::definition)
 }
 
 impl Mode {
@@ -465,7 +470,11 @@ impl View {
             .append(Some("Details Columns…"), Some("win.columns"));
         let navigation = gio::Menu::new();
         navigation.append(Some("Refresh Folder"), Some("win.refresh"));
+        navigation.append(Some("Toggle Places"), Some("win.toggle-places"));
+        navigation.append(Some("Appearance…"), Some("win.appearance"));
+        navigation.append(Some("Find a Command…"), Some("win.commands"));
         navigation.append(Some("Keyboard Shortcuts"), Some("win.shortcut-guide"));
+        navigation.append(Some("About Odyssey"), Some("win.support"));
         self.menu.append_section(None, &navigation);
         let button = gtk::MenuButton::builder().label("View").build();
         let menu = self.menu.clone();

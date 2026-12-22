@@ -100,3 +100,92 @@ fn navigation_refresh_and_searchable_guide() {
         },
     );
 }
+
+#[test]
+#[ignore = "requires a GTK display and private D-Bus session"]
+fn commands_filter_and_activate_enabled_actions_and_appearance_persists() {
+    in_private_trash_session(
+        "shortcuts::tests::commands_filter_and_activate_enabled_actions_and_appearance_persists",
+        |home| {
+            gtk::init().unwrap();
+            let app = gtk::Application::builder()
+                .application_id("io.github.kochi_labs.Odyssey.CommandsTest")
+                .flags(gio::ApplicationFlags::NON_UNIQUE)
+                .build();
+            app.register(gio::Cancellable::NONE).unwrap();
+            let folder = home.join("Folder");
+            fs::create_dir(&folder).unwrap();
+            fs::write(folder.join("a.txt"), "demo").unwrap();
+            let open = || {
+                let dir = crate::Directory::for_folder(&gio::File::for_path(&folder));
+                crate::show_browser(&app, dir.clone(), &Default::default());
+                let win = app
+                    .active_window()
+                    .and_downcast::<gtk::ApplicationWindow>()
+                    .unwrap();
+                wait_for(|| dir.is_ready() && win.is_mapped() && win.has_css_class("od-loaded"));
+                win
+            };
+            let window = open();
+            let root = window.upcast_ref::<gtk::Widget>();
+            let dialog = |title: &str| {
+                gtk::Window::list_toplevels()
+                    .into_iter()
+                    .filter_map(|w| w.downcast::<gtk::Dialog>().ok())
+                    .find(|d| d.title().as_deref() == Some(title) && d.is_visible())
+                    .unwrap()
+            };
+            assert_eq!(
+                app.actions_for_accel("<Control><Shift>p")[0],
+                "win.commands"
+            );
+            root.activate_action("win.commands", None).unwrap();
+            let picker = dialog("Find a Command");
+            let input = find(picker.upcast_ref(), &|_: &gtk::SearchEntry| true).unwrap();
+            let list = find(picker.upcast_ref(), &|_: &gtk::ListBox| true).unwrap();
+            input.set_text("delete permanently");
+            assert!(list.selected_row().is_none());
+            input.emit_activate();
+            assert!(picker.is_visible());
+            for key in ["Ctrl+R", "F5", "Ctrl+Tab"] {
+                input.set_text(key);
+                assert!(list.selected_row().is_some(), "No command found for {key}");
+            }
+            input.set_text("compact VIEW");
+            assert!(list.selected_row().is_some());
+            input.emit_activate();
+            wait_for(|| window.action_state("view") == Some("compact".to_variant()));
+            root.activate_action("win.commands", None).unwrap();
+            let picker = dialog("Find a Command");
+            let input = find(picker.upcast_ref(), &|_: &gtk::SearchEntry| true).unwrap();
+            input.set_text("appearance");
+            input.emit_activate();
+            let settings = dialog("Appearance");
+            wait_for(|| settings.is_sensitive());
+            let check = find(settings.upcast_ref(), &|b: &gtk::CheckButton| {
+                b.label().is_some_and(|s| s.contains("contrast"))
+            })
+            .unwrap();
+            check.set_active(true);
+            settings.response(gtk::ResponseType::Accept);
+            wait_for(|| window.has_css_class("od-contrast"));
+            assert_eq!(
+                fs::read_to_string(gtk::glib::user_config_dir().join("odyssey/views/appearance"))
+                    .unwrap(),
+                "v1 8\n"
+            );
+            let second = open();
+            assert!(second.has_css_class("od-contrast"));
+            root.activate_action("win.appearance", None).unwrap();
+            let reset = dialog("Appearance");
+            wait_for(|| reset.is_sensitive());
+            reset.response(gtk::ResponseType::Other(1));
+            reset.response(gtk::ResponseType::Accept);
+            wait_for(|| {
+                !window.has_css_class("od-contrast") && !second.has_css_class("od-contrast")
+            });
+            second.close();
+            window.close();
+        },
+    );
+}

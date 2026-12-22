@@ -354,8 +354,12 @@ impl FileMenu {
                     if selected.size() > 1 || directory.is_regular_file_at(selected.minimum()) {
                         menu.append(Some("Copy Files To…"), Some("win.copy-files-to"));
                     }
+                    crate::custom_actions::offer(&actions, &menu, list, directory, &selected);
                     menu.append(Some("Compress Selection…"), Some("win.compress"));
                     if selected.size() == 1 && directory.is_regular_file_at(selected.minimum()) {
+                        if crate::archive::can_browse(directory, selected.minimum()) {
+                            menu.append(Some("Browse Archive…"), Some("win.browse-archive"));
+                        }
                         menu.append(Some("Extract to Folder…"), Some("win.extract"));
                     }
                     menu.append(Some("Move to Trash"), Some("win.move-to-trash"));
