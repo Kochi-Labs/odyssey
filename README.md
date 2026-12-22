@@ -773,6 +773,13 @@ To measure whole-laptop energy, unplug the laptop, keep display brightness and b
 
 Gross joules per launch equal the discharge in µWh times 0.0036 divided by the number of launches. The incremental estimate subtracts the average idle power times seconds per launch. The JSON includes raw discharge, duration, observed step size and the half-range between idle estimates. That range reflects idle drift only. Background activity, counter quantization and sensor lag can still affect the estimate. Repeat the run and compare the spread. The tool rejects observed power transitions, increasing energy, long sampling gaps and short or coarse measurements. Increase the launch count if the active window is under 60 seconds.
 
+On the Core Ultra 5 125H laptop, the [raw stress measurements](https://github.com/Kochi-Labs/odyssey/pull/244#issuecomment-7938265829) for release `c6b320a` used a discharging battery and 60 seconds of idle sampling on each side of each workload. The observed counter step was 10,000 µWh (36 J). The report divides that step by the launch count in `work_step_j_per_launch`.
+
+- **1,000 files, 1,000 launches** took 179.28 s and consumed 1.85 Wh. Each cycle used **6.66 J** gross. Subtracting an estimated 5.59 J at idle leaves **1.07 J** incremental, with an idle half-range of 0.215 J and a counter step equivalent to 0.036 J per cycle.
+- **100,000 files, 500 launches** took 89.79 s and consumed 0.95 Wh. Each cycle used **6.84 J** gross. Subtracting 6.03 J at idle leaves **0.81 J** incremental, with an idle half-range of 0.108 J and a counter step equivalent to 0.072 J per cycle.
+
+Idle power averaged 31.17 W and 33.57 W respectively. These single series describe the whole laptop under different background loads. They cannot establish which folder size costs more energy or isolate Odyssey's own consumption.
+
 To measure other installed file managers, repeat these commands with each folder size.
 
 ```sh
