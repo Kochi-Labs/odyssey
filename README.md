@@ -211,9 +211,16 @@ The search command measures the recursive walker with zero, sparse and full matc
 
 ### Browse in tabs
 
-Open the **Tabs** menu or press **Ctrl+T** to open the current location in another tab. Select a folder and press **Ctrl+Enter** or choose **Open in New Tab** from its context menu. Switch with **Ctrl+Tab** and **Ctrl+Shift+Tab**, or **Ctrl+Page Down** and **Ctrl+Page Up**. Each tab keeps its own history, selection, filter and scroll position. **Ctrl+H** toggles hidden files only in the active pane. Switching tabs restores that tab’s **Show hidden** setting.
+Press **Ctrl+T** to open the current location in a new tab. Use **Ctrl+Enter** on a selected folder to open it in a new tab, or middle-click the folder to open it in the background without changing your selection. Both commands are also in the folder's context menu.
 
-**Ctrl+W** closes the active tab and focuses the file list on the right, or the left if there is no tab to the right. Closing the only tab closes the window. **Tabs → Reopen Closed Tab** (**Ctrl+Shift+T**) opens the last closed location with a fresh listing. Each window remembers up to ten locations for the current session. If a folder has disappeared, the reopened tab displays a read error. Use **Up** or **Places** to choose another folder.
+Each tab keeps its own history, selection, filter and scroll position. **Ctrl+H** toggles hidden files only in the active pane.
+
+- **Find a tab or pane** with **Ctrl+Shift+A** or **Tabs → Search Open Tabs**. Type a folder name, part of its path or a tab number. Both sides of a split appear separately. Use the arrow keys and **Enter** to switch, or **Escape** to cancel.
+- **Jump directly** with **Alt+1** through **Alt+8**. **Alt+9** selects the last tab. Cycle with **Ctrl+Tab** and **Ctrl+Shift+Tab**, or **Ctrl+Page Down** and **Ctrl+Page Up**.
+- **Reorder tabs** by dragging a tab or pressing **Ctrl+Shift+Page Up** or **Ctrl+Shift+Page Down**. Numbered shortcuts follow the visible order.
+- **Close a tab** with a middle-click on its label, or close the active tab with **Ctrl+W**. Closing the last tab closes the window.
+
+**Ctrl+Shift+T** or **Tabs → Reopen Closed Tab** restores the tab near its original position. A split tab returns with both locations and the previously focused pane. Each restored pane gets a fresh listing, its own Back and Forward history, filter and hidden-file setting. Column View reopens at the focused folder. Each window remembers up to ten closed tabs in memory. If a folder has disappeared, use **Up** or **Places** from the error view.
 
 ### Properties and preview
 
@@ -252,6 +259,8 @@ Select an image and choose **View → Gallery**. The large preview follows the s
 Gallery uses the same size limits as Preview and shows thumbnails for local PNG and JPEG files. Other entries keep their place in the strip and show a message when selected. Moving on cancels the previous preview. Leaving Gallery releases the large image and keeps your separate **Image Thumbnails** choice for Icons.
 
 ### Compare two folders
+
+To keep a source folder visible while browsing a subfolder, select the subfolder and press **Ctrl+Alt+Enter** or choose **Open Folder in Other Pane**. Odyssey creates a split if needed, then focuses the destination. In an existing split, use **Alt+Left** in the destination pane to return to its previous location.
 
 Press **F3** or choose **Tabs → Split View** to open a second pane at the current folder. Click a pane or press **F6** to switch. The highlighted heading and line above the active pane show where toolbar buttons and file shortcuts apply. Each pane keeps its own selection, filter and navigation history.
 

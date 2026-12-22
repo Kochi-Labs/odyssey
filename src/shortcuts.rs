@@ -35,6 +35,8 @@ fn guide_rows(window: &gtk::ApplicationWindow) -> Vec<(String, String)> {
             "shortcut-guide" => "Keyboard shortcuts".into(),
             "filter" => "Filter current folder".into(),
             "location" => "Enter folder location".into(),
+            "search-tabs" => "Search open tabs and panes".into(),
+            "open-folder-other-pane" => "Open folder in other pane".into(),
             other => {
                 let mut title = other.replace('-', " ");
                 title[..1].make_ascii_uppercase();
@@ -43,6 +45,10 @@ fn guide_rows(window: &gtk::ApplicationWindow) -> Vec<(String, String)> {
         };
         rows.push((name, keys));
     }
+    // Numbered actions have targets, so the unparameterized window
+    // action above doesn't carry the bindings.
+    rows.push(("Jump to tab 1–8".into(), "Alt+1–8".into()));
+    rows.push(("Jump to last tab".into(), "Alt+9".into()));
     // These commands are scoped to file widgets and their key controllers.
     for (name, keys) in [
         ("Copy selected files", "Ctrl+C"),

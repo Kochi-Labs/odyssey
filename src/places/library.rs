@@ -261,7 +261,7 @@ fn copyable_location(uri: &str) -> Option<glib::GString> {
     Some(super::location::remote_uri(uri).ok()?.to_str())
 }
 
-fn label_for_uri(uri: &str) -> String {
+pub(crate) fn label_for_uri(uri: &str) -> String {
     let Some(parsed) = parsed_location(uri) else {
         return "Private file location".into();
     };

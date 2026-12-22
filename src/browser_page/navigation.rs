@@ -125,7 +125,9 @@ impl PageSetup<'_> {
                             .basename()
                             .filter(|name| name.file_name().is_some())
                             .map(glib::filename_display_name)
-                            .unwrap_or_else(|| folder.uri());
+                            .unwrap_or_else(|| {
+                                places::library::label_for_uri(&folder.uri()).into()
+                            });
                         title.set_label(&name);
                     } else if let Some(path) = folder.path() {
                         if path.parent().is_none() {

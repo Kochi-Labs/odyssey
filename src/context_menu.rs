@@ -21,7 +21,7 @@ impl FileMenu {
         self.rows.borrow().len()
     }
 
-    fn row_at(&self, widget: &gtk::Widget) -> Option<(u32, gtk::Widget)> {
+    pub(super) fn row_at(&self, widget: &gtk::Widget) -> Option<(u32, gtk::Widget)> {
         // Treat a heading like the background for context menus and transfers.
         if widget.has_css_class("odyssey-group-heading") {
             return None;
@@ -221,6 +221,14 @@ impl FileMenu {
                 menu.append_item(&open);
                 if kind == Some(gio::FileType::Directory) {
                     menu.append(Some("Open in New Tab"), Some("win.open-folder-tab"));
+                    menu.append(
+                        Some("Open in Background Tab"),
+                        Some("win.open-background-tab"),
+                    );
+                    menu.append(
+                        Some("Open Folder in Other Pane"),
+                        Some("win.open-folder-other-pane"),
+                    );
                     menu.append(
                         Some("Open Folder in New Window"),
                         Some("win.open-folder-window"),
