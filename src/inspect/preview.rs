@@ -50,7 +50,7 @@ fn load(path: &Path, cancel: &gio::Cancellable, thumbnail: bool) -> io::Result<C
     result
 }
 
-fn verify_local(path: &Path, file: &File, before: &std::fs::Metadata) -> io::Result<()> {
+pub(super) fn verify_local(path: &Path, file: &File, before: &std::fs::Metadata) -> io::Result<()> {
     let unchanged = |m: std::fs::Metadata| {
         m.is_file()
             && m.dev() == before.dev()

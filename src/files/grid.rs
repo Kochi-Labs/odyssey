@@ -376,7 +376,8 @@ impl Tile {
         });
         if !visible {
             if self.request.take().is_some() {
-                self.icon.set_icon_name(Some("image-x-generic"));
+                let (mime, _) = gio::content_type_guess(Some(info.display_name().as_str()), None);
+                self.icon.set_from_gicon(&gio::content_type_get_icon(&mime));
             }
         } else if self.request.borrow().is_none() {
             let Some(request) = thumbnails::request(info, file, &self.icon) else {
@@ -411,15 +412,17 @@ impl Tile {
         let (mime, _) = gio::content_type_guess(Some(name.as_str()), None);
         self.icon.set_from_gicon(&gio::content_type_get_icon(&mime));
         if (thumbnails || remote)
-            && crate::inspect::image_mime(&mime)
             && !info.boolean(gio::FILE_ATTRIBUTE_STANDARD_IS_SYMLINK)
             && !crate::read_denied(&info)
             && info.file_type() == gio::FileType::Regular
             && let Some(file) = info
                 .attribute_object("standard::file")
                 .and_downcast::<gio::File>()
-            && ((thumbnails && file.is_native())
+            && ((thumbnails
+                && file.is_native()
+                && (crate::inspect::image_mime(&mime) || crate::inspect::desktop_thumbnail(&mime)))
                 || (remote
+                    && crate::inspect::image_mime(&mime)
                     && crate::inspect::thumbnail_candidate(&info)
                     && crate::inspect::remote(&file)))
         {

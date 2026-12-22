@@ -40,7 +40,7 @@ pub(super) fn ownership(info: &gio::FileInfo) -> [(&'static str, String); 2] {
 }
 
 #[derive(Clone, Copy)]
-struct Identity {
+pub(super) struct Identity {
     device: u64,
     inode: u64,
     owner: u32,
@@ -48,7 +48,7 @@ struct Identity {
 }
 
 impl Identity {
-    fn from_info(info: &gio::FileInfo) -> Option<Self> {
+    pub(super) fn from_info(info: &gio::FileInfo) -> Option<Self> {
         ["unix::device", "unix::inode", "unix::uid", "unix::gid"]
             .iter()
             .all(|name| info.has_attribute(name))
@@ -60,7 +60,7 @@ impl Identity {
             })
     }
 
-    fn check(self, metadata: &Metadata) -> io::Result<()> {
+    pub(super) fn check(self, metadata: &Metadata) -> io::Result<()> {
         if (metadata.is_file() || metadata.is_dir())
             && self.device == metadata.dev()
             && self.inode == metadata.ino()

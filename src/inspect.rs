@@ -1,13 +1,35 @@
 //! Properties and previews are both requested explicitly. Listing a directory
 //! does not inspect file contents or create preview widgets.
+mod attributes;
 mod checksum;
 mod image_view;
 mod permissions;
 mod preview;
 mod remote_permissions;
-pub(crate) use preview::{image_mime, thumbnail, thumbnail_candidate};
+mod thumbnail_cache;
+pub(crate) fn desktop_thumbnail(mime: &str) -> bool {
+    thumbnail_cache::supports(mime)
+}
+pub(crate) use preview::{image_mime, thumbnail_candidate};
 
-const GALLERY_HINT: &str = "Select a PNG, JPEG, GIF, WebP or BMP image for Gallery.";
+fn cached_type(path: &std::path::Path) -> bool {
+    let (mime, _) = gio::content_type_guess(Some(path), None);
+    desktop_thumbnail(&mime)
+}
+
+pub(crate) fn thumbnail(
+    path: &std::path::Path,
+    cancel: &gio::Cancellable,
+) -> std::io::Result<gdk::Texture> {
+    if cached_type(path) {
+        thumbnail_cache::read(path, cancel)
+    } else {
+        preview::thumbnail(path, cancel)
+    }
+}
+
+const GALLERY_HINT: &str =
+    "Select a PNG, JPEG, GIF, WebP or BMP image, or a local PDF or video with a desktop thumbnail.";
 
 pub(crate) fn remote(file: &gio::File) -> bool {
     !file.is_native() && crate::places::remote_folder(&file.uri()).is_ok()
@@ -206,6 +228,7 @@ fn load_properties(
                 let rows = details(&file, &info);
                 let next_row = checksum::install(&grid, rows.len() as i32, &file, &info);
                 if permissions::supported(&file, &info) {
+                    let next_row = attributes::install(&grid, next_row, &file, &info);
                     permissions::install(&grid, next_row, &file, &info);
                 } else if remote(&file) && !directory.read_only() {
                     remote_permissions::install(
@@ -340,7 +363,7 @@ impl Preview {
         };
         if self.gallery {
             let (mime, _) = gio::content_type_guess(file.basename(), None);
-            if !image_mime(&mime) {
+            if !(image_mime(&mime) || file.is_native() && desktop_thumbnail(&mime)) {
                 self.view
                     .set_child(Some(&gtk::Label::new(Some(GALLERY_HINT))));
                 return;
@@ -392,12 +415,18 @@ impl Preview {
             if request.is_cancelled() {
                 return;
             }
+            let desktop =
+                file.is_native() && file.basename().is_some_and(|name| cached_type(&name));
             let name = file.basename().map(glib::filename_display_basename);
             let cancel = request.clone();
             let result = gio::spawn_blocking(move || {
                 if file.is_native() {
                     let path = file.path().ok_or(std::io::ErrorKind::InvalidInput)?;
-                    preview::read(&path, &cancel)
+                    if desktop {
+                        thumbnail_cache::read(&path, &cancel).map(Content::Image)
+                    } else {
+                        preview::read(&path, &cancel)
+                    }
                 } else {
                     preview::remote(&file, &cancel, false)
                 }
@@ -440,7 +469,14 @@ impl Preview {
                     }
                 }
                 Ok(Ok(Content::Image(texture))) => {
-                    image_view::show(&view, texture, name.as_deref());
+                    let title = name.map(|name| {
+                        if desktop {
+                            format!("Desktop thumbnail · {name}")
+                        } else {
+                            name.to_string()
+                        }
+                    });
+                    image_view::show(&view, texture, title.as_deref());
                 }
                 result => {
                     let message = result.ok().and_then(Result::err).map_or_else(

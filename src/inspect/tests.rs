@@ -139,3 +139,65 @@ fn preview_and_thumbnails_apply_exif_and_detect_images_by_content() {
         result => assert_eq!(result.unwrap().width(), 1),
     }
 }
+
+#[test]
+#[ignore = "requires a GTK display and private D-Bus session"]
+fn local_document_cache_is_opt_in_and_identified_as_a_thumbnail() {
+    crate::tests::in_private_trash_session(
+        "inspect::tests::local_document_cache_is_opt_in_and_identified_as_a_thumbnail",
+        |home| {
+            use crate::tests::{find, wait_for};
+            use rustix::fs::inotify;
+            gtk::init().unwrap();
+            let folder = home.join("documents");
+            fs::create_dir(&folder).unwrap();
+            let path = folder.join("sample.pdf");
+            fs::write(&path, b"not a real PDF").unwrap();
+            let cache = thumbnail_cache::fixture(&path, &glib::user_cache_dir());
+            let reads = inotify::init(inotify::CreateFlags::NONBLOCK).unwrap();
+            inotify::add_watch(&reads, &cache, inotify::WatchFlags::ACCESS).unwrap();
+            let app = gtk::Application::builder()
+                .application_id("io.github.kochi_labs.Odyssey.ThumbnailTests")
+                .flags(gio::ApplicationFlags::NON_UNIQUE)
+                .build();
+            app.register(gio::Cancellable::NONE).unwrap();
+            let dir = Directory::for_folder(&gio::File::for_path(&folder));
+            let page = crate::show_browser(&app, dir.clone(), &Default::default()).initial_page();
+            let win = app.active_window().unwrap();
+            let root = win.upcast_ref::<gtk::Widget>();
+            wait_for(|| dir.n_items() == 1 && page.list.is_mapped());
+            dir.selection_model().select_item(0, true);
+            let mut events = [0; 128];
+            assert_eq!(
+                rustix::io::read(&reads, &mut events),
+                Err(rustix::io::Errno::WOULDBLOCK)
+            );
+            page.list.activate_action("inspect.preview", None).unwrap();
+            wait_for(|| {
+                find(root, &|p: &gtk::Picture| {
+                    p.is_mapped()
+                        && p.alternative_text().as_deref() == Some("Desktop thumbnail · sample.pdf")
+                })
+                .is_some()
+            });
+            assert!(rustix::io::read(&reads, &mut events).unwrap() > 0);
+            page.list.activate_action("inspect.preview", None).unwrap();
+            root.activate_action("win.view", Some(&"icons".to_variant()))
+                .unwrap();
+            wait_for(|| find(root, &|v: &gtk::GridView| v.is_mapped()).is_some());
+            assert_eq!(
+                rustix::io::read(&reads, &mut events),
+                Err(rustix::io::Errno::WOULDBLOCK)
+            );
+            root.activate_action("win.thumbnails", None).unwrap();
+            wait_for(|| {
+                find(root, &|p: &gtk::Image| {
+                    p.is_mapped() && p.paintable().is_some_and(|t| t.intrinsic_width() == 2)
+                })
+                .is_some()
+            });
+            assert!(rustix::io::read(&reads, &mut events).unwrap() > 0);
+            win.close();
+        },
+    );
+}
