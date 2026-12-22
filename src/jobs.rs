@@ -39,6 +39,7 @@ pub(crate) enum Operation {
     DiscardTrash,
     Rename,
     Undo,
+    Redo,
 }
 
 #[derive(Clone, Debug)]
@@ -51,6 +52,7 @@ pub(crate) struct JobSnapshot {
     pub completed: usize,
     pub failed: usize,
     pub interrupted_copy: bool,
+    pub undo_omitted: usize,
     pub current_bytes: Option<(u64, u64)>,
 }
 
@@ -87,7 +89,7 @@ impl CopyIdentity {
 
 enum Publication {
     Progress(Option<(u64, u64)>),
-    Finished(Option<(PathBuf, CopyIdentity)>),
+    Finished(Option<(PathBuf, CopyIdentity)>, usize),
 }
 
 struct Job {
@@ -122,16 +124,16 @@ struct State {
 }
 
 impl State {
-    fn check_undo(&self, expected: &Arc<Batch>) -> io::Result<()> {
+    fn check_history(&self, expected: &Arc<Batch>, redo: bool) -> io::Result<()> {
         // A different window may have submitted work since the review opened.
-        if self.worker_live
-            || !self
-                .undo
-                .latest()
-                .is_some_and(|batch| Arc::ptr_eq(batch, expected))
-        {
+        let latest = if redo {
+            self.undo.latest_redo()
+        } else {
+            self.undo.latest()
+        };
+        if self.worker_live || !latest.is_some_and(|batch| Arc::ptr_eq(batch, expected)) {
             return Err(io::Error::other(
-                "Operations changed. Review the latest Undo before retrying.",
+                "Operations changed. Review the latest history entry before retrying.",
             ));
         }
         Ok(())
@@ -214,12 +216,27 @@ impl Jobs {
             );
         }
         let batch = crate::transfer::Batch::default();
-        self.enqueue_operation(
+        let mut items = items.into_iter();
+        self.submit(
             Operation::MoveTo(destination.clone()),
-            items,
-            move |source, cancel, progress| {
-                batch.transfer(action, source, &destination, cancel, progress)
-            },
+            items.len(),
+            Box::new(move |cancel, progress, undo| {
+                let path = items.next()?;
+                if cancel.load(Ordering::Relaxed) {
+                    return None;
+                }
+                let result = match path.file_name() {
+                    Some(name) => batch.transfer_checked(
+                        &path,
+                        (&destination, name),
+                        cancel,
+                        progress,
+                        crate::transfer::Request::Move(undo),
+                    ),
+                    None => Err(io::ErrorKind::InvalidInput.into()),
+                };
+                Some((path, result, None))
+            }),
         )
     }
 
@@ -291,12 +308,11 @@ impl Jobs {
             };
             let result = match path.file_name() {
                 Some(name) => batch.transfer_checked(
-                    crate::transfer::Action::Copy,
                     &path,
                     (&destination, name),
                     cancel,
                     progress,
-                    Some(&mut verify),
+                    crate::transfer::Request::Copy(Some(&mut verify)),
                 ),
                 None => Err(io::ErrorKind::InvalidInput.into()),
             };
@@ -380,21 +396,44 @@ impl Jobs {
         state.undo.latest().filter(|_| !state.worker_live).cloned()
     }
 
+    pub fn latest_redo(&self) -> Option<Arc<Batch>> {
+        let state = self.0.lock().unwrap();
+        state
+            .undo
+            .latest_redo()
+            .filter(|_| !state.worker_live)
+            .cloned()
+    }
+
     pub fn forget_undo(&self, expected: &Arc<Batch>) -> io::Result<()> {
+        self.forget(expected, false)
+    }
+
+    pub fn forget_redo(&self, expected: &Arc<Batch>) -> io::Result<()> {
+        self.forget(expected, true)
+    }
+
+    fn forget(&self, expected: &Arc<Batch>, redo: bool) -> io::Result<()> {
         let mut state = self.0.lock().unwrap();
-        state.check_undo(expected)?;
-        state.undo.pop();
+        state.check_history(expected, redo)?;
+        state.undo.pop(redo);
         state.notify();
         Ok(())
     }
 
     pub fn undo(&self, expected: &Arc<Batch>) -> io::Result<JobId> {
         let mut state = self.0.lock().unwrap();
-        state.check_undo(expected)?;
-        self.submit_undo(&mut state, expected)
+        state.check_history(expected, false)?;
+        self.submit_history(&mut state, expected)
     }
 
-    fn submit_undo(&self, state: &mut State, expected: &Arc<Batch>) -> io::Result<JobId> {
+    pub fn redo(&self, expected: &Arc<Batch>) -> io::Result<JobId> {
+        let mut state = self.0.lock().unwrap();
+        state.check_history(expected, true)?;
+        self.submit_history(&mut state, expected)
+    }
+
+    fn submit_history(&self, state: &mut State, expected: &Arc<Batch>) -> io::Result<JobId> {
         let queue = Arc::downgrade(&self.0);
         let batch = expected.clone();
         let mut indices = (0..batch.len()).rev();
@@ -403,15 +442,20 @@ impl Jobs {
                 return None;
             }
             let index = indices.next()?;
-            let (path, result) = batch.reverse(index, || {
+            let (path, result) = batch.reverse(index, |inverse| {
                 if let Some(queue) = queue.upgrade() {
-                    queue.lock().unwrap().undo.completed(&batch, index);
+                    queue.lock().unwrap().undo.completed(&batch, index, inverse);
                 }
             });
             Some((path, result, None))
         });
-        let id = self.submit_locked(state, Operation::Undo, expected.len(), next)?;
-        state.undo.begin();
+        let operation = if expected.is_redo() {
+            Operation::Redo
+        } else {
+            Operation::Undo
+        };
+        let id = self.submit_locked(state, operation, expected.len(), next)?;
+        state.undo.begin(expected.is_redo());
         Ok(id)
     }
 
@@ -448,6 +492,7 @@ impl Jobs {
                     completed: 0,
                     failed: 0,
                     interrupted_copy: false,
+                    undo_omitted: 0,
                     current_bytes: None,
                     cancelled: false,
                 },
@@ -470,6 +515,9 @@ impl Jobs {
             Phase::Queued => {
                 job.view.phase = Phase::Finished;
                 job.view.cancelled = true;
+                if matches!(job.view.operation, Operation::Undo | Operation::Redo) {
+                    state.undo.finish();
+                }
                 state.pending.retain(|work| work.id != id);
             }
             Phase::Running => {
@@ -551,12 +599,13 @@ impl Jobs {
             }
             publish_if_due(&mut completed, &mut errors, None);
         }
+        let omitted = batch.omitted();
         self.remember(batch);
         self.progress(
             id,
             &mut completed,
             &mut errors,
-            Publication::Finished(interrupted),
+            Publication::Finished(interrupted, omitted),
         );
     }
 
@@ -574,7 +623,8 @@ impl Jobs {
         job.view.failed = job.errors.len();
         match publication {
             Publication::Progress(bytes) => job.view.current_bytes = bytes,
-            Publication::Finished(interrupted) => {
+            Publication::Finished(interrupted, omitted) => {
+                job.view.undo_omitted = omitted;
                 job.view.current_bytes = None;
                 job.view.interrupted_copy = interrupted.is_some();
                 job.interrupted = interrupted.map(Box::new);
@@ -583,6 +633,9 @@ impl Jobs {
                 job.view.cancelled = job.view.phase == Phase::Cancelling
                     && job.view.completed + job.view.failed < job.view.total;
                 job.view.phase = Phase::Finished;
+                if matches!(job.view.operation, Operation::Undo | Operation::Redo) {
+                    state.undo.finish();
+                }
             }
         }
         state.notify();

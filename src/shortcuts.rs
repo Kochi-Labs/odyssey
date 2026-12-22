@@ -49,8 +49,10 @@ fn guide_rows(window: &gtk::ApplicationWindow) -> Vec<(String, String)> {
     // action above doesn't carry the bindings.
     rows.push(("Jump to tab 1–8".into(), "Alt+1–8".into()));
     rows.push(("Jump to last tab".into(), "Alt+9".into()));
-    // These commands are scoped to file widgets and their key controllers.
+    // These commands are handled by key controllers, outside text editors.
     for (name, keys) in [
+        ("Undo file operation (review)", "Ctrl+Z"),
+        ("Redo file operation (review)", "Ctrl+Shift+Z"),
         ("Copy selected files", "Ctrl+C"),
         ("Cut selected files", "Ctrl+X"),
         ("Paste files", "Ctrl+V"),

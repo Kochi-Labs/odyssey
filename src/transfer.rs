@@ -13,7 +13,10 @@ use std::{
         },
     },
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use rustix::fs::{AtFlags, CWD, RenameFlags, renameat_with, statat};
@@ -28,7 +31,7 @@ pub(crate) enum Action {
 
 #[derive(Default)]
 pub(crate) struct Batch {
-    destination: OnceCell<io::Result<File>>,
+    destination: OnceCell<io::Result<Arc<File>>>,
 }
 
 fn directory(path: &Path, flags: i32) -> io::Result<File> {
@@ -61,8 +64,14 @@ fn publish(source: &Path, target: &Path) -> io::Result<()> {
 
 type VerifySource<'a> = &'a mut dyn FnMut(&Metadata) -> io::Result<()>;
 
+pub(super) enum Request<'a> {
+    Copy(Option<VerifySource<'a>>),
+    Move(&'a mut crate::undo::Batch),
+}
+
 impl Batch {
-    pub(crate) fn transfer(
+    #[cfg(test)]
+    fn transfer(
         &self,
         action: Action,
         source: &Path,
@@ -71,38 +80,28 @@ impl Batch {
         progress: &mut dyn FnMut(u64, u64),
     ) -> io::Result<()> {
         let name = source.file_name().ok_or(io::ErrorKind::InvalidInput)?;
-        self.transfer_as(action, source, destination, name, cancel, progress)
-    }
-
-    fn transfer_as(
-        &self,
-        action: Action,
-        source: &Path,
-        destination: &Path,
-        target_name: &OsStr,
-        cancel: &AtomicBool,
-        progress: &mut dyn FnMut(u64, u64),
-    ) -> io::Result<()> {
-        self.transfer_checked(
-            action,
-            source,
-            (destination, target_name),
-            cancel,
-            progress,
-            None,
-        )
+        let mut undo = crate::undo::Batch::default();
+        let request = match action {
+            Action::Copy => Request::Copy(None),
+            Action::Move => Request::Move(&mut undo),
+        };
+        self.transfer_checked(source, (destination, name), cancel, progress, request)
     }
 
     pub(super) fn transfer_checked(
         &self,
-        action: Action,
         source: &Path,
         (destination, target_name): (&Path, &OsStr),
         cancel: &AtomicBool,
         progress: &mut dyn FnMut(u64, u64),
-        mut verify: Option<VerifySource<'_>>,
+        request: Request<'_>,
     ) -> io::Result<()> {
         check(cancel)?;
+        let original = source;
+        let (mut verify, mut history) = match request {
+            Request::Copy(check) => (check, None),
+            Request::Move(undo) => (None, Some(undo)),
+        };
         let name = source.file_name().ok_or(io::ErrorKind::InvalidInput)?;
         let parent = directory(source.parent().ok_or(io::ErrorKind::InvalidInput)?, 0)?;
         let source = pinned(&parent).join(name);
@@ -112,10 +111,10 @@ impl Batch {
         }
         let out = self
             .destination
-            .get_or_init(|| directory(destination, 0))
+            .get_or_init(|| directory(destination, 0).map(Arc::new))
             .as_ref()
             .map_err(|e| io::Error::new(e.kind(), e.to_string()))?;
-        match statat(out, target_name, AtFlags::SYMLINK_NOFOLLOW) {
+        match statat(out.as_ref(), target_name, AtFlags::SYMLINK_NOFOLLOW) {
             Ok(_) => {
                 return Err(io::Error::new(
                     io::ErrorKind::AlreadyExists,
@@ -126,7 +125,7 @@ impl Batch {
             Err(error) => return Err(error.into()),
         }
 
-        if action == Action::Copy && meta.is_file() {
+        if history.is_none() && meta.is_file() {
             check(cancel)?;
             let (input, opened) = CopyBatch::open_source(
                 &parent,
@@ -151,11 +150,32 @@ impl Batch {
                 "A folder cannot be transferred into itself or a subfolder.",
             ));
         }
-        if action == Action::Move {
+        if let Some(undo) = history.as_deref_mut() {
+            // Pin the source before publication, including dangling symlinks.
+            // Hand off this exact parent and the batch's shared destination,
+            // never freshly opened paths that another process could replace.
+            let item = File::options()
+                .read(true)
+                .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
+                .open(&source)?;
+            if !same_file(&meta, &item.metadata()?) {
+                return Err(io::Error::other("Source changed before moving"));
+            }
             check(cancel)?;
             match publish(&source, &target) {
                 Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {}
-                result => return result,
+                Err(e) => return Err(e),
+                Ok(()) => {
+                    if fs::symlink_metadata(&target).is_ok_and(|m| same_file(&meta, &m)) {
+                        undo.moved(original, destination.join(target_name), parent, out, item);
+                    } else {
+                        undo.omit();
+                        return Err(io::Error::other(
+                            "Move outcome uncertain. Check the source and destination before retrying.",
+                        ));
+                    }
+                    return Ok(());
+                }
             }
         }
 
@@ -166,7 +186,7 @@ impl Batch {
         let mut copy = TreeCopy {
             cancel,
             progress,
-            moving: action == Action::Move,
+            moving: history.is_some(),
             destination: out.metadata()?,
         };
         let manifest = copy.copy(&source, &staged, 0, verify)?;
@@ -186,6 +206,11 @@ impl Batch {
                     ),
                 )
             })?;
+        }
+        // EXDEV moves are copy-and-remove operations. Their new inodes must
+        // never be replayed as renames of the originals.
+        if let Some(undo) = history {
+            undo.omit();
         }
         Ok(())
     }

@@ -329,13 +329,21 @@ Opening Trash starts its GVfs monitor on demand. Additions and removals refresh 
 
 When a restore reaches the worker, it checks the selected file and its Trash record. A download can keep writing through an open file descriptor and still be restored. If another file manager has already restored the item and reused its Trash name, Odyssey reports the stale selection.
 
-### Undo a rename or a move to Trash
+### Undo and redo file operations
 
-Open **Operations** (**Ctrl+J**) when the queue is idle. Choose **Undo Rename** or **Undo Move to Trash**, review the full paths and confirm **Undo**. This works after you navigate away. Only successfully recorded items are listed, even if part of a batch failed or was cancelled.
+Press **Ctrl+Z** to review Undo or **Ctrl+Shift+Z** to review Redo. You can also open **Operations** (**Ctrl+J**) when the queue is idle. Check the paths before confirming. In a text field these shortcuts apply to the text. The history is shared across Odyssey windows and lasts until the app exits.
 
-Odyssey keeps up to 16 operations and 64 items in memory for this session. For a larger Bulk Rename or Trash batch, Undo covers the last 64 recorded items. It checks the original item and parent folder, verifies the Trash record where applicable, and refuses to overwrite a destination. Undo works backward through the batch. If you cancel or a name is occupied, **Retry Undo** lists only the unfinished items. Check **View Errors**, resolve any conflicts, then review the paths again. A restored file stays restored even if removing its Trash metadata fails.
+| Operation | What Undo does |
+| --- | --- |
+| Rename or Bulk Rename | Restores the previous names in reverse order. Redo reapplies them in the original order. |
+| Local Cut and Paste or Move Here on the same filesystem | Moves each item back to its original folder. Edits to the same file travel with it. |
+| Move to Trash | Restores the recorded items. Redo sends them back to Trash and records their new Trash entries. |
 
-**Forget Undo** removes the reviewed history entry without changing any files. Use it to reach an older entry when you no longer need to undo the latest operation. If another window changes the history while the confirmation is open, reopen **Operations** to review the current entry.
+Odyssey checks the item, its parent folders and any Trash record. It refuses to overwrite occupied names. If a conflict or cancellation interrupts a batch, **Retry Undo** or **Retry Redo** shows only the unfinished items. Check **View Errors**, free the name if needed, then review again. Completed items can be reversed separately. A restored file stays restored even if cleaning up its Trash record fails.
+
+Undo and Redo share a limit of 16 operations and 64 items. For a larger batch, Odyssey keeps the last 64 recorded items. **Operations** reports exclusions, including cross-filesystem moves that copied and removed the source. Copies, network transfers and permanent deletion are outside this history. See [Background file operations](#background-file-operations) for copy retries.
+
+A new recorded edit clears ordinary Redo history. A pending **Retry Redo** can survive a rename that frees an occupied name. **Forget Undo** and **Forget Redo** remove the reviewed entry without changing files. If another window changes the history, reopen the review before confirming.
 
 ### Background file operations
 

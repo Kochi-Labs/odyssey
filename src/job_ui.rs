@@ -152,7 +152,11 @@ fn panel(jobs: &Jobs, holding: &Rc<Cell<bool>>) -> gtk::Popover {
     heading.add_css_class("heading");
     content.append(&heading);
     let undo = crate::undo::button(jobs);
-    content.append(&undo.widget);
+    let redo = crate::undo::redo_button(jobs);
+    let history = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    history.append(&undo.widget);
+    history.append(&redo.widget);
+    content.append(&history);
     let list = gtk::Box::new(gtk::Orientation::Vertical, 12);
     let empty = gtk::Label::new(Some("No local operations"));
     list.append(&crate::network::panel());
@@ -178,12 +182,14 @@ fn panel(jobs: &Jobs, holding: &Rc<Cell<bool>>) -> gtk::Popover {
         let list = list.clone();
         let empty = empty.clone();
         let undo = undo.clone();
+        let redo = redo.clone();
         let mut updates = queue.subscribe();
         let handle = glib::spawn_future_local(async move {
             let mut rows = Vec::<(JobId, JobRow)>::new();
             let mut focus_first = true;
             while updates.next().await.is_some() {
                 undo.update(&queue);
+                redo.update(&queue);
                 let snapshots = queue.snapshots();
                 empty.set_visible(snapshots.is_empty());
                 // Job IDs increase on submission. After dismissals, the old
@@ -258,6 +264,7 @@ impl JobRow {
             Operation::DiscardTrash => "Delete from Trash".to_owned(),
             Operation::Rename => "Bulk Rename".to_owned(),
             Operation::Undo => "Undo".to_owned(),
+            Operation::Redo => "Redo".to_owned(),
         };
         let title = gtk::Label::builder()
             .label(&heading)
@@ -356,11 +363,16 @@ impl JobRow {
             Operation::DiscardTrash => "deleted",
             Operation::Rename => "renamed",
             Operation::Undo => "undone",
+            Operation::Redo => "redone",
         };
         let mut message = format!(
             "{state} · {} of {} {verb} · {} failed",
             snapshot.completed, snapshot.total, snapshot.failed,
         );
+        if snapshot.undo_omitted > 0 {
+            use std::fmt::Write;
+            let _ = write!(message, "\nExcluded from Undo: {}", snapshot.undo_omitted);
+        }
         if snapshot.cancelled && matches!(snapshot.operation, Operation::CopyTo(_)) {
             let skipped = snapshot.total.saturating_sub(
                 snapshot.completed + snapshot.failed + usize::from(snapshot.interrupted_copy),

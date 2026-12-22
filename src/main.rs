@@ -155,6 +155,7 @@ fn show_browser_with_id(
     }
     frame_probe::install(&window, &directory);
     shortcuts::install(app, &window);
+    undo::install(&window, jobs);
     let tabs = tabs::install(app, &window, directory, jobs);
     window.present();
     tabs
