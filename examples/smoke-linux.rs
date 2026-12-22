@@ -18,6 +18,8 @@ use std::{
 mod helpers;
 #[path = "smoke-linux/managers.rs"]
 mod managers;
+#[path = "smoke-linux/memory.rs"]
+mod memory;
 #[path = "smoke-linux/stress.rs"]
 mod stress;
 
@@ -721,6 +723,7 @@ fn measure(
     let status = fs::read_to_string(format!("/proc/{pid}/status"))?;
     let resident_mib = memory_mib(&status, "VmRSS:")?;
     let peak_resident_mib = memory_mib(&status, "VmHWM:")?;
+    let settled_memory = memory::snapshot(pid, &status);
 
     let launch_frame = if let Some(log) = &frame_log {
         let uri = gio::File::for_path(folder).uri();
@@ -806,13 +809,13 @@ fn measure(
             })?;
         }
         thread::sleep(Duration::from_secs(1));
-        let returned_rss = memory_mib(
-            &fs::read_to_string(format!("/proc/{pid}/status"))?,
-            "VmRSS:",
-        )?;
+        let returned = fs::read_to_string(format!("/proc/{pid}/status"))?;
+        let returned_rss = memory_mib(&returned, "VmRSS:")?;
+        let returned_memory = memory::snapshot(pid, &returned);
         format!(
             r#",
   "return_resident_mib": {returned_rss:.2},
+  "return_memory": {returned_memory},
   "navigation_to_observed_count_ms": {navigation_ms:.1},
   "navigation_to_first_populated_frame_ms": {navigation_frame_ms:.1},
   "navigation_cpu_s": {navigation_cpu_s:.2},
@@ -852,6 +855,7 @@ fn measure(
   "launch_cpu_s": {launch_cpu_s:.2},
   "resident_mib": {resident_mib:.2},
   "peak_resident_mib": {peak_resident_mib:.2},
+  "settled_memory": {settled_memory},
   "show_hidden_to_observed_count_ms": {show_hidden_ms},
   "up_to_observed_parent_ms": {up_ms},
   "idle_cpu_ticks": {ticks},
