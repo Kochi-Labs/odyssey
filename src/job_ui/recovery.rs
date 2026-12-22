@@ -10,7 +10,7 @@ use gtk::{gio, glib, prelude::*};
 
 use crate::{
     jobs::Jobs,
-    local_recovery::{self, Review},
+    local_recovery::{self, Outcome, Review},
 };
 
 #[derive(Clone)]
@@ -184,6 +184,7 @@ fn render(panel: &gtk::Box, queue: &Queue, error: Option<&str>) {
             let text = label(&details(
                 &record.source,
                 record.target.as_deref(),
+                record.outcome,
                 record.completed,
                 record.failed,
                 record.total,
@@ -248,14 +249,24 @@ fn add_restart(body: &gtk::Box, queue: &Queue, record: &Arc<Review>) {
 fn details(
     source: &Path,
     target: Option<&Path>,
+    outcome: Outcome,
     completed: usize,
     failed: usize,
     total: usize,
 ) -> String {
     let target = target.map_or_else(|| "Trash".to_owned(), |path| format!("{path:?}"));
+    let status = match outcome {
+        Outcome::Unknown => "Current item result unknown",
+        Outcome::Completed => "Current item completed",
+        Outcome::FailedOrInterrupted => {
+            "Current item failed or was interrupted. Check for partial changes."
+        }
+    };
+    let later = total - completed - failed - 1;
     format!(
-        "Current item result unknown\nSource  {source:?}\nRequested destination  {target}\n\
-         Items in job  {total}\nEarlier items · {completed} completed · {failed} failed"
+        "{status}\nSource  {source:?}\nRequested destination  {target}\n\
+         Items in job  {total}\nEarlier items · {completed} completed · {failed} failed\n\
+         Remaining after this item  {later}"
     )
 }
 
@@ -321,18 +332,44 @@ mod tests {
     #[test]
     fn paths_are_quoted_without_losing_bytes_or_injecting_lines() {
         let source = Path::new(OsStr::from_bytes(b"/<b>\n\xff"));
-        let text = details(source, Some(Path::new(r"/to/\n")), 2, 1, 4);
+        let text = details(
+            source,
+            Some(Path::new(r"/to/\n")),
+            Outcome::Completed,
+            2,
+            1,
+            7,
+        );
         assert!(text.contains(r#""/<b>\n\xFF""#));
         assert!(text.contains(r#""/to/\\n""#));
-        assert_eq!(text.lines().count(), 5);
+        assert_eq!(text.lines().count(), 6);
+        assert!(text.contains("Current item completed"));
         assert!(text.contains("Earlier items · 2 completed · 1 failed"));
+        assert!(text.contains("Remaining after this item  3"));
     }
 
     #[test]
     fn trash_has_no_invented_destination_or_success() {
-        let text = details(Path::new("/item"), None, 0, 0, 1);
+        let text = details(Path::new("/item"), None, Outcome::Unknown, 0, 0, 1);
         assert!(text.contains("Current item result unknown"));
         assert!(text.contains("Requested destination  Trash"));
         assert!(text.contains("0 completed · 0 failed"));
+        assert!(text.contains("Remaining after this item  0"));
+    }
+
+    #[test]
+    fn failed_items_warn_about_partial_changes() {
+        let text = details(
+            Path::new("/item"),
+            None,
+            Outcome::FailedOrInterrupted,
+            0,
+            0,
+            2,
+        );
+        assert!(
+            text.contains("Current item failed or was interrupted. Check for partial changes.")
+        );
+        assert!(text.contains("Remaining after this item  1"));
     }
 }

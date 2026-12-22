@@ -12,6 +12,7 @@ use std::{
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
 };
+pub(crate) use store::Outcome;
 use store::Record;
 
 fn root() -> PathBuf {
@@ -36,6 +37,8 @@ pub(crate) struct Review {
     pub operation: &'static str,
     pub source: PathBuf,
     pub target: Option<PathBuf>,
+    pub outcome: Outcome,
+    // These counts exclude the recorded item.
     pub completed: usize,
     pub failed: usize,
     pub total: usize,
@@ -87,12 +90,14 @@ impl Review {
         {
             return None;
         }
-        // Older records and paths that are safe to display but ambiguous to
-        // replay remain available for a manual inspection.
+        // Once the worker has reported a result, the copy is review-only
+        // even if the destination has since disappeared.
+        let outcome = handle.outcome;
         let restart = restart.filter(|_| {
-            target
-                .as_ref()
-                .is_some_and(|dest| restart::valid_paths(&source, dest))
+            outcome == Outcome::Unknown
+                && target
+                    .as_ref()
+                    .is_some_and(|dest| restart::valid_paths(&source, dest))
         });
         Some(Self {
             handle,
@@ -100,6 +105,7 @@ impl Review {
             operation,
             source,
             target,
+            outcome,
             total,
             completed,
             failed,
@@ -230,6 +236,11 @@ impl Journal {
     }
 
     pub fn outcome(&mut self, success: bool) {
+        if let Some(record) = &mut self.record
+            && record.settle(success).is_err()
+        {
+            self.disable();
+        }
         if success {
             self.completed += 1;
         } else {
