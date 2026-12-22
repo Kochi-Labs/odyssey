@@ -19,6 +19,7 @@ enum Order {
 // run. Limit the number of comparisons on the hot forward lookup path.
 const MAX_RUNS: usize = 32;
 
+#[derive(Clone)]
 struct Run {
     entries: Range<usize>,
     skipped: usize,
@@ -75,59 +76,69 @@ impl VisibleRows {
         let Some(second) = next_run(&mut positions) else {
             return Self::flat(Order::Range(first));
         };
-        let Some(third) = next_run(&mut positions) else {
+        if positions.peek().is_none() {
             return Self::flat(Order::Split(first, second));
-        };
-        // Avoid a second allocation for short lists and fragmented matches.
-        if first.len() + second.len() + third.len() < 128 {
-            return Self::indexed(first.chain(second).chain(third).chain(positions), 0);
         }
-        let mut runs = Vec::with_capacity(4);
-        let mut visible = 0;
-        for entries in [first, second, third]
-            .into_iter()
-            .chain(std::iter::from_fn(|| next_run(&mut positions)))
-            .take(MAX_RUNS)
-        {
-            let skipped = entries.start - visible;
-            visible += entries.len();
-            runs.push(Run { entries, skipped });
-        }
-        if positions.peek().is_none() && visible >= runs.len() * size_of::<Run>() / size_of::<u32>()
-        {
-            return Self::flat(Order::Runs(runs.into_boxed_slice()));
-        }
-        let capacity = visible + positions.size_hint().0;
-        Self::indexed(
-            runs.into_iter()
-                .flat_map(|run| run.entries)
-                .chain(positions),
-            capacity,
-        )
-    }
-
-    fn indexed(mut indices: impl Iterator<Item = usize>, minimum: usize) -> Self {
-        let mut entries = Vec::with_capacity(minimum.max(indices.size_hint().0));
-        // Let chained ranges and filters use their optimized inner loops.
-        if let Err(index) = indices.try_for_each(|index| {
-            entries.push(u32::try_from(index).map_err(|_| index)?);
-            Ok::<_, usize>(())
-        }) {
-            let entries = entries
+        // Keep the larger scratch space off the common one- and two-run path.
+        #[inline(never)]
+        fn fragmented(
+            first: Range<usize>,
+            second: Range<usize>,
+            mut positions: std::iter::Peekable<impl Iterator<Item = usize>>,
+        ) -> VisibleRows {
+            let mut runs = [const {
+                Run {
+                    entries: 0..0,
+                    skipped: 0,
+                }
+            }; MAX_RUNS];
+            let mut visible = 0;
+            let mut count = 0;
+            for entries in [first, second]
                 .into_iter()
-                .map(|v| v as usize)
-                .chain([index])
-                .chain(indices)
-                .collect();
-            return Self::flat(Order::Wide(Table {
+                .chain(std::iter::from_fn(|| next_run(&mut positions)))
+                .take(MAX_RUNS)
+            {
+                let skipped = entries.start - visible;
+                visible += entries.len();
+                runs[count] = Run { entries, skipped };
+                count += 1;
+                // Stop sampling early for highly fragmented matches.
+                if count == 3 && visible < 128 {
+                    break;
+                }
+            }
+            let prefix = &runs[..count];
+            if positions.peek().is_none() && visible >= size_of_val(prefix) / size_of::<u32>() {
+                return VisibleRows::flat(Order::Runs(prefix.into()));
+            }
+            let mut entries = Vec::with_capacity(visible + positions.size_hint().0);
+            let mut indices = prefix
+                .iter()
+                .flat_map(|run| run.entries.clone())
+                .chain(positions);
+            // Let chained ranges and filters use their optimized inner loops.
+            if let Err(index) = indices.try_for_each(|index| {
+                entries.push(u32::try_from(index).map_err(|_| index)?);
+                Ok::<_, usize>(())
+            }) {
+                let entries = entries
+                    .into_iter()
+                    .map(|v| v as usize)
+                    .chain([index])
+                    .chain(indices)
+                    .collect();
+                return VisibleRows::flat(Order::Wide(Table {
+                    entries,
+                    positions: Vec::new(),
+                }));
+            }
+            VisibleRows::flat(Order::Compact(Table {
                 entries,
                 positions: Vec::new(),
-            }));
+            }))
         }
-        Self::flat(Order::Compact(Table {
-            entries,
-            positions: Vec::new(),
-        }))
+        fragmented(first, second, positions)
     }
 
     /// Sections must partition the snapshot's indices. Filtering happens
