@@ -1,4 +1,5 @@
 //! Exchange validated file URIs. Keep native batches on the local queue.
+pub(crate) mod conflict;
 use std::{cell::Cell, rc::Rc};
 
 use gtk::{gdk, gio, glib, prelude::*};
@@ -253,7 +254,7 @@ impl Transfers {
                     if remote {
                         "Conflicts stop for review. Cross-server moves retain the original."
                     } else {
-                        "Existing items will be skipped."
+                        "Conflicts stop for review. Existing items are never overwritten."
                     }
                 ))
                 .build();
@@ -287,10 +288,12 @@ impl Transfers {
             return;
         }
         let paths = paths.into_iter().map(|f| f.path().unwrap());
-        match self
-            .jobs
-            .enqueue_transfer(paths, destination.path().unwrap(), action)
-        {
+        match self.jobs.enqueue_guarded_transfer(
+            paths,
+            destination.path().unwrap(),
+            action,
+            crate::transfer::DestinationGuard::interactive(&window),
+        ) {
             Ok(id) => {
                 job_ui::track(&app, &self.jobs, &self.holding);
                 let _ = list.activate_action("win.operations", None);

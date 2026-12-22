@@ -2,30 +2,11 @@
 //! Trash. Redo restores that exact payload and never reads the source again.
 use super::*;
 
-#[derive(Debug, PartialEq)]
-pub(super) struct Version {
-    bytes: u64,
-    modified: (i64, i64),
-    changed: (i64, i64),
-    mode: u32,
-    owner: (u32, u32),
-}
-
 fn changed() -> io::Error {
     io::Error::other("The copied file has changed.")
 }
 
 impl Version {
-    fn from(meta: &fs::Metadata) -> Self {
-        Self {
-            bytes: meta.len(),
-            modified: (meta.mtime(), meta.mtime_nsec()),
-            changed: (meta.ctime(), meta.ctime_nsec()),
-            mode: meta.mode(),
-            owner: (meta.uid(), meta.gid()),
-        }
-    }
-
     // A rename or publication changes ctime. Accept that transition only
     // while verifying a move we just made, then freeze the new version.
     pub(super) fn verify(

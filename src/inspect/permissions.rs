@@ -10,6 +10,7 @@ use std::{
     path::PathBuf,
 };
 
+use crate::{jobs::Jobs, undo::PermissionEdit};
 use gtk::{gio, glib, prelude::*};
 
 pub(super) const ATTRIBUTES: &str =
@@ -88,6 +89,11 @@ struct Target {
     handle: File,
 }
 
+pub(super) struct Saved {
+    pub(super) mode: u32,
+    pub(super) reversible: bool,
+}
+
 #[derive(Debug)]
 pub(super) enum ApplyError {
     Retry(io::Error),
@@ -118,6 +124,17 @@ impl Target {
         let metadata = self.handle.metadata()?;
         self.identity.check(&metadata)?;
         Ok(metadata.mode() & 0o7777)
+    }
+
+    fn apply_recorded(&self, jobs: &Jobs, before: u32, after: u32) -> Result<Saved, ApplyError> {
+        let edit = PermissionEdit::prepare(&self.path, &self.handle, before, after);
+        let mode = self.apply(before, after)?;
+        let receipt = edit.and_then(|edit| edit.finish(&self.path));
+        let reversible = receipt.is_some();
+        if let Some(batch) = receipt {
+            jobs.remember(batch);
+        }
+        Ok(Saved { mode, reversible })
     }
 
     fn apply(&self, initial: u32, requested: u32) -> Result<u32, ApplyError> {
@@ -154,7 +171,13 @@ fn message(text: &str) -> gtk::Label {
         .build()
 }
 
-pub(super) fn install(grid: &gtk::Grid, row: i32, file: &gio::File, info: &gio::FileInfo) {
+pub(super) fn install(
+    grid: &gtk::Grid,
+    row: i32,
+    file: &gio::File,
+    info: &gio::FileInfo,
+    jobs: &Jobs,
+) {
     let status = message("Reading permissions…");
     grid.attach(&status, 0, row, 2, 1);
     let (Some(path), Some(identity)) = (file.path(), Identity::from_info(info)) else {
@@ -162,6 +185,7 @@ pub(super) fn install(grid: &gtk::Grid, row: i32, file: &gio::File, info: &gio::
         return;
     };
     let directory = info.file_type() == gio::FileType::Directory;
+    let jobs = jobs.clone();
     let grid = grid.downgrade();
     glib::spawn_future_local(async move {
         let result = gio::spawn_blocking(move || Target::open(path, identity)).await;
@@ -175,7 +199,7 @@ pub(super) fn install(grid: &gtk::Grid, row: i32, file: &gio::File, info: &gio::
                     directory,
                     target.identity.editable(),
                     mode,
-                    move |before, after| target.apply(before, after),
+                    move |before, after| target.apply_recorded(&jobs, before, after),
                     || {},
                 );
             }

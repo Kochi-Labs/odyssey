@@ -14,11 +14,12 @@ use futures_channel::mpsc;
 use futures_util::StreamExt;
 
 use crate::job_copy::CopyIdentity;
-use crate::local_recovery::{Action, Journal};
+use crate::local_recovery::{Action, Journal, Upcoming};
 use crate::transfer::DestinationGuard;
 use crate::undo::{Batch, History};
 
 mod history;
+mod reviewed;
 pub(crate) use history::HistoryReview;
 
 pub(crate) type JobId = u64;
@@ -59,6 +60,7 @@ pub(crate) struct JobSnapshot {
     pub total: usize,
     pub completed: usize,
     pub failed: usize,
+    pub skipped: usize,
     pub interrupted_copy: bool,
     pub undo_omitted: usize,
     pub recovery_unavailable: bool,
@@ -92,6 +94,7 @@ struct Failure {
     path: PathBuf,
     message: String,
     source: Option<CopyIdentity>,
+    skipped: bool,
 }
 
 enum CopyAttempt {
@@ -238,6 +241,7 @@ impl Jobs {
         !self.0.lock().unwrap().worker_live
     }
 
+    #[cfg(test)]
     pub fn enqueue_transfer<I>(
         &self,
         items: I,
@@ -248,21 +252,35 @@ impl Jobs {
         I: IntoIterator<Item = PathBuf>,
         I::IntoIter: ExactSizeIterator + Send + 'static,
     {
+        self.enqueue_guarded_transfer(items, destination, action, DestinationGuard::default())
+    }
+
+    pub fn enqueue_guarded_transfer<I>(
+        &self,
+        items: I,
+        destination: PathBuf,
+        action: crate::transfer::Action,
+        guard: DestinationGuard,
+    ) -> io::Result<JobId>
+    where
+        I: IntoIterator<Item = PathBuf>,
+        I::IntoIter: ExactSizeIterator + Send + 'static,
+    {
         let destination: Arc<Path> = destination.into();
         if action == crate::transfer::Action::Copy {
             return self.submit_copies(
                 destination,
-                DestinationGuard::default(),
+                guard,
                 items.into_iter().map(|path| (path, CopyAttempt::Initial)),
             );
         }
-        let batch = crate::transfer::Batch::default();
-        let mut items = items.into_iter();
+        let batch = crate::transfer::Batch::guarded(guard);
+        let mut items = Upcoming::new(items.into_iter());
         self.submit(
             Operation::MoveTo(destination.clone()),
             items.len(),
             Box::new(move |cancel, progress, undo, journal| {
-                let path = items.next()?;
+                let path = items.next(journal, |path| (path, None))?;
                 if cancel.load(Ordering::Relaxed) {
                     return None;
                 }
@@ -305,7 +323,7 @@ impl Jobs {
                 return Err(io::Error::other("Only copy jobs can be retried."));
             };
             if job.view.phase != Phase::Finished
-                || (job.errors.is_empty() && job.interrupted.is_none())
+                || (job.view.failed == 0 && job.interrupted.is_none())
             {
                 return Err(io::Error::other(
                     "There are no failed or interrupted copies to retry.",
@@ -322,6 +340,7 @@ impl Jobs {
             let items: Vec<_> = job
                 .errors
                 .iter()
+                .filter(|f| !f.skipped)
                 .map(|f| (f.path.clone(), CopyAttempt::Retry(f.source)))
                 .chain(
                     job.interrupted
@@ -343,13 +362,14 @@ impl Jobs {
         &self,
         destination: Arc<Path>,
         guard: DestinationGuard,
-        mut items: impl ExactSizeIterator<Item = (PathBuf, CopyAttempt)> + Send + 'static,
+        items: impl ExactSizeIterator<Item = (PathBuf, CopyAttempt)> + Send + 'static,
     ) -> io::Result<JobId> {
         let batch = crate::transfer::Batch::guarded(guard.clone());
         let job_destination = destination.clone();
+        let mut items = Upcoming::new(items);
         let total = items.len();
         let next: Box<NextItem> = Box::new(move |cancel, progress, undo, journal| {
-            let (path, previous) = items.next()?;
+            let (path, previous) = items.next(journal, |(path, _)| (path, None))?;
             if cancel.load(Ordering::Relaxed) {
                 return None;
             }
@@ -383,6 +403,11 @@ impl Jobs {
                 }
                 None => Err(io::ErrorKind::InvalidInput.into()),
             };
+            // Retry currently derives its destination from the source name.
+            // Never replay a reviewed alternate into a different location.
+            if batch.changed_name() {
+                expected = None;
+            }
             Some((path, result, expected))
         });
         let mut state = self.0.lock().unwrap();
@@ -480,13 +505,15 @@ impl Jobs {
 
     pub fn enqueue_renames(
         &self,
-        mut items: impl ExactSizeIterator<Item = (crate::undo::RenameSource, PathBuf)> + Send + 'static,
+        items: impl ExactSizeIterator<Item = (crate::undo::RenameSource, PathBuf)> + Send + 'static,
     ) -> io::Result<JobId> {
+        let mut items = Upcoming::new(items);
         self.submit(
             Operation::Rename,
             items.len(),
             Box::new(move |cancel, _, batch, journal| {
-                let (source, target) = items.next()?;
+                let (source, target) =
+                    items.next(journal, |(source, target)| (&source.path, Some(target)))?;
                 if cancel.load(Ordering::Relaxed) {
                     return None;
                 }
@@ -506,14 +533,15 @@ impl Jobs {
 
     pub fn enqueue_reviewed_trash(
         &self,
-        mut items: impl ExactSizeIterator<Item = PathBuf> + Send + 'static,
+        items: impl ExactSizeIterator<Item = PathBuf> + Send + 'static,
         mut review: Option<crate::trash::review::Review>,
     ) -> io::Result<JobId> {
+        let mut items = Upcoming::new(items);
         self.submit(
             Operation::Trash,
             items.len(),
             Box::new(move |cancel, _, batch, journal| {
-                let path = items.next()?;
+                let path = items.next(journal, |path| (path, None))?;
                 if cancel.load(Ordering::Relaxed) {
                     return None;
                 }
@@ -645,6 +673,7 @@ impl Jobs {
                     total,
                     completed: 0,
                     failed: 0,
+                    skipped: 0,
                     interrupted_copy: false,
                     undo_omitted: 0,
                     recovery_unavailable: false,
@@ -782,6 +811,9 @@ impl Jobs {
                     path,
                     message: e.to_string(),
                     source,
+                    skipped: e
+                        .get_ref()
+                        .is_some_and(|cause| cause.is::<crate::transfer_ui::conflict::Skipped>()),
                 }),
             }
             publish_if_due(&mut completed, &mut errors, None, archive);
@@ -809,8 +841,9 @@ impl Jobs {
         let job = state.jobs.get_mut(&id).unwrap();
         job.view.archive_progress = archive;
         job.view.completed += std::mem::take(completed);
+        job.view.skipped += errors.iter().filter(|entry| entry.skipped).count();
         job.errors.append(errors);
-        job.view.failed = job.errors.len();
+        job.view.failed = job.errors.len() - job.view.skipped;
         match publication {
             Publication::Progress(bytes) => job.view.current_bytes = bytes,
             Publication::Finished(interrupted, omitted, recovery_unavailable) => {
@@ -823,13 +856,13 @@ impl Jobs {
                 job.view.current_bytes = None;
                 job.view.interrupted_copy = interrupted.is_some();
                 job.interrupted = interrupted.map(Box::new);
-                if job.errors.is_empty() && job.interrupted.is_none() {
+                if job.view.failed == 0 && job.interrupted.is_none() {
                     job.destination_guard = None;
                 }
                 // A successful operation has already committed. A late cancellation
                 // never turns an already committed last item into a cancelled one.
-                job.view.cancelled = job.view.phase == Phase::Cancelling
-                    && job.view.completed + job.view.failed < job.view.total;
+                job.view.cancelled = job.cancel.load(Ordering::Relaxed)
+                    && job.view.completed + job.errors.len() < job.view.total;
                 job.view.phase = Phase::Finished;
                 if matches!(job.view.operation, Operation::Undo | Operation::Redo) {
                     state.undo.finish();

@@ -1,6 +1,8 @@
 //! Explicit duplicate-content scans. The directory model never calls this worker.
 mod ui;
+mod verification;
 pub(crate) use ui::install;
+pub(crate) use verification::verify_pair;
 
 use gtk::{gio, glib, prelude::*};
 use std::{

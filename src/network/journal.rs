@@ -193,6 +193,7 @@ fn parse(s: &str) -> Option<(Item, Option<Partial>)> {
             source,
             target,
             version: Some(version.into()),
+            reviewed_parent: None,
             moving: false,
             started: true,
         },
