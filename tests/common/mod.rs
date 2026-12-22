@@ -1,15 +1,8 @@
 use std::{path::PathBuf, process::Command};
 
-// Cargo builds examples as test harnesses during cargo test. Build the real
-// installer before redirecting HOME or starting the private session bus.
+// Test binaries can live outside the selected profile directory. Ask Cargo
+// where it wrote the real installer before redirecting HOME for the fixture.
 pub fn installer() -> PathBuf {
-    let profile = std::env::current_exe()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .to_owned();
     let mut build = Command::new(env!("CARGO"));
     build.args([
         "build",
@@ -17,10 +10,29 @@ pub fn installer() -> PathBuf {
         "--offline",
         "--example",
         "desktop-install",
+        "--message-format=json-render-diagnostics",
     ]);
-    if profile.ends_with("release") {
+    if !cfg!(debug_assertions) {
         build.arg("--release");
     }
-    assert!(build.status().unwrap().success());
-    profile.join("examples/desktop-install")
+    let output = build.output().expect("start Cargo for desktop-install");
+    assert!(
+        output.status.success(),
+        "installer build failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output
+        .stdout
+        .split(|&byte| byte == b'\n')
+        .find_map(|line| {
+            let record = serde_json::from_slice::<serde_json::Value>(line).ok()?;
+            if record["reason"] == "compiler-artifact"
+                && record["target"]["name"] == "desktop-install"
+            {
+                record["executable"].as_str().map(PathBuf::from)
+            } else {
+                None
+            }
+        })
+        .expect("Cargo did not report the desktop-install executable")
 }
