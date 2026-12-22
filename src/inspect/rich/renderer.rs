@@ -283,7 +283,7 @@ pub(super) struct Slot;
 impl Slot {
     pub(super) fn acquire() -> io::Result<Self> {
         ACTIVE
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
                 (n < 2).then_some(n + 1)
             })
             .map(|_| Self)
