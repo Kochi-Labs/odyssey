@@ -536,10 +536,11 @@ mod tests {
                     Some(visible.to_variant())
                 );
                 for page in [&first, &second] {
-                    let footer = crate::tests::find(page.pane.upcast_ref(), &|row: &gtk::Box| {
-                        row.has_css_class("odyssey-footer")
-                    })
-                    .unwrap();
+                    let footer =
+                        crate::tests::find(page.pane.upcast_ref(), &|row: &gtk::CenterBox| {
+                            row.has_css_class("odyssey-footer")
+                        })
+                        .unwrap();
                     assert_eq!(footer.get_visible(), visible);
                 }
             };

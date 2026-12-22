@@ -322,7 +322,9 @@ impl PageSetup<'_> {
         self.status.set_visible(!self.status.label().is_empty());
         files.append(&self.status);
 
-        let footer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        // The folder summary and the search count are mutually exclusive.
+        // Keep the summary directly in the footer's accessibility tree.
+        let footer = gtk::CenterBox::new();
         footer.add_css_class("odyssey-footer");
         files::status_bar_action(self.app)
             .bind_property("state", &footer, "visible")
@@ -330,16 +332,16 @@ impl PageSetup<'_> {
             .sync_create()
             .build();
         let summary = footer::install(&tools, &self.directory, &self.selection);
-        let status = gtk::CenterBox::new();
-        status.set_hexpand(true);
+        let zoom = controls.view.zoom_controls();
         summary.set_hexpand(false);
-        status.set_center_widget(Some(&summary));
-        status.set_end_widget(Some(&controls.view.zoom_controls()));
-        files
-            .bind_property("visible", &status, "visible")
-            .sync_create()
-            .build();
-        footer.append(&status);
+        footer.set_center_widget(Some(&summary));
+        footer.set_end_widget(Some(&zoom));
+        for widget in [summary.upcast_ref::<gtk::Widget>(), zoom.upcast_ref()] {
+            files
+                .bind_property("visible", widget, "visible")
+                .sync_create()
+                .build();
+        }
         tools.append(&pattern::menu(
             self.app,
             self.window,
@@ -347,7 +349,7 @@ impl PageSetup<'_> {
             &self.directory,
         ));
         let result_count = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        footer.append(&result_count);
+        footer.set_start_widget(Some(&result_count));
         pane.append(&footer);
         let content = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         content.append(&controls.sidebar);

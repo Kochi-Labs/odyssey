@@ -150,6 +150,13 @@ fn toolbar_menus_open_on_demand_and_follow_tab_actions() {
                 })
             };
             wait_for(|| button("View").is_some());
+            let visible_controls = || {
+                find(widget, &|group: &gtk::Box| {
+                    group.is_mapped() && group.has_css_class("od-window-buttons")
+                })
+                .expect("active window controls")
+            };
+            let controls = visible_controls();
             let search = find(widget, &|_: &gtk::SearchEntry| true).unwrap();
             assert!(
                 !search.is_mapped(),
@@ -183,6 +190,7 @@ fn toolbar_menus_open_on_demand_and_follow_tab_actions() {
             for expected in [true, false] {
                 widget.activate_action("win.toggle-places", None).unwrap();
                 assert_eq!(sidebar.is_mapped(), expected);
+                assert_eq!(visible_controls(), controls);
             }
             window.set_default_size(960, 620);
             wait_for(|| window.width() >= 900);
