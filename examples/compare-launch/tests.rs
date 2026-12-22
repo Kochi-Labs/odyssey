@@ -16,7 +16,7 @@ fn sample(files: u32, arm: usize) -> Value {
         "launch_to_observed_count_ms": 200, "navigation_to_observed_count_ms": 300,
         "launch_to_first_populated_frame_ms": 120, "launch_cpu_ms": 100,
         "settled_cpu_ms": 110, "resident_mib": 60, "peak_resident_mib": 61,
-        "binary_bytes": 4000000, "navigation_to_first_populated_frame_ms": 145,
+        "navigation_peak_resident_mib": 65, "binary_bytes": 4000000, "navigation_to_first_populated_frame_ms": 145,
         "navigation_resident_mib": 62, "post_scroll_resident_mib": 63,
         "return_resident_mib": 64
     })
@@ -133,6 +133,7 @@ fn rejects_incomplete_or_mismatched_observations() {
         ("navigation_resident_mib", Value::Null),
         ("post_scroll_resident_mib", Value::Null),
         ("return_resident_mib", json!(0)),
+        (NAV_PEAK, json!(63)),
         ("navigation_to_first_populated_frame_ms", json!(-1)),
         ("binary_bytes", json!(0)),
         (RSS, Value::Null),
@@ -168,6 +169,7 @@ fn invalid_budgets_are_rejected() {
     for flag in [
         "--max-p95-ms 0",
         "--max-cpu-ms -1",
+        "--max-settled-cpu-ms 0",
         "--rss-pct NaN",
         "--time-pct inf",
         "--pairs 0",
@@ -202,4 +204,43 @@ fn rejects_a_power_transition() {
             .to_string()
             .contains("power profile changed")
     );
+}
+
+#[test]
+fn total_cpu_budget_catches_work_deferred_past_count() {
+    for (ms, expected) in [(119, 0), (120, 1)] {
+        let (verdict, _) = run("--max-settled-cpu-ms 120", |files, row| {
+            if files == 100000 {
+                row[SETTLED] = json!(ms);
+            }
+        });
+        assert_eq!(verdict, ExitCode::from(expected));
+    }
+}
+
+#[test]
+fn battery_rejects_an_online_adapter_even_with_discharge() {
+    let result = collect(
+        &parse("--battery"),
+        100,
+        &["before".into(), "after".into()],
+        io::sink(),
+        || {
+            Ok(BTreeMap::from([
+                ("BAT0/status".into(), "Discharging".into()),
+                ("ACAD/online".into(), "1".into()),
+            ]))
+        },
+        |_, _| panic!("must reject mixed power before launch"),
+    );
+    assert!(result.is_err());
+}
+
+#[test]
+fn million_fixture_requires_navigation_and_scroll_samples() {
+    let mut row = sample(1_000_000, 0);
+    row["fixture_source"] = json!("existing");
+    validate(&row, 1_000_000, "before", true, 100, "existing").unwrap();
+    row["post_scroll_resident_mib"] = Value::Null;
+    assert!(validate(&row, 1_000_000, "before", true, 100, "existing").is_err());
 }
