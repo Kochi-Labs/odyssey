@@ -213,15 +213,18 @@ impl Columns {
         let Some(info) = info else { return };
         let name = info.display_name();
         self.name.set_label(&name);
-        self.name.set_tooltip_text(Some(&name));
-        if item.position() < self.initial_icon_rows.get() {
-            self.ensure_icon(item);
+        if self.icon.get().is_some() || item.position() < self.initial_icon_rows.get() {
+            self.ensure_icon(item, &name);
         }
         self.bind_details(&info);
         self.details_dirty.set(true);
     }
 
-    fn ensure_icon(&self, item: &gtk::ListItem) -> &gtk::Image {
+    fn ensure_icon(&self, item: &gtk::ListItem, name: &str) -> &gtk::Image {
+        // GTK binds a large buffer of offscreen names. Wait until the row
+        // needs an icon before enabling tooltip tracking and copying text.
+        // Rebinding an existing icon must also replace any Trash tooltip.
+        self.name.set_tooltip_text(Some(name));
         self.icon.get_or_init(|| {
             let icon = gtk::Image::builder()
                 .accessible_role(gtk::AccessibleRole::Presentation)
@@ -267,21 +270,9 @@ impl Columns {
     fn bind_fields(&self, info: &gio::FileInfo) {
         for field in FIELDS.into_iter().filter(|f| self.widths.get().visible(*f)) {
             let label = self.fields[field as usize].get().expect("visible detail");
-            let value = field.format(info);
+            let (value, tooltip) = field.format(info);
             label.set_label(value.as_deref().unwrap_or("—"));
-            let tooltip = if field == Field::Modified {
-                info.modification_date_time()
-                    .and_then(|d| d.to_local().ok())
-                    .and_then(|d| d.format("%c").ok())
-                    .map(Into::into)
-            } else {
-                value
-            };
-            label.set_tooltip_text(Some(&format!(
-                "{} {}",
-                field.title(),
-                tooltip.as_deref().unwrap_or("unavailable")
-            )));
+            label.set_tooltip_text(Some(&tooltip));
         }
     }
 }
@@ -633,7 +624,7 @@ impl RowQuery {
             return;
         };
         if columns.icon.get().is_none() {
-            Columns::bind_icon(columns.ensure_icon(&item), &info);
+            Columns::bind_icon(columns.ensure_icon(&item, &info.display_name()), &info);
         }
         if !visible || (rapid_scroll && !info.has_attribute(crate::directory::REMOTE_DETAILS)) {
             return;

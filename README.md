@@ -393,9 +393,12 @@ On AC at the 80% charge limit, ten alternating pairs per size used `balance_perf
 - **1,000 files** took 111.55 ms by median, down from 117.30 ms. The slowest candidate took 119.1 ms. The median first populated frame went from 79.0 to 75.6 ms. Median CPU was 90 ms at both samples for both builds. Median RSS went from 55.48 to 55.50 MiB and **Back** navigation from 306.70 to 305.45 ms.
 - **100,000 files** took 117.85 ms by median, down from 129.45 ms. The slowest candidate took 136.4 ms. The median first populated frame went from 90.40 to 82.95 ms, launch CPU from 115 to 110 ms and four-second CPU from 120 to 115 ms. Median RSS was essentially unchanged at 57.170 and 57.175 MiB. **Back** navigation went from 313.65 to 313.50 ms.
 
-On battery, ten alternating pairs per size used `balance_power` before and after every launch. For **1,000 files**, median time to the full count went from 222.0 to 219.5 ms, launch CPU from 170 to 165 ms and RSS from 55.41 to 55.64 MiB. **Back** navigation went from 348.6 to 360.8 ms.
+On **battery**, we compared `8549637` with `cf0b9d7` (release SHA-256 prefix `b4fe8e358381`) on the same setup. All 40 fresh launches used warm filesystem caches, recorded `Discharging` and `balance_power` before and after the run, and spent zero CPU ticks in the three-second idle window. The executable grew by 544 bytes to 3,712,368 bytes.
 
-For **100,000 files**, the laptop suspended for 45 minutes partway through the battery series. Treat these measurements as provisional. The median count time went from 206.4 to 206.9 ms, launch CPU from 195 to 200 ms, four-second CPU from 205 to 200 ms and RSS from 56.98 to 57.00 MiB. **Back** navigation went from 357.3 to 364.2 ms. Both sizes missed the battery targets for load time, CPU and RAM.
+- **1,000 files** loaded in **189.25 ms** by median, down from 194.00 ms. First paint went from 130.75 to 125.20 ms and Back from 339.10 to 342.00 ms. Launch CPU stayed at 140 ms and cumulative CPU at four seconds went from 145 to 150 ms. Median RSS rose from 55.58 to 55.69 MiB and peak RSS reached 56.00 MiB.
+- **100,000 files** loaded in **184.00 ms** by median, up from 179.60 ms. First paint went from 120.05 to 122.85 ms and Back from 361.15 to 342.70 ms. Launch CPU stayed at 165 ms and cumulative CPU at four seconds went from 170 to 175 ms. Median RSS rose from 57.21 to 57.48 MiB and peak RSS reached 57.96 MiB.
+
+In ten alternating pairs per size, four small and two large candidate launches missed the 200 ms target. The respective slowest times were 212.4 and 219.8 ms. Both sizes exceeded 50 MiB and the larger folder missed the [150 ms CPU target](https://github.com/Kochi-Labs/odyssey/issues/140). The smaller amount of work per file row did not reduce median launch CPU.
 
 ### Compact directory entries on AC power
 

@@ -54,31 +54,31 @@ impl Field {
         }
     }
 
-    pub fn format(self, info: &gio::FileInfo) -> Option<String> {
-        match self {
-            Self::Size => super::file_size(info).map(|s| s.to_string()),
+    pub fn format(self, info: &gio::FileInfo) -> (Option<glib::GString>, String) {
+        let tooltip =
+            |text: Option<&str>| format!("{} {}", self.title(), text.unwrap_or("unavailable"));
+        let value = match self {
+            Self::Size => super::file_size(info),
             Self::Type if info.file_type() == gio::FileType::Directory => Some("Folder".into()),
             Self::Type => info
                 .attribute_string(gio::FILE_ATTRIBUTE_STANDARD_FAST_CONTENT_TYPE)
-                .map(|ty| gio::content_type_get_description(&ty).to_string()),
-            Self::Modified => info
-                .modification_date_time()?
-                .to_local()
-                .ok()?
-                .format("%b %-d, %Y")
-                .ok()
-                .map(Into::into),
+                .map(|ty| gio::content_type_get_description(&ty)),
+            Self::Modified => {
+                let local = info
+                    .modification_date_time()
+                    .and_then(|d| d.to_local().ok());
+                let date = |pattern: &str| local.as_ref()?.format(pattern).ok();
+                return (date("%b %-d, %Y"), tooltip(date("%c").as_deref()));
+            }
             Self::Deleted => info
-                .deletion_date()?
-                .to_local()
-                .ok()?
-                .format("%b %-d, %Y %H:%M")
-                .ok()
-                .map(Into::into),
-            Self::Original => crate::trash::original_path(info)?
-                .parent()
-                .map(|p| glib::filename_display_name(p).into()),
-        }
+                .deletion_date()
+                .and_then(|d| d.to_local().ok())
+                .and_then(|d| d.format("%b %-d, %Y %H:%M").ok()),
+            Self::Original => crate::trash::original_path(info)
+                .and_then(|path| path.parent().map(glib::filename_display_name)),
+        };
+        let tooltip = tooltip(value.as_deref());
+        (value, tooltip)
     }
 }
 
@@ -237,17 +237,32 @@ mod tests {
     }
 
     #[test]
+    fn modified_label_and_tooltip_show_short_and_full_local_time() {
+        let info = gio::FileInfo::new();
+        info.set_attribute_uint64(gio::FILE_ATTRIBUTE_TIME_MODIFIED, 1_700_000_123);
+        let local = glib::DateTime::from_unix_local(1_700_000_123).unwrap();
+        let (label, tooltip) = Field::Modified.format(&info);
+        assert_eq!(label.unwrap(), local.format("%b %-d, %Y").unwrap());
+        assert_eq!(tooltip, format!("Modified {}", local.format("%c").unwrap()));
+    }
+
+    #[test]
     fn missing_metadata_and_duplicate_original_names() {
         let info = gio::FileInfo::new();
         info.set_file_type(gio::FileType::Regular);
         for field in FIELDS {
-            assert_eq!(field.format(&info), None, "{}", field.title());
+            assert_eq!(
+                field.format(&info),
+                (None, format!("{} unavailable", field.title()))
+            );
         }
         for location in ["/first", "/second"] {
             info.set_attribute_byte_string("trash::orig-path", &format!("{location}/file.txt"));
-            assert_eq!(Field::Original.format(&info).as_deref(), Some(location));
+            let (label, tooltip) = Field::Original.format(&info);
+            assert_eq!(label.as_deref(), Some(location));
+            assert_eq!(tooltip, format!("Original Location {location}"));
         }
         info.set_attribute_string("trash::deletion-date", "2026-01-01T12:00:00");
-        assert!(Field::Deleted.format(&info).is_some());
+        assert!(Field::Deleted.format(&info).0.is_some());
     }
 }
