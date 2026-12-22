@@ -151,3 +151,213 @@ fn search_streams_first_hit_then_bounded_packets_and_a_partial_tail() {
     assert_eq!(sizes[0], 1);
     assert!(sizes.iter().all(|&size| (1..=PACKET_SIZE).contains(&size)));
 }
+
+#[test]
+fn remote_result_text_hides_private_fields_and_decodes_the_name_only() {
+    let path =
+        Path::new("sftp://alice:secret@example.invalid/folder/Report%20%231.txt?token=private#abc");
+    let (title, tip) = result_labels(path);
+    assert_eq!(title, "Report #1.txt\nsftp://example.invalid/folder");
+    assert_eq!(
+        tip.as_str(),
+        "sftp://example.invalid/folder/Report%20%231.txt"
+    );
+    let (title, _) = result_labels(Path::new("sftp://alice@example.invalid/f/%FF"));
+    assert_eq!(title, "%FF\nsftp://example.invalid/f");
+}
+
+#[test]
+fn both_walkers_traverse_nonmatching_folders_and_classify_links_separately() {
+    use crate::directory::{ItemKind, NameMode};
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir(root.join("sub")).unwrap();
+    fs::write(root.join("sub/Report.PDF"), []).unwrap();
+    fs::write(root.join("sub/.secret.pdf"), []).unwrap();
+    symlink("sub", root.join("shortcut")).unwrap();
+    symlink("missing", root.join("broken")).unwrap();
+    for (kind, mode, text, expected) in [
+        (
+            ItemKind::Files,
+            NameMode::Extension,
+            "doc, pdf",
+            vec!["sub/Report.PDF"],
+        ),
+        (
+            ItemKind::Files,
+            NameMode::Pattern,
+            "R*.???",
+            vec!["sub/Report.PDF"],
+        ),
+        (ItemKind::Folders, NameMode::Exact, "SUB", vec!["sub"]),
+        (
+            ItemKind::Links,
+            NameMode::Contains,
+            "",
+            vec!["broken", "shortcut"],
+        ),
+    ] {
+        let query = SearchQuery::new(
+            text,
+            SearchOptions {
+                mode,
+                kind,
+                case_sensitive: false,
+            },
+        );
+        for remote in [false, true] {
+            let mut hits = Vec::new();
+            let emit = |paths: Paths| {
+                for i in 0..paths.len() {
+                    let raw = paths.get(i).unwrap();
+                    let path = if remote {
+                        gio::File::for_uri(raw.to_str().unwrap()).path().unwrap()
+                    } else {
+                        raw
+                    };
+                    hits.push(path.strip_prefix(root).unwrap().to_owned());
+                }
+                true
+            };
+            let cancel = gio::Cancellable::new();
+            let skipped = if remote {
+                walk::remote_query(gio::File::for_path(root), &query, false, &cancel, emit)
+            } else {
+                walk::local(root.to_owned(), &query, false, &cancel, emit)
+            };
+            assert_eq!(skipped, 0);
+            hits.sort();
+            assert_eq!(hits, expected.iter().map(PathBuf::from).collect::<Vec<_>>());
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires a private GTK display and D-Bus"]
+fn options_follow_scope_hide_links_preserve_tabs_and_clear_on_reveal() {
+    crate::tests::in_private_trash_session(
+        "search::tests::options_follow_scope_hide_links_preserve_tabs_and_clear_on_reveal",
+        |home| {
+            use crate::{
+                directory::{ItemKind, NameMode},
+                tests::{find, wait_for},
+            };
+            gtk::init().unwrap();
+            let app = gtk::Application::builder()
+                .application_id("io.github.kochi_labs.Odyssey.SearchOptionsTest")
+                .flags(gio::ApplicationFlags::NON_UNIQUE)
+                .build();
+            app.register(gio::Cancellable::NONE).unwrap();
+            let root = home.join("fixture");
+            fs::create_dir_all(root.join("sub")).unwrap();
+            fs::write(root.join("report.pdf"), []).unwrap();
+            fs::write(root.join("sub/Report.PDF"), []).unwrap();
+            fs::write(root.join("sub/.private.pdf"), []).unwrap();
+            symlink("sub", root.join("alias")).unwrap();
+            let directory = Directory::for_folder(&gio::File::for_path(&root));
+            let tabs = crate::show_browser(&app, directory.clone(), &crate::jobs::Jobs::default());
+            let window = app.active_window().unwrap();
+            let run = |name| gtk::prelude::WidgetExt::activate_action(&window, name, None).unwrap();
+            let page = tabs.initial_page();
+            let bar = &page.search;
+            wait_for(|| directory.is_ready() && bar.entry.is_mapped());
+            assert!(bar.options.popover().is_none());
+            bar.options.popup();
+            let panel = bar.options.popover().unwrap();
+            let field = |id: &str| {
+                find(panel.upcast_ref(), &|d: &gtk::DropDown| {
+                    d.widget_name() == id
+                })
+                .unwrap()
+            };
+            let mode = field("odyssey-search-mode");
+            let kind = field("odyssey-search-kind");
+            let case = find(panel.upcast_ref(), &|b: &gtk::CheckButton| {
+                b.label().as_deref() == Some("Match case")
+            })
+            .unwrap();
+            let reset = find(panel.upcast_ref(), &|b: &gtk::Button| {
+                b.label().as_deref() == Some("Reset options")
+            })
+            .unwrap();
+            kind.set_selected(2);
+            assert_eq!(directory.n_items(), 1);
+            assert_eq!(directory.filter_options().kind, ItemKind::Folders);
+            assert!(bar.options.has_css_class("suggested-action"));
+            assert!(
+                directory
+                    .file_at(0)
+                    .unwrap()
+                    .equal(&gio::File::for_path(root.join("sub")))
+            );
+            bar.options.popdown();
+            bar.entry.emit_stop_search();
+            assert_eq!(directory.n_items(), 3);
+            assert_eq!(kind.selected(), 0);
+
+            mode.set_selected(5);
+            kind.set_selected(1);
+            bar.entry.set_text("pdf, txt");
+            assert_eq!(directory.n_items(), 1);
+            assert_eq!(directory.filter_options().mode, NameMode::Extension);
+            run("win.search-subfolders");
+            let done = |n| {
+                wait_for(|| {
+                    bar.panel
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|p| p.active.borrow().is_none() && p.results.n_items() == n)
+                })
+            };
+            done(2);
+            assert_eq!(directory.n_items(), 3);
+            case.set_active(true);
+            done(1);
+            run("win.show-hidden");
+            done(2);
+            run("win.filter");
+            assert_eq!(directory.n_items(), 1);
+            assert!(directory.filter_options().case_sensitive);
+            reset.emit_clicked();
+            assert_eq!(bar.entry.text(), "pdf, txt");
+            assert_eq!(directory.n_items(), 0);
+            assert_eq!(bar.settings(), SearchOptions::default());
+            assert!(!bar.options.has_css_class("suggested-action"));
+
+            mode.set_selected(3);
+            bar.entry.set_text("Report.PDF");
+            case.set_active(true);
+            assert_eq!(directory.n_items(), 0);
+            run("win.new-tab");
+            run("win.previous-tab");
+            run("win.close-tab");
+            run("win.reopen-tab");
+            let restored = tabs.initial_page();
+            wait_for(|| restored.directory.is_ready() && restored.search.entry.is_mapped());
+            assert_eq!(restored.search.settings(), bar.settings());
+            assert_eq!(restored.search.entry.text(), "Report.PDF");
+            assert_eq!(restored.directory.n_items(), 0);
+            run("win.search-subfolders");
+            wait_for(|| {
+                restored
+                    .search
+                    .panel
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|p| p.active.borrow().is_none() && p.results.n_items() == 1)
+            });
+            restored.search.entry.emit_activate();
+            wait_for(|| {
+                restored
+                    .directory
+                    .file()
+                    .is_some_and(|f| f.path().as_deref() == Some(root.join("sub").as_path()))
+                    && restored.directory.is_ready()
+            });
+            assert!(!restored.search.has_query());
+            assert_eq!(restored.search.settings(), SearchOptions::default());
+            wait_for(|| restored.directory.selection_model().selection().size() == 1);
+            window.close();
+        },
+    );
+}

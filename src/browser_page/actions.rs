@@ -38,6 +38,12 @@ impl PageSetup<'_> {
             recursive,
             move |dir: &Directory| {
                 let enabled = dir.is_local() || network::remote(dir);
+                // An offline share can still have an old result selected.
+                // Leave recursive mode before disabling it, so Enter cannot
+                // reveal a stale hit and F5 retries the actual listing.
+                if !enabled && search.scope.is_active() {
+                    search.scope.set_active(false);
+                }
                 search.scope.set_sensitive(enabled);
                 recursive.set_enabled(enabled);
             }
@@ -86,11 +92,9 @@ impl PageSetup<'_> {
             directory,
             #[weak]
             search,
-            #[weak]
-            hidden,
             move |_, _| {
                 if search.scope.is_active() {
-                    search.update(&directory, &hidden);
+                    search.update(&directory);
                 } else {
                     directory.refresh();
                 }
@@ -113,9 +117,7 @@ impl PageSetup<'_> {
             #[upgrade_or]
             glib::Propagation::Proceed,
             move |_, key, _, _| {
-                if key == gtk::gdk::Key::Escape
-                    && (search.scope.is_active() || !search.entry.text().is_empty())
-                {
+                if key == gtk::gdk::Key::Escape && search.has_query() {
                     search.entry.emit_stop_search();
                     return glib::Propagation::Stop;
                 }

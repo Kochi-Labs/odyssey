@@ -261,6 +261,20 @@ fn copyable_location(uri: &str) -> Option<glib::GString> {
     Some(super::location::remote_uri(uri).ok()?.to_str())
 }
 
+pub(crate) fn display_component(last: &str) -> String {
+    // A remote filename can contain bytes that GTK cannot display.
+    // In that case keep its escaped spelling, including encoded NULs.
+    glib::Uri::unescape_bytes(last, Some("/"))
+        .ok()
+        .and_then(|bytes| {
+            std::str::from_utf8(&bytes)
+                .ok()
+                .filter(|text| !text.contains('\0'))
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| last.into())
+}
+
 pub(crate) fn label_for_uri(uri: &str) -> String {
     let Some(parsed) = parsed_location(uri) else {
         return "Private file location".into();

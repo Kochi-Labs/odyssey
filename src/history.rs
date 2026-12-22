@@ -289,7 +289,7 @@ fn restore(
         if generation.get() == visit
             && let (Some(dir), Some(list)) = (dir.upgrade(), list.upgrade())
             && dir.n_items() != 0
-            && dir.filter_text().is_empty()
+            && !dir.is_filtered()
             && dir.selection_model().selection().is_empty()
         {
             let found = dir.find_child(&anchor.name).and_then(|(_, pos)| pos);

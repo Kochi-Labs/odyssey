@@ -53,6 +53,7 @@ fn guide_rows(window: &gtk::ApplicationWindow) -> Vec<(String, String)> {
     for (name, keys) in [
         ("Undo file operation (review)", "Ctrl+Z"),
         ("Redo file operation (review)", "Ctrl+Shift+Z"),
+        ("Search options in search field", "Alt+Down"),
         ("Copy selected files", "Ctrl+C"),
         ("Cut selected files", "Ctrl+X"),
         ("Paste files", "Ctrl+V"),

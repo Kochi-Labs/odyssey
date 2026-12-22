@@ -66,7 +66,20 @@ Choose **Places → Recent** for the desktop's shared GTK recent-file list, or *
 Odyssey honors the desktop GTK recent-history setting and private entries. For remote addresses with login details, query parameters or fragments, Recent shows the public location. **Open** uses the original link for that request. Odyssey skips saving these addresses in Recent and Starred. **Clear Recent History…** asks before clearing the shared GTK list for all applications. Starred references are stored in the user data directory and persist across launches.
 
 
-Press **Ctrl+F** and type part of a filename in the toolbar to filter the current folder. Turn on **Subfolders** to use the same query throughout the folder tree. Matching ignores case and treats punctuation literally. The filter uses the loaded list and respects **Show hidden**. Press **Escape** to restore the list. Opening another folder clears the filter.
+Press **Ctrl+F** and type part of a filename to filter the current folder. The default **Contains** mode ignores case and treats punctuation literally. The filter uses the loaded list and respects **Show hidden**. **Ctrl+Shift+F** searches subfolders with the same options. Press **Escape** to clear the search. Opening another folder also clears the filter.
+
+Choose **Search options** beside the entry or press **Alt+Down** in the search field. Use **Match case** to distinguish uppercase and lowercase. Choose **Files**, **Folders** or **Symbolic links** to narrow results, even with a blank search field. A link to a folder counts as a link. **Reset options** keeps your text.
+
+| Name mode | Example | Matches |
+| --- | --- | --- |
+| Contains | `[12]` | `invoice[12].pdf` |
+| Starts with | `report` | `Report 2026.csv` |
+| Ends with | `-final.pdf` | `draft-final.pdf` |
+| Exact name | `notes.txt` | `Notes.txt` |
+| Wildcard pattern | `photo-??.p*` | `photo-01.png` |
+| Extension | `jpg, .png, tar.gz` | `photo.JPG`, `map.png`, `backup.tar.gz` |
+
+Wildcard patterns match the full name. Use `*` for any number of characters and `?` for one character. Extension lists accept optional leading dots and ignore spaces around commas.
 
 Choose **Select → Select by Pattern** (**Ctrl+S**) to match visible files and folders by their displayed names. Use `*` for any number of characters and `?` for one character. Spaces and punctuation are literal. For example, `*.png` matches both `holiday photo.png` and `map.PNG` unless you enable **Match case**. Check the live match count, then choose **Replace**, **Add**, or **Subtract**. Cancel and zero matches leave the selection unchanged. **Select → Invert Selection** (**Ctrl+I**) switches selected and unselected rows. Both commands respect the filename filter and **Show hidden**.
 
@@ -147,7 +160,7 @@ Use **davs** for HTTPS. Omit passwords, queries and fragments. Enter credentials
 
 Odyssey reads the new folder before switching. **Cancel connection** or **Escape** from the address field keeps the previous listing. After a failure, reconnect and choose **Retry**. If you used **Show in Folder**, Retry remembers which file to select. A completed visit keeps keyboard focus in the pane you are using. A failed refresh marks the old listing as stale and blocks writes until the share is readable again. To disconnect, use the eject button beside the mount in **Places**. Finish active jobs or cancel them in **Operations** first. Affected panes return to Home when the mount disappears.
 
-The listing supplies names and available sizes, types and modification times for sorting and display. Each view keeps up to 128 recent detail results and requests at most 16 missing details at once. Identical requests for the same row share one read. A refresh creates fresh row identities. Unknown values stay unknown. Odyssey uses change notifications when available and refreshes remote folders on refocus after five seconds. Use **F5** for an immediate refresh. A footer warning indicates when the server has no change notifications. Panes waiting for the same update share a listing, and a newer change requires a fresh read. **Subfolders** searches names without reading file contents. It skips links, known mount boundaries and unreadable folders, and limits traversal to 64 levels and 4,096 pending folders. A new query cancels the previous walk.
+The listing supplies names and available sizes, types and modification times for sorting and display. Each view keeps up to 128 recent detail results and requests at most 16 missing details at once. Identical requests for the same row share one read. A refresh creates fresh row identities. Unknown values stay unknown. Odyssey uses change notifications when available and refreshes remote folders on refocus after five seconds. Use **F5** for an immediate refresh. A footer warning indicates when the server has no change notifications. Panes waiting for the same update share a listing, and a newer change requires a fresh read. **Subfolders** searches names without reading file contents. It does not descend into links, known mount points or unreadable folders. It limits traversal to 64 levels and 4,096 pending folders. A new query cancels the previous walk.
 
 #### Work on a share
 
@@ -373,11 +386,11 @@ In a local folder, right-click the background and choose **Find Identical Files�
 
 ### Search subfolders
 
-In a local folder, turn on **Subfolders** next to the search field, or press **Ctrl+Shift+F**. Matches appear in the active pane with their parent paths. Double-click a result or choose **Show in Folder** to reveal it. **Cancel** stops the walk and keeps the matches found so far. Turn off **Subfolders** to apply the same query to the current folder. **Escape** clears the query and returns to the folder.
+Turn on **Subfolders** or press **Ctrl+Shift+F**. Matches appear in the active pane with their parent paths. Press **Down** to focus the results. Press **Enter** to reveal the selected result, double-click it or choose **Show in Folder**. **Cancel** stops the walk and keeps the matches found so far. **Ctrl+F** applies the same query and options to the current folder. **Escape** returns to the unfiltered folder.
 
-Search respects **Show hidden**, including each folder’s `.hidden` list. It skips inaccessible items and never descends into directory symlinks. **Ctrl+F** still filters only the loaded folder.
+Local search respects **Show hidden**, including each folder’s `.hidden` list. It skips inaccessible items and never descends into directory symlinks. A files-only search still traverses folders. If a share goes offline, Odyssey exits recursive search and drops its results. Press **F5** to retry the folder listing.
 
-Both searches treat the query as literal text and ignore case. For example, `ss` matches `Straße` and `[12]` matches the brackets themselves. The app handles display names and Unicode case folding. `odyssey-core` builds one search table per query and reuses it across filenames.
+In both scopes, the default search uses Unicode case folding. For example, `ss` matches `Straße`. Odyssey prepares the matcher once per query and reuses it across filenames. Search reads names and item types without inspecting file contents.
 
 ### ZIP, TAR and gzip archives
 

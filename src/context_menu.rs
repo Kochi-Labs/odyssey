@@ -667,7 +667,10 @@ pub(super) fn install(
             {
                 return glib::Propagation::Proceed;
             }
-            if key == gdk::Key::Escape && directory.filter_text().is_empty() {
+            if key == gdk::Key::Escape
+                && !directory.is_filtered()
+                && directory.filter_options() == Default::default()
+            {
                 directory.selection_model().unselect_all();
                 return glib::Propagation::Stop;
             }

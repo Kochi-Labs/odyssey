@@ -1,8 +1,11 @@
 //! Both scopes share a filename entry. Only recursive search creates a results
 //! model or starts a worker.
+mod options;
 mod results;
 mod walk;
+use crate::directory::{SearchOptions, SearchQuery};
 use results::{Paths, Results};
+#[cfg(test)]
 use walk::walk;
 
 use std::{
@@ -88,6 +91,7 @@ struct Panel {
     results: Results,
     status: gtk::Label,
     cancel: gtk::Button,
+    show: gtk::Button,
     last_edit: Cell<Option<Instant>>,
     active: RefCell<Option<Run>>,
 }
@@ -108,12 +112,18 @@ impl Panel {
         self.cancel.set_sensitive(false);
     }
 
-    fn start(self: &Rc<Self>, root: gio::File, query: String, hidden: bool) {
+    fn start(
+        self: &Rc<Self>,
+        root: gio::File,
+        query: String,
+        options: SearchOptions,
+        hidden: bool,
+    ) {
         self.stop();
         self.results.clear();
-        if query.is_empty() {
+        if !options.active(&query) {
             self.last_edit.set(None);
-            self.status.set_label("Enter part of a filename");
+            self.status.set_label("Enter a name or choose a type");
             return;
         }
         self.status.set_label("Searching…");
@@ -137,10 +147,11 @@ impl Panel {
             let outgoing = incoming.clone();
             let worker = gio::spawn_blocking(move || {
                 let send = |paths| outgoing.push(paths, &wake);
+                let query = SearchQuery::new(&query, options);
                 if root.is_native() {
-                    walk(root.path().unwrap(), &query, hidden, &worker_cancel, send)
+                    walk::local(root.path().unwrap(), &query, hidden, &worker_cancel, send)
                 } else {
-                    walk::remote(root, &query, hidden, &worker_cancel, send)
+                    walk::remote_query(root, &query, hidden, &worker_cancel, send)
                 }
             });
             let mut slice = Instant::now();
@@ -207,7 +218,7 @@ impl Panel {
         let status = gtk::Label::builder()
             .hexpand(true)
             .xalign(0.)
-            .label("Enter part of a filename")
+            .label("Enter a name or choose a type")
             .build();
         let copy = gtk::Button::with_label("Copy Location (URI)");
         let show = gtk::Button::with_label("Show in Folder");
@@ -224,6 +235,7 @@ impl Panel {
             results,
             status,
             cancel,
+            show: show.clone(),
             last_edit: Cell::default(),
             active: RefCell::default(),
         });
@@ -233,7 +245,10 @@ impl Panel {
             move |_| {
                 panel.stop();
                 panel.last_edit.set(None);
-                panel.status.set_label("Search cancelled");
+                panel.status.set_label(&format!(
+                    "Search cancelled · {} found",
+                    panel.results.n_items()
+                ));
             }
         ));
         for (button, sharing) in [(&copy, true), (&show, false)] {
@@ -296,6 +311,28 @@ fn result_file(path: &Path) -> Option<gio::File> {
     }
 }
 
+fn result_labels(path: &Path) -> (String, glib::GString) {
+    if path.is_absolute() {
+        let name = glib::filename_display_name(path.file_name().unwrap());
+        let parent = glib::filename_display_name(path.parent().unwrap());
+        return (
+            format!("{name}\n{parent}"),
+            glib::filename_display_name(path),
+        );
+    }
+    // Keep the full address only for reveal. Never display credentials,
+    // query strings or fragments, even in a tooltip.
+    let public = crate::places::library::label_for_uri(path.to_str().unwrap_or_default());
+    let label = match public.rsplit_once('/') {
+        Some((parent, last)) => format!(
+            "{}\n{parent}",
+            crate::places::library::display_component(last)
+        ),
+        None => public.clone(),
+    };
+    (label, public.into())
+}
+
 fn result_rows() -> gtk::SignalListItemFactory {
     let factory = gtk::SignalListItemFactory::new();
     factory.connect_setup(|_, item| {
@@ -309,14 +346,26 @@ fn result_rows() -> gtk::SignalListItemFactory {
             .build();
         item.set_child(Some(&label));
     });
-    factory.connect_bind(|_, item| {
+    let utf8 = glib::filename_charsets().0;
+    factory.connect_bind(move |_, item| {
         let row = item.item().and_downcast::<glib::BoxedAnyObject>().unwrap();
         let path = row.borrow::<PathBuf>();
         let label = item.child().and_downcast::<gtk::Label>().unwrap();
-        let name = glib::filename_display_name(path.file_name().unwrap());
-        let parent = glib::filename_display_name(path.parent().unwrap());
-        label.set_label(&format!("{name}\n{parent}"));
-        label.set_tooltip_text(Some(&glib::filename_display_name(&*path)));
+        // The common local UTF-8 case needs no filename conversions or
+        // separate heap copies for the name, parent and tooltip.
+        if utf8
+            && path.is_absolute()
+            && let Some(text) = path.to_str()
+            && let Some((parent, name)) = text.rsplit_once('/')
+        {
+            let parent = if parent.is_empty() { "/" } else { parent };
+            label.set_label(&format!("{name}\n{parent}"));
+            label.set_tooltip_text(Some(text));
+            return;
+        }
+        let (title, location) = result_labels(&path);
+        label.set_label(&title);
+        label.set_tooltip_text(Some(&location));
     });
     factory
 }
@@ -324,6 +373,11 @@ fn result_rows() -> gtk::SignalListItemFactory {
 pub(super) struct SearchBar {
     pub entry: gtk::SearchEntry,
     pub scope: gtk::ToggleButton,
+    pub options: gtk::MenuButton,
+    option_controls: std::cell::OnceCell<options::Controls>,
+    settings: Cell<SearchOptions>,
+    directory: glib::WeakRef<Directory>,
+    syncing: Cell<bool>,
     panel: RefCell<Option<Rc<Panel>>>,
 }
 
@@ -351,13 +405,54 @@ impl SearchBar {
         Rc::new(Self {
             entry,
             scope,
+            options: options::button(),
+            option_controls: Default::default(),
+            settings: Cell::default(),
+            directory: glib::WeakRef::new(),
+            syncing: Cell::new(false),
             panel: RefCell::default(),
         })
     }
 
+    fn settings(&self) -> SearchOptions {
+        self.settings.get()
+    }
+
+    fn sync_settings(&self, settings: SearchOptions) -> bool {
+        if self.settings.replace(settings) == settings {
+            return false;
+        }
+        options::sync(self);
+        true
+    }
+
+    fn set_settings(&self, settings: SearchOptions) {
+        if self.sync_settings(settings)
+            && let Some(directory) = self.directory.upgrade()
+        {
+            self.update(&directory);
+        }
+    }
+
+    pub fn has_query(&self) -> bool {
+        self.scope.is_active()
+            || !self.entry.text().is_empty()
+            || self.settings() != SearchOptions::default()
+    }
+
     pub fn reset(&self) {
+        if !self.has_query() {
+            return;
+        }
+        self.syncing.set(true);
+        self.sync_settings(SearchOptions::default());
         self.entry.set_text("");
-        self.scope.set_active(false);
+        self.syncing.set(false);
+        if self.scope.is_active() {
+            self.scope.set_active(false);
+        } else if let Some(directory) = self.directory.upgrade() {
+            self.update(&directory);
+        }
     }
 
     pub fn focus(&self, recursive: bool) {
@@ -370,7 +465,10 @@ impl SearchBar {
         self.panel.borrow().as_ref().map(|p| p.list.clone())
     }
 
-    pub fn update(&self, directory: &Directory, hidden: &gtk::ToggleButton) {
+    pub fn update(&self, directory: &Directory) {
+        if self.syncing.get() {
+            return;
+        }
         let text = self.entry.text();
         if self.scope.is_active() {
             if let Some(panel) = self.panel.borrow().as_ref()
@@ -378,10 +476,10 @@ impl SearchBar {
                     .file()
                     .filter(|f| f.is_native() || crate::network::remote(directory))
             {
-                panel.start(root, text.into(), hidden.is_active());
+                panel.start(root, text.into(), self.settings(), directory.shows_hidden());
             }
-        } else if directory.filter_text() != text {
-            directory.set_filter_text(text.as_str());
+        } else {
+            directory.set_filter(text.as_str(), self.settings());
         }
     }
 
@@ -393,6 +491,8 @@ impl SearchBar {
         show_files: impl Fn(bool) + 'static,
         reveal: impl Fn(&gio::File) + 'static,
     ) {
+        self.directory.set(Some(directory));
+        options::install(self);
         let reveal = Rc::new(reveal);
         self.scope.connect_toggled(glib::clone!(
             #[weak(rename_to = bar)]
@@ -401,11 +501,11 @@ impl SearchBar {
             directory,
             #[weak]
             body,
-            #[weak]
-            hidden,
             move |scope| {
                 if scope.is_active() {
-                    if !directory.filter_text().is_empty() {
+                    if directory.is_filtered()
+                        || directory.filter_options() != SearchOptions::default()
+                    {
                         directory.set_filter_text("");
                     }
                     let panel = Panel::new(glib::clone!(
@@ -427,7 +527,46 @@ impl SearchBar {
                     body.remove(&panel.widget);
                 }
                 show_files(!scope.is_active() && !directory.is_library());
-                bar.update(&directory, &hidden);
+                bar.update(&directory);
+            }
+        ));
+        let keys = gtk::EventControllerKey::new();
+        keys.connect_key_pressed(glib::clone!(
+            #[weak(rename_to = bar)]
+            self,
+            #[upgrade_or]
+            glib::Propagation::Proceed,
+            move |_, key, _, modifiers| {
+                use gtk::gdk::{Key, ModifierType};
+                if matches!(key, Key::Down | Key::KP_Down) {
+                    let modifiers = modifiers & gtk::accelerator_get_default_mod_mask();
+                    if modifiers == ModifierType::ALT_MASK {
+                        bar.options.popup();
+                        return glib::Propagation::Stop;
+                    }
+                    if modifiers.is_empty()
+                        && let Some(list) = bar.result_list()
+                        && list.model().is_some_and(|m| m.n_items() > 0)
+                        && list.grab_focus()
+                    {
+                        return glib::Propagation::Stop;
+                    }
+                }
+                glib::Propagation::Proceed
+            }
+        ));
+        self.entry.add_controller(keys);
+        self.entry.connect_activate(glib::clone!(
+            #[weak(rename_to = bar)]
+            self,
+            move |_| {
+                // Revealing a hit tears down the panel synchronously.
+                let show = bar.panel.borrow().as_ref().map(|panel| panel.show.clone());
+                if let Some(button) = show
+                    && button.is_sensitive()
+                {
+                    button.emit_clicked();
+                }
             }
         ));
         self.entry.connect_changed(glib::clone!(
@@ -435,16 +574,20 @@ impl SearchBar {
             self,
             #[weak]
             directory,
-            #[weak]
-            hidden,
-            move |_| bar.update(&directory, &hidden)
+            move |_| bar.update(&directory)
         ));
         directory.connect_filter_text_notify(glib::clone!(
             #[weak(rename_to = bar)]
             self,
             move |dir| {
-                if !bar.scope.is_active() && bar.entry.text() != dir.filter_text() {
-                    bar.entry.set_text(&dir.filter_text());
+                if !bar.scope.is_active() {
+                    bar.sync_settings(dir.filter_options());
+                    let text = dir.filter_text();
+                    if bar.entry.text() != text {
+                        bar.syncing.set(true);
+                        bar.entry.set_text(&text);
+                        bar.syncing.set(false);
+                    }
                 }
             }
         ));
@@ -453,8 +596,8 @@ impl SearchBar {
             self,
             #[weak]
             directory,
-            move |hidden| if bar.scope.is_active() {
-                bar.update(&directory, hidden);
+            move |_| if bar.scope.is_active() {
+                bar.update(&directory);
             }
         ));
         directory.watch_folder(glib::clone!(

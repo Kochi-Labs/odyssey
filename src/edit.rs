@@ -99,7 +99,7 @@ pub(super) fn reveal_with_focus<W: IsA<gtk::Widget>>(
                                 hidden.set_active(true);
                                 position = dir.find_child(&name).and_then(|(_, pos)| pos);
                             }
-                            if position.is_none() && !dir.filter_text().is_empty() {
+                            if position.is_none() && dir.is_filtered() {
                                 dir.set_filter_text("");
                                 position = dir.find_child(&name).and_then(|(_, pos)| pos);
                             }

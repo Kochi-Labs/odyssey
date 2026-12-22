@@ -6,6 +6,7 @@ struct Pane {
     folder: gio::File,
     history: FolderHistory,
     filter: String,
+    options: crate::directory::SearchOptions,
     hidden: bool,
 }
 
@@ -15,6 +16,7 @@ impl Pane {
             folder: page.directory.file()?,
             history: page.history.borrow().clone(),
             filter: page.directory.filter_text(),
+            options: page.directory.filter_options(),
             hidden: page.directory.shows_hidden(),
         })
     }
@@ -56,11 +58,14 @@ impl Closed {
     }
 }
 
-fn preferences(page: &Page, filter: String, hidden: bool) {
+fn preferences(
+    page: &Page,
+    filter: String,
+    options: crate::directory::SearchOptions,
+    hidden: bool,
+) {
     page.hidden.set_active(hidden);
-    if !filter.is_empty() {
-        page.directory.set_filter_text(filter);
-    }
+    page.directory.set_filter(&filter, options);
 }
 
 impl Tabs {
@@ -80,11 +85,11 @@ impl Tabs {
         ) else {
             return;
         };
-        preferences(&tab.active(), left.filter, left.hidden);
+        preferences(&tab.active(), left.filter, left.options, left.hidden);
         if let Some(right) = saved.right
             && let Some(page) = tab.restore_split(&right.folder, right.history)
         {
-            preferences(&page, right.filter, right.hidden);
+            preferences(&page, right.filter, right.options, right.hidden);
             if saved.focus_right {
                 tab.focus(&page);
             }

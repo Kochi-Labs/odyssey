@@ -44,17 +44,7 @@ fn labels(folder: &gio::File, title: &str) -> (String, String) {
             .rsplit('/')
             .next()
             .unwrap_or("");
-        // A remote filename can contain bytes that GTK cannot display.
-        // In that case keep its escaped spelling, including encoded NULs.
-        glib::Uri::unescape_bytes(last, Some("/"))
-            .ok()
-            .and_then(|bytes| {
-                std::str::from_utf8(&bytes)
-                    .ok()
-                    .filter(|text| !text.contains('\0'))
-                    .map(str::to_owned)
-            })
-            .unwrap_or_else(|| last.into())
+        library::display_component(last)
     };
     (name, location)
 }

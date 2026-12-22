@@ -8,26 +8,94 @@ use rustix::{
 };
 
 use super::Paths;
-use crate::{directory::FilenameMatcher, scan::hidden_names};
+use crate::{
+    directory::{ItemKind, SearchQuery},
+    scan::hidden_names,
+};
+
+#[cfg(test)]
+pub(super) fn walk(
+    root: PathBuf,
+    text: &str,
+    hidden: bool,
+    cancel: &gio::Cancellable,
+    emit: impl FnMut(Paths) -> bool,
+) -> usize {
+    local(
+        root,
+        &SearchQuery::new(text, Default::default()),
+        hidden,
+        cancel,
+        emit,
+    )
+}
+
+#[cfg(test)]
+fn remote(
+    root: gio::File,
+    text: &str,
+    hidden: bool,
+    cancel: &gio::Cancellable,
+    emit: impl FnMut(Paths) -> bool,
+) -> usize {
+    remote_query(
+        root,
+        &SearchQuery::new(text, Default::default()),
+        hidden,
+        cancel,
+        emit,
+    )
+}
 
 /// Return the number of inaccessible entries. Only pending directories and
 /// emitted hits need owned paths. Directory descriptors are released on each
 /// step, even for a very deep tree.
-pub(super) fn walk(
+pub(super) fn local(
     root: PathBuf,
-    text: &str,
+    query: &SearchQuery,
     show_hidden: bool,
     cancel: &gio::Cancellable,
     mut emit: impl FnMut(Paths) -> bool,
 ) -> usize {
-    if text.is_empty() || cancel.is_cancelled() {
+    let utf8 = glib::filename_charsets().0;
+    // Select the common matcher once for the entire tree, outside the hot
+    // loop. General queries can also filter links, files and directories.
+    if utf8 && let Some(literal) = query.literal() {
+        return walk_local(root, show_hidden, cancel, &mut emit, |name, _| {
+            literal.matches_filename(name)
+        });
+    }
+    walk_local(root, show_hidden, cancel, &mut emit, |name, kind| {
+        let include = match query.options.kind {
+            ItemKind::Any => true,
+            ItemKind::Files => kind == FileType::RegularFile,
+            ItemKind::Folders => kind == FileType::Directory,
+            ItemKind::Links => kind == FileType::Symlink,
+        };
+        include
+            && if utf8 {
+                query.matches_filename(name)
+            } else {
+                query.matches(&glib::filename_display_name(name))
+            }
+    })
+}
+
+fn walk_local(
+    root: PathBuf,
+    show_hidden: bool,
+    cancel: &gio::Cancellable,
+    emit: &mut dyn FnMut(Paths) -> bool,
+    matches: impl Fn(&OsStr, FileType) -> bool,
+) -> usize {
+    if cancel.is_cancelled() {
         return 0;
     }
     let mut packet = Paths::default();
     let mut first = true;
-    let mut flush = |packet: &mut Paths| packet.len() == 0 || emit(std::mem::take(packet));
-    let query = FilenameMatcher::new(text);
-    let utf8 = glib::filename_charsets().0;
+    let mut flush = |packet: &mut Paths| {
+        !cancel.is_cancelled() && (packet.len() == 0 || emit(std::mem::take(packet)))
+    };
     let mut pending = vec![root];
     let mut visited = HashSet::new();
     let mut skipped = 0;
@@ -67,6 +135,8 @@ pub(super) fn walk(
             skipped += 1;
             continue;
         };
+        let check_hidden = !hidden.is_empty();
+        let mut polled = 0u8;
         loop {
             // Flush before a potentially slow buffer refill. Never hold a
             // sparse result while waiting for more I/O or the next directory.
@@ -77,7 +147,10 @@ pub(super) fn walk(
             let Some(result) = children.next() else {
                 break;
             };
-            if cancel.is_cancelled() {
+            // Avoid an FFI call per name. Also check cancellation before
+            // each flush, buffer refill and fallback metadata read.
+            polled = polled.wrapping_add(1);
+            if polled == 0 && cancel.is_cancelled() {
                 return skipped;
             }
             let entry = match result {
@@ -90,9 +163,8 @@ pub(super) fn walk(
             };
             let raw = entry.file_name();
             let name = OsStr::from_bytes(raw.to_bytes());
-            if name == "."
-                || name == ".."
-                || (!show_hidden && (raw.to_bytes().starts_with(b".") || hidden.contains(name)))
+            if (raw.to_bytes().starts_with(b".") && (!show_hidden || name == "." || name == ".."))
+                || (check_hidden && hidden.contains(name))
             {
                 continue;
             }
@@ -110,12 +182,9 @@ pub(super) fn walk(
             if kind == FileType::Directory {
                 pending.push(folder.join(name));
             }
-            let matches = if utf8 {
-                query.matches_filename(name)
-            } else {
-                query.matches(&glib::filename_display_name(name))
-            };
-            if matches {
+            // Type filters affect hits only. A file search must still
+            // traverse directories that don't match the name or type.
+            if matches(name, kind) {
                 packet.push(&folder, name);
                 if first || packet.len() == super::PACKET_SIZE || cfg!(not(target_os = "linux")) {
                     first = false;
@@ -174,14 +243,14 @@ fn searchable_folder(info: &gio::FileInfo, filesystem: Option<&str>) -> bool {
 
 // Keep the packed result model: each remote hit stores its escaped basename
 // and a shared URI prefix. Do not go through a session-specific FUSE path.
-pub(super) fn remote(
+pub(super) fn remote_query(
     root: gio::File,
-    text: &str,
+    query: &SearchQuery,
     hidden: bool,
     cancel: &gio::Cancellable,
     mut emit: impl FnMut(Paths) -> bool,
 ) -> usize {
-    if text.is_empty() || cancel.is_cancelled() {
+    if cancel.is_cancelled() {
         return 0;
     }
     // GVfs WebDAV serializes the filesystem ID on every row when requested.
@@ -193,7 +262,6 @@ pub(super) fn remote(
         "standard::name,standard::type,standard::is-hidden,standard::is-symlink,unix::is-mountpoint,id::filesystem,access::can-read"
     };
     let flags = gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS;
-    let query = FilenameMatcher::new(text);
     let mut pending = vec![(root.clone(), 0)];
     let mut filesystem = None;
     let mut skipped = 0;
@@ -223,6 +291,10 @@ pub(super) fn remote(
                     break;
                 }
             };
+            if !child.has_attribute(gio::FILE_ATTRIBUTE_STANDARD_NAME) {
+                skipped += 1;
+                continue;
+            }
             let name = child.name();
             if !name
                 .file_name()
@@ -234,9 +306,16 @@ pub(super) fn remote(
                 continue;
             }
             // Avoid allocating a GFile or constructing a URI for every miss.
-            let matches = query.matches_filename(name.as_os_str());
-            let folder = child.file_type() == gio::FileType::Directory
-                && !child.boolean("standard::is-symlink");
+            let kind = if child.has_attribute(gio::FILE_ATTRIBUTE_STANDARD_TYPE) {
+                child.file_type()
+            } else {
+                gio::FileType::Unknown
+            };
+            let link = (kind == gio::FileType::Directory || query.options.kind != ItemKind::Any)
+                && child.boolean("standard::is-symlink");
+            let matches =
+                query.options.kind.accepts(kind, link) && query.matches_filename(name.as_os_str());
+            let folder = kind == gio::FileType::Directory && !link;
             if !matches && !folder {
                 continue;
             }
