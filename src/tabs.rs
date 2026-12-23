@@ -10,6 +10,7 @@ use std::{
 use crate::{Directory, columns::Tab, history::FolderHistory, jobs::Jobs};
 
 mod compare;
+mod synchronize;
 
 const CLOSED_LIMIT: usize = 10;
 
@@ -129,6 +130,10 @@ pub(super) fn menu() -> gtk::MenuButton {
             ("Split View", "win.split-view"),
             ("Switch Pane", "win.switch-pane"),
             (crate::i18n::mark("Compare Folders…"), "win.compare-folders"),
+            (
+                crate::i18n::mark("Synchronize Folders…"),
+                "win.sync-folders",
+            ),
             ("Open Folder in Other Pane", "win.open-folder-other-pane"),
             ("Column View", "win.column-view"),
         ] {
@@ -345,6 +350,7 @@ pub(super) fn install(
         ("move-tab-right", &["<Control><Shift>Page_Down"]),
         ("search-tabs", &["<Control><Shift>a"]),
         ("compare-folders", &[]),
+        ("sync-folders", &[]),
         ("close-tab", &["<Control>w"]),
     ] {
         let action = gio::SimpleAction::new(name, None);
@@ -365,6 +371,10 @@ pub(super) fn install(
                 "previous-tab" => tabs.cycle(index, -1),
                 "move-tab-left" => tabs.move_tab(index, -1),
                 "move-tab-right" => tabs.move_tab(index, 1),
+                "sync-folders" => {
+                    let tab = tabs.pages.borrow()[index as usize].clone();
+                    synchronize::show(&tab);
+                }
                 "compare-folders" => {
                     let tab = tabs.pages.borrow()[index as usize].clone();
                     compare::show(&tab, &tabs.jobs);

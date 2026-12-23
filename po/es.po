@@ -868,3 +868,132 @@ msgstr "El terminal se cerró con un error."
 
 msgid "Terminal unavailable"
 msgstr "Terminal no disponible"
+
+msgid "Synchronize Folders…"
+msgstr "Sincronizar carpetas…"
+
+msgid "Up to date"
+msgstr "Al día"
+
+msgid "Check connection or review conflicts. Retrying automatically."
+msgstr "Compruebe la conexión o revise los conflictos. Se reintentará automáticamente."
+
+msgid "Waiting for first check"
+msgstr "Esperando la primera comprobación"
+
+msgid "Synchronize Folders"
+msgstr "Sincronizar carpetas"
+
+msgid "Synchronization stopped"
+msgstr "Sincronización detenida"
+
+msgid "Open two folders in Split View (F3) to synchronize them."
+msgstr "Abra dos carpetas en la vista dividida (F3) para sincronizarlas."
+
+msgid "Background sync"
+msgstr "Sincronización en segundo plano"
+
+msgid "Stop"
+msgstr "Detener"
+
+msgid "Safe · Review both directions"
+msgstr "Seguro · Revisar ambos sentidos"
+
+msgid "Automatic · Continue in background"
+msgstr "Automático · Continuar en segundo plano"
+
+msgid "Mirror · Left to right"
+msgstr "Espejo · De izquierda a derecha"
+
+msgid "Sync mode"
+msgstr "Modo de sincronización"
+
+msgid "Preview"
+msgstr "Vista previa"
+
+msgid "Stop this pair’s background sync before starting another review."
+msgstr "Detenga la sincronización en segundo plano de este par antes de iniciar otra revisión."
+
+msgid "Choose two different folders."
+msgstr "Elija dos carpetas distintas."
+
+msgid "After approval, continue after closing Odyssey. Propagate deletions to Trash. Conflicts wait for review."
+msgstr "Tras confirmar, continuar al cerrar Odyssey. Mover a la papelera los archivos eliminados. Los conflictos quedan pendientes de revisión."
+
+msgid "Update the right folder from the left. Items only on the right go to Trash."
+msgstr "Actualizar la carpeta derecha desde la izquierda. Los elementos que solo estén a la derecha irán a la papelera."
+
+msgid "Compare hidden files too. Review new files, edits and deletions. Conflicts start skipped."
+msgstr "Comparar también archivos ocultos. Revisar archivos nuevos, cambios y eliminaciones. Los conflictos se omiten inicialmente."
+
+msgid "Background sync stopped."
+msgstr "Sincronización en segundo plano detenida."
+
+msgid "Comparing files and checking previous sync…"
+msgstr "Comparando archivos y comprobando la sincronización anterior…"
+
+msgid "These folders lack stable identities. Choose Safe mode."
+msgstr "Estas carpetas no tienen identificadores estables. Elija el modo seguro."
+
+msgid "The open folders changed. Preview again."
+msgstr "Las carpetas abiertas han cambiado. Vuelva a generar la vista previa."
+
+msgid "Synchronizing… Cancelling leaves completed changes in place."
+msgstr "Sincronizando… Si cancela, se conservarán los cambios realizados."
+
+#, rust-format
+msgid "Applied {count} changes"
+msgstr "Se aplicaron {count} cambios"
+
+msgid "Background sync enabled"
+msgstr "Sincronización en segundo plano activada"
+
+msgid "Replace right"
+msgstr "Reemplazar a la derecha"
+
+msgid "Replace left"
+msgstr "Reemplazar a la izquierda"
+
+msgid "Copy to right"
+msgstr "Copiar a la derecha"
+
+msgid "Copy to left"
+msgstr "Copiar a la izquierda"
+
+msgid "Trash left"
+msgstr "A la papelera desde la izquierda"
+
+msgid "Trash right"
+msgstr "A la papelera desde la derecha"
+
+msgid "Protected · Skipped"
+msgstr "Protegido · Omitido"
+
+msgid "A previous sync stopped early. Check both folders and any hidden backups. Deletions start skipped."
+msgstr "Se interrumpió una sincronización anterior. Revise ambas carpetas y las copias ocultas. Las eliminaciones se omiten inicialmente."
+
+msgid "Continue"
+msgstr "Continuar"
+
+#, rust-format
+msgid "{count} differences · Page {page} of {pages}"
+msgstr "{count} diferencias · Página {page} de {pages}"
+
+msgid "Both folders match. Continue to remember this comparison."
+msgstr "Las carpetas coinciden. Continúe para guardar esta comparación."
+
+msgid "Conflict"
+msgstr "Conflicto"
+
+#, rust-format
+msgid "New {new} · Replace {replace} · Trash {trash} · Skip {skip}"
+msgstr "Nuevos {new} · Reemplazar {replace} · Papelera {trash} · Omitir {skip}"
+
+msgid "Replaced files go to Trash where supported. Sync has no Undo."
+msgstr "Los archivos reemplazados irán a la papelera si es posible. La sincronización no se puede deshacer."
+
+msgid "Continue in the background and send future deletions to Trash."
+msgstr "Continuar en segundo plano y enviar las próximas eliminaciones a la papelera."
+
+msgid "Apply sync changes?"
+msgstr "¿Aplicar los cambios de sincronización?"

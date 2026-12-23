@@ -868,3 +868,132 @@ msgstr "പിശക് മൂലം ടെർമിനൽ അടഞ്ഞു."
 
 msgid "Terminal unavailable"
 msgstr "ടെർമിനൽ ലഭ്യമല്ല"
+
+msgid "Synchronize Folders…"
+msgstr "ഫോൾഡറുകൾ സമന്വയിപ്പിക്കുക…"
+
+msgid "Up to date"
+msgstr "നിലവിലുള്ളത്"
+
+msgid "Check connection or review conflicts. Retrying automatically."
+msgstr "കണക്ഷനോ പൊരുത്തക്കേടുകളോ പരിശോധിക്കുക. തനിയെ വീണ്ടും ശ്രമിക്കും."
+
+msgid "Waiting for first check"
+msgstr "ആദ്യ പരിശോധനയ്ക്കായി കാത്തിരിക്കുന്നു"
+
+msgid "Synchronize Folders"
+msgstr "ഫോൾഡറുകൾ സമന്വയിപ്പിക്കുക"
+
+msgid "Synchronization stopped"
+msgstr "സമന്വയം നിർത്തി"
+
+msgid "Open two folders in Split View (F3) to synchronize them."
+msgstr "സമന്വയിപ്പിക്കാൻ വിഭജിച്ച കാഴ്ചയിൽ (F3) രണ്ട് ഫോൾഡറുകൾ തുറക്കുക."
+
+msgid "Background sync"
+msgstr "പശ്ചാത്തല സമന്വയം"
+
+msgid "Stop"
+msgstr "നിർത്തുക"
+
+msgid "Safe · Review both directions"
+msgstr "സുരക്ഷിതം · ഇരുവശവും പരിശോധിക്കുക"
+
+msgid "Automatic · Continue in background"
+msgstr "സ്വയമേവ · പശ്ചാത്തലത്തിൽ തുടരുക"
+
+msgid "Mirror · Left to right"
+msgstr "മിറർ · ഇടത്തുനിന്ന് വലത്തേക്ക്"
+
+msgid "Sync mode"
+msgstr "സമന്വയ രീതി"
+
+msgid "Preview"
+msgstr "പ്രിവ്യൂ"
+
+msgid "Stop this pair’s background sync before starting another review."
+msgstr "വീണ്ടും പരിശോധിക്കും മുമ്പ് ഈ ജോഡിയുടെ പശ്ചാത്തല സമന്വയം നിർത്തുക."
+
+msgid "Choose two different folders."
+msgstr "വ്യത്യസ്തമായ രണ്ട് ഫോൾഡറുകൾ തിരഞ്ഞെടുക്കുക."
+
+msgid "After approval, continue after closing Odyssey. Propagate deletions to Trash. Conflicts wait for review."
+msgstr "അംഗീകരിച്ചാൽ ഒഡീസി അടച്ച ശേഷവും തുടരും. നീക്കിയവ ചവറ്റുകുട്ടയിലേക്ക് മാറ്റും. പൊരുത്തക്കേടുകൾ പരിശോധിക്കാൻ മാറ്റിവയ്ക്കും."
+
+msgid "Update the right folder from the left. Items only on the right go to Trash."
+msgstr "ഇടതുവശത്തെ അടിസ്ഥാനമാക്കി വലത് ഫോൾഡർ പുതുക്കുക. വലത്തുവശത്ത് മാത്രമുള്ളവ ചവറ്റുകുട്ടയിലേക്ക് മാറ്റും."
+
+msgid "Compare hidden files too. Review new files, edits and deletions. Conflicts start skipped."
+msgstr "മറഞ്ഞിരിക്കുന്ന ഫയലുകളും താരതമ്യം ചെയ്യുക. പുതിയവയും മാറ്റങ്ങളും നീക്കിയവയും പരിശോധിക്കുക. പൊരുത്തക്കേടുകൾ ആദ്യം ഒഴിവാക്കും."
+
+msgid "Background sync stopped."
+msgstr "പശ്ചാത്തല സമന്വയം നിർത്തി."
+
+msgid "Comparing files and checking previous sync…"
+msgstr "ഫയലുകളും മുൻ സമന്വയവും പരിശോധിക്കുന്നു…"
+
+msgid "These folders lack stable identities. Choose Safe mode."
+msgstr "ഈ ഫോൾഡറുകൾക്ക് സ്ഥിരമായ തിരിച്ചറിയൽ വിവരങ്ങളില്ല. സുരക്ഷിത രീതി തിരഞ്ഞെടുക്കുക."
+
+msgid "The open folders changed. Preview again."
+msgstr "തുറന്ന ഫോൾഡറുകൾ മാറി. വീണ്ടും പ്രിവ്യൂ കാണുക."
+
+msgid "Synchronizing… Cancelling leaves completed changes in place."
+msgstr "സമന്വയിപ്പിക്കുന്നു… റദ്ദാക്കിയാലും പൂർത്തിയായ മാറ്റങ്ങൾ നിലനിൽക്കും."
+
+#, rust-format
+msgid "Applied {count} changes"
+msgstr "{count} മാറ്റങ്ങൾ പ്രയോഗിച്ചു"
+
+msgid "Background sync enabled"
+msgstr "പശ്ചാത്തല സമന്വയം പ്രവർത്തനക്ഷമമാക്കി"
+
+msgid "Replace right"
+msgstr "വലത്തുള്ളത് മാറ്റിയെഴുതുക"
+
+msgid "Replace left"
+msgstr "ഇടത്തുള്ളത് മാറ്റിയെഴുതുക"
+
+msgid "Copy to right"
+msgstr "വലത്തേക്ക് പകർത്തുക"
+
+msgid "Copy to left"
+msgstr "ഇടത്തേക്ക് പകർത്തുക"
+
+msgid "Trash left"
+msgstr "ഇടത്തുള്ളത് ചവറ്റുകുട്ടയിലേക്ക്"
+
+msgid "Trash right"
+msgstr "വലത്തുള്ളത് ചവറ്റുകുട്ടയിലേക്ക്"
+
+msgid "Protected · Skipped"
+msgstr "സംരക്ഷിതം · ഒഴിവാക്കി"
+
+msgid "A previous sync stopped early. Check both folders and any hidden backups. Deletions start skipped."
+msgstr "മുൻ സമന്വയം ഇടയ്ക്ക് നിർത്തി. രണ്ട് ഫോൾഡറുകളും മറഞ്ഞിരിക്കുന്ന പകർപ്പുകളും പരിശോധിക്കുക. നീക്കം ചെയ്യൽ ആദ്യം ഒഴിവാക്കും."
+
+msgid "Continue"
+msgstr "തുടരുക"
+
+#, rust-format
+msgid "{count} differences · Page {page} of {pages}"
+msgstr "{count} വ്യത്യാസങ്ങൾ · {pages} പേജുകളിൽ {page}"
+
+msgid "Both folders match. Continue to remember this comparison."
+msgstr "രണ്ട് ഫോൾഡറുകളും ഒരുപോലെയാണ്. ഈ താരതമ്യം സൂക്ഷിക്കാൻ തുടരുക."
+
+msgid "Conflict"
+msgstr "പൊരുത്തക്കേട്"
+
+#, rust-format
+msgid "New {new} · Replace {replace} · Trash {trash} · Skip {skip}"
+msgstr "പുതിയത് {new} · മാറ്റിയെഴുതുക {replace} · ചവറ്റുകുട്ട {trash} · ഒഴിവാക്കുക {skip}"
+
+msgid "Replaced files go to Trash where supported. Sync has no Undo."
+msgstr "സാധ്യമെങ്കിൽ മാറ്റിയെഴുതിയവ ചവറ്റുകുട്ടയിലേക്ക് മാറ്റും. സമന്വയം പഴയപടിയാക്കാനാവില്ല."
+
+msgid "Continue in the background and send future deletions to Trash."
+msgstr "പശ്ചാത്തലത്തിൽ തുടരുക. ഇനി നീക്കുന്നവ ചവറ്റുകുട്ടയിലേക്ക് മാറ്റുക."
+
+msgid "Apply sync changes?"
+msgstr "സമന്വയ മാറ്റങ്ങൾ പ്രയോഗിക്കണോ?"

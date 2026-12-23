@@ -36,6 +36,7 @@ mod shortcuts;
 mod siblings;
 mod style;
 mod support;
+mod sync;
 mod tabs;
 mod terminal;
 mod transfer;
@@ -93,6 +94,12 @@ fn main() -> glib::ExitCode {
         return glib::ExitCode::FAILURE;
     }
     match flag {
+        Some("--sync-service") => {
+            if let Err(error) = sync::service::run() {
+                eprintln!("Sync service stopped: {error}");
+                return glib::ExitCode::FAILURE;
+            }
+        }
         Some("--diagnostics") => println!("{}", support::summary()),
         Some("--version") => println!("Odyssey {}", env!("CARGO_PKG_VERSION")),
         Some("--help") => println!(
@@ -152,6 +159,7 @@ fn show_browser_with_id(
     startup_id: &str,
 ) -> Rc<tabs::Tabs> {
     style::install();
+    sync::service::resume();
     let window = gtk::ApplicationWindow::builder()
         .application(app)
         .default_width(1040)

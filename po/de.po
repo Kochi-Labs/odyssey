@@ -866,3 +866,132 @@ msgstr "Das Terminal wurde mit einem Fehler beendet."
 
 msgid "Terminal unavailable"
 msgstr "Terminal nicht verfügbar"
+
+msgid "Synchronize Folders…"
+msgstr "Ordner synchronisieren…"
+
+msgid "Up to date"
+msgstr "Aktuell"
+
+msgid "Check connection or review conflicts. Retrying automatically."
+msgstr "Verbindung oder Konflikte prüfen. Neuer Versuch erfolgt automatisch."
+
+msgid "Waiting for first check"
+msgstr "Erste Prüfung steht aus"
+
+msgid "Synchronize Folders"
+msgstr "Ordner synchronisieren"
+
+msgid "Synchronization stopped"
+msgstr "Synchronisierung angehalten"
+
+msgid "Open two folders in Split View (F3) to synchronize them."
+msgstr "Zwei Ordner in der geteilten Ansicht (F3) öffnen, um sie zu synchronisieren."
+
+msgid "Background sync"
+msgstr "Hintergrundsynchronisierung"
+
+msgid "Stop"
+msgstr "Anhalten"
+
+msgid "Safe · Review both directions"
+msgstr "Sicher · Beide Richtungen prüfen"
+
+msgid "Automatic · Continue in background"
+msgstr "Automatisch · Im Hintergrund fortsetzen"
+
+msgid "Mirror · Left to right"
+msgstr "Spiegeln · Von links nach rechts"
+
+msgid "Sync mode"
+msgstr "Synchronisierungsmodus"
+
+msgid "Preview"
+msgstr "Vorschau"
+
+msgid "Stop this pair’s background sync before starting another review."
+msgstr "Vor einer neuen Prüfung die Hintergrundsynchronisierung für dieses Paar anhalten."
+
+msgid "Choose two different folders."
+msgstr "Zwei verschiedene Ordner auswählen."
+
+msgid "After approval, continue after closing Odyssey. Propagate deletions to Trash. Conflicts wait for review."
+msgstr "Nach Bestätigung auch nach dem Schließen von Odyssey fortfahren. Löschungen in den Papierkorb verschieben. Konflikte warten auf Prüfung."
+
+msgid "Update the right folder from the left. Items only on the right go to Trash."
+msgstr "Rechten Ordner von links aktualisieren. Einträge, die nur rechts vorhanden sind, in den Papierkorb verschieben."
+
+msgid "Compare hidden files too. Review new files, edits and deletions. Conflicts start skipped."
+msgstr "Auch versteckte Dateien vergleichen. Neue Dateien, Änderungen und Löschungen prüfen. Konflikte werden zunächst übersprungen."
+
+msgid "Background sync stopped."
+msgstr "Hintergrundsynchronisierung angehalten."
+
+msgid "Comparing files and checking previous sync…"
+msgstr "Dateien werden verglichen und die letzte Synchronisierung wird geprüft…"
+
+msgid "These folders lack stable identities. Choose Safe mode."
+msgstr "Diese Ordner haben keine stabilen Kennungen. Den sicheren Modus wählen."
+
+msgid "The open folders changed. Preview again."
+msgstr "Die geöffneten Ordner haben sich geändert. Vorschau erneut aufrufen."
+
+msgid "Synchronizing… Cancelling leaves completed changes in place."
+msgstr "Synchronisierung läuft… Beim Abbrechen bleiben abgeschlossene Änderungen erhalten."
+
+#, rust-format
+msgid "Applied {count} changes"
+msgstr "{count} Änderungen angewendet"
+
+msgid "Background sync enabled"
+msgstr "Hintergrundsynchronisierung aktiviert"
+
+msgid "Replace right"
+msgstr "Rechts ersetzen"
+
+msgid "Replace left"
+msgstr "Links ersetzen"
+
+msgid "Copy to right"
+msgstr "Nach rechts kopieren"
+
+msgid "Copy to left"
+msgstr "Nach links kopieren"
+
+msgid "Trash left"
+msgstr "Links in den Papierkorb"
+
+msgid "Trash right"
+msgstr "Rechts in den Papierkorb"
+
+msgid "Protected · Skipped"
+msgstr "Geschützt · Übersprungen"
+
+msgid "A previous sync stopped early. Check both folders and any hidden backups. Deletions start skipped."
+msgstr "Eine frühere Synchronisierung wurde unterbrochen. Beide Ordner und versteckte Sicherungen prüfen. Löschungen werden zunächst übersprungen."
+
+msgid "Continue"
+msgstr "Weiter"
+
+#, rust-format
+msgid "{count} differences · Page {page} of {pages}"
+msgstr "{count} Unterschiede · Seite {page} von {pages}"
+
+msgid "Both folders match. Continue to remember this comparison."
+msgstr "Die Ordner stimmen überein. Zum Speichern des Vergleichs fortfahren."
+
+msgid "Conflict"
+msgstr "Konflikt"
+
+#, rust-format
+msgid "New {new} · Replace {replace} · Trash {trash} · Skip {skip}"
+msgstr "Neu {new} · Ersetzen {replace} · Papierkorb {trash} · Überspringen {skip}"
+
+msgid "Replaced files go to Trash where supported. Sync has no Undo."
+msgstr "Ersetzte Dateien kommen nach Möglichkeit in den Papierkorb. Die Synchronisierung lässt sich nicht rückgängig machen."
+
+msgid "Continue in the background and send future deletions to Trash."
+msgstr "Im Hintergrund fortfahren und künftige Löschungen in den Papierkorb verschieben."
+
+msgid "Apply sync changes?"
+msgstr "Änderungen anwenden?"
