@@ -71,6 +71,29 @@ enum PasteError {
     TooLarge,
 }
 
+async fn clipboard_text(clipboard: &gdk::Clipboard) -> Result<glib::GString, PasteError> {
+    // A process-local string is already available as a typed value. Avoid
+    // round-tripping it through the backend's MIME serializer on X11.
+    if let Some(content) = clipboard.content()
+        && let Ok(value) = content.value(String::static_type())
+        && let Ok(text) = value.get::<&str>()
+    {
+        return if text.len() <= PASTE_LIMIT {
+            Ok(text.into())
+        } else {
+            Err(PasteError::TooLarge)
+        };
+    }
+    let (input, _) = clipboard
+        .read_future(
+            &["text/plain;charset=utf-8", "text/plain"],
+            glib::Priority::DEFAULT,
+        )
+        .await
+        .map_err(|_| PasteError::Unavailable)?;
+    read_paste(&input).await
+}
+
 async fn read_paste(input: &gio::InputStream) -> Result<glib::GString, PasteError> {
     // Probe one byte beyond the limit. Never paste a truncated command, or
     // expand an unbounded clipboard into a still larger escaped review.
@@ -318,17 +341,7 @@ impl Session {
         }
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
-            let Ok((input, _)) = clipboard
-                .read_future(
-                    &["text/plain;charset=utf-8", "text/plain"],
-                    glib::Priority::DEFAULT,
-                )
-                .await
-            else {
-                return;
-            };
-            let paste = read_paste(&input).await;
-            drop(input);
+            let paste = clipboard_text(&clipboard).await;
             let ready = |s: &Rc<Session>| s.state.get() == State::Running && s.widget().is_mapped();
             let Some(session) = weak.upgrade().filter(ready) else {
                 return;
@@ -418,6 +431,13 @@ impl Panel {
             .unwrap()
             .terminal
             .scrollback_lines()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn ready_for_input(&self) -> bool {
+        self.session.borrow().as_ref().is_some_and(|session| {
+            session.state.get() == State::Running && session.widget().is_mapped()
+        })
     }
 
     pub(crate) fn stop(&self) {

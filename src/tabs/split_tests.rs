@@ -396,7 +396,14 @@ fn verify_terminal(root: &std::path::Path, tabs: &Rc<Tabs>, window: &gtk::Applic
                 .filter_map(|w| w.downcast::<gtk::MessageDialog>().ok())
                 .find(|d| d.is_visible() && d.text().is_some_and(|s| s.starts_with(prefix)))
         };
-        wait_for(|| dialog().is_some());
+        let started = std::time::Instant::now();
+        wait_for(|| {
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "expected dialog {prefix}"
+            );
+            dialog().is_some()
+        });
         dialog().unwrap().response(response);
     };
     let folder = root.join(OsStr::from_bytes(b"quotes'\n$()\xff"));
@@ -455,6 +462,8 @@ fn verify_terminal(root: &std::path::Path, tabs: &Rc<Tabs>, window: &gtk::Applic
     assert!(!widget().is_focus());
     assert!(!focus_files());
     widget().grab_focus();
+    // The shell can publish its PID before VTE delivers the spawn callback.
+    wait_for(|| current().panel.ready_for_input());
     widget().clipboard().set_text("first line\nsecond line");
     widget().emit_by_name::<()>("paste-clipboard", &[]);
     respond("Paste multiple lines", Cancel);
