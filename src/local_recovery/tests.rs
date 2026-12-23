@@ -1,6 +1,8 @@
 use super::*;
 use std::{fs, process::Command};
 
+mod interruption;
+
 #[test]
 fn crash_preserves_current_item_and_previous_counts_without_replaying() {
     const NAME: &str =

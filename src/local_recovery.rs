@@ -138,7 +138,9 @@ impl Review {
 }
 
 fn load_at(root: &Path) -> io::Result<Vec<Review>> {
-    store::load_valid(root, |(handle, data)| Review::decode(handle, &data))
+    store::load_valid(root, store::MAX_RECORDS, |(handle, data)| {
+        Review::decode(handle, &data)
+    })
 }
 
 pub(crate) fn load() -> io::Result<Vec<Review>> {
@@ -146,7 +148,12 @@ pub(crate) fn load() -> io::Result<Vec<Review>> {
 }
 
 pub(crate) fn available() -> bool {
-    load().is_ok_and(|records| !records.is_empty())
+    // The toolbar only needs a yes/no answer. Validate the same payload as
+    // the panel, but release the first valid record before returning.
+    store::load_valid(&root(), 1, |(handle, data)| {
+        Review::decode(handle, &data).map(drop)
+    })
+    .is_ok_and(|found| !found.is_empty())
 }
 
 // Creating state under the source would mutate the tree and could export

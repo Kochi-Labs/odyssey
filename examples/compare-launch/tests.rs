@@ -155,6 +155,26 @@ fn resident_budget_limits_the_candidate_median_for_each_size() {
 }
 
 #[test]
+fn absolute_launch_budgets_reject_equality_even_against_identical_controls() {
+    for (flag, key, below, limit) in [
+        ("--max-load-ms 200", LOAD, 199.9, 200.),
+        ("--max-cpu-ms 150", CPU, 140., 150.),
+        ("--max-settled-cpu-ms 150", SETTLED, 140., 150.),
+        ("--max-rss-mib 50", RSS, 49.99, 50.),
+    ] {
+        for value in [below, limit] {
+            let mut row = sample(100000, 1);
+            row[SETTLED] = json!(150);
+            row[key] = json!(value);
+            validate(&row, 100000, "after", true, 100, "generated").unwrap();
+            let rows = vec![row; 3];
+            let failed = compare(&parse(flag), 100000, &[rows.clone(), rows], 100);
+            assert_eq!(failed, value == limit, "{key}={value}");
+        }
+    }
+}
+
+#[test]
 fn median_ignores_isolated_outlier() {
     let mut times = [2000, 210, 210].into_iter().cycle();
     let (code, _) = run("--pairs 3 --time-pct 5", |_, row| {
@@ -178,6 +198,8 @@ fn rejects_incomplete_or_mismatched_observations() {
         ("navigation_to_first_populated_frame_ms", json!(-1)),
         ("binary_bytes", json!(0)),
         (RSS, Value::Null),
+        (LOAD, Value::Null),
+        (SETTLED, Value::Null),
         (CPU, json!(false)),
         ("idle_window_s", json!(2.9)),
         (PEAK, json!(59)),
@@ -276,6 +298,72 @@ fn battery_rejects_an_online_adapter_even_with_discharge() {
         |_, _| panic!("must reject mixed power before launch"),
     );
     assert!(result.is_err());
+}
+
+#[test]
+fn million_supports_optional_battery_and_requires_discharge_evidence() {
+    for (args, battery) in [
+        ("--million app", false),
+        ("--battery --million app", true),
+        ("--million app --battery", true),
+    ] {
+        let args: Vec<_> = args.split_whitespace().map(OsString::from).collect();
+        let (binary, required) = million::arguments(&args).unwrap();
+        assert_eq!(binary, "app");
+        assert_eq!(required, battery);
+        assert_eq!(
+            check_power(&PowerProfile::new(), required).is_err(),
+            battery
+        );
+    }
+    let mut profile = PowerProfile::from([
+        ("AC/online".into(), "0".into()),
+        ("BAT0/status".into(), "Discharging".into()),
+    ]);
+    check_power(&profile, true).unwrap();
+    profile.insert("BAT1/status".into(), "Charging".into());
+    assert!(check_power(&profile, true).is_err());
+}
+
+#[test]
+fn changed_or_missing_power_excludes_launch_and_retains_available_samples() {
+    let profile = PowerProfile::from([("BAT0/status".into(), "Discharging".into())]);
+    for (index, missing) in [(0, true), (0, false), (1, true), (1, false)] {
+        let mut samples = [Ok(profile.clone()), Ok(profile.clone())];
+        samples[index] = if missing {
+            Err(io::Error::other("power unavailable"))
+        } else {
+            Ok(PowerProfile::new())
+        };
+        let mut samples = samples.into_iter();
+        let (row, status) = observe(
+            &profile,
+            || samples.next().unwrap(),
+            || {
+                assert_eq!(index, 1, "invalid power must prevent launch");
+                Ok(sample(1000, 0))
+            },
+            |_| panic!("unusable evidence"),
+        );
+        assert!(status.is_err());
+        assert_eq!(row["outcome"], "excluded");
+        assert_eq!(row["visible_files"].is_null(), index == 0);
+        assert_eq!(row[["start", "end"][index]].is_null(), missing);
+    }
+}
+
+#[test]
+fn unavailable_final_power_keeps_the_launch_error() {
+    let mut samples = [Ok(PowerProfile::new()), Err(io::Error::other("no sensor"))].into_iter();
+    let (row, status) = observe(
+        &PowerProfile::new(),
+        || samples.next().unwrap(),
+        || Err("missing frame".into()),
+        |_| panic!("unusable evidence"),
+    );
+    assert!(status.is_err());
+    let reason = row["reason"].as_str().unwrap();
+    assert!(reason.contains("missing frame") && reason.contains("no sensor"));
 }
 
 #[test]
