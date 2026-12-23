@@ -1,8 +1,42 @@
 # Odyssey quality and Dolphin comparison checks
 
-Use this offline example to score a reviewed study. The [register](benchmarks/quality-register.json) defines 20 categories with four numbered scenarios each. Every declared environment requires 400 quality observations and 300 paired comparisons. The tool reads local JSON and has no effect on the installed application.
+Use this offline example to score a reviewed study. The [register](benchmarks/quality-register.json) defines 20 categories with four numbered scenarios each. Both modes require 400 quality observations per environment. The comparative mode also requires 300 paired comparisons per environment. The tool reads local JSON and has no effect on the installed application.
 
-## Prepare the study
+## Odyssey-only study
+
+Use `odyssey-v1` to assess a 10/10 target for Odyssey alone. Choose the environments and sign the study protocol before gathering results. Run these commands from the workspace root and keep the files in a fresh directory.
+
+```sh
+study=$(mktemp -d "$HOME/odyssey-study.XXXXXXXX")
+cargo run --locked --example quality-gate -- odyssey template > "$study/plan.json"
+# Replace placeholders and freeze the reviewed plan before collecting evidence.
+sha256sum "$study/plan.json"
+cargo run --locked --example quality-gate -- odyssey blank "$study/plan.json" > "$study/report.json"
+# Have independent reviewers enter observations against the frozen plan.
+cargo run --locked --example quality-gate -- odyssey verify "$study/plan.json" "$study/report.json"
+```
+
+The plan is `["odyssey-v1", protocol_id, setups, register_sha256, checks]`. Keep the generated register digest and five check names intact. Each setup is `[environment_id, environment_sha256, artifact_sha256]`. Use a unique ID and the lowercase SHA-256 digests of the environment description and tested Odyssey executable. Preserve the files, digests and signed protocol independently. Include the desktop, session, OS, language, configuration and workload in the description. Define task outcomes, safe failure, accessible use, efficiency thresholds and independent unaided use in the protocol.
+
+One setup generates 400 rows. One setup each for KDE, GNOME, XFCE, CINNAMON, HYPRLAND and SWAY generates 2,400 rows. Results apply only to the declared setups. Check [release matrix](release-matrix.md) coverage separately.
+
+The report is `["odyssey-v1", plan_sha256, rows]`. Even a whitespace change to the frozen plan invalidates its digest. Keep every generated row in order, with category IDs and scenario numbers starting at 1.
+
+```text
+[environment_id, environment_sha256, artifact_sha256, category_id, scenario_number, check, reviewer_id, observation_id, evidence_id, passed, defect_id]
+```
+
+Enter anonymous references to the reviewer, observation and supporting raw evidence. Enter a JSON boolean for `passed`. A failure requires a defect ID. A pass requires `null` in that field. For `independent_use`, an uninvolved reviewer must complete the scenario unaided. The tool checks reference fields and consistency with the plan. Reviewers must verify the actual evidence, files, independence and signatures separately.
+
+| Result | Exit | Meaning |
+| --- | --- | --- |
+| PASS | 0 | Every check passed on every declared setup. Each category earned 10/10. |
+| HOLD | 1 | The study is complete and at least one check failed, including any unaided-use failure. A scenario check earns its half-point only if it passes everywhere. |
+| INCOMPLETE | 2 | Evidence is missing, duplicated, out of order, malformed or inconsistent with the frozen plan. |
+
+An Odyssey-only result leaves the Dolphin comparison unassessed. It cannot establish superiority or qualify a release. The remaining instructions cover comparative studies.
+
+## Prepare the comparative study
 
 Run from the workspace root in a fresh evidence directory of your choosing. Keep raw measurements, the signed study protocol, and their immutable identifiers with the report.
 

@@ -2,6 +2,9 @@
 use serde_json::{Value, json};
 use std::{collections::HashSet, env, fs, process::ExitCode};
 
+#[path = "quality-gate/odyssey.rs"]
+mod odyssey;
+
 #[cfg(test)]
 #[path = "quality-gate/tests.rs"]
 mod tests;
@@ -333,6 +336,7 @@ fn worksheet(plan: &Value, environment: &str, cohort: &str) -> Result<Value> {
 
 fn run(args: &[String]) -> Result<bool> {
     match args {
+        [mode, rest @ ..] if mode == "odyssey" => return odyssey::run(rest).map_err(|e| format!("Odyssey study INCOMPLETE — {e}")),
         [mode] if mode == "template" => println!("{:#}", template()),
         [mode,file,environment,cohort] if mode=="worksheet"=>println!("{:#}",worksheet(&read(file)?,environment,cohort)?),
         [mode, file] if mode == "blank" => println!("{}", blank(&read(file)?)?),
@@ -368,7 +372,7 @@ fn run(args: &[String]) -> Result<bool> {
                 _ => Err("incomplete evidence".into()),
             };
         }
-        _ => return Err("usage: quality-gate template | worksheet PLAN ENVIRONMENT A|B | blank PLAN | verify PLAN REPORT".into()),
+        _ => return Err("usage: quality-gate [odyssey] template | worksheet PLAN ENVIRONMENT A|B | [odyssey] blank PLAN | [odyssey] verify PLAN REPORT".into()),
     }
     Ok(true)
 }
