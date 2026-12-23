@@ -659,6 +659,48 @@ msgstr "Verschieben auf ein anderes Laufwerk"
 msgid "Cannot save a cross-drive move record. The original was kept."
 msgstr "Der Eintrag zum Verschieben auf ein anderes Laufwerk konnte nicht gespeichert werden. Das Original wurde beibehalten."
 
+msgid "Sort & Filter"
+msgstr "Sortieren und filtern"
+
+msgid "Sort By"
+msgstr "Sortieren nach"
+
+msgid "Name (A–Z)"
+msgstr "Name (A–Z)"
+
+msgid "Name (Z–A)"
+msgstr "Name (Z–A)"
+
+msgid "Size (largest first)"
+msgstr "Größe (größte zuerst)"
+
+msgid "Size (smallest first)"
+msgstr "Größe (kleinste zuerst)"
+
+msgid "Modified (newest first)"
+msgstr "Geändert (neueste zuerst)"
+
+msgid "Modified (oldest first)"
+msgstr "Geändert (älteste zuerst)"
+
+msgid "Deleted (newest first)"
+msgstr "Gelöscht (neueste zuerst)"
+
+msgid "Deleted (oldest first)"
+msgstr "Gelöscht (älteste zuerst)"
+
+msgid "Filter By"
+msgstr "Filtern nach"
+
+msgid "Filter by Name…"
+msgstr "Nach Name filtern…"
+
+msgid "Filter by Extension…"
+msgstr "Nach Erweiterung filtern…"
+
+msgid "Clear Filters"
+msgstr "Filter zurücksetzen"
+
 msgid "Invalid or too complex regular expression"
 msgstr "Ungültiger oder zu komplexer regulärer Ausdruck"
 

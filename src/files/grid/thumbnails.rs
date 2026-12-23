@@ -12,14 +12,14 @@ const WORKERS: usize = 2;
 const CACHE_LIMIT: usize = 96;
 const QUEUE_LIMIT: usize = 256;
 
-pub(super) enum Handle {
+pub(crate) enum Handle {
     Cached,
     Requested(Rc<Ticket>),
 }
 
 // A tile can be recycled while another tile still needs the same decode.
 // Only the last departing subscriber cancels the worker's GIO request.
-pub(super) struct Ticket {
+pub(crate) struct Ticket {
     icon: glib::WeakRef<gtk::Image>,
     cancelled: Cell<bool>,
     request: Weak<Request>,
@@ -50,6 +50,7 @@ impl Drop for Handle {
 }
 
 struct Request {
+    epoch: u64,
     kind: Option<crate::inspect::ThumbnailKind>,
     queued: Instant,
     info: gio::FileInfo,
@@ -144,7 +145,7 @@ struct Pool {
 
 thread_local! { static POOL: Pool = Pool::default(); }
 
-pub(super) fn request(
+pub(crate) fn request(
     info: &gio::FileInfo,
     file: &gio::File,
     icon: &gtk::Image,
@@ -175,6 +176,7 @@ pub(super) fn request(
             return Some(work.subscribe(icon));
         }
         let work = Rc::new(Request {
+            epoch: crate::inspect::thumbnail_epoch(),
             kind,
             queued: Instant::now(),
             info: info.clone(),
@@ -300,8 +302,13 @@ impl Pool {
                 self.rendering.set(true);
             }
             glib::spawn_future_local(async move {
-                let result =
-                    crate::inspect::thumbnail(work.file.clone(), kind, work.cancel.clone()).await;
+                let result = crate::inspect::thumbnail(
+                    work.file.clone(),
+                    kind,
+                    work.cancel.clone(),
+                    work.epoch,
+                )
+                .await;
                 POOL.with(|pool| {
                     if kind.is_some() {
                         pool.rendering.set(false);
@@ -329,6 +336,7 @@ fn document_queue_keeps_images_moving_and_prioritizes_fast_previews() {
     let pool = Pool::default();
     for kind in [Some(Word("/input.doc")), Some(Pdf), None] {
         pool.queue.borrow_mut().push_back(Rc::new(Request {
+            epoch: crate::inspect::thumbnail_epoch(),
             kind,
             queued: Instant::now() - Duration::from_secs(1),
             info: gio::FileInfo::new(),

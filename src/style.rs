@@ -13,6 +13,70 @@ pub(crate) enum Scheme {
     Dark,
 }
 
+// The indices are shared with folder_style::COLORS and persisted in v3.
+// Darken bright hues such as yellow for selected rows with white labels.
+pub(crate) const ACCENTS: [&str; 9] = [
+    "#0867d5", "#00736f", "#26733c", "#916400", "#ad5000", "#bd3339", "#b02770", "#7445bf",
+    "#555f70",
+];
+pub(crate) const BACKGROUNDS: [&str; 6] = ["Plain", "Tinted", "Fade", "Aurora", "Warm", "Cool"];
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Palette {
+    pub accent: u8,
+    pub background: u8,
+}
+
+impl Palette {
+    fn css(self, scheme: Scheme) -> String {
+        let mut css = match scheme {
+            Scheme::System => String::new(),
+            Scheme::Dark => [DARK, SURFACES].concat(),
+            Scheme::Light => [LIGHT, SURFACES].concat(),
+        };
+        if self.accent != 0 {
+            let color = ACCENTS[self.accent as usize];
+            css.push_str(&format!(
+                "@define-color od_selected {color};\n\
+                 @define-color od_accent mix(@theme_fg_color, {color}, 0.50);\n"
+            ));
+        }
+        if self.background != 0 {
+            let fill = self.fill();
+            css.push_str(&format!(
+                ".odyssey-window:not(.od-strong) .odyssey-main gridview, \
+                 .odyssey-window:not(.od-strong) listview.odyssey-list {{ background: {fill}; }}"
+            ));
+        }
+        for index in 0..BACKGROUNDS.len() {
+            let fill = Self {
+                background: index as u8,
+                ..self
+            }
+            .fill();
+            css.push_str(&format!(
+                ".odyssey-window:not(.od-strong) .odyssey-main .od-pane-{index} gridview, \
+                 .odyssey-window:not(.od-strong) .odyssey-main .od-pane-{index} listview.odyssey-list, \
+                 window.dialog .od-folder-sample.od-pane-{index} {{ background: {fill}; }}"
+            ));
+        }
+        css
+    }
+
+    pub(crate) fn fill(self) -> &'static str {
+        match self.background {
+            1 => "mix(@od_surface, @od_selected, 0.095)",
+            2 => "linear-gradient(to bottom, mix(@od_surface, @od_selected, 0.15), @od_surface)",
+            3 => {
+                "linear-gradient(135deg, mix(@od_surface, @od_selected, 0.15), @od_surface 55%, mix(@od_surface, #29b5b0, 0.13))"
+            }
+            4 => "mix(@od_surface, #db9c50, 0.11)",
+            5 => "mix(@od_surface, #759fcf, 0.12)",
+            _ => "@od_surface",
+        }
+    }
+}
+
 // Themes may resolve GTK's symbolic colors and the user's color-scheme media
 // queries independently. Keep menu contents, text and controls on one palette.
 const DARK: &str = r#"
@@ -94,7 +158,8 @@ dropdown popover listview > row:selected {
 
 thread_local! {
     static OVERRIDE: Cell<Scheme> = const { Cell::new(Scheme::System) };
-    static ACTIVE: Cell<Scheme> = const { Cell::new(Scheme::System) };
+    static COLORS: Cell<Palette> = Cell::default();
+    static ACTIVE: Cell<Option<(Scheme, Palette)>> = const { Cell::new(None) };
     static PALETTE: gtk::CssProvider = gtk::CssProvider::new();
 }
 
@@ -102,8 +167,13 @@ pub(crate) fn scheme() -> Scheme {
     OVERRIDE.get()
 }
 
-pub(crate) fn set_scheme(scheme: Scheme) {
+pub(crate) fn palette() -> Palette {
+    COLORS.get()
+}
+
+pub(crate) fn set_palette(scheme: Scheme, palette: Palette) {
     OVERRIDE.set(scheme);
+    COLORS.set(palette);
     if let Some(settings) = gtk::Settings::default() {
         refresh_palette(&settings);
     }
@@ -117,9 +187,9 @@ fn refresh_palette(settings: &gtk::Settings) {
                 .is_some_and(|(_, value)| value.nick() == nick)
     };
     let theme = settings.gtk_theme_name().unwrap_or_default();
-    let effective = if matches!(theme.as_str(), "HighContrast" | "HighContrastInverse")
-        || prefers("gtk-interface-contrast", "more")
-    {
+    let high_contrast = matches!(theme.as_str(), "HighContrast" | "HighContrastInverse")
+        || prefers("gtk-interface-contrast", "more");
+    let effective = if high_contrast {
         Scheme::System
     } else if scheme() != Scheme::System {
         scheme()
@@ -134,12 +204,14 @@ fn refresh_palette(settings: &gtk::Settings) {
     } else {
         Scheme::System
     };
-    if ACTIVE.replace(effective) != effective {
-        PALETTE.with(|provider| match effective {
-            Scheme::System => provider.load_from_data(""),
-            Scheme::Dark => provider.load_from_data(&[DARK, SURFACES].concat()),
-            Scheme::Light => provider.load_from_data(&[LIGHT, SURFACES].concat()),
-        });
+    let colors = if high_contrast {
+        Palette::default()
+    } else {
+        palette()
+    };
+    let next = Some((effective, colors));
+    if ACTIVE.replace(next) != next {
+        PALETTE.with(|provider| provider.load_from_data(&colors.css(effective)));
     }
 }
 
@@ -195,6 +267,49 @@ window.dialog .dialog-action-area button + button { margin-left: 8px; }
 window.dialog .dialog-action-area button.suggested-action:not(:disabled) {
     background: @od_selected;
     color: white;
+}
+window.dialog button.od-swatch {
+    min-width: 29px;
+    min-height: 29px;
+    padding: 0;
+    border: none;
+    background: transparent;
+    box-shadow: none;
+}
+window.dialog button.od-swatch:hover { background: alpha(@od_ink, 0.09); }
+window.dialog button.od-swatch:checked {
+    box-shadow: inset 0 0 0 2px @od_ink;
+}
+window.dialog button.od-preset {
+    padding: 6px 2px;
+    font-size: 0.92em;
+}
+window.dialog button.od-preset:checked {
+    background: alpha(@od_selected, 0.18);
+    box-shadow: inset 0 0 0 2px @od_ink;
+    color: @od_ink;
+}
+window.dialog .od-folder-sample {
+    border: 1px solid @od_line;
+    border-radius: 10px;
+    padding: 4px;
+}
+window.dialog button.od-folder-choice {
+    padding: 4px;
+    min-width: 24px;
+    min-height: 24px;
+    border-radius: 9px;
+}
+window.dialog button.od-folder-choice:checked {
+    background: alpha(@od_selected, 0.14);
+    box-shadow: inset 0 0 0 2px @od_selected;
+    color: @od_ink;
+}
+window.dialog button.od-folder-choice:focus-visible,
+window.dialog button.od-swatch:focus-visible,
+window.dialog button.od-preset:focus-visible {
+    outline: 2px solid @od_ink;
+    outline-offset: 1px;
 }
 
 .odyssey-window, .odyssey-main, listview.odyssey-list {
@@ -273,6 +388,9 @@ button.odyssey-place.odyssey-unavailable { opacity: 0.52; }
 .odyssey-sidebar {
     background: linear-gradient(to bottom, @od_rail, mix(@od_rail, @od_ink, 0.026));
     border-right: 1px solid @od_line;
+}
+.od-tint-sidebar:not(.od-strong) .odyssey-sidebar {
+    background: linear-gradient(to bottom, mix(@od_rail, @od_selected, 0.14), mix(@od_rail, @od_selected, 0.05));
 }
 .odyssey-bookmarks { background: transparent; }
 .odyssey-bookmarks > row { padding: 0; }
@@ -385,6 +503,9 @@ listview.odyssey-list > row {
     color: @od_ink;
 }
 listview.odyssey-list > row:nth-child(even) { background-color: alpha(@od_ink, 0.04); }
+.od-plain-rows listview.odyssey-list > row:nth-child(even):not(:selected):not(:hover) {
+    background-color: transparent;
+}
 listview.odyssey-list > row:hover { background-color: @od_soft; }
 listview.odyssey-list > row:selected {
     background-color: @od_selected;

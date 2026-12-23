@@ -91,7 +91,30 @@ impl Source {
         let input = self.open()?;
         let result = match kind {
             super::Kind::Video => {
-                render_frame(&input, Request::Poster(0), true, deadline, cancelled)
+                let first = render_frame(&input, Request::Poster(0), true, deadline, cancelled)?;
+                // Seek once only if the opening is essentially black. A short
+                // video may have no second frame at this timestamp.
+                if blank(&first)
+                    && deadline.saturating_duration_since(Instant::now())
+                        > Duration::from_millis(200)
+                {
+                    let retry = render_frame(
+                        &input,
+                        Request::Poster(1),
+                        true,
+                        deadline - Duration::from_millis(100),
+                        cancelled,
+                    );
+                    if let Ok(frame) = retry
+                        && !blank(&frame)
+                    {
+                        Ok(frame)
+                    } else {
+                        Ok(first)
+                    }
+                } else {
+                    Ok(first)
+                }
             }
             super::Kind::Pdf => render_frame(&input, Request::Page(1), true, deadline, cancelled),
             super::Kind::Word(input_name) => {
@@ -153,6 +176,17 @@ impl Source {
         }
         rendered.map_err(Into::into)
     }
+}
+
+fn blank(frame: &Frame) -> bool {
+    let visible = frame
+        .pixels
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .filter(|pixel| pixel.iter().any(|&v| v > 24))
+        .count();
+    visible * 100 < (frame.width * frame.height) as usize
 }
 
 fn render_frame(
@@ -234,7 +268,7 @@ fn render_frame(
     }
 }
 
-fn probe(
+pub(super) fn probe(
     input: &File,
     request: Request,
     deadline: Instant,
@@ -339,13 +373,19 @@ fn word_page(
         "--nolockcheck",
         "--nologo",
         "--convert-to",
-        r#"pdf:writer_pdf_Export:{"PageRange":{"type":"string","value":"1"}}"#,
+        match input_name {
+            "/input.pptx" => {
+                r#"pdf:impress_pdf_Export:{"PageRange":{"type":"string","value":"1"}}"#
+            }
+            "/input.xlsx" => r#"pdf:calc_pdf_Export:{"PageRange":{"type":"string","value":"1"}}"#,
+            _ => r#"pdf:writer_pdf_Export:{"PageRange":{"type":"string","value":"1"}}"#,
+        },
         "--outdir",
         "/out",
         input_name,
     ]);
     let stage = |name: &str, err: io::Error| {
-        io::Error::new(err.kind(), format!("Word preview {name} failed ({err})"))
+        io::Error::new(err.kind(), format!("Office preview {name} failed ({err})"))
     };
     capture(&mut command, 8192, deadline, cancelled).map_err(|err| stage("conversion", err))?;
     let pdf = converted_pdf(output.path().join("input.pdf"))
@@ -411,6 +451,12 @@ fn isolated(
             "/etc/ld.so.cache",
             "/etc/ld.so.cache",
         ]);
+    if video || word.is_some() {
+        // Extra glibc arenas reserve virtual memory per thread. Under
+        // RLIMIT_AS this can prevent FFmpeg from starting a worker or
+        // allocating its first RGB frame, even with single-thread codecs.
+        cmd.args(["--setenv", "MALLOC_ARENA_MAX", "1"]);
+    }
     if let Some((name, out)) = word {
         cmd.args(["--ro-bind-fd", "0", name, "--bind"])
             .arg(out)
@@ -429,11 +475,6 @@ fn isolated(
                 "--setenv",
                 "SAL_USE_VCLPLUGIN",
                 "svp",
-                // Extra glibc arenas reserve 64 MiB each. Writer can exhaust
-                // RLIMIT_AS before loading even a small document.
-                "--setenv",
-                "MALLOC_ARENA_MAX",
-                "1",
                 "--setenv",
                 "MAX_CONCURRENCY",
                 "1",

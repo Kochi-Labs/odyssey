@@ -73,6 +73,13 @@ pub(crate) fn in_private_trash_session(test_name: &str, check: impl FnOnce(&Path
     {
         child.env("GSK_RENDERER", "cairo");
     }
+    // The menu assertions need a live accessibility context even on
+    // headless displays that disable AT-SPI or set GTK_A11Y=none.
+    if test_name
+        == "context_menu::tests::blank_click_clears_selection_and_context_menu_in_both_views"
+    {
+        child.env("GTK_A11Y", "test");
+    }
     let result = child
         .arg("--")
         .arg(env::current_exe().unwrap())
@@ -147,6 +154,93 @@ pub(super) fn wait_for(ready: impl Fn() -> bool) {
         context.iteration(false);
         std::thread::sleep(Duration::from_millis(1));
     }
+}
+
+#[test]
+#[ignore = "requires a private GTK display and D-Bus"]
+fn toolbar_sorts_and_filters_the_current_folder() {
+    in_private_trash_session(
+        "tests::toolbar_sorts_and_filters_the_current_folder",
+        |home| {
+            use std::{fs, os::unix::fs::symlink};
+            gtk::init().unwrap();
+            let app = gtk::Application::builder()
+                .application_id("io.github.kochi_labs.Odyssey.ArrangeTest")
+                .flags(gio::ApplicationFlags::NON_UNIQUE)
+                .build();
+            app.register(gio::Cancellable::NONE).unwrap();
+            let folder = home.join("listing");
+            fs::create_dir_all(folder.join("photos")).unwrap();
+            fs::write(folder.join("a.jpg"), b"aa").unwrap();
+            fs::write(folder.join("b.jpg"), b"bbbb").unwrap();
+            fs::write(folder.join("z.txt"), b"z").unwrap();
+            symlink("a.jpg", folder.join("alias")).unwrap();
+            let dir = Directory::for_folder(&gio::File::for_path(&folder));
+            show_browser(&app, dir.clone(), &jobs::Jobs::default());
+            let window = app.active_window().unwrap();
+            let widget = window.upcast_ref::<gtk::Widget>();
+            let entry = find(widget, &|_: &gtk::SearchEntry| true).unwrap();
+            let action = |name: &str, value: &str| {
+                widget
+                    .activate_action(name, Some(&value.to_variant()))
+                    .unwrap();
+            };
+            let expect = |names: &[&str]| {
+                wait_for(|| {
+                    dir.is_ready()
+                        && !dir.is_reordering()
+                        && dir.n_items() as usize == names.len()
+                        && dir
+                            .iter::<gio::FileInfo>()
+                            .zip(names)
+                            .all(|(info, name)| info.unwrap().name() == Path::new(name))
+                });
+            };
+            wait_for(|| dir.n_items() == 5);
+            action("win.view", "icons");
+            action("win.filter-kind", "files");
+            expect(&["a.jpg", "b.jpg", "z.txt"]);
+            assert!(entry.is_mapped());
+            action("win.sort-order", "size-desc");
+            expect(&["b.jpg", "a.jpg", "z.txt"]);
+            action("win.sort-order", "size-desc");
+            assert!(
+                !dir.is_reordering(),
+                "reselecting an order restarts the scan"
+            );
+            action("win.filter-mode", "extension");
+            entry.set_text("jpg");
+            expect(&["b.jpg", "a.jpg"]);
+            action("win.sort-order", "size-asc");
+            expect(&["a.jpg", "b.jpg"]);
+            action("win.view", "details");
+            let size = find(widget, &|button: &gtk::Button| {
+                button.tooltip_text().as_deref() == Some("Size, ascending")
+            })
+            .unwrap();
+            size.emit_clicked();
+            expect(&["b.jpg", "a.jpg"]);
+            action("win.sort-order", "deleted-desc");
+            assert_eq!(dir.sort_order().key, crate::scan::SortKey::Size);
+            action("win.sort-order", "name-desc");
+            action("win.filter-kind", "folders");
+            expect(&[]);
+            assert_eq!(entry.text(), "jpg");
+            entry.set_text("");
+            expect(&["photos"]);
+            action("win.filter-kind", "links");
+            expect(&["alias"]);
+            widget.activate_action("win.clear-filters", None).unwrap();
+            expect(&["photos", "z.txt", "b.jpg", "alias", "a.jpg"]);
+            assert!(!entry.is_mapped());
+            action("win.filter-mode", "name");
+            entry.set_text("photo");
+            expect(&["photos"]);
+            entry.emit_stop_search();
+            expect(&["photos", "z.txt", "b.jpg", "alias", "a.jpg"]);
+            window.close();
+        },
+    );
 }
 
 #[test]
@@ -254,6 +348,12 @@ fn toolbar_menus_open_on_demand_and_follow_tab_actions() {
             .expect("direct icon view switch at desktop width");
             icons.emit_clicked();
             assert!(icons.is_active());
+            let arrange = button("Sort & Filter").expect("sort and filter outside Details");
+            assert!(arrange.popover().is_none());
+            assert!(open(&arrange, "Size (largest first)").is_sensitive());
+            close(&arrange);
+            assert!(open(&view, "Sort & Filter").is_sensitive());
+            close(&view);
             assert!(open(&view, "File Thumbnails").is_sensitive());
             let first_popup = view.popover().unwrap();
             close(&view);

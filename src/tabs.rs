@@ -43,6 +43,7 @@ impl Page {
         if let Some(list) = self
             .search
             .result_list()
+            .map(|list| list.upcast())
             .or_else(|| self.library.focus_widget())
         {
             list.grab_focus();

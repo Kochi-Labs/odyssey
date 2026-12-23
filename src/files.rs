@@ -1,12 +1,13 @@
 use crate::accessibility::slider_pixels;
 mod fields;
-mod grid;
+pub(crate) mod grid;
 mod view;
 use fields::{FIELDS, Field, Widths};
 #[cfg(test)]
 pub(crate) use view::verify_display;
 pub(super) use view::{
-    View, appearance, customize, gallery_active, icon_layout, status_bar_action, view_modes,
+    View, appearance, customize, folder_style, gallery_active, icon_layout, status_bar_action,
+    view_modes,
 };
 
 use std::{
@@ -34,15 +35,14 @@ pub(super) fn is_filmstrip(widget: &gtk::Widget) -> bool {
         .is_some_and(|grid| grid.orientation() == gtk::Orientation::Horizontal)
 }
 
-fn bind_folder_icon(icon: &gtk::Image) {
-    let folder = crate::finder_icons::folder_paintable();
-    if icon.paintable().as_ref() != Some(&folder) {
-        icon.set_paintable(Some(&folder));
-    }
-    icon.add_css_class("odyssey-folder-icon");
+pub(crate) fn bind_folder_icon(icon: &gtk::Image, info: &gio::FileInfo) {
+    let file = info
+        .attribute_object("standard::file")
+        .and_downcast::<gio::File>();
+    folder_style::bind(icon, file);
 }
 
-fn bind_file_icon(icon: &gtk::Image, mime: &str) {
+pub(crate) fn bind_file_icon(icon: &gtk::Image, mime: &str) {
     icon.remove_css_class("odyssey-folder-icon");
     // Reuse the icon description, not its pixels. GTK still resolves it
     // against the current theme, scale and selection on every widget.
@@ -67,7 +67,7 @@ fn bind_file_icon(icon: &gtk::Image, mime: &str) {
 
 // Minimal desktops may lack shared-mime-info. Match the image preview
 // formats by suffix when the row has no usable type, without reading files.
-fn filename_mime(name: &str) -> glib::GString {
+pub(crate) fn filename_mime(name: &str) -> glib::GString {
     if let Some((_, ext)) = name.rsplit_once('.') {
         for (suffix, mime) in [
             ("jpg", "image/jpeg"),
@@ -76,6 +76,22 @@ fn filename_mime(name: &str) -> glib::GString {
             ("gif", "image/gif"),
             ("webp", "image/webp"),
             ("bmp", "image/bmp"),
+            ("pdf", "application/pdf"),
+            ("doc", "application/msword"),
+            (
+                "docx",
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            ),
+            (
+                "pptx",
+                "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            ),
+            (
+                "xlsx",
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            ),
+            ("mkv", "video/x-matroska"),
+            ("mp4", "video/mp4"),
             ("ico", "image/vnd.microsoft.icon"),
         ] {
             if ext.eq_ignore_ascii_case(suffix) {
@@ -275,6 +291,7 @@ impl Columns {
 
     fn bind_item(self: &Rc<Self>, item: &gtk::ListItem) {
         self.reset_query();
+        crate::places::library::badges::bind(&self.name, item);
         let info = item.item().and_downcast::<gio::FileInfo>();
         self.content().set_visible(info.is_some());
         // A heading keeps its vertical wrapper even when the row is recycled.
@@ -326,7 +343,7 @@ impl Columns {
 
     fn bind_icon(icon: &gtk::Image, info: &gio::FileInfo, name: &gtk::Label) {
         if info.file_type() == gio::FileType::Directory {
-            bind_folder_icon(icon);
+            bind_folder_icon(icon, info);
         } else if let Some(mime) =
             info.attribute_string(gio::FILE_ATTRIBUTE_STANDARD_FAST_CONTENT_TYPE)
         {
@@ -442,12 +459,28 @@ fn column_headings(directory: &Directory) -> (gtk::Box, gtk::Label) {
         button.connect_clicked(glib::clone!(
             #[weak]
             directory,
-            #[weak]
-            row,
-            move |_| show_sort_order(&row, directory.sort_by(key))
+            move |_| {
+                directory.sort_by(key);
+            }
         ));
         row.append(&button);
     }
+    directory.connect_local(
+        "sort-changed",
+        false,
+        glib::clone!(
+            #[weak]
+            row,
+            #[weak]
+            directory,
+            #[upgrade_or]
+            None,
+            move |_| {
+                show_sort_order(&row, directory.sort_order());
+                None
+            }
+        ),
+    );
     (row, name.expect("name heading"))
 }
 
@@ -801,10 +834,16 @@ impl RowQuery {
             });
         } else if file.is_native() {
             reads.local.submit(request, async move {
-                finish(
-                    file.query_info_future(&attributes, flags, glib::Priority::DEFAULT)
-                        .await,
-                );
+                let result = file
+                    .query_info_future(&attributes, flags, glib::Priority::DEFAULT)
+                    .await;
+                // GIO's metadata reply omits the identity carried by the listing.
+                if let Ok(details) = &result
+                    && details.file_type() == gio::FileType::Directory
+                {
+                    details.set_attribute_object("standard::file", &file);
+                }
+                finish(result);
             });
         } else {
             file.query_info_async(

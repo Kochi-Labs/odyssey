@@ -65,6 +65,60 @@ msgstr ""
 msgid "Show Status Bar"
 msgstr ""
 
+msgid "Name (A–Z)"
+msgstr ""
+
+msgid "Name (Z–A)"
+msgstr ""
+
+msgid "Size (largest first)"
+msgstr ""
+
+msgid "Size (smallest first)"
+msgstr ""
+
+msgid "Modified (newest first)"
+msgstr ""
+
+msgid "Modified (oldest first)"
+msgstr ""
+
+msgid "Deleted (newest first)"
+msgstr ""
+
+msgid "Deleted (oldest first)"
+msgstr ""
+
+msgid "All items"
+msgstr ""
+
+msgid "Files"
+msgstr ""
+
+msgid "Folders"
+msgstr ""
+
+msgid "Symbolic links"
+msgstr ""
+
+msgid "Sort By"
+msgstr ""
+
+msgid "Filter By"
+msgstr ""
+
+msgid "Filter by Name…"
+msgstr ""
+
+msgid "Filter by Extension…"
+msgstr ""
+
+msgid "Clear Filters"
+msgstr ""
+
+msgid "Sort & Filter"
+msgstr ""
+
 msgid "Manage Action Packs…"
 msgstr ""
 
@@ -446,18 +500,6 @@ msgid "Letters in order, e.g. rpt"
 msgstr ""
 
 msgid "Regular expression"
-msgstr ""
-
-msgid "All items"
-msgstr ""
-
-msgid "Files"
-msgstr ""
-
-msgid "Folders"
-msgstr ""
-
-msgid "Symbolic links"
 msgstr ""
 
 msgid "Search options"

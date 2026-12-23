@@ -1,20 +1,29 @@
 //! One small, versioned preference per installation. CSS classes affect
 //! existing and newly bound rows alike, with no per-file settings lookups.
 use super::{config, enqueue, read_setting, write_setting};
-use crate::style::{self, Scheme};
+use crate::{
+    folder_style,
+    style::{self, Palette, Scheme},
+};
 use gtk::{gio, glib, prelude::*};
 
-const OPTIONS: [(&str, &str); 4] = [
+mod editor;
+
+const OPTIONS: [(&str, &str); 6] = [
     ("od-large", "Larger file names and details"),
     ("od-roomy", "Extra space between rows"),
     ("od-lines", "Dividers between rows"),
     ("od-contrast", "Stronger contrast and selection outlines"),
+    ("od-plain-rows", "Use plain rows instead of stripes"),
+    ("od-tint-sidebar", "Tint the sidebar with the accent color"),
 ];
 
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
 struct Appearance {
     flags: u8,
     scheme: Scheme,
+    palette: Palette,
+    folder: u8,
 }
 impl Appearance {
     fn parse(source: &str) -> Option<Self> {
@@ -23,15 +32,42 @@ impl Appearance {
         let flags = parts.next()?.parse::<u8>().ok()?;
         let scheme = match (version, parts.next()) {
             ("v1", None) => Scheme::System,
-            ("v2", Some("light")) => Scheme::Light,
-            ("v2", Some("dark")) => Scheme::Dark,
+            ("v3", Some("system")) => Scheme::System,
+            ("v2" | "v3", Some("light")) => Scheme::Light,
+            ("v2" | "v3", Some("dark")) => Scheme::Dark,
             _ => return None,
         };
-        (flags < 1 << OPTIONS.len() && parts.next().is_none()).then_some(Self { flags, scheme })
+        let mut settings = Self {
+            flags,
+            scheme,
+            ..Self::default()
+        };
+        if version == "v3" {
+            let mut index = |count: usize| {
+                let value: u8 = parts.next()?.parse().ok()?;
+                (usize::from(value) < count).then_some(value)
+            };
+            settings.palette.accent = index(style::ACCENTS.len())?;
+            settings.palette.background = index(style::BACKGROUNDS.len())?;
+            settings.folder = index(folder_style::COLORS.len())?;
+        }
+        let bits = if version == "v3" { OPTIONS.len() } else { 4 };
+        (flags < 1 << bits && parts.next().is_none()).then_some(settings)
     }
 
     fn encode(self) -> String {
-        // Preserve compatibility with earlier versions when following the desktop.
+        // Preserve the old format whenever its fields are sufficient.
+        if self.flags >= 16 || self.palette != Palette::default() || self.folder != 0 {
+            let scheme = match self.scheme {
+                Scheme::System => "system",
+                Scheme::Light => "light",
+                Scheme::Dark => "dark",
+            };
+            return format!(
+                "v3 {} {} {} {} {}",
+                self.flags, scheme, self.palette.accent, self.palette.background, self.folder
+            );
+        }
         match self.scheme {
             Scheme::System => format!("v1 {}", self.flags),
             Scheme::Light => format!("v2 {} light", self.flags),
@@ -40,7 +76,8 @@ impl Appearance {
     }
 
     fn apply(self, window: &gtk::ApplicationWindow) {
-        style::set_scheme(self.scheme);
+        style::set_palette(self.scheme, self.palette);
+        folder_style::set_default_color(self.folder);
         for (i, (class, _)) in OPTIONS.iter().enumerate() {
             if self.flags & (1 << i) != 0 {
                 window.add_css_class(class);
@@ -53,6 +90,8 @@ impl Appearance {
     fn current(window: &gtk::ApplicationWindow) -> Self {
         Self {
             scheme: style::scheme(),
+            palette: style::palette(),
+            folder: folder_style::default_color(),
             flags: OPTIONS
                 .iter()
                 .enumerate()
@@ -159,57 +198,25 @@ fn show(window: &gtk::ApplicationWindow) {
         .transient_for(window)
         .modal(true)
         .destroy_with_parent(true)
-        .default_width(420)
+        .default_width(492)
         .build();
     dialog.add_button("Reset", gtk::ResponseType::Other(1));
     dialog.add_button("Cancel", gtk::ResponseType::Cancel);
-    dialog.add_button("Apply", gtk::ResponseType::Accept);
+    dialog
+        .add_button("Apply", gtk::ResponseType::Accept)
+        .add_css_class("suggested-action");
     let area = dialog.content_area();
-    area.set_spacing(10);
-    area.set_margin_top(16);
-    area.set_margin_bottom(16);
-    area.set_margin_start(16);
-    area.set_margin_end(16);
-    let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-    let scheme = gtk::DropDown::from_strings(&["System", "Light", "Dark"]);
-    let label = gtk::Label::with_mnemonic("_Color scheme");
-    label.set_mnemonic_widget(Some(&scheme));
-    label.set_xalign(0.);
-    label.set_hexpand(true);
-    row.append(&label);
-    row.append(&scheme);
-    area.append(&row);
-    area.append(
-        &gtk::Label::builder()
-            .label("File lists")
-            .xalign(0.)
-            .css_classes(["heading"])
-            .build(),
-    );
-    let buttons = OPTIONS.map(|(_, title)| {
-        let b = gtk::CheckButton::with_label(title);
-        area.append(&b);
-        b
-    });
-    // Apply the loaded flags only after startup restoration has completed.
+    let editor = editor::Editor::build(&area);
+    // The first editor can be opened before restoration has completed.
     dialog.set_sensitive(false);
     let weak = dialog.downgrade();
-    let checks = buttons.clone();
-    let picker = scheme.clone();
+    let initial = editor.clone();
     let source = window.downgrade();
     enqueue(async move {
         if let (Some(dialog), Some(window)) = (weak.upgrade(), source.upgrade()) {
-            let settings = Appearance::current(&window);
-            picker.set_selected(match settings.scheme {
-                Scheme::System => 0,
-                Scheme::Light => 1,
-                Scheme::Dark => 2,
-            });
-            for (i, b) in checks.iter().enumerate() {
-                b.set_active(settings.flags & (1 << i) != 0);
-            }
+            initial.restore(Appearance::current(&window));
             dialog.set_sensitive(true);
-            picker.grab_focus();
+            initial.scheme.grab_focus();
         }
     });
     let error = gtk::Label::builder()
@@ -222,10 +229,7 @@ fn show(window: &gtk::ApplicationWindow) {
     dialog.connect_response(move |dialog, response| {
         match response {
             gtk::ResponseType::Other(1) => {
-                scheme.set_selected(0);
-                for b in &buttons {
-                    b.set_active(false);
-                }
+                editor.restore(Appearance::default());
                 return;
             }
             gtk::ResponseType::Accept if dialog.is_sensitive() => (),
@@ -234,17 +238,7 @@ fn show(window: &gtk::ApplicationWindow) {
                 return;
             }
         }
-        let settings = Appearance {
-            flags: buttons
-                .iter()
-                .enumerate()
-                .fold(0, |flags, (i, b)| flags | (u8::from(b.is_active()) << i)),
-            scheme: match scheme.selected() {
-                1 => Scheme::Light,
-                2 => Scheme::Dark,
-                _ => Scheme::System,
-            },
-        };
+        let settings = editor.settings();
         dialog.set_sensitive(false);
         let Some(app) = app.upgrade() else { return };
         let hold = app.hold();
@@ -286,11 +280,15 @@ fn invalid_and_future_appearance_settings_fall_back() {
             Appearance::parse(&format!("v1 {flags}\n")),
             Some(Appearance {
                 flags,
-                scheme: Scheme::System
+                ..Appearance::default()
             })
         );
         for scheme in [Scheme::System, Scheme::Light, Scheme::Dark] {
-            let settings = Appearance { flags, scheme };
+            let settings = Appearance {
+                flags,
+                scheme,
+                ..Appearance::default()
+            };
             assert_eq!(Appearance::parse(&settings.encode()), Some(settings));
         }
     }
@@ -299,12 +297,116 @@ fn invalid_and_future_appearance_settings_fall_back() {
         "v2 1",
         "v2 1 other",
         "v2 1 dark extra",
+        "v2 16 dark",
         "v1 16",
         "v1 -1",
         "v1 3 extra",
+        "v3 64 system 0 0 0",
+        "v3 0 night 0 0 0",
+        "v3 0 system 9 0 0",
+        "v3 0 light 0 6 0",
+        "v3 0 dark 0 0 9",
+        "v3 0 dark 0 0",
+        "v3 0 dark 0 0 0 extra",
     ] {
         assert_eq!(Appearance::parse(invalid), None);
     }
+}
+
+#[test]
+fn palette_and_new_flags_round_trip_independently() {
+    assert_eq!(style::ACCENTS.len(), folder_style::COLORS.len());
+    for (index, _) in style::ACCENTS.iter().enumerate() {
+        for (background, _) in style::BACKGROUNDS.iter().enumerate() {
+            let settings = Appearance {
+                flags: 63,
+                scheme: Scheme::Light,
+                palette: Palette {
+                    accent: index as u8,
+                    background: background as u8,
+                },
+                folder: (style::ACCENTS.len() - index - 1) as u8,
+            };
+            let encoded = settings.encode();
+            assert!(encoded.len() + 1 < 64);
+            assert_eq!(Appearance::parse(&encoded), Some(settings));
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires a GTK display and private D-Bus session"]
+fn presets_only_change_saved_colors_after_apply() {
+    use crate::tests::{find, in_private_trash_session, wait_for};
+    in_private_trash_session(
+        "files::view::preferences::appearance::presets_only_change_saved_colors_after_apply",
+        |home| {
+            gtk::init().unwrap();
+            let app = gtk::Application::builder()
+                .application_id("io.github.kochi_labs.Odyssey.PresetTest")
+                .flags(gio::ApplicationFlags::NON_UNIQUE)
+                .build();
+            app.register(gio::Cancellable::NONE).unwrap();
+            let open_window = || {
+                let dir = crate::Directory::for_folder(&gio::File::for_path(home));
+                crate::show_browser(&app, dir, &Default::default());
+                let window = app
+                    .active_window()
+                    .unwrap()
+                    .downcast::<gtk::ApplicationWindow>()
+                    .unwrap();
+                wait_for(|| window.is_mapped() && window.has_css_class("od-loaded"));
+                window
+            };
+            let first = open_window();
+            let open_editor = || {
+                show(&first);
+                let dialog = gtk::Window::list_toplevels()
+                    .into_iter()
+                    .filter_map(|w| w.downcast::<gtk::Dialog>().ok())
+                    .find(|d| d.title().as_deref() == Some("Appearance") && d.is_visible())
+                    .unwrap();
+                wait_for(|| dialog.is_sensitive());
+                dialog
+            };
+            let path = config().join("appearance");
+            for response in [gtk::ResponseType::Cancel, gtk::ResponseType::Accept] {
+                let editor = open_editor();
+                let preset = find(editor.upcast_ref(), &|label: &gtk::Label| {
+                    label.label() == "Lagoon"
+                })
+                .unwrap();
+                preset
+                    .ancestor(gtk::Button::static_type())
+                    .and_downcast::<gtk::Button>()
+                    .unwrap()
+                    .emit_clicked();
+                let toggle = find(editor.upcast_ref(), &|check: &gtk::CheckButton| {
+                    check.label().is_some_and(|s| s.starts_with("Tint"))
+                })
+                .unwrap();
+                toggle.set_active(true);
+                assert_eq!(Appearance::current(&first), Appearance::default());
+                assert!(!path.exists());
+                editor.response(response);
+                wait_for(|| !editor.is_visible());
+            }
+            let saved = read_setting(&path).unwrap();
+            assert_eq!(saved.trim(), "v3 32 system 1 3 1");
+            let second = open_window();
+            for window in [&first, &second] {
+                assert_eq!(Appearance::current(window).encode(), saved.trim());
+            }
+            let reset = open_editor();
+            reset.response(gtk::ResponseType::Other(1));
+            reset.response(gtk::ResponseType::Accept);
+            wait_for(|| !reset.is_visible());
+            assert_eq!(Appearance::current(&second), Appearance::default());
+            assert_eq!(read_setting(&path).unwrap().trim(), "v1 0");
+            second.close();
+            first.close();
+        },
+    );
 }
 
 #[test]

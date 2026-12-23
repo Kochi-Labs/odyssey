@@ -1,10 +1,12 @@
 //! The small monochrome marks inherit the button's GTK foreground, including
 //! selected and high-contrast colors. Folder artwork is shared by all rows.
 mod documents;
+mod folders;
 pub(crate) use documents::document;
+pub(crate) use folders::{COLORS, SYMBOLS, styled_folder};
 use gtk::{
     cairo::{Context, LineCap, LineJoin},
-    gdk, graphene,
+    gdk,
     prelude::*,
 };
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
@@ -288,31 +290,5 @@ fn glyph(name: &str) -> Option<fn(&Context)> {
 }
 
 pub(crate) fn folder_paintable() -> gdk::Paintable {
-    thread_local! {
-        static FOLDER: gdk::Paintable = {
-            let snapshot = gtk::Snapshot::new();
-            let cr = snapshot.append_cairo(&graphene::Rect::new(0., 0., 96., 96.));
-            cr.set_source_rgba(0., 0.2, 0.44, 0.22);
-            rect(&cr, 5., 29., 86., 57., 7.);
-            let _ = cr.fill();
-            cr.set_source_rgb(0.09, 0.49, 0.83);
-            rect(&cr, 4., 12., 36., 32., 6.);
-            line(&cr, &[(32., 12.), (46., 20.), (32., 20.)]);
-            rect(&cr, 4., 20., 88., 64., 7.);
-            let _ = cr.fill();
-            cr.set_source_rgb(0.92, 0.97, 1.);
-            rect(&cr, 8., 25., 80., 32., 4.);
-            let _ = cr.fill();
-            let face = gtk::cairo::LinearGradient::new(0., 30., 0., 84.);
-            face.add_color_stop_rgb(0., 0.62, 0.88, 1.);
-            face.add_color_stop_rgb(0.05, 0.49, 0.83, 1.);
-            face.add_color_stop_rgb(1., 0.16, 0.62, 0.96);
-            let _ = cr.set_source(&face);
-            rect(&cr, 4., 30., 88., 54., 7.);
-            let _ = cr.fill();
-            drop(cr);
-            snapshot.to_paintable(Some(&graphene::Size::new(96., 96.))).expect("nonempty folder")
-        };
-    }
-    FOLDER.with(Clone::clone)
+    styled_folder(crate::folder_style::default_color(), 0)
 }

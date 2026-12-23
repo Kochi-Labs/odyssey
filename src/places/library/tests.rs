@@ -152,6 +152,8 @@ fn sidebar_collections_share_the_folder_pane_and_navigation_history() {
             sidebar("Blue");
             assert_eq!(query.text(), "#Blue");
             sidebar("All Tags…");
+            assert_eq!(query.text(), "#");
+            sidebar("Starred");
             assert!(query.text().is_empty());
         },
     );
@@ -656,6 +658,14 @@ fn starred_filters_names_tags_and_rating_and_edits_only_the_selected_row() {
             assert_eq!(model.n_items(), 0);
             minimum.set_selected(4);
             assert_eq!(model.n_items(), 1);
+            let tag = catalog::load()
+                .unwrap()
+                .into_iter()
+                .find(|tag| tag.name == "Straße")
+                .unwrap();
+            catalog::save(Some(&tag), "Research Trip", tag.color, None).unwrap();
+            wait_for(|| query.text() == "report #Research Trip" && model.n_items() == 1);
+            assert_eq!(minimum.selected(), 4);
             query.emit_stop_search();
             assert_eq!(model.n_items(), 2);
             assert!(!target.exists());
@@ -979,4 +989,197 @@ fn recursive_filter_checks_identity_exact_tag_rating_and_content() {
     assert_eq!(hits, [root.join("nested/keep.txt")]);
     cancel.cancel();
     assert!(NoteMatches::read(&store, &root, "", 1, &cancel).is_err());
+}
+
+fn check_starred_permissions(popup: &gtk::PopoverMenu, jobs: &crate::jobs::Jobs, path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+
+    popup.activate_action("starred.properties", None).unwrap();
+    popup.popdown();
+    let editor = || {
+        gtk::Window::list_toplevels()
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Dialog>().ok())
+            .find(|d| d.title().as_deref() == Some("Properties"))
+    };
+    wait_for(|| editor().is_some());
+    let dialog = editor().unwrap();
+    let save = || {
+        find(dialog.upcast_ref(), &|b: &gtk::Button| {
+            b.label().as_deref() == Some("Apply Permissions")
+        })
+    };
+    wait_for(|| save().is_some());
+    let apply = save().unwrap();
+    let write = find(dialog.upcast_ref(), &|b: &gtk::CheckButton| {
+        b.tooltip_text().as_deref() == Some("Owner Write")
+    })
+    .unwrap();
+    let mode = || fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    let before = mode();
+    write.set_active(!write.is_active());
+    apply.emit_clicked();
+    wait_for(|| write.is_sensitive() && !apply.is_sensitive());
+    assert_eq!(mode(), before ^ 0o200);
+    dialog.response(gtk::ResponseType::Close);
+    // The dialog must share the browser's undo history on supported filesystems.
+    if crate::local_recovery::supported(&fs::File::open(path).unwrap()) {
+        let edit = jobs.latest_undo().expect("missing Starred permission edit");
+        jobs.undo(&edit).unwrap();
+        wait_for(|| jobs.latest_redo().is_some());
+        assert_eq!(mode(), before);
+    }
+}
+
+#[test]
+#[ignore = "requires a private GTK display and D-Bus"]
+fn starred_menu_targets_clicked_item_and_preserves_grid_selection() {
+    in_private_trash_session(
+        "places::library::tests::starred_menu_targets_clicked_item_and_preserves_grid_selection",
+        |home| {
+            let app = test_app();
+            let mut uris = Vec::new();
+            for name in ["a", "b", "c"] {
+                let path = home.join(name);
+                fs::create_dir(&path).unwrap();
+                let file = path.join("same.txt");
+                fs::write(&file, name).unwrap();
+                let uri = gio::File::for_path(file).uri().to_string();
+                stars::add(&stars_dir(), &uri).unwrap();
+                uris.push(uri);
+            }
+            let dir = crate::Directory::for_folder(&gio::File::for_path(home));
+            let jobs = crate::jobs::Jobs::default();
+            let _tabs = crate::show_browser(&app, dir, &jobs);
+            let main = app.active_window().unwrap();
+            wait_for(|| main.is_mapped());
+            gtk::prelude::WidgetExt::activate_action(&main, "win.starred-files", None).unwrap();
+            let panel = library(&main, "Starred");
+            let list = list(&panel);
+            let model = list.model().unwrap();
+            wait_for(|| model.n_items() == 3 && list.width() > 0);
+            let click = list
+                .observe_controllers()
+                .iter::<glib::Object>()
+                .flatten()
+                .filter_map(|c| c.downcast::<gtk::GestureClick>().ok())
+                .find(|c| c.button() == gtk::gdk::BUTTON_SECONDARY)
+                .expect("Starred rows need a secondary-click handler");
+            model.select_item(0, true);
+            let bounds = || {
+                find(list.upcast_ref(), &|l: &gtk::Label| {
+                    l.is_mapped() && l.width() > 0 && l.text().contains("/b/same.txt")
+                })
+                .and_then(|l| l.compute_bounds(&list))
+            };
+            wait_for(|| bounds().is_some());
+            let rect = bounds().unwrap();
+            let x = f64::from(rect.x() + rect.width() / 2.);
+            let y = f64::from(rect.y() + rect.height() / 2.);
+            click.emit_by_name::<()>("pressed", &[&1i32, &x, &y]);
+            assert_eq!(model.selection().size(), 1);
+            assert!(model.is_selected(1));
+            let popup = find(list.upcast_ref(), &|p: &gtk::PopoverMenu| p.is_visible()).unwrap();
+            for label in ["Unstar", "Properties", "Open With…", "Tags & Rating…"] {
+                assert!(
+                    find(popup.upcast_ref(), &|l: &gtk::Label| l.text() == label).is_some(),
+                    "{label}"
+                );
+            }
+            check_starred_permissions(&popup, &jobs, &home.join("b/same.txt"));
+            wait_for(|| popup.parent().is_none());
+            click.emit_by_name::<()>("pressed", &[&1i32, &x, &y]);
+            let popup = find(list.upcast_ref(), &|p: &gtk::PopoverMenu| p.is_visible()).unwrap();
+            popup.activate_action("starred.unstar", None).unwrap();
+            popup.popdown();
+            wait_for(|| model.n_items() == 2);
+            assert_eq!(
+                stars::list(&stars_dir()).unwrap(),
+                [uris[0].clone(), uris[2].clone()]
+            );
+            model.select_all();
+            assert_eq!(model.selection().size(), 2);
+            button(&panel, "Icons").emit_clicked();
+            wait_for(|| {
+                find(panel.upcast_ref(), &|grid: &gtk::GridView| {
+                    grid.is_mapped() && grid.model().as_ref() == Some(&model)
+                })
+                .is_some()
+            });
+            assert_eq!(model.selection().size(), 2);
+            for parent in ["a", "c"] {
+                assert!(
+                    find(panel.upcast_ref(), &|l: &gtk::Label| l.is_mapped()
+                        && l.text() == parent)
+                    .is_some()
+                );
+            }
+            let grid = find(panel.upcast_ref(), &|g: &gtk::GridView| g.is_mapped()).unwrap();
+            wait_for(|| grid.height() > 180);
+            let background = grid
+                .observe_controllers()
+                .iter::<glib::Object>()
+                .flatten()
+                .filter_map(|c| c.downcast::<gtk::GestureClick>().ok())
+                .find(|c| {
+                    c.button() == gtk::gdk::BUTTON_PRIMARY
+                        && c.propagation_phase() == gtk::PropagationPhase::Capture
+                })
+                .expect("Starred background click");
+            let x = f64::from(grid.width() - 30);
+            let y = f64::from(grid.height() - 20);
+            background.emit_by_name::<()>("pressed", &[&1i32, &x, &y]);
+            assert!(model.selection().is_empty());
+            model.select_all();
+            button(&panel, "Unstar").emit_clicked();
+            wait_for(|| model.n_items() == 0);
+            for name in ["a", "b", "c"] {
+                assert_eq!(
+                    fs::read_to_string(home.join(name).join("same.txt")).unwrap(),
+                    name
+                );
+            }
+            main.close();
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires a private GTK display and D-Bus"]
+fn starred_thumbnails_follow_the_visible_view_and_opt_out() {
+    use gtk::gdk_pixbuf::{Colorspace, Pixbuf};
+    in_private_trash_session(
+        "places::library::tests::starred_thumbnails_follow_the_visible_view_and_opt_out",
+        |home| {
+            let app = test_app();
+            let image = home.join("photo.png");
+            let pixels = Pixbuf::new(Colorspace::Rgb, false, 8, 800, 400).unwrap();
+            pixels.fill(0x13dd42ff);
+            fs::write(&image, pixels.save_to_bufferv("png", &[]).unwrap()).unwrap();
+            stars::add(&stars_dir(), &gio::File::for_path(&image).uri()).unwrap();
+            let dir = crate::Directory::for_folder(&gio::File::for_path(home));
+            let _tabs = crate::show_browser(&app, dir, &crate::jobs::Jobs::default());
+            let main = app.active_window().unwrap();
+            wait_for(|| main.is_mapped());
+            gtk::prelude::WidgetExt::activate_action(&main, "win.starred-files", None).unwrap();
+            let panel = library(&main, "Starred");
+            let texture = || {
+                find(panel.upcast_ref(), &|i: &gtk::Image| {
+                    i.is_mapped() && i.paintable().is_some_and(|p| p.is::<gtk::gdk::Texture>())
+                })
+            };
+            wait_for(|| texture().is_some());
+            button(&panel, "Icons").emit_clicked();
+            wait_for(|| texture().is_some() && !list(&panel).is_mapped());
+            let preview = find(panel.upcast_ref(), &|c: &gtk::CheckButton| {
+                c.label().as_deref() == Some("Thumbnails")
+            })
+            .unwrap();
+            preview.set_active(false);
+            wait_for(|| texture().is_none());
+            preview.set_active(true);
+            wait_for(|| texture().is_some());
+            main.close();
+        },
+    );
 }

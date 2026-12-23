@@ -65,6 +65,32 @@ fn patch_keeps_unrelated_values_and_reports_only_conflicts() {
     assert!(patch(&items, "work", "WORK", None).is_err());
 }
 
+#[test]
+fn batch_skips_unverified_bookmarks_without_rewriting_them() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = tmp.path().join("stars");
+    let file = tmp.path().join("available");
+    std::fs::write(&file, b"unchanged").unwrap();
+    let uris = [&file, &tmp.path().join("missing")]
+        .map(|path| gio::File::for_path(path).uri().to_string());
+    for uri in &uris {
+        stars::add(&store, uri).unwrap();
+    }
+    let items = stars::load(&store).unwrap();
+    let edits = patch(&items, "Work", "", Some(3)).unwrap();
+    let failures = apply(&store, &items, edits);
+    assert_eq!(failures.len(), 1);
+    assert_eq!(failures[0].0, uris[1]);
+    let saved = stars::existing(&store, &uris[0]).unwrap().unwrap();
+    assert!(saved.is_bound());
+    assert_eq!(saved.annotation, Annotation::parse(3, "Work").unwrap());
+    let missing = stars::existing(&store, &uris[1]).unwrap().unwrap();
+    assert!(missing.starred && !missing.is_bound());
+    assert_eq!(missing.annotation, Annotation::default());
+    assert_eq!(std::fs::read(file).unwrap(), b"unchanged");
+    assert!(!tmp.path().join("missing").exists());
+}
+
 fn patch(
     items: &[Item],
     add: &str,
@@ -106,6 +132,23 @@ fn apply(store: &Path, items: &[Item], edits: Vec<Annotation>) -> Vec<(String, i
             if item.annotation == edit {
                 return None;
             }
+            let bound;
+            let item = if item.is_bound() {
+                item
+            } else {
+                bound = stars::bind_if_available(item.clone());
+                // A batch never implicitly creates a location-only note.
+                // Existing legacy notes remain editable in Starred.
+                if !bound.is_bound() && bound.annotation == Annotation::default() {
+                    return Some((
+                        item.uri.clone(),
+                        io::Error::other(
+                            "Could not verify this file. Its bookmark was kept unchanged.",
+                        ),
+                    ));
+                }
+                &bound
+            };
             stars::update(store, item, Some(edit))
                 .err()
                 .map(|e| (item.uri.clone(), e))
@@ -130,14 +173,21 @@ fn alert(parent: &gtk::Window, text: &str) {
 }
 
 pub(crate) async fn edit_selection(parent: gtk::Window, paths: Vec<PathBuf>) {
-    if !(2..=64).contains(&paths.len()) {
-        return;
-    }
+    edit_uris(
+        parent,
+        paths
+            .iter()
+            .map(|p| gio::File::for_path(p).uri().to_string())
+            .collect(),
+    )
+    .await;
+}
+
+pub(super) async fn edit_uris(parent: gtk::Window, uris: Vec<String>) {
     let loaded = gio::spawn_blocking(move || {
         let store = stars_dir();
-        paths
-            .into_iter()
-            .map(|path| stars::for_edit(&store, &gio::File::for_path(path).uri()))
+        uris.iter()
+            .map(|uri| stars::for_edit(&store, uri))
             .collect::<io::Result<Vec<_>>>()
     })
     .await;
@@ -149,6 +199,13 @@ pub(crate) async fn edit_selection(parent: gtk::Window, paths: Vec<PathBuf>) {
         Ok(Err(e)) => return alert(&parent, &e.to_string()),
         Err(_) => return alert(&parent, &tr("Could not load the selected notes.")),
     };
+    edit_items(parent, items).await;
+}
+
+pub(super) async fn edit_items(parent: gtk::Window, items: Vec<Item>) {
+    if let Ok(Ok(tags)) = gio::spawn_blocking(super::catalog::load).await {
+        super::tag_ui::publish(tags);
+    }
     let dialog = gtk::Dialog::builder()
         .modal(true)
         .transient_for(&parent)
@@ -163,7 +220,7 @@ pub(crate) async fn edit_selection(parent: gtk::Window, paths: Vec<PathBuf>) {
         area.set_property(property, 16);
     }
     let list = gtk::Box::new(gtk::Orientation::Vertical, 6);
-    for item in &items {
+    for item in items.iter().take(64) {
         let label = gtk::Label::builder()
             .label(item.label())
             .xalign(0.)
@@ -172,6 +229,12 @@ pub(crate) async fn edit_selection(parent: gtk::Window, paths: Vec<PathBuf>) {
             .build();
         label.set_tooltip_text(Some(&label_for_uri(&item.uri)));
         list.append(&label);
+    }
+    if items.len() > 64 {
+        area.append(&gtk::Label::new(Some(&format!(
+            "Showing 64 of {} selected items",
+            items.len()
+        ))));
     }
     area.append(
         &gtk::ScrolledWindow::builder()
@@ -197,6 +260,7 @@ pub(crate) async fn edit_selection(parent: gtk::Window, paths: Vec<PathBuf>) {
         area.append(&label);
         area.append(field);
     }
+    super::tag_ui::choices(&area, &add, Some(&remove), &items);
     let error = gtk::Label::new(None);
     error.add_css_class("error");
     error.set_wrap(true);

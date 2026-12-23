@@ -625,6 +625,22 @@ impl SearchBar {
         self.entry.select_region(0, -1);
     }
 
+    pub(crate) fn filter_kind(&self, kind: crate::directory::ItemKind) {
+        self.focus(false);
+        self.set_settings(SearchOptions {
+            kind,
+            ..self.settings()
+        });
+    }
+
+    pub(crate) fn filter_mode(&self, mode: crate::directory::NameMode) {
+        self.focus(false);
+        self.set_settings(SearchOptions {
+            mode,
+            ..self.settings()
+        });
+    }
+
     pub fn result_list(&self) -> Option<gtk::ListView> {
         self.panel.borrow().as_ref().map(|p| p.list.clone())
     }

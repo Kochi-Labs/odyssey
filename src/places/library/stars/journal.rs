@@ -83,7 +83,7 @@ impl MoveIndex {
                 if !path.starts_with(from) {
                     break;
                 }
-                if let Some(item) = existing(dir, uri)? {
+                if let Some(item) = raw_existing(dir, uri)? {
                     include(item)?;
                 }
             }
@@ -207,7 +207,7 @@ pub(super) fn prepare(
             scan(dir, &|| Ok(()), include)?;
         }
     } else if meta.is_file()
-        && let Some(note) = existing(dir, &uri(from))?
+        && let Some(note) = raw_existing(dir, &uri(from))?
     {
         include(note)?;
     }
@@ -290,6 +290,7 @@ pub(super) fn recover(dir: &Path, lock: &File) -> io::Result<()> {
     if object_identity(&to, true)? != id {
         return Err(io::Error::other("The moved item cannot be verified."));
     }
+    let catalog = Catalog::read(dir)?;
     for line in lines {
         let (name, expected) = line.split_once(' ').ok_or(invalid)?;
         let path = dir.join(name);
@@ -333,6 +334,9 @@ pub(super) fn recover(dir: &Path, lock: &File) -> io::Result<()> {
             && validate(&moved).is_ok()
         {
             fs::remove_file(path)?;
+            badges::changed(dir, &note.uri, &Annotation::default());
+            let moved = resolve(moved, &catalog);
+            badges::changed(dir, &moved.uri, &moved.annotation);
         } else {
             warn(&io::ErrorKind::AlreadyExists.into());
         }

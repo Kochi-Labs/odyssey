@@ -13,7 +13,7 @@ mod duplicates;
 mod edit;
 mod file_manager;
 mod files;
-use files::customize;
+use files::{customize, folder_style};
 mod finder_icons;
 mod footer;
 mod frame_probe;
@@ -169,6 +169,7 @@ fn show_browser_with_id(
     frame_probe::install(&window, &directory);
     shortcuts::install(app, &window);
     support::install(&window);
+    folder_style::load();
     files::appearance::install(app, &window);
     files::icon_layout::install(app, &window);
     customize::install(&window);

@@ -661,6 +661,48 @@ msgstr "മറ്റൊരു ഡ്രൈവിലേക്ക് മാറ്�
 msgid "Cannot save a cross-drive move record. The original was kept."
 msgstr "മറ്റൊരു ഡ്രൈവിലേക്ക് മാറ്റിയതിന്റെ രേഖ സംരക്ഷിക്കാനായില്ല. യഥാർത്ഥ ഇനം നിലനിർത്തി."
 
+msgid "Sort & Filter"
+msgstr "ക്രമീകരണവും ഫിൽട്ടറും"
+
+msgid "Sort By"
+msgstr "ക്രമീകരിക്കുക"
+
+msgid "Name (A–Z)"
+msgstr "പേര് (A–Z)"
+
+msgid "Name (Z–A)"
+msgstr "പേര് (Z–A)"
+
+msgid "Size (largest first)"
+msgstr "വലുപ്പം (വലുത് ആദ്യം)"
+
+msgid "Size (smallest first)"
+msgstr "വലുപ്പം (ചെറുത് ആദ്യം)"
+
+msgid "Modified (newest first)"
+msgstr "മാറ്റിയത് (പുതിയത് ആദ്യം)"
+
+msgid "Modified (oldest first)"
+msgstr "മാറ്റിയത് (പഴയത് ആദ്യം)"
+
+msgid "Deleted (newest first)"
+msgstr "ഇല്ലാതാക്കിയത് (പുതിയത് ആദ്യം)"
+
+msgid "Deleted (oldest first)"
+msgstr "ഇല്ലാതാക്കിയത് (പഴയത് ആദ്യം)"
+
+msgid "Filter By"
+msgstr "ഫിൽട്ടർ ചെയ്യുക"
+
+msgid "Filter by Name…"
+msgstr "പേര് അനുസരിച്ച് ഫിൽട്ടർ ചെയ്യുക…"
+
+msgid "Filter by Extension…"
+msgstr "എക്സ്റ്റൻഷൻ അനുസരിച്ച് ഫിൽട്ടർ ചെയ്യുക…"
+
+msgid "Clear Filters"
+msgstr "ഫിൽട്ടറുകൾ നീക്കുക"
+
 msgid "Invalid or too complex regular expression"
 msgstr "റെഗുലർ എക്സ്പ്രഷൻ അസാധുവാണ് അല്ലെങ്കിൽ വളരെ സങ്കീർണ്ണമാണ്"
 

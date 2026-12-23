@@ -69,7 +69,8 @@ fn preview_rejects_invalid_text_large_images_and_cancelled_reads() {
         assert_eq!((t.width(), t.height()), (128, 75));
     }
     image(3000, 3000, "png");
-    assert!(matches!(thumbnail(), Err(e) if e.to_string().contains("pixels")));
+    let thumb = thumbnail().unwrap();
+    assert_eq!((thumb.width(), thumb.height()), (128, 128));
     assert!(matches!(read(), Err(e) if e.to_string().contains("pixels")));
     fs::File::create(&path)
         .unwrap()
@@ -217,4 +218,33 @@ fn local_document_cache_is_used_in_icons_and_identified_as_a_thumbnail() {
             win.close();
         },
     );
+}
+
+#[test]
+fn phone_photo_thumbnail_preserves_full_and_remote_preview_limits() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("phone.jpg");
+    let pixels = Pixbuf::new(Colorspace::Rgb, false, 8, 4032, 3024).unwrap();
+    pixels.fill(0x22cc33ff);
+    let mut data = pixels.save_to_bufferv("jpeg", &[]).unwrap();
+    drop(pixels);
+    let exif = b"\xff\xe1\x00\x22Exif\x00\x00II*\x00\x08\x00\x00\x00\x01\x00\x12\x01\x03\x00\x01\x00\x00\x00\x06\x00\x00\x00\x00\x00\x00\x00";
+    data.splice(2..2, exif.iter().copied());
+    fs::write(&path, data).unwrap();
+    let request = gio::Cancellable::new();
+    assert!(preview::read(&path, &request).is_err());
+    let image = preview::thumbnail(&path, &request).unwrap();
+    assert_eq!((image.width(), image.height()), (96, 128));
+    let info = gio::FileInfo::new();
+    info.set_size(9 << 20);
+    assert!(preview::local_image_candidate(&info));
+    assert!(!preview::thumbnail_candidate(&info));
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_len(9 << 20)
+        .unwrap();
+    assert!(preview::read(&path, &request).is_err());
+    assert_eq!(preview::thumbnail(&path, &request).unwrap().width(), 96);
 }

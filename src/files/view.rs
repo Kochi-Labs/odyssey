@@ -1,8 +1,9 @@
 //! Display changes update only GTK's bounded set of recycled rows.
+mod arrange;
 mod plugins;
 mod preferences;
 mod zoom;
-pub(crate) use preferences::{appearance, customize, icon_layout, status_bar_action};
+pub(crate) use preferences::{appearance, customize, folder_style, icon_layout, status_bar_action};
 
 use std::{
     cell::{Cell, RefCell},
@@ -185,6 +186,10 @@ impl View {
         menu.append(Some("Icon Layout…"), Some("win.icon-layout"));
         menu.append(Some("File Thumbnails"), Some("win.thumbnails"));
         menu.append(
+            Some("Clear Thumbnail Cache…"),
+            Some("win.clear-thumbnail-cache"),
+        );
+        menu.append(
             Some("Remote Thumbnails (1 MiB each)"),
             Some("win.remote-thumbnails"),
         );
@@ -281,10 +286,26 @@ impl View {
         list: &gtk::ListView,
         rows: &Rc<FileMenu>,
     ) {
+        let clear = gio::SimpleAction::new("clear-thumbnail-cache", None);
+        clear.connect_activate(glib::clone!(#[weak] list,move |_,_|{
+            let Some(parent)=list.root().and_downcast::<gtk::Window>() else{return};
+            glib::spawn_future_local(async move {
+                let dialog=gtk::MessageDialog::builder().transient_for(&parent).modal(true).destroy_with_parent(true)
+                    .text("Clear Odyssey’s saved thumbnails?").secondary_text("Only Odyssey’s disk cache will be removed. Original files are unchanged.").build();
+                dialog.add_button("Cancel",gtk::ResponseType::Cancel);
+                dialog.add_button("Clear",gtk::ResponseType::Accept);
+                let response=dialog.run_future().await;dialog.close();
+                if response==gtk::ResponseType::Accept && let Err(e)=crate::inspect::clear_thumbnail_cache().await{
+                    crate::places::library::tag_ui::alert(&parent,&format!("Could not clear thumbnails: {e}"));
+                }
+            });
+        }));
+        actions.add_action(&clear);
         let mode = Mode::action();
         if let Some(directory) = self.directory.upgrade() {
             crate::inspect::install(body, list, &directory, &mode, actions, self.jobs());
             plugins::install(actions, body, &directory);
+            folder_style::install(actions, body, &directory);
         }
         let thumbnails = gio::SimpleAction::new_stateful(
             "thumbnails",
@@ -498,6 +519,7 @@ impl View {
         navigation.append(Some("Toggle Places"), Some("win.toggle-places"));
         navigation.append(Some(&tr("Show Status Bar")), Some("app.show-status-bar"));
         navigation.append(Some("Appearance…"), Some("win.appearance"));
+        navigation.append(Some("Customize This Folder…"), Some("win.customize-folder"));
         navigation.append(Some("Customize Toolbar…"), Some("win.customize-toolbar"));
         navigation.append(Some("Customize Sidebar…"), Some("win.customize-sidebar"));
         navigation.append(Some("Plugins…"), Some("win.plugins"));
@@ -638,6 +660,13 @@ impl View {
     }
 
     fn watch_details(self: &Rc<Self>, list: &gtk::ListView, adjustment: &gtk::Adjustment) {
+        crate::places::library::badges::watch(self, |view| {
+            for row in view.rows.borrow().iter().filter_map(Weak::upgrade) {
+                if let Some(item) = row.item.upgrade() {
+                    crate::places::library::badges::bind(&row.name, &item);
+                }
+            }
+        });
         // GTK maps a buffer of rows far beyond the viewport. Wait for the
         // final allocation and coalesce all binds and scrolls in this frame.
         let dirty = self.details_dirty.clone();
@@ -681,6 +710,9 @@ impl View {
                             if rapid_scroll {
                                 view.details_dirty.set(true);
                                 clock.request_phase(gtk::gdk::FrameClockPhase::UPDATE);
+                            }
+                            if !rapid_scroll {
+                                crate::places::library::badges::schedule();
                             }
                             let reads = view.reads.borrow().clone();
                             for row in view.rows.borrow().iter().filter_map(Weak::upgrade) {
