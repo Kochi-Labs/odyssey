@@ -179,7 +179,7 @@ fn toolbar_sorts_and_filters_the_current_folder() {
             show_browser(&app, dir.clone(), &jobs::Jobs::default());
             let window = app.active_window().unwrap();
             let widget = window.upcast_ref::<gtk::Widget>();
-            let entry = find(widget, &|_: &gtk::SearchEntry| true).unwrap();
+            assert!(find(widget, &|_: &gtk::SearchEntry| true).is_none());
             let action = |name: &str, value: &str| {
                 widget
                     .activate_action(name, Some(&value.to_variant()))
@@ -200,6 +200,7 @@ fn toolbar_sorts_and_filters_the_current_folder() {
             action("win.view", "icons");
             action("win.filter-kind", "files");
             expect(&["a.jpg", "b.jpg", "z.txt"]);
+            let entry = find(widget, &|_: &gtk::SearchEntry| true).unwrap();
             assert!(entry.is_mapped());
             action("win.sort-order", "size-desc");
             expect(&["b.jpg", "a.jpg", "z.txt"]);
@@ -274,16 +275,13 @@ fn toolbar_menus_open_on_demand_and_follow_tab_actions() {
                 .expect("active window controls")
             };
             let controls = visible_controls();
-            let search = find(widget, &|_: &gtk::SearchEntry| true).unwrap();
-            assert!(
-                !search.is_mapped(),
-                "search takes space before it is requested"
-            );
+            assert!(find(widget, &|_: &gtk::SearchEntry| true).is_none());
             let sidebar = find(widget, &|w: &gtk::Box| w.has_css_class("odyssey-sidebar")).unwrap();
             window.set_default_size(600, 500);
             wait_for(|| window.width() < 700 && !sidebar.is_mapped());
             assert!(window.measure(gtk::Orientation::Horizontal, -1).0 <= 600);
             widget.activate_action("win.filter", None).unwrap();
+            let search = find(widget, &|_: &gtk::SearchEntry| true).unwrap();
             wait_for(|| search.is_mapped());
             assert!(
                 gtk::prelude::RootExt::focus(&window)
@@ -672,6 +670,7 @@ fn browser_navigates_filters_and_preserves_filename_bytes() {
             .any(|a| a == "win.forward")
     );
     let model = list.model().unwrap();
+    widget.activate_action("win.filter", None).unwrap();
     let filter = find(widget, &|_: &gtk::SearchEntry| true).unwrap();
     let names = || {
         model

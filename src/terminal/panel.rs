@@ -468,7 +468,7 @@ impl Panel {
         let page = tab.active();
         if !page.directory.is_library()
             && !page.directory.is_trash()
-            && !page.search.scope.is_active()
+            && !page.search.is_recursive()
             && let Some(path) = page.directory.file().as_ref().and_then(local_path)
         {
             return Some(path);

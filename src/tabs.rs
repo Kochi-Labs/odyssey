@@ -78,7 +78,7 @@ pub(super) fn selected_folder(page: &Page) -> Option<gio::File> {
 }
 
 pub(super) fn folder_at(page: &Page, pos: u32) -> Option<gio::File> {
-    if page.directory.is_trash() || page.directory.is_library() || page.search.scope.is_active() {
+    if page.directory.is_trash() || page.directory.is_library() || page.search.is_recursive() {
         return None;
     }
     let info = page

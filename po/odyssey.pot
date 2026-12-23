@@ -396,6 +396,9 @@ msgstr ""
 msgid "Show in Folder"
 msgstr ""
 
+msgid "Search (Ctrl+F)"
+msgstr ""
+
 msgid "Search by name"
 msgstr ""
 
@@ -406,9 +409,6 @@ msgid "Subfolders"
 msgstr ""
 
 msgid "Include subfolders (Ctrl+Shift+F)"
-msgstr ""
-
-msgid "Search (Ctrl+F)"
 msgstr ""
 
 msgid "Optional · local UTF-8 files up to 8 MiB"

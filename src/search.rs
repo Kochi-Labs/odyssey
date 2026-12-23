@@ -520,11 +520,15 @@ fn result_rows() -> gtk::SignalListItemFactory {
     factory
 }
 
-pub(super) struct SearchBar {
-    pub toggle: gtk::ToggleButton,
+pub(super) struct Fields {
     pub entry: gtk::SearchEntry,
     pub scope: gtk::ToggleButton,
     pub options: gtk::MenuButton,
+}
+
+pub(super) struct SearchBar {
+    pub toggle: gtk::ToggleButton,
+    fields: std::cell::OnceCell<Fields>,
     option_controls: std::cell::OnceCell<options::Controls>,
     settings: Cell<SearchOptions>,
     directory: glib::WeakRef<Directory>,
@@ -534,46 +538,41 @@ pub(super) struct SearchBar {
 
 impl SearchBar {
     pub fn new() -> Rc<Self> {
-        let entry = gtk::SearchEntry::builder()
-            .placeholder_text(tr("Search by name"))
-            .tooltip_text(tr("Search this folder (Ctrl+F)"))
-            .width_chars(5)
-            .hexpand(true)
-            .build();
-        let scope = gtk::ToggleButton::builder()
-            .label(tr("Subfolders"))
-            .tooltip_text(tr("Include subfolders (Ctrl+Shift+F)"))
-            .build();
-        scope.connect_clicked(glib::clone!(
-            #[weak]
-            entry,
-            move |_| {
-                entry.grab_focus();
-            }
-        ));
         let toggle: gtk::ToggleButton = crate::tool_button(&tr("Search (Ctrl+F)"), "finder-search");
-        toggle.connect_clicked(glib::clone!(
-            #[weak]
-            entry,
-            move |button| {
-                if button.is_active() {
-                    entry.grab_focus();
-                } else {
-                    entry.emit_stop_search();
-                }
-            }
-        ));
         Rc::new(Self {
             toggle,
-            entry,
-            scope,
-            options: options::button(),
+            fields: Default::default(),
             option_controls: Default::default(),
             settings: Cell::default(),
             directory: glib::WeakRef::new(),
             syncing: Cell::new(false),
             panel: RefCell::default(),
         })
+    }
+
+    // Active search actions follow the synchronous toggled handler. Passive
+    // state queries must never allocate widgets for an unopened search.
+    pub(super) fn fields(&self) -> &Fields {
+        self.fields.get().expect("search bar activated")
+    }
+
+    pub fn is_recursive(&self) -> bool {
+        self.fields.get().is_some_and(|f| f.scope.is_active())
+    }
+
+    pub fn allow_recursive(&self, allowed: bool) {
+        if let Some(fields) = self.fields.get() {
+            if !allowed {
+                fields.scope.set_active(false);
+            }
+            fields.scope.set_sensitive(allowed);
+        }
+    }
+
+    pub fn stop(&self) {
+        if let Some(fields) = self.fields.get() {
+            fields.entry.emit_stop_search();
+        }
     }
 
     fn settings(&self) -> SearchOptions {
@@ -597,8 +596,9 @@ impl SearchBar {
     }
 
     pub fn has_query(&self) -> bool {
-        self.scope.is_active()
-            || !self.entry.text().is_empty()
+        self.fields
+            .get()
+            .is_some_and(|f| f.scope.is_active() || !f.entry.text().is_empty())
             || self.settings() != SearchOptions::default()
     }
 
@@ -609,10 +609,10 @@ impl SearchBar {
         }
         self.syncing.set(true);
         self.sync_settings(SearchOptions::default());
-        self.entry.set_text("");
+        self.fields().entry.set_text("");
         self.syncing.set(false);
-        if self.scope.is_active() {
-            self.scope.set_active(false);
+        if self.fields().scope.is_active() {
+            self.fields().scope.set_active(false);
         } else if let Some(directory) = self.directory.upgrade() {
             self.update(&directory);
         }
@@ -620,9 +620,9 @@ impl SearchBar {
 
     pub fn focus(&self, recursive: bool) {
         self.toggle.set_active(true);
-        self.scope.set_active(recursive);
-        self.entry.grab_focus();
-        self.entry.select_region(0, -1);
+        self.fields().scope.set_active(recursive);
+        self.fields().entry.grab_focus();
+        self.fields().entry.select_region(0, -1);
     }
 
     pub(crate) fn filter_kind(&self, kind: crate::directory::ItemKind) {
@@ -646,18 +646,22 @@ impl SearchBar {
     }
 
     fn warn_invalid_filter(&self, invalid: bool) {
-        if self.entry.has_css_class("error") == invalid {
+        if self.fields().entry.has_css_class("error") == invalid {
             return;
         }
         if invalid {
-            self.entry.add_css_class("error");
+            self.fields().entry.add_css_class("error");
             let message = tr(INVALID_REGEX);
-            self.entry.set_tooltip_text(Some(&message));
-            crate::accessibility::set_label(self.entry.upcast_ref(), &message);
+            self.fields().entry.set_tooltip_text(Some(&message));
+            crate::accessibility::set_label(self.fields().entry.upcast_ref(), &message);
         } else {
-            self.entry.remove_css_class("error");
-            crate::accessibility::set_label(self.entry.upcast_ref(), &tr("Search by name"));
-            self.entry
+            self.fields().entry.remove_css_class("error");
+            crate::accessibility::set_label(
+                self.fields().entry.upcast_ref(),
+                &tr("Search by name"),
+            );
+            self.fields()
+                .entry
                 .set_tooltip_text(Some(&tr("Search this folder (Ctrl+F)")));
         }
     }
@@ -666,8 +670,8 @@ impl SearchBar {
         if self.syncing.get() {
             return;
         }
-        let text = self.entry.text();
-        if self.scope.is_active() {
+        let text = self.fields().entry.text();
+        if self.fields().scope.is_active() {
             if let Some(panel) = self.panel.borrow().as_ref()
                 && let Some(root) = directory
                     .file()
@@ -685,13 +689,136 @@ impl SearchBar {
         directory: &Directory,
         body: &gtk::Box,
         hidden: &gtk::ToggleButton,
+        focus_files: Rc<dyn Fn()>,
         show_results: impl Fn(Option<gtk::ListView>) + 'static,
         reveal: impl Fn(&gio::File) + 'static,
     ) {
         self.directory.set(Some(directory));
+        // Keep the input method, popover button, and scope controls off the
+        // normal folder-launch path. The first activation owns the bindings.
+        let setup = Cell::new(Some((focus_files, show_results, reveal)));
+        self.toggle.connect_toggled(glib::clone!(
+            #[weak(rename_to=bar)]
+            self,
+            #[weak]
+            directory,
+            #[weak]
+            body,
+            move |toggle| {
+                if toggle.is_active()
+                    && let Some((focus, show, reveal)) = setup.take()
+                {
+                    bar.build_fields(&directory, &body, focus, show, reveal);
+                }
+            }
+        ));
+        self.toggle.connect_clicked(glib::clone!(
+            #[weak(rename_to=bar)]
+            self,
+            move |button| {
+                if button.is_active() {
+                    bar.fields().entry.grab_focus();
+                } else {
+                    bar.stop();
+                }
+            }
+        ));
+        directory.connect_filter_text_notify(glib::clone!(
+            #[weak(rename_to = bar)]
+            self,
+            move |dir| {
+                if !bar.is_recursive() {
+                    let text = dir.filter_text();
+                    // Reopening a tab restores its filter without focusing the entry.
+                    if !text.is_empty() || dir.filter_options() != SearchOptions::default() {
+                        bar.toggle.set_active(true);
+                    }
+                    let Some(fields) = bar.fields.get() else {
+                        return;
+                    };
+                    bar.sync_settings(dir.filter_options());
+                    bar.warn_invalid_filter(dir.invalid_filter());
+                    if fields.entry.text() != text {
+                        bar.syncing.set(true);
+                        fields.entry.set_text(&text);
+                        bar.syncing.set(false);
+                    }
+                }
+            }
+        ));
+        hidden.connect_toggled(glib::clone!(
+            #[weak(rename_to = bar)]
+            self,
+            #[weak]
+            directory,
+            move |_| if bar.is_recursive() {
+                bar.update(&directory);
+            }
+        ));
+        directory.watch_folder(glib::clone!(
+            #[weak(rename_to = bar)]
+            self,
+            move |_| bar.reset()
+        ));
+    }
+
+    fn build_fields(
+        self: &Rc<Self>,
+        directory: &Directory,
+        body: &gtk::Box,
+        focus_files: Rc<dyn Fn()>,
+        show_results: impl Fn(Option<gtk::ListView>) + 'static,
+        reveal: impl Fn(&gio::File) + 'static,
+    ) {
+        let entry = gtk::SearchEntry::builder()
+            .placeholder_text(tr("Search by name"))
+            .tooltip_text(tr("Search this folder (Ctrl+F)"))
+            .width_chars(5)
+            .hexpand(true)
+            .build();
+        let scope = gtk::ToggleButton::builder()
+            .label(tr("Subfolders"))
+            .tooltip_text(tr("Include subfolders (Ctrl+Shift+F)"))
+            .build();
+        scope.connect_clicked(glib::clone!(
+            #[weak]
+            entry,
+            move |_| {
+                entry.grab_focus();
+            }
+        ));
+        scope.set_sensitive(directory.capabilities().allows(Action::SearchSubfolders));
+        let fields = self.fields.get_or_init(|| Fields {
+            entry,
+            scope,
+            options: options::button(),
+        });
+        let filters = gtk::Box::builder()
+            .spacing(6)
+            .margin_start(8)
+            .margin_end(8)
+            .margin_bottom(10)
+            .build();
+        filters.append(&fields.entry);
+        filters.append(&fields.options);
+        filters.append(&fields.scope);
+        self.toggle
+            .bind_property("active", &filters, "visible")
+            .sync_create()
+            .build();
+        // Keep the query in its pane when the toolbar moves in split view.
+        body.prepend(&filters);
+        fields.entry.connect_stop_search(glib::clone!(
+            #[weak(rename_to=bar)]
+            self,
+            move |_| {
+                bar.reset();
+                focus_files();
+            }
+        ));
         options::install(self);
         let reveal = Rc::new(reveal);
-        self.scope.connect_toggled(glib::clone!(
+        fields.scope.connect_toggled(glib::clone!(
             #[weak(rename_to = bar)]
             self,
             #[weak]
@@ -734,7 +861,7 @@ impl SearchBar {
                         inputs.tag.connect_stop_search(glib::clone!(
                             #[weak]
                             bar,
-                            move |_| bar.entry.emit_stop_search()
+                            move |_| bar.stop()
                         ));
                         inputs.rating.connect_selected_notify(glib::clone!(
                             #[weak]
@@ -760,8 +887,8 @@ impl SearchBar {
                 bar.update(&directory);
             }
         ));
-        self.entry.add_controller(self.search_keys());
-        self.entry.connect_activate(glib::clone!(
+        fields.entry.add_controller(self.search_keys());
+        fields.entry.connect_activate(glib::clone!(
             #[weak(rename_to = bar)]
             self,
             move |_| {
@@ -774,46 +901,12 @@ impl SearchBar {
                 }
             }
         ));
-        self.entry.connect_changed(glib::clone!(
+        fields.entry.connect_changed(glib::clone!(
             #[weak(rename_to = bar)]
             self,
             #[weak]
             directory,
             move |_| bar.update(&directory)
-        ));
-        directory.connect_filter_text_notify(glib::clone!(
-            #[weak(rename_to = bar)]
-            self,
-            move |dir| {
-                if !bar.scope.is_active() {
-                    bar.sync_settings(dir.filter_options());
-                    bar.warn_invalid_filter(dir.invalid_filter());
-                    let text = dir.filter_text();
-                    // Reopening a tab restores its filter without focusing the entry.
-                    if !text.is_empty() || bar.settings() != SearchOptions::default() {
-                        bar.toggle.set_active(true);
-                    }
-                    if bar.entry.text() != text {
-                        bar.syncing.set(true);
-                        bar.entry.set_text(&text);
-                        bar.syncing.set(false);
-                    }
-                }
-            }
-        ));
-        hidden.connect_toggled(glib::clone!(
-            #[weak(rename_to = bar)]
-            self,
-            #[weak]
-            directory,
-            move |_| if bar.scope.is_active() {
-                bar.update(&directory);
-            }
-        ));
-        directory.watch_folder(glib::clone!(
-            #[weak(rename_to = bar)]
-            self,
-            move |_| bar.reset()
         ));
     }
 
@@ -836,12 +929,12 @@ impl SearchBar {
         entry.connect_activate(glib::clone!(
             #[weak(rename_to = bar)]
             self,
-            move |_| bar.entry.emit_activate()
+            move |_| bar.fields().entry.emit_activate()
         ));
         entry.connect_stop_search(glib::clone!(
             #[weak(rename_to = bar)]
             self,
-            move |_| bar.entry.emit_stop_search()
+            move |_| bar.stop()
         ));
         entry
     }
@@ -858,7 +951,7 @@ impl SearchBar {
                 if matches!(key, Key::Down | Key::KP_Down) {
                     let modifiers = modifiers & gtk::accelerator_get_default_mod_mask();
                     if modifiers == ModifierType::ALT_MASK {
-                        bar.options.popup();
+                        bar.fields().options.popup();
                         return glib::Propagation::Stop;
                     }
                     if modifiers.is_empty()

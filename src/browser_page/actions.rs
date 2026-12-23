@@ -9,19 +9,7 @@ use odyssey_core::backend::{Action, Backend};
 use std::rc::Rc;
 
 impl PageSetup<'_> {
-    pub(super) fn search_actions(
-        &self,
-        search: &Rc<SearchBar>,
-        focus_files: impl Fn() + 'static,
-    ) -> gio::SimpleAction {
-        search.entry.connect_stop_search(glib::clone!(
-            #[weak]
-            search,
-            move |_| {
-                search.reset();
-                focus_files();
-            }
-        ));
+    pub(super) fn search_actions(&self, search: &Rc<SearchBar>) -> gio::SimpleAction {
         let focus_filter = gio::SimpleAction::new("filter", None);
         let recursive = gio::SimpleAction::new("search-subfolders", None);
         for (action, include_subfolders) in [(&focus_filter, false), (&recursive, true)] {
@@ -42,10 +30,7 @@ impl PageSetup<'_> {
                 // An offline share can still have an old result selected.
                 // Leave recursive mode before disabling it, so Enter cannot
                 // reveal a stale hit and F5 retries the actual listing.
-                if !enabled && search.scope.is_active() {
-                    search.scope.set_active(false);
-                }
-                search.scope.set_sensitive(enabled);
+                search.allow_recursive(enabled);
                 recursive.set_enabled(enabled);
             }
         );
@@ -94,7 +79,7 @@ impl PageSetup<'_> {
             #[weak]
             search,
             move |_, _| {
-                if search.scope.is_active() {
+                if search.is_recursive() {
                     search.update(&directory);
                 } else {
                     directory.refresh();
@@ -121,7 +106,7 @@ impl PageSetup<'_> {
                 glib::Propagation::Proceed,
                 move |_, key, _, _| {
                     if key == gtk::gdk::Key::Escape && search.toggle.is_active() {
-                        search.entry.emit_stop_search();
+                        search.stop();
                         return glib::Propagation::Stop;
                     }
                     glib::Propagation::Proceed
@@ -252,6 +237,7 @@ impl PageSetup<'_> {
             &self.directory,
             &layout.body,
             &controls.hidden,
+            controls.focus_files.clone(),
             show_folder.clone(),
             reveal_file.clone(),
         );
