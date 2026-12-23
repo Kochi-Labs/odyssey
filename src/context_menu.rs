@@ -589,11 +589,41 @@ impl FileMenu {
 }
 
 // A submenu that grabs the pointer dismisses the non-grabbing parent.
-// Let GTK handle hover timing, keyboard navigation and edge placement,
-// with one outside-click handler for the entire menu tree.
+// Keep GTK's hover timing and edge placement, with one outside-click
+// handler for the entire menu tree.
 fn configure_flyouts(widget: &gtk::Widget) {
-    if let Some(popup) = widget.downcast_ref::<gtk::PopoverMenu>() {
+    if let Some(popup) = widget.downcast_ref::<gtk::PopoverMenu>()
+        && let Some(row) = popup.parent()
+    {
         popup.set_autohide(false);
+        // GTK 4.22 can clear the active item on pointer leave, then try to
+        // focus that missing item on Left. Focus the owning row directly.
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        keys.set_propagation_limit(gtk::PropagationLimit::None);
+        let flyout = popup.downgrade();
+        keys.connect_key_pressed(move |keys, key, _, modifiers| {
+            if (modifiers & gtk::accelerator_get_default_mod_mask()).is_empty()
+                && let Some(flyout) = flyout.upgrade()
+                && let Some(row) = keys.widget()
+            {
+                match key {
+                    gdk::Key::Left | gdk::Key::KP_Left if flyout.is_visible() => {
+                        flyout.popdown();
+                        row.grab_focus();
+                        return glib::Propagation::Stop;
+                    }
+                    gdk::Key::Right | gdk::Key::KP_Right if !flyout.is_visible() => {
+                        row.activate();
+                        flyout.child_focus(gtk::DirectionType::TabForward);
+                        return glib::Propagation::Stop;
+                    }
+                    _ => {}
+                }
+            }
+            glib::Propagation::Proceed
+        });
+        row.add_controller(keys);
     }
     for child in std::iter::successors(widget.first_child(), |child| child.next_sibling()) {
         configure_flyouts(&child);
@@ -1083,7 +1113,27 @@ mod tests {
                         assert!(!flyout.is_autohide(), "avoid a second pointer grab");
                         assert!(item.activate());
                         wait_for(|| flyout.is_mapped());
-                        flyout.popdown();
+                        let keys = item
+                            .observe_controllers()
+                            .iter::<glib::Object>()
+                            .flatten()
+                            .filter_map(|c| c.downcast::<gtk::EventControllerKey>().ok())
+                            .find(|c| {
+                                c.propagation_phase() == gtk::PropagationPhase::Capture
+                                    && c.propagation_limit() == gtk::PropagationLimit::None
+                            })
+                            .unwrap();
+                        let arrow = |key: gdk::Key| {
+                            assert!(keys.emit_by_name::<bool>(
+                                "key-pressed",
+                                &[&key, &0u32, &gdk::ModifierType::empty(),]
+                            ));
+                        };
+                        arrow(gdk::Key::Left);
+                        wait_for(|| !flyout.is_mapped() && item.has_focus());
+                        arrow(gdk::Key::Right);
+                        wait_for(|| flyout.is_mapped());
+                        arrow(gdk::Key::Left);
                         wait_for(|| !flyout.is_mapped());
                         assert!(menu.is_visible());
                     }
