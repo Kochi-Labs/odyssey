@@ -181,7 +181,9 @@ impl Source {
 fn blank(frame: &Frame) -> bool {
     let visible = frame
         .pixels
-        .chunks_exact(3)
+        .as_chunks::<3>()
+        .0
+        .iter()
         .filter(|pixel| pixel.iter().any(|&v| v > 24))
         .count();
     visible * 100 < (frame.width * frame.height) as usize

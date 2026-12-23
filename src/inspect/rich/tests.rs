@@ -207,7 +207,9 @@ fn poster_skips_black_opening_frame() {
     assert!(
         frame
             .pixels
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .any(|p| p[0] > 200 && p[1] < 40 && p[2] < 40)
     );
 }
