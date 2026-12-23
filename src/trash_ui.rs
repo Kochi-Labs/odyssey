@@ -321,50 +321,60 @@ fn trash_prompt(window: &gtk::ApplicationWindow, count: usize) -> gtk::MessageDi
     dialog
 }
 
-// Prepare an identity snapshot before enabling the destructive button.
-// Cancel stays available while the worker walks the original path order.
-async fn confirm_batch<T: Send + 'static>(
+// Snapshot before queuing, including when no confirmation is required.
+// Keep metadata I/O off the GTK thread and let the user cancel a prompt
+// while the worker walks the original path order.
+async fn prepare_batch<T: Send + 'static>(
     window: &gtk::ApplicationWindow,
     actions: &Actions,
-    dialog: gtk::MessageDialog,
+    dialog: Option<gtk::MessageDialog>,
     count: usize,
-    mut paths: T,
+    paths: T,
     capture: impl FnOnce(&T, &AtomicBool) -> io::Result<trash::review::Review> + Send + 'static,
-) -> Option<(T, Option<trash::review::Review>)> {
+) -> Option<(T, trash::review::Review)> {
     let limit = crate::undo::MAX_ITEMS;
-    let mut review = None;
-    if count > limit {
-        dialog.set_secondary_text(Some(&format!(
-            "Undo can keep at most the last {limit} verified items. You can restore the others from Trash until it is emptied."
-        )));
-        let cancelled = Arc::new(AtomicBool::new(false));
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let handler = dialog.as_ref().map(|dialog| {
+        if count > limit {
+            dialog.set_secondary_text(Some(&format!(
+                "Undo can keep at most the last {limit} verified items. You can restore the others from Trash until it is emptied."
+            )));
+        }
         let stop = cancelled.clone();
         let handler = dialog.connect_response(move |dialog, _| {
             stop.store(true, Ordering::Relaxed);
             dialog.hide();
         });
         dialog.present();
-        let signal = cancelled.clone();
-        let result = gio::spawn_blocking(move || {
-            let review = capture(&paths, &signal);
-            (paths, review)
-        })
-        .await;
+        handler
+    });
+    let signal = cancelled.clone();
+    let result = gio::spawn_blocking(move || {
+        let review = capture(&paths, &signal);
+        (paths, review)
+    })
+    .await;
+    if let (Some(dialog), Some(handler)) = (&dialog, handler) {
         dialog.disconnect(handler);
-        if cancelled.load(Ordering::Relaxed) || !window.is_visible() {
-            dialog.close();
-            return None;
-        }
-        let Ok((original, Ok(verified))) = result else {
-            dialog.close();
-            actions.submitted(Err(io::Error::other(
-                "Could not verify the selected items. Review the selection and try again.",
-            )));
-            return None;
-        };
-        paths = original;
-        review = Some(verified);
     }
+    if cancelled.load(Ordering::Relaxed) || !window.is_visible() {
+        if let Some(dialog) = dialog {
+            dialog.close();
+        }
+        return None;
+    }
+    let Ok((paths, Ok(review))) = result else {
+        if let Some(dialog) = dialog {
+            dialog.close();
+        }
+        actions.submitted(Err(io::Error::other(
+            "Could not verify the selected items. Review the selection and try again.",
+        )));
+        return None;
+    };
+    let Some(dialog) = dialog else {
+        return Some((paths, review));
+    };
     dialog
         .add_button("Move to Trash", gtk::ResponseType::Accept)
         .add_css_class("destructive-action");
@@ -395,11 +405,15 @@ async fn confirm_drop(window: &gtk::ApplicationWindow, actions: &Actions, paths:
         .propagate_natural_height(true)
         .build();
     dialog.content_area().append(&scroll);
-    if let Some((paths, review)) =
-        confirm_batch(window, actions, dialog, count, paths, |files, cancel| {
-            trash::review::Review::capture_drop(files, cancel)
-        })
-        .await
+    if let Some((paths, review)) = prepare_batch(
+        window,
+        actions,
+        Some(dialog),
+        count,
+        paths,
+        |files, cancel| trash::review::Review::capture_drop(files, cancel),
+    )
+    .await
     {
         actions.submitted(
             actions
@@ -448,19 +462,15 @@ pub(super) fn install(
                 )));
                 return;
             };
-            if paths.len() <= crate::undo::MAX_ITEMS {
-                actions.submitted(actions.jobs.enqueue_trash(paths));
-                return;
-            }
             let Some(window) = actions.window.upgrade() else {
                 return;
             };
             let actions = actions.clone();
             glib::spawn_future_local(async move {
                 let count = paths.len();
-                let dialog = trash_prompt(&window, count);
+                let dialog = (count > crate::undo::MAX_ITEMS).then(|| trash_prompt(&window, count));
                 let confirmed =
-                    confirm_batch(&window, &actions, dialog, count, paths, |paths, cancel| {
+                    prepare_batch(&window, &actions, dialog, count, paths, |paths, cancel| {
                         let (folder, names) = paths.basenames();
                         trash::review::Review::capture(folder, names, cancel)
                     })

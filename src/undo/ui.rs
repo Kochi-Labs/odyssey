@@ -28,14 +28,16 @@ fn latest(jobs: &Jobs, redo: bool) -> Option<Arc<Batch>> {
 
 impl UndoButton {
     pub fn update(&self, jobs: &Jobs) {
-        let batch = latest(jobs, self.redo);
-        self.widget.set_sensitive(batch.is_some());
-        let fallback = if self.redo { "Redo" } else { "Undo" };
-        self.widget
-            .set_label(batch.as_deref().map_or(fallback, Batch::title));
-        self.shown
-            .replace(batch.as_ref().map(Arc::downgrade).unwrap_or_default());
+        refresh(&self.widget, &self.shown, jobs, self.redo);
     }
+}
+
+fn refresh(widget: &gtk::Button, shown: &RefCell<Weak<Batch>>, jobs: &Jobs, redo: bool) {
+    let batch = latest(jobs, redo);
+    widget.set_sensitive(batch.is_some());
+    let fallback = if redo { "Redo" } else { "Undo" };
+    widget.set_label(batch.as_deref().map_or(fallback, Batch::title));
+    shown.replace(batch.as_ref().map(Arc::downgrade).unwrap_or_default());
 }
 
 pub(crate) fn button(jobs: &Jobs) -> UndoButton {
@@ -56,6 +58,14 @@ fn history_button(jobs: &Jobs, redo: bool) -> UndoButton {
         "Review Undo (Ctrl+Z)"
     }));
     let shown = Rc::new(RefCell::new(Weak::<Batch>::new()));
+    // The Operations popover unsubscribes while hidden. Refresh immediately
+    // on remap so a click cannot review an old batch before the next update.
+    let queue = jobs.clone();
+    widget.connect_map(glib::clone!(
+        #[strong]
+        shown,
+        move |widget| refresh(widget, &shown, &queue, redo)
+    ));
     let queue = jobs.clone();
     widget.connect_clicked(glib::clone!(
         #[strong]

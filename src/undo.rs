@@ -33,6 +33,7 @@ pub(crate) use permissions::PermissionEdit;
 
 #[derive(Debug, PartialEq)]
 struct Version {
+    identity: (u64, u64),
     bytes: u64,
     modified: (i64, i64),
     changed: (i64, i64),
@@ -43,6 +44,7 @@ struct Version {
 impl From<&fs::Metadata> for Version {
     fn from(meta: &fs::Metadata) -> Self {
         Self {
+            identity: (meta.dev(), meta.ino()),
             bytes: meta.len(),
             modified: (meta.mtime(), meta.mtime_nsec()),
             changed: (meta.ctime(), meta.ctime_nsec()),
@@ -60,7 +62,7 @@ struct Pins {
     parent: Arc<File>,
 }
 
-fn same_object(pin: &File, at: fs::Metadata) -> io::Result<bool> {
+fn same_object(pin: &File, at: &fs::Metadata) -> io::Result<bool> {
     let held = pin.metadata()?;
     Ok((held.dev(), held.ino()) == (at.dev(), at.ino()))
 }
@@ -100,14 +102,19 @@ impl Pins {
     }
 
     fn verify(&self, original: &Path, current: &Path) -> io::Result<()> {
-        if !same_object(&self.parent, fs::metadata(original.parent().unwrap())?)?
-            || !same_object(&self.item, fs::symlink_metadata(current)?)?
+        self.verified_metadata(original, current).map(drop)
+    }
+
+    fn verified_metadata(&self, original: &Path, current: &Path) -> io::Result<fs::Metadata> {
+        let meta = fs::symlink_metadata(current)?;
+        if !same_object(&self.parent, &fs::metadata(original.parent().unwrap())?)?
+            || !same_object(&self.item, &meta)?
         {
             return Err(io::Error::other(
                 "The item or its original folder has changed",
             ));
         }
-        Ok(())
+        Ok(meta)
     }
 }
 
@@ -172,7 +179,10 @@ enum Change {
     Permissions(permissions::Permissions),
     NewFolder,
     RestoreNewFolder(TrashItem),
-    Rename(PathBuf),
+    Rename {
+        current: PathBuf,
+        transition: Option<copied::RenameVersion>,
+    },
     Move {
         current: PathBuf,
         destination: Arc<File>,
@@ -201,7 +211,7 @@ impl Item {
             Change::RestoreCopy(receipt) => self.redo_copy(&receipt.0, &receipt.1, committed)?,
             Change::NewFolder => self.undo_folder(committed)?,
             Change::RestoreNewFolder(item) => self.redo_folder(item, committed)?,
-            Change::Rename(current) | Change::Move { current, .. } => {
+            Change::Rename { current, .. } | Change::Move { current, .. } => {
                 let other = match &self.change {
                     Change::Move { destination, .. } => destination.as_ref(),
                     _ => parent,
@@ -218,12 +228,15 @@ impl Item {
                 } else {
                     (current, &self.original)
                 };
+                let mut before = None;
                 track_move(source, target, || {
-                    if !same_object(other, fs::metadata(current.parent().unwrap())?)? {
+                    if !same_object(other, &fs::metadata(current.parent().unwrap())?)? {
                         return Err(io::Error::other("The destination folder has changed"));
                     }
-                    self.pins
-                        .verify(&self.original, &fd_path(from.0).join(from.1))?;
+                    before = Some(
+                        self.pins
+                            .verified_metadata(&self.original, &fd_path(from.0).join(from.1))?,
+                    );
                     Ok(renameat_with(
                         from.0,
                         from.1,
@@ -232,16 +245,26 @@ impl Item {
                         RenameFlags::NOREPLACE,
                     )?)
                 })?;
-                if !fs::symlink_metadata(fd_path(to.0).join(to.1))
-                    .is_ok_and(|meta| same_object(&self.pins.item, meta).unwrap_or(false))
-                {
+                let Some(after) = fs::symlink_metadata(fd_path(to.0).join(to.1))
+                    .ok()
+                    .filter(|meta| same_object(&self.pins.item, meta).unwrap_or(false))
+                else {
                     committed(None);
                     return Err(io::Error::other(format!(
                         "Outcome uncertain. Check both {:?} and {current:?} before continuing.",
                         self.original
                     )));
-                }
-                committed(Some(self.clone()));
+                };
+                let inverse = if matches!(self.change, Change::Rename { .. }) {
+                    Arc::new(Self {
+                        original: self.original.clone(),
+                        pins: self.pins.clone(),
+                        change: Change::rename(current.clone(), before, &after),
+                    })
+                } else {
+                    self.clone()
+                };
+                committed(Some(inverse));
             }
             Change::Trash(_) if redo => {
                 // A new Trash operation gets a different payload and record.
@@ -316,7 +339,7 @@ impl Batch {
                 .pins
                 .parent
                 .metadata()
-                .and_then(|at| same_object(&last.pins.parent, at))
+                .and_then(|at| same_object(&last.pins.parent, &at))
                 .unwrap_or(false)
         {
             item.pins.parent = last.pins.parent.clone();
@@ -367,9 +390,10 @@ impl Batch {
             Some(folder) => Pins::open_with_parent(original, folder.clone())?,
             None => Pins::open(original)?,
         };
+        let mut before = None;
         track_move(original, &target, || {
             source.check()?;
-            pins.verify(original, original)?;
+            before = Some(pins.verified_metadata(original, original)?);
             Ok(renameat_with(
                 pins.parent.as_ref(),
                 original.file_name().ok_or(io::ErrorKind::InvalidInput)?,
@@ -378,11 +402,17 @@ impl Batch {
                 RenameFlags::NOREPLACE,
             )?)
         })?;
-        self.record_rename(original, target, pins)
+        self.record_rename(original, target, pins, before)
     }
 
-    fn record_rename(&mut self, original: &Path, target: PathBuf, pins: Pins) -> io::Result<()> {
-        pins.verify(original, &target).map_err(|error| {
+    fn record_rename(
+        &mut self,
+        original: &Path,
+        target: PathBuf,
+        pins: Pins,
+        before: Option<fs::Metadata>,
+    ) -> io::Result<()> {
+        let after = pins.verified_metadata(original, &target).map_err(|error| {
             io::Error::other(format!(
                 "Rename outcome uncertain. Check both {original:?} and {target:?}. {error}"
             ))
@@ -390,7 +420,7 @@ impl Batch {
         self.remember(Item {
             original: original.into(),
             pins,
-            change: Change::Rename(target),
+            change: Change::rename(target, before, &after),
         });
         Ok(())
     }
@@ -402,9 +432,10 @@ impl Batch {
         // A filesystem operation can still succeed if recording identity
         // fails. In that case do not advertise an unsafe Undo.
         let pins = Pins::open(&original).ok();
+        let mut before = None;
         track_move(&original, &target, || {
             if let Some(pins) = &pins {
-                pins.verify(&original, &original)?;
+                before = Some(pins.verified_metadata(&original, &original)?);
             }
             Ok(renameat_with(
                 CWD,
@@ -416,21 +447,26 @@ impl Batch {
         })?;
         let mut batch = Self::default();
         if let Some(pins) = pins
-            && pins.verify(&original, &target).is_ok()
+            && let Ok(after) = pins.verified_metadata(&original, &target)
         {
             batch.remember(Item {
                 original,
                 pins,
-                change: Change::Rename(target),
+                change: Change::rename(target, before, &after),
             });
         }
         Ok(batch)
     }
 
-    pub fn trash(&mut self, original: &Path) -> io::Result<()> {
-        let pins = Pins::open(original).ok();
+    pub fn trash(&mut self, original: &Path, review: &mut trash::review::Review) -> io::Result<()> {
+        // Consume a review entry even when opening failed. Otherwise a later
+        // selection would be checked against the wrong identity.
+        let pins = Pins::open(original);
+        review.verify_next(original)?;
+        let pins = pins?;
+        pins.verify(original, original)?;
         trash::move_to_trash(original)?;
-        if let Some(receipt) = pins.and_then(|pins| Item::trashed(original, pins, Change::Trash)) {
+        if let Some(receipt) = Item::trashed(original, pins, Change::Trash) {
             self.remember(receipt);
         } else {
             self.omitted += 1;
@@ -488,10 +524,10 @@ impl Batch {
             (Change::RestoreCopy(_), _) => "Redo Copy",
             (Change::NewFolder, _) => "Undo New Folder",
             (Change::RestoreNewFolder(_), _) => "Redo New Folder",
-            (Change::Rename(_), false) => "Undo Rename",
+            (Change::Rename { .. }, false) => "Undo Rename",
             (Change::Move { .. }, false) => "Undo Move",
             (Change::Trash(_), false) => "Undo Move to Trash",
-            (Change::Rename(_), true) => "Redo Rename",
+            (Change::Rename { .. }, true) => "Redo Rename",
             (Change::Move { .. }, true) => "Redo Move",
             (Change::Trash(_), true) => "Redo Move to Trash",
         }
@@ -513,8 +549,8 @@ impl Batch {
                     Change::RestoreNewFolder(_) => {
                         format!("Restore the empty folder {original:?} from Trash")
                     }
-                    Change::Rename(current) | Change::Move { current, .. } => {
-                        let verb = if matches!(item.change, Change::Rename(_)) {
+                    Change::Rename { current, .. } | Change::Move { current, .. } => {
+                        let verb = if matches!(item.change, Change::Rename { .. }) {
                             "Rename"
                         } else {
                             "Move"

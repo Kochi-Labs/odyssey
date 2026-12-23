@@ -524,17 +524,21 @@ impl Jobs {
         )
     }
 
+    // Test-only convenience for fixtures without a GTK selection or worker.
+    #[cfg(test)]
     pub fn enqueue_trash(
         &self,
         items: impl ExactSizeIterator<Item = PathBuf> + Send + 'static,
     ) -> io::Result<JobId> {
-        self.enqueue_reviewed_trash(items, None)
+        let items = items.collect::<Vec<_>>();
+        let review = crate::trash::review::Review::capture_drop(&items, &AtomicBool::new(false))?;
+        self.enqueue_reviewed_trash(items.into_iter(), review)
     }
 
     pub fn enqueue_reviewed_trash(
         &self,
         items: impl ExactSizeIterator<Item = PathBuf> + Send + 'static,
-        mut review: Option<crate::trash::review::Review>,
+        mut review: crate::trash::review::Review,
     ) -> io::Result<JobId> {
         let mut items = Upcoming::new(items);
         self.submit(
@@ -546,10 +550,7 @@ impl Jobs {
                     return None;
                 }
                 journal.begin(Action::Trash, &path, None);
-                let result = review
-                    .as_mut()
-                    .map_or(Ok(()), |check| check.verify_next(&path))
-                    .and_then(|()| batch.trash(&path));
+                let result = batch.trash(&path, &mut review);
                 Some((path, result, None))
             }),
         )

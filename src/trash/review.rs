@@ -1,4 +1,4 @@
-//! Bind an oversized Trash confirmation to its original selection. Names stay
+//! Bind every queued Trash request to its original selection. Names stay
 //! in SelectedPaths. A separate, ordered metadata stream bounds memory.
 use std::{
     fs,

@@ -61,6 +61,27 @@ fn file_shortcuts_respect_editors_and_review_the_exact_redo() {
             undo.update(&jobs);
             redo.update(&jobs);
             assert!(!redo.widget.is_sensitive());
+            // Reopening Operations must never expose the previous batch,
+            // even before its asynchronous queue subscription wakes up.
+            wait_for(|| undo.widget.is_mapped());
+            undo.widget.set_visible(false);
+            let other = home.join("other");
+            let latest = home.join("latest");
+            fs::write(&other, b"other").unwrap();
+            jobs.remember(Batch::rename(other.clone(), latest.clone()).unwrap());
+            undo.widget.set_visible(true);
+            wait_for(|| undo.widget.is_mapped());
+            undo.widget.emit_clicked();
+            let dialog = review();
+            let details = jobs.latest_undo().unwrap().details();
+            assert!(details.contains("latest"));
+            assert!(
+                crate::tests::find(dialog.upcast_ref(), &|label: &gtk::Label| label.text()
+                    == details)
+                .is_some()
+            );
+            dialog.response(gtk::ResponseType::Reject);
+            undo.update(&jobs);
             assert!(entry.grab_focus());
             assert!(!press(false));
             assert!(undo.widget.grab_focus());
