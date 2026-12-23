@@ -991,6 +991,46 @@ fn recursive_filter_checks_identity_exact_tag_rating_and_content() {
     assert!(NoteMatches::read(&store, &root, "", 1, &cancel).is_err());
 }
 
+fn check_starred_permissions(popup: &gtk::PopoverMenu, jobs: &crate::jobs::Jobs, path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+
+    popup.activate_action("starred.properties", None).unwrap();
+    popup.popdown();
+    let editor = || {
+        gtk::Window::list_toplevels()
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Dialog>().ok())
+            .find(|d| d.title().as_deref() == Some("Properties"))
+    };
+    wait_for(|| editor().is_some());
+    let dialog = editor().unwrap();
+    let save = || {
+        find(dialog.upcast_ref(), &|b: &gtk::Button| {
+            b.label().as_deref() == Some("Apply Permissions")
+        })
+    };
+    wait_for(|| save().is_some());
+    let apply = save().unwrap();
+    let write = find(dialog.upcast_ref(), &|b: &gtk::CheckButton| {
+        b.tooltip_text().as_deref() == Some("Owner Write")
+    })
+    .unwrap();
+    let mode = || fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    let before = mode();
+    write.set_active(!write.is_active());
+    apply.emit_clicked();
+    wait_for(|| write.is_sensitive() && !apply.is_sensitive());
+    assert_eq!(mode(), before ^ 0o200);
+    dialog.response(gtk::ResponseType::Close);
+    // The dialog must share the browser's undo history on supported filesystems.
+    if crate::local_recovery::supported(&fs::File::open(path).unwrap()) {
+        let edit = jobs.latest_undo().expect("missing Starred permission edit");
+        jobs.undo(&edit).unwrap();
+        wait_for(|| jobs.latest_redo().is_some());
+        assert_eq!(mode(), before);
+    }
+}
+
 #[test]
 #[ignore = "requires a private GTK display and D-Bus"]
 fn starred_menu_targets_clicked_item_and_preserves_grid_selection() {
@@ -1009,7 +1049,8 @@ fn starred_menu_targets_clicked_item_and_preserves_grid_selection() {
                 uris.push(uri);
             }
             let dir = crate::Directory::for_folder(&gio::File::for_path(home));
-            let _tabs = crate::show_browser(&app, dir, &crate::jobs::Jobs::default());
+            let jobs = crate::jobs::Jobs::default();
+            let _tabs = crate::show_browser(&app, dir, &jobs);
             let main = app.active_window().unwrap();
             wait_for(|| main.is_mapped());
             gtk::prelude::WidgetExt::activate_action(&main, "win.starred-files", None).unwrap();
@@ -1045,6 +1086,10 @@ fn starred_menu_targets_clicked_item_and_preserves_grid_selection() {
                     "{label}"
                 );
             }
+            check_starred_permissions(&popup, &jobs, &home.join("b/same.txt"));
+            wait_for(|| popup.parent().is_none());
+            click.emit_by_name::<()>("pressed", &[&1i32, &x, &y]);
+            let popup = find(list.upcast_ref(), &|p: &gtk::PopoverMenu| p.is_visible()).unwrap();
             popup.activate_action("starred.unstar", None).unwrap();
             popup.popdown();
             wait_for(|| model.n_items() == 2);

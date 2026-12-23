@@ -272,10 +272,10 @@ pub(super) fn install(
 }
 
 pub(super) struct Controls {
-    jobs: crate::jobs::Jobs,
     view: Weak<View>,
     parent: glib::WeakRef<gtk::ApplicationWindow>,
     directory: glib::WeakRef<crate::Directory>,
+    jobs: crate::jobs::Jobs,
     list: glib::WeakRef<gtk::ListView>,
     buttons: [glib::WeakRef<gtk::Button>; 4],
 }
@@ -285,16 +285,16 @@ impl Controls {
         view: &Rc<View>,
         parent: &gtk::ApplicationWindow,
         directory: &crate::Directory,
-        list: &gtk::ListView,
         jobs: &crate::jobs::Jobs,
+        list: &gtk::ListView,
         buttons: [&gtk::Button; 4],
     ) -> Rc<Self> {
         Rc::new(Self {
-            jobs: jobs.clone(),
             view: Rc::downgrade(view),
             parent: parent.downgrade(),
             list: list.downgrade(),
             directory: directory.downgrade(),
+            jobs: jobs.clone(),
             buttons: buttons.map(|b| b.downgrade()),
         })
     }
