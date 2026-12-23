@@ -23,7 +23,7 @@ mod evidence;
 #[path = "compare-launch/million.rs"]
 mod million;
 
-const HELP: &str = "compare-launch --million BINARY  (five launches, JSON lines to stdout)
+const HELP: &str = "compare-launch [--battery] --million BINARY  (five launches, JSON lines to stdout)
 compare-launch --write-context NEW.json BASE_MANIFEST BASELINE NEW_MANIFEST CANDIDATE
     --host NAME --session NAME --filesystem NAME --package NAME --features NAME --cache NAME --thermal-policy NAME
 compare-launch --assess CONTROL1.jsonl CONTROL2.jsonl TRIAL.jsonl
@@ -142,6 +142,57 @@ fn options(mut args: impl Iterator<Item = OsString>) -> Result<Option<Options>> 
 #[path = "support/power.rs"]
 mod supply;
 use supply::power;
+
+type PowerProfile = BTreeMap<String, String>;
+
+fn check_power(profile: &PowerProfile, battery: bool) -> Result<()> {
+    let discharging = profile
+        .iter()
+        .any(|(path, value)| path.rsplit('/').next() == Some("status") && value == "Discharging");
+    let connected = profile.iter().any(|(path, value)| {
+        (path.rsplit('/').next() == Some("online") && value != "0") || value == "Charging"
+    });
+    if battery && (!discharging || connected) {
+        return Err("battery run requires discharge with mains disconnected".into());
+    }
+    Ok(())
+}
+
+// Keep the evidence for a failed launch, including a missing final power sample.
+fn observe(
+    profile: &PowerProfile,
+    mut power: impl FnMut() -> io::Result<PowerProfile>,
+    launch: impl FnOnce() -> Result<Value>,
+    verify: impl FnOnce(&Value) -> Result<()>,
+) -> (Value, Result<()>) {
+    let mut start = None;
+    let mut end = None;
+    let mut row = json!({});
+    let status: Result<()> = (|| {
+        start = Some(power()?);
+        if start.as_ref() != Some(profile) {
+            return Err("power profile changed before launch".into());
+        }
+        let observation = launch().and_then(|sample| {
+            if !sample.is_object() {
+                return Err("expected a smoke-linux JSON object".into());
+            }
+            row = sample;
+            Ok(())
+        });
+        end = Some(power()?);
+        observation?;
+        if end.as_ref() != Some(profile) {
+            return Err("power profile changed during launch".into());
+        }
+        verify(&row)
+    })();
+    row["start"] = json!(start);
+    row["end"] = json!(end);
+    row["outcome"] = json!(if status.is_ok() { "valid" } else { "excluded" });
+    row["reason"] = json!(status.as_ref().err().map(ToString::to_string));
+    (row, status)
+}
 
 fn validate(
     row: &Value,
@@ -335,18 +386,11 @@ fn collect(
     hz: u32,
     hashes: &[glib::GString; 2],
     mut log: impl Write,
-    mut power: impl FnMut() -> io::Result<BTreeMap<String, String>>,
+    mut power: impl FnMut() -> io::Result<PowerProfile>,
     mut launch: impl FnMut(u32, usize) -> Result<Value>,
 ) -> Result<ExitCode> {
     let profile = power()?;
-    if opts.battery
-        && (!profile.values().any(|value| value == "Discharging")
-            || profile.iter().any(|(path, value)| {
-                (path.ends_with("/online") && value != "0") || value == "Charging"
-            }))
-    {
-        return Err("battery run requires discharge with mains disconnected".into());
-    }
+    check_power(&profile, opts.battery)?;
     let mut failed = false;
     let series = glib::uuid_string_random();
     for files in [1000, 100000] {
@@ -366,39 +410,20 @@ fn collect(
                 (pair as usize - 1) % 2
             };
             for (position, arm) in [first, 1 - first].into_iter().enumerate() {
-                let start = power()?;
-                if start != profile {
-                    return Err("power profile changed before launch".into());
-                }
-                let observation = launch(files, arm);
-                let mut row = observation
-                    .as_ref()
-                    .ok()
-                    .filter(|row| row.is_object())
-                    .cloned()
-                    .unwrap_or_else(|| json!({}));
-                let end = power();
-                let status: Result<()> = (|| {
-                    observation?;
-                    if end.as_ref().ok() != Some(&profile) {
-                        return Err(
-                            "power profile changed during launch or sample unavailable".into()
-                        );
-                    }
-                    validate(&row, files, &hashes[arm], opts.ready, hz, "generated")
-                })();
+                let (mut row, status) = observe(
+                    &profile,
+                    &mut power,
+                    || launch(files, arm),
+                    |row| validate(row, files, &hashes[arm], opts.ready, hz, "generated"),
+                );
                 row["schema"] = json!(1);
                 row["series"] = json!(series.as_str());
                 row["context"] = json!(opts.context);
                 row["task"] = json!("launch-navigation");
                 row["corpus_sha256"] = json!(corpus);
                 row["order"] = json!(position + 1);
-                row["outcome"] = json!(if status.is_ok() { "valid" } else { "excluded" });
-                row["reason"] = json!(status.as_ref().err().map(ToString::to_string));
                 row["arm"] = json!(["baseline", "candidate"][arm]);
                 row["pair"] = json!(pair);
-                row["start"] = json!(start);
-                row["end"] = json!(end.ok());
                 writeln!(log, "{row}")?;
                 status?;
                 samples[arm].push(row);
@@ -432,10 +457,8 @@ fn run() -> Result<ExitCode> {
     {
         return assessment::run([a, b, trial]);
     }
-    if let [mode, binary] = args.as_slice()
-        && mode == "--million"
-    {
-        return million::run(binary);
+    if let Some((binary, battery)) = million::arguments(&args) {
+        return million::run(binary, battery);
     }
     options(args.into_iter()).and_then(|opts| match opts {
         Some(opts) => benchmark(opts),

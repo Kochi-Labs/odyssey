@@ -3,7 +3,22 @@ use super::*;
 
 const FILES: u32 = 1_000_000;
 
-pub(super) fn run(binary: &OsString) -> Result<ExitCode> {
+pub(super) fn arguments(args: &[OsString]) -> Option<(&OsString, bool)> {
+    match args {
+        [mode, binary] if mode == "--million" && binary != "--battery" => Some((binary, false)),
+        [flag, mode, binary] | [mode, binary, flag]
+            if flag == "--battery" && mode == "--million" =>
+        {
+            Some((binary, true))
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn run(binary: &OsString, battery: bool) -> Result<ExitCode> {
+    // Refuse an unsuitable power source before creating one million files.
+    let profile = power()?;
+    check_power(&profile, battery)?;
     let smoke = env::current_exe()?.with_file_name("smoke-linux");
     let hash = context::digest(binary)?;
     let hz = ticks_per_second()?;
@@ -17,12 +32,7 @@ pub(super) fn run(binary: &OsString) -> Result<ExitCode> {
     }
     fs::File::create_new(folder.join(".hidden"))?;
 
-    let profile = power()?;
-    let mut rows = Vec::new();
-    for _ in 0..5 {
-        if power()? != profile {
-            return Err("power profile changed before launch".into());
-        }
+    let launch = || -> Result<Value> {
         let output = Command::new(&smoke)
             .args([
                 "--ready-desktop",
@@ -38,18 +48,17 @@ pub(super) fn run(binary: &OsString) -> Result<ExitCode> {
         if !output.status.success() {
             return Err(format!("smoke-linux failed ({})", output.status).into());
         }
-        let mut row: Value = serde_json::from_slice(&output.stdout)?;
-        if !row.is_object() {
-            return Err("expected a smoke-linux JSON object".into());
-        }
-        row["launch"] = json!(rows.len() + 1);
-        row["start"] = json!(profile);
-        row["end"] = json!(power()?);
-        println!("{row}");
-        if row["start"] != row["end"] {
-            return Err("power profile changed during launch".into());
-        }
-        validate(&row, FILES, &hash, true, hz, "existing")?;
+        Ok(serde_json::from_slice(&output.stdout)?)
+    };
+    let mut rows = Vec::new();
+    let mut log = io::stdout().lock();
+    for number in 1..=5 {
+        let (mut row, status) = observe(&profile, power, launch, |row| {
+            validate(row, FILES, &hash, true, hz, "existing")
+        });
+        row["launch"] = json!(number);
+        writeln!(log, "{row}")?;
+        status?;
         rows.push(row);
     }
     root.close()?;

@@ -15,7 +15,7 @@ use std::{
 const PREFIX: &str = "record-";
 const RANDOM: usize = 16;
 pub(super) const MAX_BYTES: usize = 16_384;
-const MAX_RECORDS: usize = 32;
+pub(super) const MAX_RECORDS: usize = 32;
 
 // One selector byte followed by two slots, each a u16 length and the bytes.
 // Zero (including a sparse hole in an unfinished new file) is never committed.
@@ -254,11 +254,12 @@ impl Record {
 
 #[cfg(test)]
 pub(super) fn load(root: &Path) -> io::Result<Vec<(Record, Vec<u8>)>> {
-    load_valid(root, Some)
+    load_valid(root, MAX_RECORDS, Some)
 }
 
 pub(super) fn load_valid<T>(
     root: &Path,
+    limit: usize,
     decode: impl FnMut((Record, Vec<u8>)) -> Option<T>,
 ) -> io::Result<Vec<T>> {
     let dir = match directory(root) {
@@ -281,7 +282,7 @@ pub(super) fn load_valid<T>(
             Record::open(dir.clone(), entry.path()).ok()
         })
         .filter_map(decode)
-        .take(MAX_RECORDS)
+        .take(limit.min(MAX_RECORDS))
         .collect())
 }
 
@@ -339,6 +340,30 @@ mod tests {
         record.discard()?;
         drop(record);
         assert_eq!(fs::read_dir(root)?.count(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn availability_stops_after_the_first_decodable_record() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("state");
+        let locked = Record::create(&root, b"active")?;
+        for _ in 0..5 {
+            drop(Record::create(&root, b"review")?);
+        }
+        let mut attempts = 0;
+        let found = load_valid(&root, 1, |(_, data)| {
+            assert_eq!(data, b"review");
+            attempts += 1;
+            // Reject the first candidate regardless of read_dir order.
+            (attempts > 1).then_some(())
+        })?;
+        assert_eq!(attempts, 2);
+        assert_eq!(found, [()]);
+        // A probe must release its locks even while a worker is active.
+        assert_eq!(load(&root)?.len(), 5);
+        drop(locked);
+        assert_eq!(load(&root)?.len(), 6);
         Ok(())
     }
 
