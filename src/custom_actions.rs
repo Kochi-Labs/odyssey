@@ -152,7 +152,7 @@ fn catalog(root: &Path, targets: &[Target]) -> Result<Vec<Candidate>, String> {
         .into_iter()
         .map(|a| Candidate::new(a, None))
         .collect();
-    let packs = match manifest::list(root) {
+    let packs = match manifest::commands(root) {
         Ok(p) => p,
         Err(e) if items.is_empty() => return Err(e.to_string()),
         Err(_) => return Ok(items),
@@ -257,6 +257,20 @@ fn describe(action: &Action, paths: &str) -> String {
     text
 }
 
+fn selector(names: &[String]) -> gtk::DropDown {
+    let choices =
+        gtk::DropDown::from_strings(&names.iter().map(String::as_str).collect::<Vec<_>>());
+    if names.len() > 1 {
+        choices.set_expression(Some(gtk::PropertyExpression::new(
+            gtk::StringObject::static_type(),
+            gtk::Expression::NONE,
+            "string",
+        )));
+        choices.set_enable_search(true);
+    }
+    choices
+}
+
 async fn review(
     parent: &gtk::Window,
     items: Vec<Candidate>,
@@ -278,8 +292,15 @@ async fn review(
     }
     let caption = gtk::Label::with_mnemonic("_Action");
     caption.set_xalign(0.);
-    let names: Vec<_> = items.iter().map(|a| a.action.label.as_str()).collect();
-    let choices = gtk::DropDown::from_strings(&names);
+    let names: Vec<_> = items
+        .iter()
+        .map(|a| {
+            a.pack
+                .as_ref()
+                .map_or_else(|| a.action.label.clone(), manifest::Pack::label)
+        })
+        .collect();
+    let choices = selector(&names);
     caption.set_mnemonic_widget(Some(&choices));
     content.append(&caption);
     content.append(&choices);

@@ -119,12 +119,9 @@ async fn choose(parent: &gtk::Window, packs: Vec<Pack>) -> (gtk::ResponseType, O
         area.set_property(edge, 12);
     }
     let packs = Rc::new(packs);
-    let choices = gtk::DropDown::from_strings(
-        &packs
-            .iter()
-            .map(|p| p.action.label.as_str())
-            .collect::<Vec<_>>(),
-    );
+    let names: Vec<_> = packs.iter().map(Pack::label).collect();
+    let choices = super::selector(&names);
+    crate::accessibility::set_label(choices.upcast_ref(), &tr("Action packs"));
     dialog.add_button(&tr("Import…"), gtk::ResponseType::Accept);
     if packs.is_empty() {
         let empty = gtk::Label::new(Some(&tr("No action packs installed.")));
@@ -167,14 +164,23 @@ async fn choose(parent: &gtk::Window, packs: Vec<Pack>) -> (gtk::ResponseType, O
         let items = packs.clone();
         let refresh = move |choices: &gtk::DropDown| {
             if let Some(p) = items.get(choices.selected() as usize) {
-                restore.set_sensitive(p.previous);
+                restore.set_sensitive(p.previous().is_some());
                 toggle.set_label(&if p.enabled {
                     tr("Disable")
                 } else {
                     tr("Enable")
                 });
-                text.buffer()
-                    .set_text(&format!("{}{}", p.summary(), describe(&p.action, "")));
+                let mut details = format!("{}{}", p.summary(), describe(&p.action, ""));
+                if let Some(saved) = p.previous() {
+                    details.push_str(&format!(
+                        "\n—— {} ——\n{}{}",
+                        tr("Restore previous"),
+                        saved.summary(),
+                        describe(&saved.action, "")
+                    ));
+                }
+                text.buffer().set_text(&details);
+                text.scroll_to_iter(&mut text.buffer().start_iter(), 0., true, 0., 0.);
             }
         };
         refresh(&choices);

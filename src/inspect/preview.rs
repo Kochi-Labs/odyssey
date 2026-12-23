@@ -1,4 +1,5 @@
 mod formats;
+mod ico;
 use std::{
     cell::Cell,
     fs::File,
@@ -79,6 +80,8 @@ pub(crate) fn image_mime(mime: &str) -> bool {
             | "image/x-ms-bmp"
             | "image/gif"
             | "image/webp"
+            | "image/vnd.microsoft.icon"
+            | "image/x-icon"
     )
 }
 
@@ -286,7 +289,8 @@ fn render(
     } else {
         let gif = header.starts_with(b"GIF87a") || header.starts_with(b"GIF89a");
         let webp = header.starts_with(b"RIFF") && header.get(8..12) == Some(b"WEBP");
-        if !gif && !webp {
+        let icon = header.starts_with(b"\x00\x00\x01\x00");
+        if !gif && !webp && !icon {
             if bytes > TEXT_BYTES && known_text() {
                 return text_prefix(header.chain(input), cancel);
             }
@@ -295,7 +299,7 @@ fn render(
             }
             return text(small, false);
         }
-        // Inspect container boundaries before decoding. Only these two
+        // Inspect container boundaries before decoding. Only these
         // formats require buffering the compressed data (at most 8 MiB).
         if bytes > TEXT_BYTES {
             small.resize(bytes as usize, 0);
@@ -304,6 +308,10 @@ fn render(
                 cancel.set_error_if_cancelled().map_err(io::Error::other)?;
                 input.read_exact(chunk)?;
             }
+        }
+        if icon {
+            cancel.set_error_if_cancelled().map_err(io::Error::other)?;
+            return finish_image(ico::decode(&small)?, thumbnail);
         }
         let format = if gif {
             formats::first_gif_frame(&mut small)?;
@@ -381,7 +389,11 @@ fn decode(
         return Err(invalid("Image exceeds 8 million pixels."));
     }
     finished.map_err(|_| invalid("Invalid image."))?;
-    let mut pixbuf = loader.pixbuf().ok_or_else(|| invalid("Invalid image."))?;
+    let pixbuf = loader.pixbuf().ok_or_else(|| invalid("Invalid image."))?;
+    finish_image(pixbuf, thumbnail)
+}
+
+fn finish_image(mut pixbuf: gtk::gdk_pixbuf::Pixbuf, thumbnail: bool) -> io::Result<Content> {
     let (w, h) = (pixbuf.width(), pixbuf.height());
     formats::dimensions(w as u32, h as u32)?;
     if thumbnail && w.max(h) > 128 {

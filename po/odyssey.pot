@@ -272,6 +272,9 @@ msgstr ""
 msgid "Could not update saved filters. Reopen and try again."
 msgstr ""
 
+msgid "Invalid or too complex regular expression"
+msgstr ""
+
 #, rust-format
 msgid "Search cancelled · {count} found"
 msgstr ""
@@ -294,11 +297,11 @@ msgstr ""
 msgid "Searching…"
 msgstr ""
 
-#, rust-format
-msgid "Searching… {count} found"
+msgid "Could not load the annotation filter"
 msgstr ""
 
-msgid "Could not load the annotation filter"
+#, rust-format
+msgid "Searching… {count} found"
 msgstr ""
 
 msgid "No matches"
@@ -436,6 +439,15 @@ msgstr ""
 msgid "Extensions, e.g. jpg, png"
 msgstr ""
 
+msgid "Fuzzy"
+msgstr ""
+
+msgid "Letters in order, e.g. rpt"
+msgstr ""
+
+msgid "Regular expression"
+msgstr ""
+
 msgid "All items"
 msgstr ""
 
@@ -466,10 +478,28 @@ msgstr ""
 msgid "Match the full name. Use * for any number of characters or ? for one."
 msgstr ""
 
+msgid "Match characters in order, with gaps allowed."
+msgstr ""
+
+msgid "Rust regex, up to 1 KiB. Use ^ and $ to match the full name."
+msgstr ""
+
 msgid "Separate extensions with commas, e.g. jpg, png. Leading dots are optional."
 msgstr ""
 
 msgid "Leave the name blank to filter by type alone."
+msgstr ""
+
+msgid "Remove a saved filter before saving another."
+msgstr ""
+
+msgid "Use at most 1 KiB without URLs or control characters."
+msgstr ""
+
+msgid "Save name filter"
+msgstr ""
+
+msgid "Keep up to 12 name filters until this pane closes."
 msgstr ""
 
 msgid "Enter folder location"
@@ -512,6 +542,9 @@ msgid "New window"
 msgstr ""
 
 msgid "Toggle split view"
+msgstr ""
+
+msgid "Compare Folders…"
 msgstr ""
 
 msgid "Toggle column view"
@@ -602,6 +635,70 @@ msgstr ""
 msgid "No matching commands"
 msgstr ""
 
+msgid "Open two local folders in Split View (F3) to compare them."
+msgstr ""
+
+msgid "Compare Folders"
+msgstr ""
+
+msgid "Left"
+msgstr ""
+
+msgid "Right"
+msgstr ""
+
+msgid "Compare shared subfolders, including hidden files. Links and missing folders are excluded. No deletions or replacements."
+msgstr ""
+
+msgid "Verify file contents when sizes match"
+msgstr ""
+
+msgid "Compare"
+msgstr ""
+
+msgid "Comparing folders…"
+msgstr ""
+
+msgid "Comparison interrupted."
+msgstr ""
+
+msgid "Could not compare folders"
+msgstr ""
+
+msgid "Select missing files to copy. Up to 100 choices per comparison. Compare again after copying to see what remains."
+msgstr ""
+
+msgid "Copy Selected"
+msgstr ""
+
+msgid "No files selected"
+msgstr ""
+
+#, rust-format
+msgid "{selected} selected · {bytes} bytes"
+msgstr ""
+
+msgid "Left → Right"
+msgstr ""
+
+msgid "Right → Left"
+msgstr ""
+
+msgid "Both ways"
+msgstr ""
+
+msgid "Clear"
+msgstr ""
+
+msgid "Folders changed. Compare again before copying."
+msgstr ""
+
+msgid "Could not queue all copies"
+msgstr ""
+
+msgid "Check Operations."
+msgstr ""
+
 msgid "Shell unavailable. Check SHELL or use Open in Terminal."
 msgstr ""
 
@@ -611,13 +708,16 @@ msgstr ""
 msgid "Terminal"
 msgstr ""
 
+msgid "Paste cancelled. Use up to 64 KiB of text."
+msgstr ""
+
 msgid "Paste multiple lines into the terminal?"
 msgstr ""
 
-msgid "Pasted lines may run commands immediately."
+msgid "Paste"
 msgstr ""
 
-msgid "Paste"
+msgid "Pasted lines may run commands immediately."
 msgstr ""
 
 msgid "Terminal Panel requires a local folder."
@@ -660,4 +760,43 @@ msgid "Running commands may be interrupted."
 msgstr ""
 
 msgid "End Sessions"
+msgstr ""
+
+msgid "Skipped existing item."
+msgstr ""
+
+msgid "The server cannot identify this version. Skip or cancel and select it again."
+msgstr ""
+
+msgid "Both are folders. Keep Both uses a separate folder without merging."
+msgstr ""
+
+msgid "Keep Both uses a separate name. The existing file stays unchanged."
+msgstr ""
+
+msgid "The item types differ or a link is involved. Keep Both uses a separate name."
+msgstr ""
+
+msgid "Source"
+msgstr ""
+
+msgid "Destination"
+msgstr ""
+
+msgid "An item with this name already exists"
+msgstr ""
+
+msgid "New name"
+msgstr ""
+
+msgid "Apply Skip or Keep Both to matching types in this batch"
+msgstr ""
+
+msgid "Cancel Batch"
+msgstr ""
+
+msgid "Skip"
+msgstr ""
+
+msgid "Use New Name"
 msgstr ""

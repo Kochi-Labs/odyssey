@@ -13,6 +13,8 @@ pub(crate) enum NameMode {
     Exact,
     Pattern,
     Extension,
+    Fuzzy,
+    Regex,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -59,6 +61,9 @@ enum NameTest {
     Pattern(String),
     Anchored(NameMode, String),
     Extensions(Vec<String>),
+    Fuzzy(String),
+    Regex(regex::Regex),
+    Invalid,
 }
 
 pub(crate) struct SearchQuery {
@@ -100,6 +105,22 @@ impl SearchQuery {
                 }
             }
             NameMode::Pattern => NameTest::Pattern(text.into()),
+            NameMode::Fuzzy => NameTest::Fuzzy(prepare(text)),
+            NameMode::Regex => {
+                // Limit the parser input, compiled program and lazy DFA cache
+                // independently. Never treat a failed compile as a wildcard.
+                if text.len() > 1024 {
+                    NameTest::Invalid
+                } else {
+                    regex::RegexBuilder::new(text)
+                        .case_insensitive(!options.case_sensitive)
+                        .nest_limit(32)
+                        .size_limit(256 * 1024)
+                        .dfa_size_limit(128 * 1024)
+                        .build()
+                        .map_or(NameTest::Invalid, NameTest::Regex)
+                }
+            }
             NameMode::Extension => NameTest::Extensions(
                 text.split(',')
                     .map(str::trim)
@@ -111,6 +132,10 @@ impl SearchQuery {
             _ => NameTest::Anchored(options.mode, prepare(text)),
         };
         Self { options, name }
+    }
+
+    pub fn invalid(&self) -> bool {
+        matches!(self.name, NameTest::Invalid)
     }
 
     pub fn literal(&self) -> Option<&FilenameMatcher> {
@@ -126,7 +151,8 @@ impl SearchQuery {
         }
         match (&self.name, &previous.name) {
             (NameTest::Literal(new), NameTest::Literal(old)) => new.refines(old),
-            (NameTest::Sensitive(new), NameTest::Sensitive(old)) => new.contains(old),
+            (NameTest::Sensitive(new), NameTest::Sensitive(old))
+            | (NameTest::Fuzzy(new), NameTest::Fuzzy(old)) => new.contains(old),
             // Adding '*' or another extension may broaden a query.
             _ => false,
         }
@@ -170,6 +196,8 @@ impl SearchQuery {
             NameTest::Literal(q) => q.matches(name),
             NameTest::Sensitive(q) => name.contains(q),
             NameTest::Pattern(q) => crate::pattern::matches(q, name, sensitive),
+            NameTest::Regex(pattern) => pattern.is_match(name),
+            NameTest::Invalid => false,
             test => {
                 // Fold at most once, and never allocate for ASCII candidates.
                 let folded;
@@ -193,6 +221,17 @@ impl SearchQuery {
                         .is_some_and(|s| equal(s, suffix))
                 };
                 match test {
+                    NameTest::Fuzzy(needle) => {
+                        // Match Unicode scalars, never individual bytes of a
+                        // multibyte character. Both strings are already folded
+                        // except for the allocation-free ASCII name path.
+                        let mut remaining = name.chars();
+                        needle.chars().all(|expected| {
+                            remaining.any(|ch| {
+                                ch == expected || (!sensitive && ch.eq_ignore_ascii_case(&expected))
+                            })
+                        })
+                    }
                     NameTest::Anchored(mode, needle) => match mode {
                         NameMode::StartsWith => {
                             name.get(..needle.len()).is_some_and(|s| equal(s, needle))
@@ -216,10 +255,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn invalid_regex_does_not_match_or_broaden_the_filter() {
+        let options = SearchOptions {
+            mode: NameMode::Regex,
+            ..Default::default()
+        };
+        for pattern in [
+            "[",
+            "(?=foo)",
+            "a{10000000}",
+            &"a".repeat(1025),
+            &"(".repeat(40),
+        ] {
+            let query = SearchQuery::new(pattern, options);
+            assert!(query.invalid(), "{pattern}");
+            assert!(!query.matches(pattern));
+            assert!(!query.matches_filename(OsStr::new("foo")));
+            assert!(query.literal().is_none());
+        }
+        assert!(SearchQuery::new("", options).matches("any"));
+        let previous = SearchQuery::new("foo", options);
+        assert!(!SearchQuery::new("foo|bar", options).refines(&previous));
+    }
+
+    #[test]
     fn advanced_name_tests_preserve_literals_and_unicode() {
         use NameMode::*;
         for (mode, text, hit, miss) in [
             (Contains, "*.txt", "a*.TXT", "readme.txt"),
+            (Fuzzy, "ssπ", "Straße-Π", "Π-Straße"),
+            (Fuzzy, "rpt", "Report.PDF", "portrait"),
+            (Fuzzy, "字字", "字-字", "文字"),
+            (Regex, r"^文[0-9]+\.txt$", "文12.TXT", "文.txt"),
+            (Regex, r"^π", "Π.png", "aπ"),
             (StartsWith, "strasse", "Straße-1", "aStraße"),
             (EndsWith, "STRASSE", "Hauptstraße", "Straße.pdf"),
             (Exact, "STRASSE", "Straße", "Straße.txt"),
@@ -244,7 +312,9 @@ mod tests {
             assert!(query.matches_filename(OsStr::new(hit)));
             assert!(!query.matches_filename(OsStr::new(miss)));
         }
-        for mode in [Contains, StartsWith, EndsWith, Exact, Pattern, Extension] {
+        for mode in [
+            Contains, StartsWith, EndsWith, Exact, Pattern, Extension, Fuzzy, Regex,
+        ] {
             let query = SearchQuery::new(
                 "ZIP",
                 SearchOptions {

@@ -361,6 +361,9 @@ msgstr "Interpréteur de commandes fermé"
 msgid "Terminal"
 msgstr "Terminal"
 
+msgid "Paste cancelled. Use up to 64 KiB of text."
+msgstr "Collage annulé. Utilisez au maximum 64 Kio de texte."
+
 msgid "Paste multiple lines into the terminal?"
 msgstr "Coller plusieurs lignes dans le terminal ?"
 
@@ -657,3 +660,138 @@ msgstr "Déplacement vers un autre disque"
 
 msgid "Cannot save a cross-drive move record. The original was kept."
 msgstr "Impossible d’enregistrer le déplacement vers un autre disque dans le journal. L’original a été conservé."
+
+msgid "Invalid or too complex regular expression"
+msgstr "Expression régulière non valide ou trop complexe"
+
+msgid "Fuzzy"
+msgstr "Recherche approximative"
+
+msgid "Letters in order, e.g. rpt"
+msgstr "Lettres dans l’ordre, p. ex. rpt"
+
+msgid "Regular expression"
+msgstr "Expression régulière"
+
+msgid "Match characters in order, with gaps allowed."
+msgstr "Recherche les caractères dans l’ordre, même s’ils sont séparés."
+
+msgid "Rust regex, up to 1 KiB. Use ^ and $ to match the full name."
+msgstr "Expression régulière Rust de 1 Kio maximum. Utilisez ^ et $ pour rechercher le nom complet."
+
+msgid "Remove a saved filter before saving another."
+msgstr "Supprimez un filtre enregistré avant d’en enregistrer un autre."
+
+msgid "Use at most 1 KiB without URLs or control characters."
+msgstr "Utilisez au maximum 1 Kio, sans URL ni caractères de contrôle."
+
+msgid "Save name filter"
+msgstr "Enregistrer le filtre de nom"
+
+msgid "Keep up to 12 name filters until this pane closes."
+msgstr "Conservez jusqu’à 12 filtres de nom jusqu’à la fermeture de ce volet."
+
+msgid "Compare Folders…"
+msgstr "Comparer les dossiers…"
+
+msgid "Open two local folders in Split View (F3) to compare them."
+msgstr "Ouvrez deux dossiers locaux en vue scindée (F3) pour les comparer."
+
+msgid "Compare Folders"
+msgstr "Comparer les dossiers"
+
+msgid "Left"
+msgstr "Gauche"
+
+msgid "Right"
+msgstr "Droite"
+
+msgid "Compare shared subfolders, including hidden files. Links and missing folders are excluded. No deletions or replacements."
+msgstr "Compare les sous-dossiers communs, y compris les fichiers cachés. Les liens et les dossiers manquants sont exclus. Aucun élément ne sera supprimé ni remplacé."
+
+msgid "Verify file contents when sizes match"
+msgstr "Vérifier le contenu des fichiers de même taille"
+
+msgid "Compare"
+msgstr "Comparer"
+
+msgid "Comparing folders…"
+msgstr "Comparaison des dossiers…"
+
+msgid "Comparison interrupted."
+msgstr "Comparaison interrompue."
+
+msgid "Could not compare folders"
+msgstr "Impossible de comparer les dossiers"
+
+msgid "Select missing files to copy. Up to 100 choices per comparison. Compare again after copying to see what remains."
+msgstr "Sélectionnez les fichiers manquants à copier, jusqu’à 100 par comparaison. Relancez la comparaison après la copie pour voir les fichiers restants."
+
+msgid "Copy Selected"
+msgstr "Copier la sélection"
+
+msgid "No files selected"
+msgstr "Aucun fichier sélectionné"
+
+msgid "{selected} selected · {bytes} bytes"
+msgstr "Sélection de {selected} · {bytes} octets"
+
+msgid "Left → Right"
+msgstr "Gauche → Droite"
+
+msgid "Right → Left"
+msgstr "Droite → Gauche"
+
+msgid "Both ways"
+msgstr "Les deux sens"
+
+msgid "Clear"
+msgstr "Désélectionner"
+
+msgid "Folders changed. Compare again before copying."
+msgstr "Les dossiers ont changé. Comparez-les à nouveau avant de copier."
+
+msgid "Could not queue all copies"
+msgstr "Impossible de mettre toutes les copies en attente"
+
+msgid "Check Operations."
+msgstr "Vérifiez les opérations."
+
+msgid "Skipped existing item."
+msgstr "Élément existant ignoré."
+
+msgid "The server cannot identify this version. Skip or cancel and select it again."
+msgstr "Le serveur ne peut pas identifier cette version. Ignorez l’élément ou annulez et sélectionnez-le à nouveau."
+
+msgid "Both are folders. Keep Both uses a separate folder without merging."
+msgstr "Il s’agit de deux dossiers. « Conserver les deux » utilise un dossier distinct sans fusionner les contenus."
+
+msgid "Keep Both uses a separate name. The existing file stays unchanged."
+msgstr "« Conserver les deux » utilise un autre nom. Le fichier existant reste inchangé."
+
+msgid "The item types differ or a link is involved. Keep Both uses a separate name."
+msgstr "Les éléments sont de types différents ou l’un d’eux est un lien. « Conserver les deux » utilise un autre nom."
+
+msgid "Source"
+msgstr "Source"
+
+msgid "Destination"
+msgstr "Destination"
+
+msgid "An item with this name already exists"
+msgstr "Un élément de ce nom existe déjà"
+
+msgid "New name"
+msgstr "Nouveau nom"
+
+msgid "Apply Skip or Keep Both to matching types in this batch"
+msgstr "Appliquer « Ignorer » ou « Conserver les deux » aux mêmes types dans ce lot"
+
+msgid "Cancel Batch"
+msgstr "Annuler le lot"
+
+msgid "Skip"
+msgstr "Ignorer"
+
+msgid "Use New Name"
+msgstr "Utiliser le nouveau nom"

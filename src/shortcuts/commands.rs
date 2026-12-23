@@ -31,6 +31,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ("reopen-tab", mark("Reopen closed tab")),
     ("new-window", mark("New window")),
     ("split-view", mark("Toggle split view")),
+    ("compare-folders", mark("Compare Folders…")),
     ("column-view", mark("Toggle column view")),
     ("switch-pane", mark("Switch to other pane")),
     ("refresh", mark("Refresh folder")),

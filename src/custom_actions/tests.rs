@@ -135,6 +135,7 @@ fn menu_reviews_literal_arguments_and_requires_confirmation() {
                 wait_for(|| dialog().is_some());
                 let dialog = dialog().unwrap();
                 let dropdown = find(dialog.upcast_ref(), &|_: &gtk::DropDown| true).unwrap();
+                assert!(dropdown.enables_search() && dropdown.expression().is_some());
                 let buffer = find(dialog.upcast_ref(), &|_: &gtk::TextView| true)
                     .unwrap()
                     .buffer();
@@ -256,6 +257,47 @@ fn pack_updates_are_disabled_reversible_and_conflict_checked() {
     manifest::change(root, &current(), manifest::Change::Restore).unwrap();
     assert_eq!(current().action, old.action);
     assert!(!current().enabled);
+}
+
+#[test]
+fn rollback_rechecks_saved_bytes_and_commands_skip_backup_reads() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fixture(root);
+    let source = root.join("tool.action");
+    fs::write(&source, PACK).unwrap();
+    fs::set_permissions(&source, fs::Permissions::from_mode(0o600)).unwrap();
+    manifest::import(root, &source).unwrap();
+    let current = || manifest::list(root).unwrap().remove(0);
+    fs::write(&source, PACK.replace("--new", "--updated")).unwrap();
+    manifest::change(root, &current(), manifest::Change::Update(source.clone())).unwrap();
+    let reviewed = current();
+    assert!(reviewed.label().contains("org.example.open-text"));
+    assert_eq!(reviewed.previous().unwrap().action.args, ["--new"]);
+    assert!(manifest::commands(root).unwrap()[0].previous().is_none());
+    let backup = root.join("odyssey/actions.d/org.example.open-text.previous");
+    // A comment changes the exact bytes without changing command semantics.
+    let swapped = format!("{PACK}# changed since review\n");
+    fs::write(&backup, &swapped).unwrap();
+    for change in [
+        manifest::Change::Restore,
+        manifest::Change::Remove,
+        manifest::Change::Update(source),
+    ] {
+        assert!(manifest::change(root, &reviewed, change).is_err());
+        assert_eq!(current().action.args, ["--updated"]);
+        assert_eq!(fs::read_to_string(&backup).unwrap(), swapped);
+    }
+    manifest::change(root, &current(), manifest::Change::Restore).unwrap();
+    assert_eq!(current().action.args, ["--new"]);
+    assert!(!current().enabled);
+    manifest::change(root, &current(), manifest::Change::Enable).unwrap();
+    fs::write(&backup, "damaged").unwrap();
+    assert!(current().enabled);
+    manifest::change(root, &current(), manifest::Change::Disable).unwrap();
+    assert!(!current().enabled);
+    assert_eq!(fs::read_to_string(&backup).unwrap(), "damaged");
+    assert!(manifest::change(root, &current(), manifest::Change::Remove).is_err());
 }
 
 #[test]

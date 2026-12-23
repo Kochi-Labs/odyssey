@@ -4,6 +4,7 @@ mod plan;
 mod tests;
 
 use super::{Jobs, Tab};
+use crate::i18n::{mark, tr};
 use gtk::{gio, glib, prelude::*};
 use plan::Plan;
 use std::{cell::Cell, path::PathBuf, rc::Rc};
@@ -16,8 +17,9 @@ fn roots(tab: &Tab) -> Option<[PathBuf; 2]> {
 pub(super) fn show(tab: &Rc<Tab>, jobs: &Jobs) {
     let page = tab.active();
     let Some(paths) = roots(tab) else {
-        page.directory
-            .set_status_text("Open two local folders in Split View (F3) to compare them.");
+        page.directory.set_status_text(&tr(
+            "Open two local folders in Split View (F3) to compare them.",
+        ));
         return;
     };
     let Some(window) = page.content.root().and_downcast::<gtk::ApplicationWindow>() else {
@@ -27,7 +29,7 @@ pub(super) fn show(tab: &Rc<Tab>, jobs: &Jobs) {
     let jobs = jobs.clone();
     glib::spawn_future_local(async move {
         let dialog = gtk::Dialog::builder()
-            .title("Compare Folders")
+            .title(tr("Compare Folders"))
             .transient_for(&window)
             .destroy_with_parent(true)
             .modal(true)
@@ -43,16 +45,22 @@ pub(super) fn show(tab: &Rc<Tab>, jobs: &Jobs) {
             .wrap(true)
             .selectable(true)
             .wrap_mode(gtk::pango::WrapMode::Char)
-            .label(format!("Left  {:?}\nRight  {:?}", paths[0], paths[1]))
+            .label(format!(
+                "{}  {:?}\n{}  {:?}",
+                tr("Left"),
+                paths[0],
+                tr("Right"),
+                paths[1]
+            ))
             .build();
         body.append(&heading);
         let status=gtk::Label::builder().wrap(true).xalign(0.)
-            .label("Compare shared subfolders, including hidden files. Links and missing folders are excluded. No deletions or replacements.").build();
+            .label(tr("Compare shared subfolders, including hidden files. Links and missing folders are excluded. No deletions or replacements.")).build();
         body.append(&status);
-        let verify = gtk::CheckButton::with_label("Verify file contents when sizes match");
+        let verify = gtk::CheckButton::with_label(&tr("Verify file contents when sizes match"));
         body.append(&verify);
-        dialog.add_button("Cancel", gtk::ResponseType::Cancel);
-        let start = dialog.add_button("Compare", gtk::ResponseType::Apply);
+        dialog.add_button(&tr("Cancel"), gtk::ResponseType::Cancel);
+        let start = dialog.add_button(&tr("Compare"), gtk::ResponseType::Apply);
         if dialog.run_future().await != gtk::ResponseType::Apply {
             dialog.close();
             return;
@@ -60,7 +68,7 @@ pub(super) fn show(tab: &Rc<Tab>, jobs: &Jobs) {
         start.set_visible(false);
         let bytes = verify.is_active();
         verify.set_visible(false);
-        status.set_text("Comparing folders…");
+        status.set_text(&tr("Comparing folders…"));
         let cancel = gio::Cancellable::new();
         let token = cancel.clone();
         let input = paths.clone();
@@ -73,26 +81,29 @@ pub(super) fn show(tab: &Rc<Tab>, jobs: &Jobs) {
                 return;
             }
         };
-        let plan = match result
-            .unwrap_or_else(|_| Err(std::io::Error::other("Comparison interrupted.")))
-        {
+        let plan = match result.unwrap_or_else(|_| {
+            Err(std::io::Error::other(
+                tr("Comparison interrupted.").to_string(),
+            ))
+        }) {
             Ok(plan) => plan,
             Err(e) => {
                 dialog.close();
                 page.directory
-                    .set_status_text(&format!("Could not compare folders: {e}"));
+                    .set_status_text(&format!("{}: {e}", tr("Could not compare folders")));
                 return;
             }
         };
-        status.set_text("Select missing files to copy. Up to 100 choices per comparison. Compare again after copying to see what remains.");
+        status.set_text(&tr("Select missing files to copy. Up to 100 choices per comparison. Compare again after copying to see what remains."));
         let list = gtk::Box::new(gtk::Orientation::Vertical, 6);
         let filters = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        let submit = dialog.add_button("Copy Selected", gtk::ResponseType::Accept);
+        let submit = dialog.add_button(&tr("Copy Selected"), gtk::ResponseType::Accept);
         submit.set_sensitive(false);
         let totals = gtk::Label::builder()
             .xalign(0.)
-            .label("No files selected")
+            .label(tr("No files selected"))
             .build();
+        let selection_text = tr("{selected} selected · {bytes} bytes");
         let sum = Rc::new(Cell::new((0i32, 0i128)));
         let mut choices = Vec::new();
         for item in &plan.choices {
@@ -109,12 +120,18 @@ pub(super) fn show(tab: &Rc<Tab>, jobs: &Jobs) {
                 submit,
                 #[strong]
                 sum,
+                #[strong]
+                selection_text,
                 move |button| {
                     let (count, size) = sum.get();
                     let sign = if button.is_active() { 1 } else { -1 };
                     let next = (count + sign, size + i128::from(sign) * value);
                     sum.set(next);
-                    totals.set_text(&format!("{} selected · {} bytes", next.0, next.1));
+                    totals.set_text(
+                        &selection_text
+                            .replace("{selected}", &next.0.to_string())
+                            .replace("{bytes}", &next.1.to_string()),
+                    );
                     submit.set_sensitive(next.0 > 0);
                 }
             ));
@@ -123,12 +140,12 @@ pub(super) fn show(tab: &Rc<Tab>, jobs: &Jobs) {
         }
         let choices = Rc::new(choices);
         for (name, side) in [
-            ("Left → Right", 0),
-            ("Right → Left", 1),
-            ("Both ways", 2),
-            ("Clear", 3),
+            (mark("Left → Right"), 0),
+            (mark("Right → Left"), 1),
+            (mark("Both ways"), 2),
+            (mark("Clear"), 3),
         ] {
-            let button = gtk::Button::with_label(name);
+            let button = gtk::Button::with_label(&tr(name));
             let choices = choices.clone();
             button.connect_clicked(move |_| {
                 for (from, check) in choices.iter() {
@@ -166,7 +183,7 @@ pub(super) fn show(tab: &Rc<Tab>, jobs: &Jobs) {
         }
         if !tab.content.is_mapped() || roots(&tab).as_ref() != Some(&paths) {
             page.directory
-                .set_status_text("Folders changed. Compare again before copying.");
+                .set_status_text(&tr("Folders changed. Compare again before copying."));
             return;
         }
         let Some(app) = window.application() else {
@@ -177,7 +194,9 @@ pub(super) fn show(tab: &Rc<Tab>, jobs: &Jobs) {
         let _ = gtk::prelude::WidgetExt::activate_action(&window, "win.operations", None);
         if let Err(e) = submitted {
             page.directory.set_status_text(&format!(
-                "Could not queue all copies: {e}. Check Operations."
+                "{}: {e}. {}",
+                tr("Could not queue all copies"),
+                tr("Check Operations.")
             ));
         }
     });

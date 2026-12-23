@@ -127,11 +127,11 @@ pub(super) fn menu() -> gtk::MenuButton {
         for (title, action) in [
             ("Split View", "win.split-view"),
             ("Switch Pane", "win.switch-pane"),
-            ("Compare Folders…", "win.compare-folders"),
+            (crate::i18n::mark("Compare Folders…"), "win.compare-folders"),
             ("Open Folder in Other Pane", "win.open-folder-other-pane"),
             ("Column View", "win.column-view"),
         ] {
-            panes.append(Some(title), Some(action));
+            panes.append(Some(&crate::i18n::tr(title)), Some(action));
         }
         #[cfg(feature = "terminal-panel")]
         panes.append(
