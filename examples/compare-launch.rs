@@ -180,8 +180,15 @@ fn observe(
             row = sample;
             Ok(())
         });
-        end = Some(power()?);
-        observation?;
+        match (observation, power()) {
+            (Err(launch), Err(sample)) => {
+                return Err(format!("{launch}. Final power sample failed: {sample}").into());
+            }
+            (result, sample) => {
+                end = Some(sample?);
+                result?;
+            }
+        }
         if end.as_ref() != Some(profile) {
             return Err("power profile changed during launch".into());
         }

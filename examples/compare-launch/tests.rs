@@ -353,6 +353,20 @@ fn changed_or_missing_power_excludes_launch_and_retains_available_samples() {
 }
 
 #[test]
+fn unavailable_final_power_keeps_the_launch_error() {
+    let mut samples = [Ok(PowerProfile::new()), Err(io::Error::other("no sensor"))].into_iter();
+    let (row, status) = observe(
+        &PowerProfile::new(),
+        || samples.next().unwrap(),
+        || Err("missing frame".into()),
+        |_| panic!("unusable evidence"),
+    );
+    assert!(status.is_err());
+    let reason = row["reason"].as_str().unwrap();
+    assert!(reason.contains("missing frame") && reason.contains("no sensor"));
+}
+
+#[test]
 fn million_fixture_requires_navigation_and_scroll_samples() {
     let mut row = sample(1_000_000, 0);
     row["fixture_source"] = json!("existing");
