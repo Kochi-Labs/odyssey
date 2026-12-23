@@ -578,15 +578,25 @@ impl FileMenu {
                 menu.append_section(None, section);
             }
         }
-        // A nested popup takes its own grab on hover, dismissing our
-        // non-autohiding parent before the pointer reaches later actions.
-        // Keep submenus in the same surface and open them on activation.
-        let popup = gtk::PopoverMenu::from_model(Some(&menu));
+        let popup = gtk::PopoverMenu::from_model_full(&menu, gtk::PopoverMenuFlags::NESTED);
+        configure_flyouts(popup.upcast_ref());
         popup.set_halign(gtk::Align::Start);
         popup.insert_action_group("files", Some(&actions));
         self.popup.replace(Some((popup.downgrade(), targets)));
         present_context_menu(list, &popup, anchor);
         label_menu_items(popup.upcast_ref());
+    }
+}
+
+// A submenu that grabs the pointer dismisses the non-grabbing parent.
+// Let GTK handle hover timing, keyboard navigation and edge placement,
+// with one outside-click handler for the entire menu tree.
+fn configure_flyouts(widget: &gtk::Widget) {
+    if let Some(popup) = widget.downcast_ref::<gtk::PopoverMenu>() {
+        popup.set_autohide(false);
+    }
+    for child in std::iter::successors(widget.first_child(), |child| child.next_sibling()) {
+        configure_flyouts(&child);
     }
 }
 
@@ -606,7 +616,6 @@ fn label_menu_items(widget: &gtk::Widget) {
         if let Some(name) = text(widget) {
             crate::accessibility::set_menu_label(widget, &name);
         }
-        return;
     }
     for child in std::iter::successors(widget.first_child(), |child| child.next_sibling()) {
         label_menu_items(&child);
@@ -1053,23 +1062,29 @@ mod tests {
                         .emit_by_name::<()>("pressed", &[&1i32, &x, &y]);
                     let menu = find(&view, &|p: &gtk::PopoverMenu| p.is_visible()).unwrap();
                     assert!(!menu.is_autohide(), "GTK must not swallow outside presses");
-                    let customize = find(menu.upcast_ref(), &|l: &gtk::Label| {
-                        l.text() == "Customize Folder…"
-                    })
-                    .unwrap();
-                    let item = std::iter::successors(customize.parent(), |w| w.parent())
-                        .find(|w| {
-                            w.property::<gtk::AccessibleRole>("accessible-role")
-                                == gtk::AccessibleRole::MenuItem
-                        })
-                        .unwrap();
-                    assert!(crate::accessibility::has_direct_label(&item));
+                    let menu_item = |name: &str| {
+                        let label = find(menu.upcast_ref(), &|l: &gtk::Label| l.text() == name)
+                            .unwrap_or_else(|| panic!("missing menu item {name}"));
+                        let item = std::iter::successors(label.parent(), |w| w.parent())
+                            .find(|w| {
+                                w.property::<gtk::AccessibleRole>("accessible-role")
+                                    == gtk::AccessibleRole::MenuItem
+                            })
+                            .unwrap();
+                        assert!(crate::accessibility::has_direct_label(&item));
+                        item
+                    };
+                    menu_item("Customize Folder…");
                     let outside = gesture(main.upcast_ref(), 0);
-                    let root_page = menu.visible_submenu().unwrap();
-                    for page in ["Open In", "Quick Actions"] {
-                        menu.set_visible_submenu(Some(page));
-                        assert_eq!(menu.visible_submenu().as_deref(), Some(page));
-                        menu.set_visible_submenu(Some(&root_page));
+                    for name in ["Open In", "Quick Actions"] {
+                        let item = menu_item(name);
+                        let flyout = find(&item, &|_: &gtk::PopoverMenu| true)
+                            .expect("submenu must open beside the parent");
+                        assert!(!flyout.is_autohide(), "avoid a second pointer grab");
+                        assert!(item.activate());
+                        wait_for(|| flyout.is_mapped());
+                        flyout.popdown();
+                        wait_for(|| !flyout.is_mapped());
                         assert!(menu.is_visible());
                     }
                     press(a, b);
