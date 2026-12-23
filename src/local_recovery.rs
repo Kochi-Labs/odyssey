@@ -19,6 +19,12 @@ use std::{
 pub(crate) use store::Outcome;
 use store::Record;
 
+// ODJ1 + one random UUID per worker batch + optional ODQ1 + ODL1/2/3.
+// The persisted success/failure counts already identify the current ordinal.
+const JOB_PREFIX: &[u8; 4] = b"ODJ1";
+const UUID_LEN: usize = 36;
+const JOB_HEADER: usize = JOB_PREFIX.len() + UUID_LEN;
+
 fn root() -> PathBuf {
     std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
@@ -38,6 +44,8 @@ pub(crate) enum Action {
 pub(crate) struct Review {
     handle: Record,
     restart: Option<Restart>,
+    job_id: Option<[u8; UUID_LEN]>,
+    pub ordinal: usize,
     pub cross_drive: Option<moves::MoveReview>,
     pub operation: &'static str,
     pub source: PathBuf,
@@ -51,6 +59,11 @@ pub(crate) struct Review {
 }
 
 impl Review {
+    // Display only. Legacy records have no batch ID and cannot be grouped.
+    pub fn job_id(&self) -> Option<&str> {
+        std::str::from_utf8(self.job_id.as_ref()?).ok()
+    }
+
     pub fn discard(&self) -> io::Result<()> {
         if let Some(item) = &self.cross_drive {
             return self.handle.resolve(&item.revision, || Ok(()));
@@ -60,6 +73,20 @@ impl Review {
 
     fn decode(handle: Record, bytes: &[u8]) -> Option<Self> {
         let revision = bytes;
+        let (job_id, bytes) = if let Some(data) = bytes.strip_prefix(JOB_PREFIX) {
+            let (id, body) = data.split_first_chunk::<UUID_LEN>()?;
+            let text = std::str::from_utf8(id).ok()?;
+            if id[14] != b'4'
+                || !matches!(id[19], b'8' | b'9' | b'a' | b'b')
+                || text.contains('\0')
+                || !gtk::glib::uuid_string_is_valid(text)
+            {
+                return None;
+            }
+            (Some(*id), body)
+        } else {
+            (None, bytes)
+        };
         let (pending, bytes) = queue::split(bytes)?;
         let mut cross_drive = None;
         let (data, restart) = if bytes.starts_with(b"ODL3") {
@@ -96,10 +123,8 @@ impl Review {
         let total = count()?;
         let completed = count()?;
         let failed = count()?;
-        if completed.checked_add(failed)? >= total {
-            return None;
-        }
-        let pending = queue::decode(pending, action, total - completed - failed - 1)?;
+        let ordinal = completed.checked_add(failed)?.checked_add(1)?;
+        let pending = queue::decode(pending, action, total.checked_sub(ordinal)?)?;
         let mut paths = remaining.split(|&byte| byte == 0);
         let source = PathBuf::from(OsStr::from_bytes(paths.next()?));
         let target = paths
@@ -123,6 +148,8 @@ impl Review {
         });
         Some(Self {
             handle,
+            job_id,
+            ordinal,
             cross_drive,
             restart,
             operation,
@@ -212,6 +239,17 @@ impl Journal {
         }
     }
 
+    // The prefix stays with the batch when a cross-drive item takes its
+    // own record. Disabled journals never allocate an ID or a buffer.
+    fn reset_item(data: &mut Vec<u8>) -> usize {
+        if data.is_empty() {
+            data.extend_from_slice(JOB_PREFIX);
+            data.extend_from_slice(gtk::glib::uuid_string_random().as_bytes());
+        }
+        data.truncate(JOB_HEADER);
+        JOB_HEADER
+    }
+
     // Recording is best effort. An unwritable state directory must not prevent
     // a user from moving files to free space. Surface failures in Operations.
     pub fn transfer(&mut self, action: Action, source: &Path, destination: &Path, name: &OsStr) {
@@ -233,22 +271,22 @@ impl Journal {
                 .as_os_str()
                 .len()
                 .saturating_add(target.map_or(0, |p| p.as_os_str().len()))
-                > store::MAX_BYTES - 30
+                > store::MAX_BYTES - JOB_HEADER - 30
             || inside_source(root, source).unwrap_or(true)
             || target.is_some_and(|path| root.starts_with(path))
         {
             self.disable();
             return;
         }
-        let data = &mut self.data;
         // Keep room for the authoritative current item and its proof even
         // when a very long path leaves no space for the queue snapshot.
         let reserved = 30
             + source.as_os_str().len()
             + target.map_or(0, |path| path.as_os_str().len())
             + moves::SIZE.max(restart::SIZE);
-        if self.body_start + reserved > store::MAX_BYTES {
-            self.body_start = 0;
+        let data = &mut self.data;
+        if self.body_start == 0 || self.body_start + reserved > store::MAX_BYTES {
+            self.body_start = Self::reset_item(data);
         }
         data.truncate(self.body_start);
         data.extend_from_slice(b"ODL1");

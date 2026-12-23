@@ -90,10 +90,10 @@ fn rejects_unknown_versions_paths_and_counts_and_handles_clean_exit() {
         journal.begin(action, Path::new("/a"), target);
         assert!(journal.record.is_some());
         let mut corrupted = journal.data.clone();
-        corrupted[5..13].fill(0);
+        corrupted[journal.body_start..][5..13].fill(0);
         drop(Record::create(&state, &corrupted).unwrap());
         corrupted.clone_from(&journal.data);
-        corrupted[29] = b'.';
+        corrupted[journal.body_start + 29] = b'.';
         drop(Record::create(&state, &corrupted).unwrap());
         assert!(!journal.finish());
     }

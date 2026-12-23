@@ -42,7 +42,8 @@ impl<I: ExactSizeIterator> Upcoming<I> {
             return Some(item);
         }
         let bytes = &mut journal.data;
-        bytes.clear();
+        journal.body_start = Journal::reset_item(bytes);
+        let header_end = journal.body_start + HEADER;
         bytes.extend_from_slice(b"ODQ1\0\0");
         for index in 0..LIMIT.min(self.len()) {
             if index == self.ahead.len() {
@@ -51,7 +52,7 @@ impl<I: ExactSizeIterator> Upcoming<I> {
             }
             let (source, target) = paths(&self.ahead[index]);
             let size = source.as_os_str().len() + 1 + target.map_or(0, |p| p.as_os_str().len() + 1);
-            if size > HEADER + MAX_BYTES - bytes.len()
+            if size > header_end + MAX_BYTES - bytes.len()
                 || !source.is_absolute()
                 || source.file_name().is_none()
                 || target.is_some_and(|path| !path.is_absolute())
@@ -69,9 +70,9 @@ impl<I: ExactSizeIterator> Upcoming<I> {
                 bytes.push(0);
             }
         }
-        if bytes.len() > HEADER {
-            let length = (bytes.len() - HEADER) as u16;
-            bytes[4..HEADER].copy_from_slice(&length.to_le_bytes());
+        if bytes.len() > header_end {
+            let length = (bytes.len() - header_end) as u16;
+            bytes[header_end - 2..header_end].copy_from_slice(&length.to_le_bytes());
             journal.body_start = bytes.len();
         }
         Some(item)
@@ -128,9 +129,12 @@ pub(super) fn decode(bytes: &[u8], action: u8, remaining: usize) -> Option<Vec<P
 }
 
 #[cfg(test)]
+mod identity;
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    use crate::local_recovery::{Outcome, load_at};
+    use crate::local_recovery::{JOB_HEADER, Outcome, Record, load_at, store};
     use std::io;
 
     #[test]
@@ -227,6 +231,7 @@ mod tests {
             journal.root = Some(state.clone());
             let active = items.next(&mut journal, |path| (path, None)).unwrap();
             journal.begin(action, &active, Some(&target));
+            let id = journal.data[4..JOB_HEADER].to_vec();
             let out = File::open(&destination)?;
             let original = File::open(&source)?;
             let meta = original.metadata()?;
@@ -244,7 +249,19 @@ mod tests {
                 drop(pending.unwrap());
             }
             drop(journal);
+            // Earlier writers could wrap these proofs in ODQ1 without a job ID.
+            let legacy = base.join("legacy");
+            let (_, bytes) = store::load(&state)?.pop().unwrap();
+            drop(Record::create(&legacy, &bytes[JOB_HEADER..])?);
+            let old = load_at(&legacy)?.pop().unwrap();
             let review = load_at(&state)?.pop().unwrap();
+            assert_eq!(old.job_id(), None);
+            assert_eq!(old.ordinal, 1);
+            assert_eq!(old.pending, review.pending);
+            assert_eq!(old.can_restart(), review.can_restart());
+            assert_eq!(old.cross_drive.is_some(), review.cross_drive.is_some());
+            assert_eq!(review.job_id().unwrap().as_bytes(), id);
+            assert_eq!(review.ordinal, 1);
             assert_eq!(review.source, source);
             assert_eq!(review.pending[0].source, next);
             if matches!(action, Action::Copy) {
