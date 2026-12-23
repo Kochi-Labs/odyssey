@@ -69,9 +69,6 @@ done
 failed_refresh install --binary "$profile/unrelated"
 cmp "$binary" "$HOME/.local/bin/odyssey"
 "$installer" verify
-failed_refresh uninstall
-"$installer" verify
-cmp "$binary" "$HOME/.local/bin/odyssey"
 # A locally edited translation must abort the whole upgrade before publication.
 catalog="$HOME/.local/share/locale/de/LC_MESSAGES/odyssey.mo"
 cp "$catalog" "$profile/original.mo"
@@ -97,6 +94,14 @@ cat > "$provider" <<SERVICE
 Name=org.freedesktop.FileManager1
 Exec="$HOME/.local/bin/odyssey" --file-manager1-service
 SERVICE
+cp "$provider" "$profile/provider"
+cp "$XDG_CONFIG_HOME/mimeapps.list" "$profile/managed"
+failed_refresh uninstall
+"$installer" verify
+cmp "$binary" "$HOME/.local/bin/odyssey"
+cmp "$profile/provider" "$provider"
+cmp "$profile/managed" "$XDG_CONFIG_HOME/mimeapps.list"
+test -f "$XDG_CONFIG_HOME/odyssey/previous-folder-default"
 "$installer" uninstall
 "$installer" uninstall
 test ! -e "$provider"

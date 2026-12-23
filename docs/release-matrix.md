@@ -33,7 +33,7 @@ Keep the test utility on the host. The installed package must work without the b
 - For a user Flatpak installation use `binary="$(flatpak info --user --show-location io.github.kochi_labs.Odyssey)/files/bin/odyssey"` and keep the original bundle as the artifact.
 - For AppImage set `artifact` to the absolute path of the trusted image. In a fresh temporary directory run `"$artifact" --appimage-extract` and use `binary="$PWD/squashfs-root/usr/bin/odyssey"`. Launch the image itself via a host launcher named `io.github.kochi_labs.Odyssey.desktop`. Confirm it passes folder arguments and uses a stable image path. A missing launcher or unavailable artifact leaves the case open.
 
-Install gettext on the verifier host for `msgunfmt`. Run the read-only payload check with the target ID from the table and the extracted or installed binary. For example, on Fedora run
+Install gettext on the verifier host for `msgunfmt` and `msgcmp`. The verifier checks each catalog against the message template embedded at build time. Run the read-only payload check with the target ID from the table and the extracted or installed binary. For example, on Fedora run
 
 ```sh
 target/debug/examples/desktop-release verify-payload fedora-rpm "$binary"

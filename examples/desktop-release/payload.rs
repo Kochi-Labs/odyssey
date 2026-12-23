@@ -38,12 +38,16 @@ fn desktop_files(target: &str) -> Vec<(String, String)> {
     files
 }
 
-fn check_catalog(path: &Path, language: &str) -> Result<()> {
+fn check_catalog(bytes: &[u8], language: &str, template: &Path) -> Result<()> {
     // Ask gettext to decode the entire file. A valid catalog copied into the
     // wrong language directory would otherwise pass a format check.
+    // Decode exactly the bytes included in the report, even if another
+    // process replaces the installed file during verification.
+    let mut catalog = tempfile::NamedTempFile::new()?;
+    catalog.write_all(bytes)?;
     let output = Command::new("msgunfmt")
         .args(["--no-wrap", "--"])
-        .arg(path)
+        .arg(catalog.path())
         .output()
         .map_err(|err| {
             format!("Cannot run msgunfmt. Install gettext on the verifier host: {err}")
@@ -57,11 +61,17 @@ fn check_catalog(path: &Path, language: &str) -> Result<()> {
             .any(|line| line == header)
         || !decoded.contains("\n\nmsgid ")
     {
-        return Err(format!(
-            "Invalid or misplaced {language} catalog at {}",
-            path.display()
-        )
-        .into());
+        return Err(format!("Invalid or misplaced {language} catalog").into());
+    }
+    let mut translations = tempfile::NamedTempFile::new()?;
+    translations.write_all(&output.stdout)?;
+    let result = Command::new("msgcmp")
+        .arg("--no-fuzzy-matching")
+        .arg(translations.path())
+        .arg(template)
+        .output()?;
+    if !result.status.success() {
+        return Err(format!("Incomplete {language} catalog for this release").into());
     }
     Ok(())
 }
@@ -90,10 +100,11 @@ pub(super) fn verify(target: &str, binary: &Path) -> Result<String> {
             return Err(format!("Unexpected installed contents for {name}").into());
         }
     }
+    let mut template = tempfile::NamedTempFile::new()?;
+    template.write_all(include_bytes!("../../po/odyssey.pot"))?;
     for language in include_str!("../../po/LINGUAS").split_whitespace() {
         let name = format!("locale/{language}/LC_MESSAGES/odyssey.mo");
-        record(&name)?;
-        check_catalog(&share.join(name), language)?;
+        check_catalog(&record(&name)?, language, template.path())?;
     }
     hash.string().ok_or_else(|| "SHA-256 failed".into())
 }
@@ -137,6 +148,23 @@ mod tests {
             assert!(verify(target, &binary).is_err());
             fs::set_permissions(&binary, fs::Permissions::from_mode(0o755))?;
             let de = fs::read(catalog("de"))?;
+            let partial = temp.path().join("incomplete.po");
+            fs::write(
+                &partial,
+                "msgid \"\"\nmsgstr \"\"\n\"Language: de\\n\"\n\"Content-Type: text/plain; charset=UTF-8\\n\"\n\nmsgid \"Search results\"\nmsgstr \"Suchergebnisse\"\n",
+            )?;
+            assert!(
+                Command::new("msgfmt")
+                    .arg("-o")
+                    .arg(catalog("de"))
+                    .arg(partial)
+                    .status()?
+                    .success()
+            );
+            assert!(
+                verify(target, &binary).is_err(),
+                "accepted an incomplete translation"
+            );
             fs::copy(catalog("es"), catalog("de"))?;
             assert!(verify(target, &binary).is_err());
             fs::write(catalog("de"), b"not an MO file")?;
