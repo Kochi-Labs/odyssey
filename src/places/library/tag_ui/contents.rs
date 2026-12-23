@@ -24,6 +24,7 @@ impl Counts {
 }
 
 struct Job<'a> {
+    store: &'a std::path::Path,
     tags: &'a str,
     cancel: &'a gio::Cancellable,
     counts: &'a Counts,
@@ -43,8 +44,7 @@ impl Job<'_> {
     }
     fn apply_one(&mut self, uri: &str) {
         let result = (|| -> io::Result<bool> {
-            let dir = stars_dir();
-            let item = stars::for_edit(&dir, uri)?;
+            let item = stars::for_edit(self.store, uri)?;
             let edit = stars::Annotation::parse(
                 item.annotation.rating,
                 &format!("{}, {}", item.annotation.tags, self.tags),
@@ -56,7 +56,7 @@ impl Job<'_> {
             if self.cancel.is_cancelled() {
                 return Err(io::ErrorKind::Interrupted.into());
             }
-            stars::update(&dir, &item, Some(edit))?;
+            stars::update(self.store, &item, Some(edit))?;
             Ok(true)
         })();
         match result {
@@ -69,14 +69,29 @@ impl Job<'_> {
             Err(e) => self.failure(uri, e),
         }
     }
-    fn walk(&mut self, folder: &gio::File, fs: &str, depth: usize) {
+    // Tagging a record creates another record in the same directory. Exclude
+    // it before applying the tag, including aliases of the store on disk.
+    fn skip_store(&self, folder: &gio::File, info: &gio::FileInfo, store_id: Option<&str>) -> bool {
+        if info.file_type() == gio::FileType::Directory
+            && (folder
+                .path()
+                .is_some_and(|path| path.starts_with(self.store))
+                || store_id
+                    .is_some_and(|id| info.attribute_string("id::file").as_deref() == Some(id)))
+        {
+            self.counts.unchanged.fetch_add(1, Relaxed);
+            return true;
+        }
+        false
+    }
+    fn walk(&mut self, folder: &gio::File, fs: &str, depth: usize, store_id: Option<&str>) {
         if depth > 64 {
             self.failure(&folder.uri(), "Folder depth limit reached");
             return;
         }
         // A directory may have been replaced since the editor, or since
         // enumeration of its parent. Only descend into the folder we tagged.
-        let record = stars::existing(&stars_dir(), &folder.uri());
+        let record = stars::existing(self.store, &folder.uri());
         if !matches!(record, Ok(Some(ref item)) if item.is_bound() && stars::validate(item).is_ok())
         {
             self.failure(&folder.uri(), "The tagged folder is no longer available.");
@@ -84,7 +99,7 @@ impl Job<'_> {
         }
         let flags = gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS;
         let entries = match folder.enumerate_children(
-            "standard::name,standard::type,standard::is-symlink,id::filesystem",
+            "standard::name,standard::type,standard::is-symlink,id::filesystem,id::file",
             flags,
             Some(self.cancel),
         ) {
@@ -114,16 +129,19 @@ impl Job<'_> {
                 continue;
             }
             let child = entries.child(&info);
+            if self.skip_store(&child, &info, store_id) {
+                continue;
+            }
             self.apply_one(&child.uri());
             if info.file_type() == gio::FileType::Directory && !self.cancel.is_cancelled() {
-                self.walk(&child, fs, depth + 1);
+                self.walk(&child, fs, depth + 1, store_id);
             }
         }
     }
     fn recurse(&mut self, uri: &str) {
         let file = gio::File::for_uri(uri);
         let result = file.query_info(
-            "standard::type,standard::is-symlink,id::filesystem",
+            "standard::type,standard::is-symlink,id::filesystem,id::file",
             gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS,
             Some(self.cancel),
         );
@@ -134,7 +152,17 @@ impl Job<'_> {
                 .attribute_string("id::filesystem")
                 .filter(|id| !id.is_empty())
         {
-            self.walk(&file, &fs, 0)
+            let store_id = gio::File::for_path(self.store)
+                .query_info(
+                    "id::file",
+                    gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS,
+                    Some(self.cancel),
+                )
+                .ok()
+                .and_then(|info| info.attribute_string("id::file"));
+            if !self.skip_store(&file, &info, store_id.as_deref()) {
+                self.walk(&file, &fs, 0, store_id.as_deref())
+            }
         } else {
             self.failure(uri, "Cannot verify the source folder and filesystem.")
         }
@@ -185,7 +213,9 @@ pub(in crate::places::library) fn start(
         let worker = cancel.clone();
         let totals = counts.clone();
         let result = gio::spawn_blocking(move || {
+            let store = stars_dir();
             let mut job = Job {
+                store: &store,
                 counts: &totals,
                 tags: &tags,
                 cancel: &worker,
@@ -231,4 +261,36 @@ pub(in crate::places::library) fn start(
             _ => (),
         }
     });
+}
+
+#[test]
+fn recursive_tags_skip_the_starred_store() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let store = root.join("odyssey/starred");
+    let sibling = root.join("odyssey/starred-backup");
+    std::fs::create_dir_all(&sibling).unwrap();
+    std::fs::write(sibling.join("photo"), b"test").unwrap();
+    let root_uri = gio::File::for_path(root).uri();
+    let counts = Counts::default();
+    let mut job = Job {
+        store: &store,
+        tags: "Blue",
+        cancel: &gio::Cancellable::new(),
+        counts: &counts,
+        errors: Vec::new(),
+    };
+    job.apply_one(&root_uri);
+    job.recurse(&root_uri);
+    job.recurse(&gio::File::for_path(&store).uri());
+    assert!(job.errors.is_empty(), "{:?}", job.errors);
+    assert_eq!(counts.unchanged.load(Relaxed), 2);
+    let records = stars::all(&store).unwrap();
+    assert_eq!(records.len(), 4);
+    assert!(records.iter().all(|item| {
+        !gio::File::for_uri(&item.uri)
+            .path()
+            .unwrap()
+            .starts_with(&store)
+    }));
 }

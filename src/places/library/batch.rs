@@ -65,6 +65,32 @@ fn patch_keeps_unrelated_values_and_reports_only_conflicts() {
     assert!(patch(&items, "work", "WORK", None).is_err());
 }
 
+#[test]
+fn batch_skips_unverified_bookmarks_without_rewriting_them() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = tmp.path().join("stars");
+    let file = tmp.path().join("available");
+    std::fs::write(&file, b"unchanged").unwrap();
+    let uris = [&file, &tmp.path().join("missing")]
+        .map(|path| gio::File::for_path(path).uri().to_string());
+    for uri in &uris {
+        stars::add(&store, uri).unwrap();
+    }
+    let items = stars::load(&store).unwrap();
+    let edits = patch(&items, "Work", "", Some(3)).unwrap();
+    let failures = apply(&store, &items, edits);
+    assert_eq!(failures.len(), 1);
+    assert_eq!(failures[0].0, uris[1]);
+    let saved = stars::existing(&store, &uris[0]).unwrap().unwrap();
+    assert!(saved.is_bound());
+    assert_eq!(saved.annotation, Annotation::parse(3, "Work").unwrap());
+    let missing = stars::existing(&store, &uris[1]).unwrap().unwrap();
+    assert!(missing.starred && !missing.is_bound());
+    assert_eq!(missing.annotation, Annotation::default());
+    assert_eq!(std::fs::read(file).unwrap(), b"unchanged");
+    assert!(!tmp.path().join("missing").exists());
+}
+
 fn patch(
     items: &[Item],
     add: &str,
@@ -111,6 +137,16 @@ fn apply(store: &Path, items: &[Item], edits: Vec<Annotation>) -> Vec<(String, i
                 item
             } else {
                 bound = stars::bind_if_available(item.clone());
+                // A batch never implicitly creates a location-only note.
+                // Existing legacy notes remain editable in Starred.
+                if !bound.is_bound() && bound.annotation == Annotation::default() {
+                    return Some((
+                        item.uri.clone(),
+                        io::Error::other(
+                            "Could not verify this file. Its bookmark was kept unchanged.",
+                        ),
+                    ));
+                }
                 &bound
             };
             stars::update(store, item, Some(edit))
