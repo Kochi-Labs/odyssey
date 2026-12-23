@@ -14,9 +14,9 @@ Each time measures launch until the app reports the full file count on a running
 | Thunar | Status bar | 257.36 ms | 6,793.58 ms | 359.89 MiB | 7,590 ms |
 | Nemo | Icon count | 486.41 ms | 6,775.18 ms | 474.13 MiB | 8,270 ms |
 
-These are medians from ten warm launches per app and folder size **on AC power**. CPU covers the main process through the count. RAM is its resident memory four seconds later. See the [test conditions and limitations](#five-manager-measurements), [raw results](https://github.com/Kochi-Labs/odyssey/pull/246) and [separate battery measurements](#launch-on-ac-and-battery).
+This historical comparison used ten warm launches per app and folder size **on AC power**. Each value is a median. CPU covers the main process through the count. RAM is its resident memory four seconds later. See the [test conditions and limitations](#five-manager-measurements), [raw results](https://github.com/Kochi-Labs/odyssey/pull/246) and [latest battery measurements](#battery-screening).
 
-[Battery screening](#battery-screening) · [Earlier AC and battery results](#launch-on-ac-and-battery) · [Earlier battery results](#battery-performance) · [Browsing 100,000 files](#browsing-100000-files-on-battery) · [Reproduce the measurements](#reproduce-the-measurements)
+[Earlier AC and battery results](#launch-on-ac-and-battery) · [Earlier battery results](#battery-performance) · [Browsing 100,000 files](#browsing-100000-files-on-battery) · [Reproduce the measurements](#reproduce-the-measurements)
 
 The [implementation plan](docs/superpowers/plans/2026-12-23-file-manager.md) tracks recovery, performance, desktop workflows and independent testing. See [release evidence](docs/quality-evidence.md) for qualification limits and the [independent test worksheets](docs/quality-gate.md#prepare-independent-sessions) for study preparation.
 
@@ -691,6 +691,8 @@ Selection uses a compressed set of row positions. When a filter changes, Odyssey
 
 For a network filesystem mounted as a local path, Odyssey starts folder monitoring off the GTK thread. If setup takes longer than 100 ms, listing can proceed and Odyssey checks again when the monitor becomes available. Reopening the same stalled path waits for its existing scan without taking another worker. Four different blocked paths can still occupy all four scan workers until a filesystem call returns. Use **F5** to check for changes if the mount does not deliver notifications.
 
+When a folder starts with names in order and the rest are in reverse order, Odyssey checks that the two parts fit together. If they do, it reverses the second part in place without allocating another list.
+
 Folder scans use up to four Rust workers. They start on demand and retire after 15 seconds without work. If a scan cannot start or a worker fails, press **F5** to reopen the folder and restart monitoring. A remote folder keeps its previous rows with a warning that the listing may be stale.
 
 After a local folder opens, Odyssey batches creates, deletes, and renames. It looks up the affected names, sorts the replacements, and merges them with the existing list in memory. A large batch, an ambiguous event, or a change to the folder’s hidden-file rules triggers a fresh scan.
@@ -709,16 +711,25 @@ We compared `b579afc` with `3010142` (release SHA-256 prefix `34e3e3663bca`) on 
 
 The same binary completed **10,000 consecutive launches with zero failures** on a private desktop with 1,000 visible files and one hidden file. Each new process had to report the expected count, paint the folder and exit cleanly. The observed count took 93.72 ms by median, 107.08 ms at p95 and 193.25 ms at worst. First populated frame took 70.41 ms by median and 79.24 ms at p95. Reproduce this run with `target/release/examples/smoke-linux --stress 10000 --files 1000 target/release/odyssey`.
 
-Both smaller folders missed the 50 MiB RSS goal. The 10 ms CPU counter resolution and run-to-run timing variation limit conclusions about small differences. This build still needs a separate battery comparison.
+Both smaller folders missed the 50 MiB RSS goal. The 10 ms CPU counter resolution and run-to-run timing variation limit conclusions about small differences. These AC results apply to that build only.
 
 ### Battery screening
 
-The 23 December screening compared the default Rust release at `eaf0313` with a staged build at `71a0860`. Each folder size had two alternating pairs. The laptop was discharging under the balanced profile. Times below are medians from a fresh process to the full sorted count. These short runs cannot qualify a release.
+On battery, Odyssey used **245 ms of total CPU and 64.62 MiB of RAM** at 100,000 files. Both exceed the goals of under 150 ms and under 50 MiB. The results below are medians from six alternating pairs of fresh launches per folder size, comparing the [merge of #274](https://github.com/Kochi-Labs/odyssey/pull/274) with `71a9bb8` on the same discharging laptop.
+
+- **1,000 files** reached the full sorted count in 203.10 ms, up from 194.60 ms. CPU through the count fell from 180 to 175 ms. Cumulative CPU four seconds later rose from 180 to 185 ms. Resident RAM fell from 63.66 to 62.72 MiB.
+- **100,000 files** reached the count in 191.05 ms, down from 203.05 ms. CPU through the count fell from 260 to 235 ms. Cumulative CPU fell from 265 to 245 ms. Resident RAM was essentially unchanged at 64.62 MiB, previously 64.63 MiB.
+
+A separate 80-launch speed check found nearly identical small-folder times and a slower large-folder median for the new build. The results do not establish a consistent speed improvement. See the [test conditions, repeats and raw data](docs/benchmarks/2026-12-23-screening.md#launch-after-pr-274).
+
+#### Earlier screens
+
+The first 23 December screening compared the default Rust release at `eaf0313` with a staged build at `71a0860`. Each folder size had two alternating pairs. The laptop was discharging under the balanced profile. Times below are medians from a fresh process to the full sorted count. These short runs cannot qualify a release.
 
 - **1,000 files** took 221.30 ms, up from 207.55 ms. CPU through the count rose from 170 to 210 ms. Four-second CPU rose from 180 to 215 ms, crossing the relative CPU regression limit. Settled RSS fell from 60.84 to 60.60 MiB.
 - **100,000 files** took 182.60 ms, down from 200.25 ms. Both CPU measurements fell from 245 to 230 ms. Settled and peak RSS went from 62.32 to 62.40 MiB.
 
-Both workloads missed the 150 ms CPU and 50 MiB RSS targets. All eight launches had zero idle CPU ticks. A separate smaller-shadow experiment also missed both targets and was removed. The later network safeguards and new desktop workflows require another battery series. See the [screening notes and raw samples](docs/benchmarks/2026-12-23-screening.md).
+Both workloads missed the 150 ms CPU and 50 MiB RSS targets. All eight launches had zero idle CPU ticks. A separate smaller-shadow experiment also missed both targets and was removed. These tests preceded the network safeguards and new desktop workflows. See the [screening notes and raw samples](docs/benchmarks/2026-12-23-screening.md).
 
 A later [installed-build screen on AC](docs/benchmarks/2026-12-23-screening.md#installed-executable-on-ac) at `962cc6b` also missed the memory target at both sizes. The 100,000-file median count rose from 113.05 to 136.65 ms and CPU through count rose from 150 to 185 ms over four alternating pairs.
 
@@ -937,7 +948,7 @@ Seven alternating pairs of release-mode GTK runs searched a warm Btrfs/NVMe tree
 
 For the 100-match query the first result entered the model after a median 1.0 ms, previously 168.6 ms. In twelve separate alternating pairs, traversal and matching alone took 8.0 ms for 100 hits, down from 17.0 ms. The previous popup also waited 150 ms before starting and delivered at most 512 results per 16 ms interval. Inline search dispatches a settled query immediately and wakes GTK when hits arrive. Closely spaced edits cancel obsolete work and debounce the replacement query for 75 ms.
 
-Current-folder search reuses the directory snapshot and can narrow an ungrouped query by searching its previous hits. Both scopes compile the case-insensitive matcher once per query and preserve Unicode case folding. Recursive search sends the first match immediately. On Linux the worker then packs up to 512 matches at a time and flushes partial batches before reading more directory entries. Up to 1,024 matches can wait in the queue. GTK creates result rows on demand. No background index is required.
+Each pane creates its search box and scope controls on first use. Reopening a filtered tab restores the controls even when only a file type was selected. Current-folder search reuses the directory snapshot and can narrow an ungrouped query by searching its previous hits. Both scopes compile the case-insensitive matcher once per query and preserve Unicode case folding. Recursive search sends the first match immediately. On Linux the worker then packs up to 512 matches at a time and flushes partial batches before reading more directory entries. Up to 1,024 matches can wait in the queue. GTK creates result rows on demand. No background index is required.
 
 ### Startup with the full feature set
 
