@@ -352,7 +352,7 @@ Press **Alt+P** in the file list or choose **Preview** to follow the selection. 
 
 ### Adjust the view
 
-Open **View → Appearance…** or press **Ctrl+,** to preview Classic, Lagoon, Grove, Plum or Dusk. Adjust the accent, default folder color and file pane background independently. Presets keep your System, Light or Dark choice and your accessibility settings. You can also tint the sidebar, hide alternating stripes, enlarge file text, increase row spacing, add dividers or strengthen selection outlines and contrast. High contrast takes precedence over decorative backgrounds. **Apply** updates windows in the same process and saves the settings for future launches. **Reset** followed by **Apply** restores app defaults and keeps individual folder settings.
+Open **View → Appearance…** or press **Ctrl+,** to preview Classic, Lagoon, Grove, Plum, Dusk or **Glass**. Glass adds static gradients, translucent highlights and a tinted sidebar without requiring desktop blur or animation. Strong contrast takes precedence. Adjust the accent, default folder color and file pane background independently. Presets keep your System, Light or Dark choice and your accessibility settings. You can also tint the sidebar, hide alternating stripes, enlarge file text, increase row spacing, add dividers or strengthen selection outlines and contrast. High contrast takes precedence over decorative backgrounds. **Apply** updates windows in the same process and saves the settings for future launches. **Reset** followed by **Apply** restores app defaults and keeps individual folder settings.
 
 Right-click a local folder and choose **Customize Folder…** to change its color, pick a symbol or choose the background shown inside it. From inside a folder, use **View → Customize This Folder…**. **Use Appearance** follows the app background, while **Plain** keeps that folder plain even when the app uses a gradient. The return arrow in the color row follows the app's default folder color. **Reset** followed by **Apply** clears all three overrides.
 
@@ -412,6 +412,28 @@ The preview shows the total number and size of eligible files. Use **Previous pa
 
 The scanner uses private temporary storage for large comparisons. It stops at 2,000,000 combined entries, 100,000 shared folder pairs or 512 MiB of saved choices. It skips folders below 48 levels and lists up to 500 exclusions. Links, special files, missing folders, conflicts and unsupported destinations require manual review. This operation never deletes files or replaces existing copies.
 
+### Synchronize folders
+
+Press **F3** and navigate to a different folder in each pane. Choose **More Actions → Panes → Synchronize Folders…** or press **Ctrl+Shift+P** and search for **Synchronize Folders**. Try a pair of test folders first.
+
+| Mode | What happens after review |
+| --- | --- |
+| **Safe** (default) | Copy new files and folders both ways, including empty folders and hidden files. Review replacements and moves to Trash. Skip individual items or choose a side for conflicts. |
+| **Automatic** | Apply the reviewed changes and enable this pair. Later one-sided changes propagate in either direction. A deletion moves an unchanged counterpart to Trash. Conflicting edits wait for review. |
+| **Mirror** | Update the right side from the left. Right-only items are proposed for Trash. This is a one-time action. |
+
+**Preview** shows up to 40 changes per page. Check the paths and directions. The final confirmation counts changes across **all pages**. Select the parent folders when copying a new tree. Replaced files go to Trash where available. If an old version cannot go to Trash, sync stops and reports its backup location. A failed Trash request never becomes permanent deletion. Sync does not create an Undo entry. Cancelling preserves completed changes.
+
+Odyssey compares file contents against the last successful comparison. A missing file on the first run counts as new on the other side. If both copies changed differently, or one changed while the other was deleted, the default is **Skip**. Inspect both sides before choosing which version to keep. An updated child prevents automatic removal of a deleted folder tree. Only empty directories go to Trash after their files.
+
+The background worker continues after the last window closes. It checks only enabled pairs, slows down when idle or on battery and retries unavailable locations. Reopening Odyssey restarts enabled pairs. Open **Synchronize Folders…** from any tab to see their status or **Stop** a pair even when a drive is offline. Stop a pair before reviewing it manually. Stopping the last pair ends the worker. No login service is installed.
+
+**Supported locations and limits**
+
+- Use local folders, mounted drives or connected SFTP, SMB and WebDAV locations. Sign in through Odyssey first. Automatic mode needs stable folder identities. Choose Safe when the server lacks them. Server permissions, rename and Trash support vary.
+- Each side supports 99,999 entries and 64 levels. Links, special files, Odyssey working files and desktop Trash are protected. Nested mounts, overlapping roots and incomplete scans stop the operation. New local directories are private. Sync does not replicate ownership, ACLs or hard-link relationships.
+- The private directory under `$XDG_STATE_HOME/odyssey/sync` (normally `~/.local/state/odyssey/sync`) contains path and version records, checksums and enabled folder addresses. Avoid simultaneous edits. An interrupted update pauses automatic replay until a manual review. Check both locations and any hidden `.odyssey-sync-…` or `.odyssey-backup-…` entries before continuing.
+
 ### Browse a folder hierarchy
 
 Press **F4** or choose **Tabs → Column View**. Selecting a folder shows its contents to the right. Press **Right** to enter it and **Left** to return to the previous column. Each column keeps its selection. Selecting a sibling replaces the columns to its right. The highlighted heading identifies which folder the toolbar and file commands act on.
@@ -461,6 +483,8 @@ Odyssey remembers grouping automatically for each local folder in `$XDG_CONFIG_H
 
 ### Trash and restore
 
+Odyssey checks which local items you selected before queuing a move to Trash. Failure to capture the selection stops submission. A file replaced while waiting is refused when the worker checks it again. The final desktop Trash call uses the path, so avoid editing these names during removal.
+
 With the file list focused, select files or folders and press **Delete** or choose **Move to Trash**. This also works for partial downloads. Failed items stay at their source and appear under **Operations** (**Ctrl+J**). Odyssey has no permanent-delete fallback.
 
 Open **Library → Trash**, select items, then choose **Restore** from the context menu (**Shift+F10** from the keyboard). Hover over a name to see its original path when two entries look alike. If another item occupies the destination, choose **Keep in Trash** or enter a different filename to restore alongside it. Odyssey attempts the rest of the batch before asking about conflicts.
@@ -476,6 +500,8 @@ Opening Trash starts its GVfs monitor on demand. Additions and removals refresh 
 When a restore reaches the worker, it checks the selected file and its Trash record. A download can keep writing through an open file descriptor and still be restored. If another file manager has already restored the item and reused its Trash name, Odyssey reports the stale selection.
 
 ### Undo and redo file operations
+
+Copy a regular file, rename the copy, then undo the rename and undo the copy. Odyssey follows its own verified rename through both steps and still refuses an independently edited copy.
 
 Press **Ctrl+Z** to review Undo or **Ctrl+Shift+Z** to review Redo. You can also open **Operations** (**Ctrl+J**) when the queue is idle. Check the paths before confirming. In a text field these shortcuts apply to the text. The history is shared across Odyssey windows and lasts until the app exits.
 
@@ -517,6 +543,8 @@ For a single symbolic link, **Show Target** opens its containing folder and sele
 For a destination picker, right-click a regular file or a group of files and choose **Copy Files To…**. Press **Ctrl+J** or open **Operations** to see the destination, progress and any per-file errors. You can navigate away and return while the job continues.
 
 #### Local copy and move behavior
+
+Cross-drive moves refuse to enter nested mounts, including bind mounts on the same filesystem. Within one moved folder tree, Odyssey preserves ordinary read, write and execute permissions and links between regular files. If it cannot preserve these during staging, it stops before publishing the tree. This guarantee excludes separately selected top-level items, ownership, ACLs and extended attributes.
 
 When an interactive transfer encounters a name collision, compare the source and destination. Choose **Skip**, **Keep Both**, **Use New Name** or **Cancel Batch**. If a network source has no version information, skip or cancel and select it again. Repeat Skip or Keep Both for matching pairs of item types in that batch. Skipped items stay out of local **Retry Failed**. If copying under a different name fails, select the item again. For a cross-drive move under a new name, copy first and verify the destination. Existing folders are never merged by this dialog.
 
