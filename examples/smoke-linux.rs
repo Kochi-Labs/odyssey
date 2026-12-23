@@ -24,7 +24,7 @@ mod memory;
 mod stress;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
-const HELP: &str = "Usage: smoke-linux [--files N] [--compare-managers] [--stress N [--energy]] [--ready-desktop] [--existing-folder PATH] [--dolphin | --nautilus] [--max-load-ms N] [--navigation] [--sorting] BINARY\n\nObserve the completed file count on a private Linux desktop and print main-process measurements as JSON.\n\n  BINARY      Path to the file manager executable\n  --dolphin   Measure KDE Dolphin (skip Odyssey navigation checks)\n  --nautilus  Measure GNOME Files (Nautilus, at least one visible file)\n  --files N   Number of visible empty files (default 1000, plus one hidden file)\n  --compare-managers  Run ten rotated rounds with Dolphin, Nautilus, Thunar and Nemo on PATH (1000 or 100000 files)\n  --energy  Measure battery discharge around a stress run (requires a single discharging battery and at least 60 s of launches)\n  --stress N  Require N fresh Odyssey launches, populated frames and clean exits on a ready desktop\n  --ready-desktop  Wait for a Wayland round trip before launching (requires wayland-info)\n  --existing-folder PATH  Measure an existing folder without creating files (Odyssey, requires --files N with the known nonzero visible count; navigation needs a disposable folder with one hidden entry and no siblings)\n  --max-load-ms N  Require launch to observed count in under N milliseconds\n  --navigation  Also measure first populated frames, in-window navigation and post-scroll memory (Odyssey, at least one visible file)\n  --sorting  Measure Size, reversed Size and Modified through the first reordered row (Odyssey, at least three files)\n  -h, --help  Show this help";
+const HELP: &str = "Usage: smoke-linux [--files N] [--compare-managers] [--stress N [--energy]] [--ready-desktop] [--existing-folder PATH] [--dolphin | --nautilus] [--max-load-ms N] [--navigation | --navigation-stress] [--sorting] BINARY\n\nObserve the completed file count on a private Linux desktop and print main-process measurements as JSON.\n\n  BINARY      Path to the file manager executable\n  --dolphin   Measure KDE Dolphin (skip Odyssey navigation checks)\n  --nautilus  Measure GNOME Files (Nautilus, at least one visible file)\n  --files N   Number of visible empty files (default 1000, plus one hidden file)\n  --compare-managers  Run ten rotated rounds with Dolphin, Nautilus, Thunar and Nemo on PATH (1000 or 100000 files)\n  --energy  Measure battery discharge around a stress run (requires a single discharging battery and at least 60 s of launches)\n  --stress N  Require N fresh Odyssey launches, populated frames and clean exits on a ready desktop\n  --ready-desktop  Wait for a Wayland round trip before launching (requires wayland-info)\n  --existing-folder PATH  Measure an existing folder without creating files (Odyssey, requires --files N with the known nonzero visible count; navigation needs a disposable folder with one hidden entry and no siblings)\n  --max-load-ms N  Require launch to observed count in under N milliseconds\n  --navigation  Also measure first populated frames, in-window navigation and post-scroll memory (Odyssey, at least one visible file)\n  --navigation-stress  Extend navigation with 20 more measured parent and return cycles\n  --sorting  Measure Size, reversed Size and Modified through the first reordered row (Odyssey, at least three files)\n  -h, --help  Show this help";
 const REGISTRY: &str = "org.a11y.atspi.Registry";
 const ACCESSIBLE: &str = "org.a11y.atspi.Accessible";
 const DISPLAY: &str = "odyssey-headless";
@@ -47,6 +47,7 @@ struct Options {
     ready_desktop: bool,
     application: Application,
     navigation: bool,
+    navigation_stress: bool,
     sorting: bool,
     max_load_ms: Option<NonZeroU64>,
 }
@@ -63,6 +64,7 @@ fn options() -> Result<Option<Options>> {
     let mut ready_desktop = false;
     let mut application = Application::Odyssey;
     let mut navigation = false;
+    let mut navigation_stress = false;
     let mut sorting = false;
     let mut max_load_ms = None;
     let parse_limit = |value: &str| {
@@ -109,6 +111,10 @@ fn options() -> Result<Option<Options>> {
                 application = selected;
             }
             Some("--navigation") => navigation = true,
+            Some("--navigation-stress") => {
+                navigation = true;
+                navigation_stress = true;
+            }
             Some("--sorting") => sorting = true,
             Some("--max-load-ms") => {
                 let value = args
@@ -188,6 +194,7 @@ fn options() -> Result<Option<Options>> {
         ready_desktop,
         application,
         navigation,
+        navigation_stress,
         sorting,
         max_load_ms,
     }))
@@ -871,7 +878,7 @@ fn measure(
         // Compare retained RSS with the same workload on the baseline.
         let up = lookup(&mut app, bus, BUTTON, "Up")?;
         let parent = gio::File::for_path(folder.parent().ok_or("missing parent")?).parse_name();
-        for _ in 0..2 {
+        let mut round_trip = || -> Result<()> {
             click(bus, &up, "Up")?;
             lookup(&mut app, bus, LABEL, &parent)?;
             app.wait_for("parent count", || {
@@ -882,12 +889,27 @@ fn measure(
             app.wait_for(&count_text, || {
                 Ok(has_name(bus, &count, &count_text)?.then_some(()))
             })?;
-        }
+            Ok(())
+        };
+        round_trip()?;
+        round_trip()?;
         thread::sleep(Duration::from_secs(1));
         let returned = fs::read_to_string(format!("/proc/{pid}/status"))?;
         let returned_rss = memory_mib(&returned, "VmRSS:")?;
         let returned_memory = memory::snapshot(pid, &returned);
-        let navigation_hwm = memory_mib(&returned, "VmHWM:")?;
+        let mut navigation_hwm = memory_mib(&returned, "VmHWM:")?;
+        let mut cycles = Vec::new();
+        if opts.navigation_stress {
+            for _ in 0..20 {
+                round_trip()?;
+                thread::sleep(Duration::from_secs(1));
+                let sample = fs::read_to_string(format!("/proc/{pid}/status"))?;
+                cycles.push(memory_mib(&sample, "VmRSS:")?);
+                navigation_hwm = navigation_hwm.max(memory_mib(&sample, "VmHWM:")?);
+            }
+        }
+        let extra_peak = cycles.iter().copied().fold(0.0, f64::max);
+        let cycles = serde_json::to_string(&cycles)?;
         let navigation_peak = observed_peak(
             navigation_hwm,
             &[
@@ -895,6 +917,7 @@ fn measure(
                 navigation_rss,
                 scrolled_rss.unwrap_or_default(),
                 returned_rss,
+                extra_peak,
             ],
         );
         let scrolled_rss = serde_json::to_string(&scrolled_rss)?;
@@ -902,6 +925,7 @@ fn measure(
             r#",
   "return_resident_mib": {returned_rss},
   "return_memory": {returned_memory},
+  "extra_return_mib": {cycles},
   "navigation_kernel_hwm_mib": {navigation_hwm},
   "navigation_peak_resident_mib": {navigation_peak},
   "navigation_to_observed_count_ms": {navigation_ms:.1},
@@ -1109,7 +1133,9 @@ fn isolate(opts: &Options) -> Result<()> {
     if let Some(limit) = opts.max_load_ms {
         command.arg("--max-load-ms").arg(limit.to_string());
     }
-    if opts.navigation {
+    if opts.navigation_stress {
+        command.arg("--navigation-stress");
+    } else if opts.navigation {
         command.arg("--navigation");
     }
     if opts.sorting {

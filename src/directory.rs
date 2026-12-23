@@ -61,6 +61,39 @@ struct Snapshot {
     groups: Option<Groups>,
 }
 
+// Large directory buffers may end up in a worker's malloc arena. Returning
+// them to the allocator alone can keep an entire previous listing resident.
+// Discard only whole pages owned by this allocation, on its last release.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+impl Drop for Snapshot {
+    fn drop(&mut self) {
+        if std::mem::size_of_val(self.entries.as_slice()) < 8 * 1024 * 1024 {
+            return;
+        }
+        self.entries.clear();
+        discard_pages(self.entries.spare_capacity_mut());
+    }
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn discard_pages<T>(storage: &mut [std::mem::MaybeUninit<T>]) {
+    // SAFETY: _SC_PAGESIZE takes no additional arguments.
+    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
+    if !page.is_power_of_two() {
+        return;
+    }
+    let ptr = storage.as_mut_ptr().cast::<u8>();
+    let offset = ptr.align_offset(page);
+    let bytes = std::mem::size_of_val(storage).saturating_sub(offset);
+    let len = bytes - bytes % page;
+    if len != 0 {
+        // SAFETY: the mutable slice covers exclusively owned, unused storage.
+        // Both bounds are inside the allocation and page aligned, so this
+        // never covers allocator metadata or live entries. Failure is harmless.
+        unsafe { libc::madvise(ptr.add(offset).cast(), len, libc::MADV_DONTNEED) };
+    }
+}
+
 impl Snapshot {
     fn remote_fields(&self) -> impl Iterator<Item = (SortKey, &SortValues)> {
         let sort = matches!(self.order.key, SortKey::Size | SortKey::Modified)
@@ -114,7 +147,9 @@ impl Snapshot {
     fn names(entries: Vec<Entry>) -> Arc<Self> {
         Arc::new(Self {
             entries,
-            ..Self::default()
+            values: SortValues::Names,
+            order: SortOrder::default(),
+            groups: None,
         })
     }
 }
