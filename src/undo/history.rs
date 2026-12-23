@@ -37,6 +37,9 @@ impl History {
         if batch.items.is_empty() {
             return;
         }
+        for item in &batch.items {
+            self.advance_copy(item);
+        }
         // A fresh edit invalidates the redo branch. Preserve an outstanding
         // conflict so the user can free the name in Odyssey and retry, but
         // require a fresh review. Never lose Undo for a running Redo.
@@ -144,6 +147,9 @@ impl History {
                 }
             }
             self.items -= 1;
+        }
+        if let Some(item) = &inverse {
+            self.advance_copy(item);
         }
         if let Some(batch) = &mut self.replay {
             if let Some(item) = inverse {

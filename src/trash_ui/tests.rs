@@ -508,13 +508,20 @@ fn dropped_files_require_confirmation_before_trashing() {
             std::fs::write(&path, "drop").unwrap();
             for response in [gtk::ResponseType::Cancel, gtk::ResponseType::Accept] {
                 let files = local_drop(vec![gio::File::for_path(&path)]).unwrap();
-                glib::idle_add_local_once(move || {
-                    let dialog = gtk::Window::list_toplevels()
+                glib::timeout_add_local(std::time::Duration::from_millis(5), move || {
+                    let Some(dialog) = gtk::Window::list_toplevels()
                         .into_iter()
-                        .find_map(|w| w.downcast::<gtk::MessageDialog>().ok())
-                        .unwrap();
+                        .filter_map(|w| w.downcast::<gtk::MessageDialog>().ok())
+                        .find(|d| {
+                            d.is_visible()
+                                && d.widget_for_response(gtk::ResponseType::Accept).is_some()
+                        })
+                    else {
+                        return glib::ControlFlow::Continue;
+                    };
                     assert_eq!(dialog.text().as_deref(), Some("Move 1 item to Trash?"));
                     dialog.response(response);
+                    glib::ControlFlow::Break
                 });
                 glib::MainContext::default().block_on(confirm_drop(&window, &actions, files));
                 wait_for(|| jobs.is_idle());

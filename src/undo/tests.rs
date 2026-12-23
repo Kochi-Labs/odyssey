@@ -262,9 +262,10 @@ fn partial_trash_undo_preserves_duplicates_and_rejects_reused_records() {
         "undo::tests::partial_trash_undo_preserves_duplicates_and_rejects_reused_records",
         |home| {
             let jobs = Jobs::default();
-            jobs.enqueue_trash([home.join("absent")].into_iter())
-                .unwrap();
-            wait_idle(&jobs);
+            assert!(
+                jobs.enqueue_trash([home.join("absent")].into_iter())
+                    .is_err()
+            );
             assert!(jobs.latest_undo().is_none());
             let left = home.join("left/name");
             let right = home.join("right/name");
@@ -272,11 +273,19 @@ fn partial_trash_undo_preserves_duplicates_and_rejects_reused_records() {
                 fs::create_dir(path.parent().unwrap()).unwrap();
                 fs::write(path, data).unwrap();
             }
-            jobs.enqueue_trash([left.clone(), home.join("missing"), right.clone()].into_iter())
+            let paths = [left.clone(), home.join("missing"), right.clone()];
+            fs::write(&paths[1], "missing").unwrap();
+            let review = trash::review::Review::capture_drop(
+                &paths,
+                &std::sync::atomic::AtomicBool::new(false),
+            )
+            .unwrap();
+            fs::remove_file(&paths[1]).unwrap();
+            jobs.enqueue_reviewed_trash(paths.into_iter(), review)
                 .unwrap();
             wait_idle(&jobs);
             let batch = jobs.latest_undo().unwrap();
-            let snapshot = &jobs.snapshots()[1];
+            let snapshot = &jobs.snapshots()[0];
             assert_eq!((snapshot.completed, snapshot.failed), (2, 1));
             assert_eq!(batch.len(), 2);
             assert!(batch.details().contains("left/name"));
@@ -348,7 +357,7 @@ fn bulk_rename_reports_unverified_destination_without_an_undo_receipt() {
     fs::write(&target, b"replacement").unwrap();
     let mut batch = Batch::default();
     let message = batch
-        .record_rename(&source, target.clone(), pins)
+        .record_rename(&source, target.clone(), pins, None)
         .unwrap_err()
         .to_string();
     assert!(

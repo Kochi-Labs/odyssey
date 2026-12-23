@@ -19,12 +19,12 @@ impl Version {
         let meta = fs::symlink_metadata(path)?;
         if !meta.is_file()
             || meta.nlink() != 1
-            || !same_object(&pins.parent, fs::metadata(original.parent().unwrap())?)?
+            || !same_object(&pins.parent, &fs::metadata(original.parent().unwrap())?)?
         {
             return Err(changed());
         }
         let current = Self::from(&meta);
-        if !same_object(&pins.item, meta)? {
+        if !same_object(&pins.item, &meta)? {
             return Err(changed());
         }
         let mut expected = Self { ..*self };
@@ -52,7 +52,7 @@ impl Batch {
         let receipt = staged.and_then(|meta| {
             let pins = Pins::open_with_parent(&original, parent.clone()).ok()?;
             let version = Version::from(&meta);
-            if !same_object(&pins.item, meta).ok()? {
+            if !same_object(&pins.item, &meta).ok()? {
                 return None;
             }
             let version = version.verify(&pins, &original, &original, true).ok()?;
@@ -71,6 +71,64 @@ impl Batch {
             // Publication already succeeded. Failure to pin is an exclusion,
             // never a retry of the copy or a reason to remove the output.
             self.omit();
+        }
+    }
+}
+
+// Carry the observed ctime change across a rename. Do not relax the copy
+// receipt's normal checks or reread files with the history lock held.
+#[derive(Debug)]
+pub(super) struct RenameVersion {
+    before: Version,
+    changed: (i64, i64),
+}
+
+impl Change {
+    pub(super) fn rename(
+        current: PathBuf,
+        before: Option<fs::Metadata>,
+        after: &fs::Metadata,
+    ) -> Self {
+        let transition = before.and_then(|before| {
+            if !before.is_file() || before.nlink() != 1 || after.nlink() != 1 {
+                return None;
+            }
+            let before = Version::from(&before);
+            let mut actual = Version::from(after);
+            let changed = actual.changed;
+            actual.changed = before.changed;
+            (before == actual && changed != before.changed)
+                .then_some(RenameVersion { before, changed })
+        });
+        Self::Rename {
+            current,
+            transition,
+        }
+    }
+}
+
+impl History {
+    pub(super) fn advance_copy(&mut self, item: &Item) {
+        let Change::Rename {
+            transition: Some(rename),
+            ..
+        } = &item.change
+        else {
+            return;
+        };
+        for batch in self.actions.iter_mut().rev() {
+            let Some(index) = batch.items.iter().rposition(|receipt| {
+                matches!(&receipt.change, Change::Copy(version) if *version == rename.before)
+            }) else {
+                continue;
+            };
+            // Replacing the immutable receipt invalidates any old confirmation.
+            let copy = &mut Arc::make_mut(batch).items[index];
+            *copy = copy.copy_inverse(Change::Copy(Version {
+                changed: rename.changed,
+                ..rename.before
+            }));
+            break;
         }
     }
 }

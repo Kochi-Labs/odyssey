@@ -19,7 +19,8 @@ pub(crate) const ACCENTS: [&str; 9] = [
     "#0867d5", "#00736f", "#26733c", "#916400", "#ad5000", "#bd3339", "#b02770", "#7445bf",
     "#555f70",
 ];
-pub(crate) const BACKGROUNDS: [&str; 6] = ["Plain", "Tinted", "Fade", "Aurora", "Warm", "Cool"];
+pub(crate) const BACKGROUNDS: [&str; 7] =
+    ["Plain", "Tinted", "Fade", "Aurora", "Warm", "Cool", "Glass"];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Palette {
@@ -48,6 +49,23 @@ impl Palette {
                  .odyssey-window:not(.od-strong) listview.odyssey-list {{ background: {fill}; }}"
             ));
         }
+        if self.background == 6 {
+            // Static highlights rather than a compositor blur or animation.
+            css.push_str(r#"
+.odyssey-window:not(.od-strong) .odyssey-toolbar {
+ background: linear-gradient(115deg, mix(@od_surface, @od_selected, 0.14), @od_surface 48%, mix(@od_surface, #40c8ba, 0.12));
+ box-shadow: inset 0 1px alpha(white, 0.19);
+}
+.odyssey-window:not(.od-strong) .odyssey-location {
+ background: alpha(@od_surface, 0.68);
+ box-shadow: inset 0 0 0 1px alpha(@od_ink, 0.13), inset 0 1px alpha(white, 0.18);
+}
+.odyssey-window:not(.od-strong) .odyssey-sidebar {
+ background: linear-gradient(160deg, mix(@od_rail, @od_selected, 0.13), @od_rail 55%, mix(@od_rail, #37b6ac, 0.11));
+ box-shadow: inset -1px 0 alpha(white, 0.10);
+}
+"#);
+        }
         for index in 0..BACKGROUNDS.len() {
             let fill = Self {
                 background: index as u8,
@@ -72,6 +90,9 @@ impl Palette {
             }
             4 => "mix(@od_surface, #db9c50, 0.11)",
             5 => "mix(@od_surface, #759fcf, 0.12)",
+            6 => {
+                "linear-gradient(125deg, mix(@od_surface, @od_selected, 0.11), mix(@od_surface, white, 0.04) 39%, @od_surface 63%, mix(@od_surface, #56bcca, 0.12))"
+            }
             _ => "@od_surface",
         }
     }

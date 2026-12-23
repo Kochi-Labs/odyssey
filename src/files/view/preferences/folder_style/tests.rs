@@ -59,7 +59,11 @@ fn batch_changes_preserve_mixed_fields_and_never_overwrite_invalid_settings() {
     );
     for invalid in [
         "v3\n".to_owned(),
-        format!("v2\n{} 1 2 7\n", keys[0]),
+        format!(
+            "v2\n{} 1 2 {}\n",
+            keys[0],
+            crate::style::BACKGROUNDS.len() + 1
+        ),
         format!("v1\n{} 10 1\n", keys[0]),
         format!("v1\n{} 0 10\n", keys[0]),
         "v1\nunhashed-path 2 1\n".to_owned(),

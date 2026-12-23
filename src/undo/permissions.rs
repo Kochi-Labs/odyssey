@@ -5,7 +5,6 @@ use std::os::unix::fs::PermissionsExt;
 
 #[derive(Debug)]
 pub(super) struct Permissions {
-    identity: (u64, u64),
     expected: Version,
     restore: u32,
     prior_changed: (i64, i64),
@@ -36,7 +35,6 @@ impl Permissions {
             return Err(changed());
         }
         Ok(Self {
-            identity: self.identity,
             expected: actual,
             restore: self.expected.mode & 0o777,
             prior_changed: self.expected.changed,
@@ -76,12 +74,10 @@ impl PermissionEdit {
             return None;
         }
         let pins = Pins::new(file.try_clone().ok()?, Pins::open_parent(path).ok()?);
-        let meta = pins.item.metadata().ok()?;
         let expected = snapshot(&pins, path).ok()?;
         (expected.mode & 0o777 == before).then_some(Self {
             pins,
             change: Permissions {
-                identity: (meta.dev(), meta.ino()),
                 prior_changed: expected.changed,
                 expected,
                 restore: after,
@@ -119,10 +115,7 @@ impl Batch {
             changed: edit.prior_changed,
             ..saved.expected
         };
-        if previous.original != original.original
-            || earlier.identity != edit.identity
-            || earlier.expected != prior
-        {
+        if previous.original != original.original || earlier.expected != prior {
             return;
         }
         let updated = Item {

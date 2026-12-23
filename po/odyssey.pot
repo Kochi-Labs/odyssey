@@ -589,6 +589,9 @@ msgstr ""
 msgid "Compare Folders…"
 msgstr ""
 
+msgid "Synchronize Folders…"
+msgstr ""
+
 msgid "Toggle column view"
 msgstr ""
 
@@ -677,6 +680,15 @@ msgstr ""
 msgid "No matching commands"
 msgstr ""
 
+msgid "Up to date"
+msgstr ""
+
+msgid "Check connection or review conflicts. Retrying automatically."
+msgstr ""
+
+msgid "Waiting for first check"
+msgstr ""
+
 msgid "Open two local folders in Split View (F3) to compare them."
 msgstr ""
 
@@ -740,6 +752,126 @@ msgid "Both ways"
 msgstr ""
 
 msgid "Clear"
+msgstr ""
+
+msgid "Synchronize Folders"
+msgstr ""
+
+msgid "Synchronization stopped"
+msgstr ""
+
+msgid "Open two folders in Split View (F3) to synchronize them."
+msgstr ""
+
+msgid "Background sync"
+msgstr ""
+
+msgid "Stop"
+msgstr ""
+
+msgid "Safe · Review both directions"
+msgstr ""
+
+msgid "Automatic · Continue in background"
+msgstr ""
+
+msgid "Mirror · Left to right"
+msgstr ""
+
+msgid "Sync mode"
+msgstr ""
+
+msgid "Preview"
+msgstr ""
+
+msgid "Stop this pair’s background sync before starting another review."
+msgstr ""
+
+msgid "Choose two different folders."
+msgstr ""
+
+msgid "After approval, continue after closing Odyssey. Propagate deletions to Trash. Conflicts wait for review."
+msgstr ""
+
+msgid "Update the right folder from the left. Items only on the right go to Trash."
+msgstr ""
+
+msgid "Compare hidden files too. Review new files, edits and deletions. Conflicts start skipped."
+msgstr ""
+
+msgid "Background sync stopped."
+msgstr ""
+
+msgid "Comparing files and checking previous sync…"
+msgstr ""
+
+msgid "A previous sync stopped early. Check both folders and any hidden backups. Deletions start skipped."
+msgstr ""
+
+msgid "These folders lack stable identities. Choose Safe mode."
+msgstr ""
+
+msgid "The open folders changed. Preview again."
+msgstr ""
+
+msgid "Synchronizing… Cancelling leaves completed changes in place."
+msgstr ""
+
+#, rust-format
+msgid "Applied {count} changes"
+msgstr ""
+
+msgid "Background sync enabled"
+msgstr ""
+
+msgid "Replace right"
+msgstr ""
+
+msgid "Replace left"
+msgstr ""
+
+msgid "Copy to right"
+msgstr ""
+
+msgid "Copy to left"
+msgstr ""
+
+msgid "Trash left"
+msgstr ""
+
+msgid "Trash right"
+msgstr ""
+
+msgid "Protected · Skipped"
+msgstr ""
+
+msgid "Skip"
+msgstr ""
+
+msgid "Continue"
+msgstr ""
+
+#, rust-format
+msgid "{count} differences · Page {page} of {pages}"
+msgstr ""
+
+msgid "Both folders match. Continue to remember this comparison."
+msgstr ""
+
+msgid "Conflict"
+msgstr ""
+
+#, rust-format
+msgid "New {new} · Replace {replace} · Trash {trash} · Skip {skip}"
+msgstr ""
+
+msgid "Replaced files go to Trash where supported. Sync has no Undo."
+msgstr ""
+
+msgid "Continue in the background and send future deletions to Trash."
+msgstr ""
+
+msgid "Apply sync changes?"
 msgstr ""
 
 msgid "Choose a Terminal"
@@ -866,9 +998,6 @@ msgid "Apply Skip or Keep Both to matching types in this batch"
 msgstr ""
 
 msgid "Cancel Batch"
-msgstr ""
-
-msgid "Skip"
 msgstr ""
 
 msgid "Use New Name"

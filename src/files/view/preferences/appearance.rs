@@ -304,7 +304,7 @@ fn invalid_and_future_appearance_settings_fall_back() {
         "v3 64 system 0 0 0",
         "v3 0 night 0 0 0",
         "v3 0 system 9 0 0",
-        "v3 0 light 0 6 0",
+        "v3 0 light 0 7 0",
         "v3 0 dark 0 0 9",
         "v3 0 dark 0 0",
         "v3 0 dark 0 0 0 extra",

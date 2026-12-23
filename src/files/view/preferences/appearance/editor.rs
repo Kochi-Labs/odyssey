@@ -20,12 +20,13 @@ impl Preset {
     }
 }
 
-const PRESETS: [Preset; 5] = [
+const PRESETS: [Preset; 6] = [
     Preset::new("Classic", 0, 0, 0),
     Preset::new("Lagoon", 1, 1, 3),
     Preset::new("Grove", 2, 2, 1),
     Preset::new("Plum", 7, 7, 2),
     Preset::new("Dusk", 8, 4, 4),
+    Preset::new("Glass", 0, 1, 6),
 ];
 
 fn swatches(grid: &gtk::Grid, row: i32, title: &str, folders: bool) -> Vec<gtk::ToggleButton> {

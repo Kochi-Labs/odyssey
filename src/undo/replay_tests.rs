@@ -515,3 +515,112 @@ fn copy_receipt_rejects_a_substitution_before_the_name_is_pinned() {
         replacement.metadata().unwrap().ino()
     );
 }
+
+#[test]
+#[ignore = "requires a private D-Bus session and GVfs"]
+fn queued_trash_refuses_replacements_at_and_below_the_undo_limit() {
+    crate::tests::in_private_trash_session(
+        "undo::replay_tests::queued_trash_refuses_replacements_at_and_below_the_undo_limit",
+        |home| {
+            for size in [1, MAX_ITEMS] {
+                let paths = (0..size)
+                    .map(|n| home.join(format!("file-{size}-{n}")))
+                    .collect::<Vec<_>>();
+                for path in &paths {
+                    fs::write(path, b"original").unwrap();
+                }
+                let jobs = Jobs::default();
+                let (release, barrier) = std::sync::mpsc::channel();
+                jobs.enqueue_operation(
+                    crate::jobs::Operation::Trash,
+                    [home.join("barrier")],
+                    move |_, _, _| {
+                        barrier
+                            .recv_timeout(std::time::Duration::from_secs(10))
+                            .map_err(io::Error::other)
+                    },
+                )
+                .unwrap();
+                let job = jobs.enqueue_trash(paths.clone().into_iter()).unwrap();
+                assert!(
+                    jobs.snapshots()
+                        .iter()
+                        .any(|j| j.id == job && j.phase == crate::jobs::Phase::Queued)
+                );
+                let parked = home.join(format!("saved-{size}"));
+                fs::rename(&paths[0], &parked).unwrap();
+                fs::write(&paths[0], b"replacement").unwrap();
+                release.send(()).unwrap();
+                wait_idle(&jobs);
+                assert_eq!(fs::read(&parked).unwrap(), b"original");
+                assert_eq!(fs::read(&paths[0]).unwrap(), b"replacement");
+                assert_eq!(jobs.errors(job, 0, 1)[0].0, paths[0]);
+                assert_eq!(jobs.snapshots().last().unwrap().completed, size - 1);
+                assert_eq!(jobs.latest_undo().map_or(0, |batch| batch.len()), size - 1);
+            }
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires a private D-Bus session and GVfs"]
+fn copy_undo_follows_only_our_own_verified_renames() {
+    crate::tests::in_private_trash_session(
+        "undo::replay_tests::copy_undo_follows_only_our_own_verified_renames",
+        |home| {
+            for edit in ["none", "before", "between", "after"] {
+                let source = home.join("source");
+                let out = home.join(edit);
+                let copy = out.join("source");
+                let renamed = out.join("renamed");
+                fs::create_dir(&out).unwrap();
+                fs::write(&source, b"original").unwrap();
+                let jobs = Jobs::default();
+                jobs.enqueue_transfer([source], out, Action::Copy).unwrap();
+                wait_idle(&jobs);
+                let original_time = copy.metadata().unwrap().modified().unwrap();
+                // Even an equal-length rewrite with the original mtime is an external edit.
+                let change = |path: &Path| {
+                    fs::write(path, b"modified").unwrap();
+                    File::options()
+                        .write(true)
+                        .open(path)
+                        .unwrap()
+                        .set_modified(original_time)
+                        .unwrap();
+                };
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                if edit == "before" {
+                    change(&copy);
+                }
+                jobs.remember(Batch::rename(copy.clone(), renamed.clone()).unwrap());
+                if edit == "between" {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                    change(&renamed);
+                }
+                for _ in 0..2 {
+                    jobs.undo(&jobs.latest_undo().unwrap()).unwrap();
+                    wait_idle(&jobs);
+                    assert!(copy.exists());
+                    if edit == "after" {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                        change(&copy);
+                    }
+                    jobs.undo(&jobs.latest_undo().unwrap()).unwrap();
+                    wait_idle(&jobs);
+                    if edit != "none" {
+                        assert_eq!(fs::read(&copy).unwrap(), b"modified");
+                        assert_eq!(jobs.latest_undo().unwrap().title(), "Retry Undo");
+                        break;
+                    }
+                    assert!(!copy.exists());
+                    for _ in 0..2 {
+                        jobs.redo(&jobs.latest_redo().unwrap()).unwrap();
+                        wait_idle(&jobs);
+                    }
+                    assert_eq!(fs::read(&renamed).unwrap(), b"original");
+                }
+            }
+        },
+    );
+}

@@ -106,6 +106,27 @@ pub(super) fn verify(app: &gtk::Application) {
     activate("win.close-tab");
     assert!(window.is_action_enabled("switch-pane") && focused(&right));
 
+    // Cancel at review. No files are changed and background sync is opt-in.
+    activate("win.sync-folders");
+    let sync = || {
+        gtk::Window::list_toplevels()
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Dialog>().ok())
+            .find(|d| d.is_visible() && d.title().as_deref() == Some("Synchronize Folders"))
+    };
+    wait_for(|| sync().is_some_and(|d| d.widget_for_response(gtk::ResponseType::Apply).is_some()));
+    let preview_sync = sync().unwrap();
+    preview_sync.response(gtk::ResponseType::Apply);
+    wait_for(|| {
+        preview_sync
+            .widget_for_response(gtk::ResponseType::Accept)
+            .is_some()
+    });
+    preview_sync.response(gtk::ResponseType::Cancel);
+    wait_for(|| sync().is_none());
+    assert!(!target.join("b").exists());
+    assert_eq!(fs::read(target.join("a")).unwrap(), b"original");
+
     // Comparison is opt-in and dismissing its preview publishes nothing.
     activate("win.compare-folders");
     let preview = || {

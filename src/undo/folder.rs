@@ -58,7 +58,7 @@ impl Batch {
 }
 
 fn check_parent(folder: &Path, parent: &File) -> io::Result<()> {
-    if !same_object(parent, fs::metadata(folder)?)? {
+    if !same_object(parent, &fs::metadata(folder)?)? {
         return Err(io::Error::other(
             "The parent folder changed. Reopen it and try again.",
         ));
