@@ -100,7 +100,8 @@ fn remote_sort_only_rebinds_changed_or_visible_details() {
     let snapshot = Snapshot {
         order: SortOrder::default().activate(SortKey::Size),
         values: SortValues::Sizes(vec![42]),
-        ..Snapshot::default()
+        entries: Vec::new(),
+        groups: None,
     };
     let row = gio::FileInfo::new();
     row.set_file_type(gio::FileType::Regular);
