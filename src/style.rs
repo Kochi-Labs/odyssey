@@ -48,6 +48,18 @@ impl Palette {
                  .odyssey-window:not(.od-strong) listview.odyssey-list {{ background: {fill}; }}"
             ));
         }
+        for index in 0..BACKGROUNDS.len() {
+            let fill = Self {
+                background: index as u8,
+                ..self
+            }
+            .fill();
+            css.push_str(&format!(
+                ".odyssey-window:not(.od-strong) .odyssey-main .od-pane-{index} gridview, \
+                 .odyssey-window:not(.od-strong) .odyssey-main .od-pane-{index} listview.odyssey-list, \
+                 window.dialog .od-folder-sample.od-pane-{index} {{ background: {fill}; }}"
+            ));
+        }
         css
     }
 
@@ -147,7 +159,7 @@ dropdown popover listview > row:selected {
 thread_local! {
     static OVERRIDE: Cell<Scheme> = const { Cell::new(Scheme::System) };
     static COLORS: Cell<Palette> = Cell::default();
-    static ACTIVE: Cell<(Scheme, Palette)> = Cell::default();
+    static ACTIVE: Cell<Option<(Scheme, Palette)>> = const { Cell::new(None) };
     static PALETTE: gtk::CssProvider = gtk::CssProvider::new();
 }
 
@@ -197,7 +209,7 @@ fn refresh_palette(settings: &gtk::Settings) {
     } else {
         palette()
     };
-    let next = (effective, colors);
+    let next = Some((effective, colors));
     if ACTIVE.replace(next) != next {
         PALETTE.with(|provider| provider.load_from_data(&colors.css(effective)));
     }
@@ -271,6 +283,16 @@ window.dialog button.od-swatch:checked {
 window.dialog button.od-preset {
     padding: 6px 2px;
     font-size: 0.92em;
+}
+window.dialog button.od-preset:checked {
+    background: alpha(@od_selected, 0.18);
+    box-shadow: inset 0 0 0 2px @od_ink;
+    color: @od_ink;
+}
+window.dialog .od-folder-sample {
+    border: 1px solid @od_line;
+    border-radius: 10px;
+    padding: 4px;
 }
 window.dialog button.od-folder-choice {
     padding: 4px;

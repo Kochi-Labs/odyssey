@@ -586,6 +586,30 @@ impl FileMenu {
         popup.insert_action_group("files", Some(&actions));
         self.popup.replace(Some((popup.downgrade(), targets)));
         present_context_menu(list, &popup, anchor);
+        label_menu_items(popup.upcast_ref());
+    }
+}
+
+// GTK can expose a model button as an unnamed AT-SPI menu item with only
+// a presentation container beneath it. Use the rendered text (including
+// translations), skipping the separate accelerator label. This menu is a
+// static snapshot rebuilt on each invocation.
+fn label_menu_items(widget: &gtk::Widget) {
+    fn text(widget: &gtk::Widget) -> Option<glib::GString> {
+        if let Some(label) = widget.downcast_ref::<gtk::Label>() {
+            return Some(label.text()).filter(|name| !name.is_empty());
+        }
+        std::iter::successors(widget.first_child(), |child| child.next_sibling())
+            .find_map(|child| text(&child))
+    }
+    if widget.property::<gtk::AccessibleRole>("accessible-role") == gtk::AccessibleRole::MenuItem {
+        if let Some(name) = text(widget) {
+            crate::accessibility::set_menu_label(widget, &name);
+        }
+        return;
+    }
+    for child in std::iter::successors(widget.first_child(), |child| child.next_sibling()) {
+        label_menu_items(&child);
     }
 }
 
@@ -1029,6 +1053,17 @@ mod tests {
                         .emit_by_name::<()>("pressed", &[&1i32, &x, &y]);
                     let menu = find(&view, &|p: &gtk::PopoverMenu| p.is_visible()).unwrap();
                     assert!(!menu.is_autohide(), "GTK must not swallow outside presses");
+                    let customize = find(menu.upcast_ref(), &|l: &gtk::Label| {
+                        l.text() == "Customize Folder…"
+                    })
+                    .unwrap();
+                    let item = std::iter::successors(customize.parent(), |w| w.parent())
+                        .find(|w| {
+                            w.property::<gtk::AccessibleRole>("accessible-role")
+                                == gtk::AccessibleRole::MenuItem
+                        })
+                        .unwrap();
+                    assert!(crate::accessibility::has_direct_label(&item));
                     let outside = gesture(main.upcast_ref(), 0);
                     let root_page = menu.visible_submenu().unwrap();
                     for page in ["Open In", "Quick Actions"] {

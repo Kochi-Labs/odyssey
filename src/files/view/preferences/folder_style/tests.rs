@@ -6,15 +6,26 @@ fn batch_changes_preserve_mixed_fields_and_never_overwrite_invalid_settings() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let keys = ["1".repeat(64), "2".repeat(64)];
-    let write =
-        |keys: &[String], color, symbol| store::save(root, keys, Choice { color, symbol }).unwrap();
+    let write = |keys: &[String], color, symbol| {
+        store::save(
+            root,
+            keys,
+            Choice {
+                color,
+                symbol,
+                background: None,
+            },
+        )
+        .unwrap()
+    };
     write(&keys[..1], Some(3), Some(2));
     let styles = write(&keys[1..], Some(3), Some(5));
     assert_eq!(
         Choice::common(styles.values().copied()),
         Choice {
             color: Some(3),
-            symbol: None
+            symbol: None,
+            background: Some(0),
         }
     );
     let next = write(&keys, Some(8), None);
@@ -22,21 +33,33 @@ fn batch_changes_preserve_mixed_fields_and_never_overwrite_invalid_settings() {
         next[&keys[0]],
         Decoration {
             color: 8,
-            symbol: 2
+            symbol: 2,
+            background: 0,
         }
     );
     assert_eq!(
         next[&keys[1]],
         Decoration {
             color: 8,
-            symbol: 5
+            symbol: 5,
+            background: 0,
         }
     );
     assert_eq!(store::read(root).unwrap(), next);
     assert_eq!(write(&keys[..1], Some(0), Some(0)).len(), 1);
     assert!(write(&keys, Some(0), Some(0)).is_empty());
+    fs::write(root.join("folder-styles"), format!("v1\n{} 2 1\n", keys[0])).unwrap();
+    assert_eq!(
+        store::read(root).unwrap()[&keys[0]],
+        Decoration {
+            color: 2,
+            symbol: 1,
+            background: 0
+        }
+    );
     for invalid in [
-        "v2\n".to_owned(),
+        "v3\n".to_owned(),
+        format!("v2\n{} 1 2 7\n", keys[0]),
         format!("v1\n{} 10 1\n", keys[0]),
         format!("v1\n{} 0 10\n", keys[0]),
         "v1\nunhashed-path 2 1\n".to_owned(),
@@ -113,6 +136,19 @@ fn folder_edits_refresh_existing_icons_and_preserve_selection() {
             editor.response(gtk::ResponseType::Cancel);
             wait_for(|| !editor.is_visible());
             assert!(store::read(&config()).unwrap().is_empty());
+            let has_aurora = || find(root, &|b: &gtk::Box| b.has_css_class("od-pane-3")).is_some();
+            root.activate_action("win.customize-folder", None).unwrap();
+            let editor = dialog();
+            let picker = find(editor.upcast_ref(), &|_: &gtk::DropDown| true).unwrap();
+            picker.set_selected(4);
+            assert!(!has_aurora());
+            apply(editor);
+            wait_for(has_aurora);
+            root.activate_action("win.customize-folder", None).unwrap();
+            let editor = dialog();
+            editor.response(gtk::ResponseType::Other(1));
+            apply(editor);
+            wait_for(|| !has_aurora());
             model.select_item(0, true);
             let folders = || selection(&directory, &model.selection()).unwrap();
             let key = folder_key(&folders()[0]).unwrap();
@@ -128,7 +164,8 @@ fn folder_edits_refresh_existing_icons_and_preserve_selection() {
                 store::read(&config()).unwrap()[&key],
                 Decoration {
                     color: 3,
-                    symbol: 2
+                    symbol: 2,
+                    background: 0,
                 }
             );
             let data = fs::read_to_string(config().join("folder-styles")).unwrap();
@@ -152,6 +189,28 @@ fn folder_edits_refresh_existing_icons_and_preserve_selection() {
             editor.response(gtk::ResponseType::Other(1));
             apply(editor);
             wait_for(|| visible(4, 0) && !visible(7, 2));
+            assert!(store::read(&config()).unwrap().is_empty());
+            // Simulate another Odyssey process updating the file while this
+            // window still has its in-memory defaults.
+            store::save(
+                &config(),
+                &[key],
+                Choice {
+                    symbol: Some(2),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            model.select_item(0, true);
+            show(root, &folders());
+            let editor = dialog();
+            let heart = find(editor.upcast_ref(), &|b: &gtk::ToggleButton| {
+                b.tooltip_text().as_deref() == Some("Heart")
+            })
+            .unwrap();
+            assert!(heart.is_active(), "editor missed the external folder style");
+            editor.response(gtk::ResponseType::Other(1));
+            apply(editor);
             assert!(store::read(&config()).unwrap().is_empty());
             assert!(fs::read_dir(parent.join("Alpha")).unwrap().next().is_none());
             main.close();

@@ -77,6 +77,7 @@ fn folder_icon(index: u8, pixels: i32) -> gtk::Image {
 }
 
 pub(super) struct Editor {
+    presets: [gtk::ToggleButton; PRESETS.len()],
     pub scheme: gtk::DropDown,
     background: gtk::DropDown,
     accents: Vec<gtk::ToggleButton>,
@@ -161,7 +162,20 @@ impl Editor {
         });
         panel.append(&options);
 
+        let presets = PRESETS.map(|preset| {
+            let tile = gtk::Box::new(gtk::Orientation::Vertical, 3);
+            tile.append(&folder_icon(preset.folder, 36));
+            tile.append(&gtk::Label::new(Some(preset.name)));
+            let button = gtk::ToggleButton::builder()
+                .child(&tile)
+                .css_classes(["od-preset"])
+                .build();
+            crate::accessibility::set_label(button.upcast_ref(), preset.name);
+            presets.append(&button);
+            button
+        });
         let editor = Rc::new(Self {
+            presets,
             scheme,
             background,
             accents,
@@ -170,22 +184,14 @@ impl Editor {
             sample,
             css,
         });
-        for preset in PRESETS {
-            let tile = gtk::Box::new(gtk::Orientation::Vertical, 3);
-            tile.append(&folder_icon(preset.folder, 36));
-            tile.append(&gtk::Label::new(Some(preset.name)));
-            let button = gtk::Button::builder()
-                .child(&tile)
-                .css_classes(["od-preset"])
-                .build();
-            crate::accessibility::set_label(button.upcast_ref(), preset.name);
+        for (button, preset) in editor.presets.iter().zip(PRESETS) {
             let weak = Rc::downgrade(&editor);
-            button.connect_clicked(move |_| {
+            button.connect_clicked(move |button| {
                 if let Some(editor) = weak.upgrade() {
                     editor.choose(preset.palette, preset.folder);
+                    button.set_active(true);
                 }
             });
-            presets.append(&button);
         }
         for picker in [&editor.scheme, &editor.background] {
             let weak = Rc::downgrade(&editor);
@@ -210,6 +216,10 @@ impl Editor {
 
     fn preview(&self) {
         let settings = self.settings();
+        for (button, preset) in self.presets.iter().zip(PRESETS) {
+            button
+                .set_active(preset.palette == settings.palette && preset.folder == settings.folder);
+        }
         let accent = style::ACCENTS[usize::from(settings.palette.accent)];
         let surface = match settings.scheme {
             Scheme::Light => "#ffffff",

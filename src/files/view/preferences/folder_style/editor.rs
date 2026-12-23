@@ -1,10 +1,11 @@
-//! Edits stay in this dialog until the replacement settings file is durable.
+//! Edits stay in this dialog until the settings file has been replaced.
 use super::{COLORS, Choice, Decoration, SYMBOLS, config, enqueue, preview, publish, store};
 use gtk::{gio, glib, prelude::*};
 use std::rc::Rc;
 
 struct Editor {
     preview: gtk::Image,
+    background: gtk::DropDown,
     colors: Vec<gtk::ToggleButton>,
     symbols: Vec<gtk::ToggleButton>,
     examples: Vec<gtk::Image>,
@@ -53,6 +54,7 @@ impl Editor {
     fn new(area: &gtk::Box, title: &str, initial: Choice) -> Rc<Self> {
         let preview = gtk::Image::builder()
             .pixel_size(80)
+            .css_classes(["od-folder-sample"])
             .accessible_role(gtk::AccessibleRole::Presentation)
             .build();
         area.append(&preview);
@@ -130,6 +132,25 @@ impl Editor {
             );
         }
         area.append(&grid);
+        let mut names = vec!["Use Appearance"];
+        names.extend(crate::style::BACKGROUNDS);
+        if initial.background.is_none() {
+            names.push("Keep each background");
+        }
+        let background = gtk::DropDown::from_strings(&names);
+        background.set_selected(
+            initial
+                .background
+                .map_or((names.len() - 1) as u32, u32::from),
+        );
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let label = gtk::Label::with_mnemonic("Folder _background");
+        label.set_mnemonic_widget(Some(&background));
+        label.set_xalign(0.);
+        label.set_hexpand(true);
+        row.append(&label);
+        row.append(&background);
+        area.append(&row);
         if let Some(color) = initial.color {
             colors[color as usize].set_active(true);
         }
@@ -139,6 +160,7 @@ impl Editor {
 
         let form = Rc::new(Self {
             preview,
+            background,
             colors,
             symbols,
             examples,
@@ -146,6 +168,11 @@ impl Editor {
             symbol_name,
         });
         form.update();
+        form.background.connect_selected_notify(glib::clone!(
+            #[weak]
+            form,
+            move |_| form.update()
+        ));
         for control in form.colors.iter().chain(&form.symbols) {
             control.connect_toggled(glib::clone!(
                 #[weak]
@@ -167,6 +194,8 @@ impl Editor {
         Choice {
             color: selected(&self.colors),
             symbol: selected(&self.symbols),
+            background: (self.background.selected() as usize <= crate::style::BACKGROUNDS.len())
+                .then(|| self.background.selected() as u8),
         }
     }
 
@@ -174,6 +203,11 @@ impl Editor {
         let choice = self.choice();
         let example = choice.apply(Decoration::default());
         let color = example.effective_color();
+        let backdrop = example
+            .background
+            .checked_sub(1)
+            .unwrap_or_else(|| crate::style::palette().background);
+        super::set_background(&self.preview, Some(backdrop));
         self.color_name.set_label(match choice.color {
             None => "Mixed · unchanged",
             Some(0) => "Default",
@@ -247,6 +281,7 @@ pub(super) fn open(
             gtk::ResponseType::Other(1) => {
                 form.colors[0].set_active(true);
                 form.symbols[0].set_active(true);
+                form.background.set_selected(0);
             }
             gtk::ResponseType::Accept if dialog.is_sensitive() => {
                 let mut choice = form.choice();
@@ -258,6 +293,7 @@ pub(super) fn open(
                 // preserves changes from a second window while we were open.
                 if choice.color == initial.color { choice.color = None; }
                 if choice.symbol == initial.symbol { choice.symbol = None; }
+                if choice.background == initial.background { choice.background = None; }
                 dialog.set_sensitive(false);
                 let keys = keys.clone();
                 let dialog = dialog.downgrade();

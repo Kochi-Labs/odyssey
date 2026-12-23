@@ -34,7 +34,8 @@ pub(super) fn read(dir: &Path) -> io::Result<Styles> {
         return Err(invalid());
     }
     let mut lines = text.lines();
-    if lines.next() != Some("v1") {
+    let version = lines.next().ok_or_else(invalid)?;
+    if !matches!(version, "v1" | "v2") {
         return Err(invalid());
     }
     for line in lines {
@@ -48,13 +49,29 @@ pub(super) fn read(dir: &Path) -> io::Result<Styles> {
             .next()
             .and_then(|v| v.parse::<u8>().ok())
             .ok_or_else(invalid)?;
+        let background = if version == "v2" {
+            parts
+                .next()
+                .and_then(|v| v.parse::<u8>().ok())
+                .ok_or_else(invalid)?
+        } else {
+            0
+        };
         if key.len() != 64
             || !key.bytes().all(|b| b.is_ascii_hexdigit())
             || usize::from(color) > COLORS.len()
             || usize::from(symbol) >= SYMBOLS.len()
+            || usize::from(background) > crate::style::BACKGROUNDS.len()
             || parts.next().is_some()
             || styles
-                .insert(key.to_owned(), Decoration { color, symbol })
+                .insert(
+                    key.to_owned(),
+                    Decoration {
+                        color,
+                        symbol,
+                        background,
+                    },
+                )
                 .is_some()
         {
             return Err(invalid());
@@ -87,9 +104,13 @@ pub(super) fn save(dir: &Path, keys: &[String], choice: Choice) -> io::Result<St
     let mut temp = tempfile::NamedTempFile::new_in(dir)?;
     {
         let mut out = io::BufWriter::new(&mut temp);
-        writeln!(out, "v1")?;
+        writeln!(out, "v2")?;
         for (key, value) in &styles {
-            writeln!(out, "{key} {} {}", value.color, value.symbol)?;
+            writeln!(
+                out,
+                "{key} {} {} {}",
+                value.color, value.symbol, value.background
+            )?;
         }
         out.flush()?;
     }

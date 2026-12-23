@@ -337,7 +337,11 @@ Press **Alt+P** in the file list or choose **Preview** to follow the selection. 
 
 ### Adjust the view
 
-Open **View → Appearance…** or press **Ctrl+,** to choose System, Light or Dark, enlarge file text, increase row spacing, add dividers or strengthen selection outlines and contrast. **Apply** updates windows in the same process and saves the settings for future launches. Use **Reset** followed by **Apply** to restore the defaults.
+Open **View → Appearance…** or press **Ctrl+,** to preview Classic, Lagoon, Grove, Plum or Dusk. Adjust the accent, default folder color and file pane background independently. Presets keep your System, Light or Dark choice and your accessibility settings. You can also tint the sidebar, hide alternating stripes, enlarge file text, increase row spacing, add dividers or strengthen selection outlines and contrast. High contrast takes precedence over decorative backgrounds. **Apply** updates windows in the same process and saves the settings for future launches. **Reset** followed by **Apply** restores app defaults and keeps individual folder settings.
+
+Right-click a local folder and choose **Customize Folder…** to change its color, pick a symbol or choose the background shown inside it. From inside a folder, use **View → Customize This Folder…**. **Use Appearance** follows the app background, while **Plain** keeps that folder plain even when the app uses a gradient. The return arrow in the color row follows the app's default folder color. **Reset** followed by **Apply** clears all three overrides.
+
+Select up to 1,024 local folders and right-click **Customize Folders…** to edit them together. Changes to one property preserve the other properties, even when the selected folders have different symbols or colors. The selection must contain only readable folders, without symbolic links. Preferences use local path hashes under `$XDG_CONFIG_HOME/odyssey/views` and leave folder contents unchanged. If you move or rename a folder, the original path keeps its settings.
 
 Open **View** with the keyboard or mouse. **Details** shows metadata beside each name. **Compact** gives each name the full row with a smaller icon and closer spacing. **Ctrl++** and **Ctrl+−** change icon size, and **Ctrl+0** restores the default size for the chosen layout. Switching layouts keeps the current folder, sort order and selection.
 

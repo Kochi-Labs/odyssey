@@ -1,14 +1,57 @@
 //! Typed wrappers for the GTK 4.0 accessibility properties we use.
 use gtk::{glib, prelude::*};
 
-// This GTK 4.0 function is exposed by gtk4-rs only with its GTK 4.10
+// These GTK 4.0 functions are exposed by gtk4-rs only with its GTK 4.10
 // Accessible interface bindings. Keep the existing runtime minimum.
 unsafe extern "C" {
+    fn gtk_accessible_reset_relation(
+        widget: *mut gtk::ffi::GtkAccessible,
+        relation: gtk::ffi::GtkAccessibleRelation,
+    );
+    #[cfg(test)]
+    fn gtk_test_accessible_has_relation(
+        widget: *mut gtk::ffi::GtkAccessible,
+        relation: gtk::ffi::GtkAccessibleRelation,
+    ) -> glib::ffi::gboolean;
+    #[cfg(test)]
+    fn gtk_test_accessible_has_property(
+        widget: *mut gtk::ffi::GtkAccessible,
+        property: gtk::ffi::GtkAccessibleProperty,
+    ) -> glib::ffi::gboolean;
     fn gtk_accessible_update_property(
         widget: *mut gtk::ffi::GtkAccessible,
         first: gtk::ffi::GtkAccessibleProperty,
         ...
     );
+}
+
+#[cfg(test)]
+pub(crate) fn has_direct_label(widget: &gtk::Widget) -> bool {
+    // SAFETY: GtkWidget implements GtkAccessible and is borrowed for this call.
+    unsafe {
+        gtk_test_accessible_has_property(
+            widget.as_ptr().cast(),
+            gtk::ffi::GTK_ACCESSIBLE_PROPERTY_LABEL,
+        ) != 0
+            && gtk_test_accessible_has_relation(
+                widget.as_ptr().cast(),
+                gtk::ffi::GTK_ACCESSIBLE_RELATION_LABELLED_BY,
+            ) == 0
+    }
+}
+
+pub(crate) fn set_menu_label(widget: &gtk::Widget, name: &str) {
+    set_label(widget, name);
+    // The model button's internal presentation label can take precedence
+    // over its explicit name and return an empty string through AT-SPI.
+    // SAFETY: GtkWidget implements GtkAccessible. Only the redundant
+    // labelled-by relation on this static menu item is cleared.
+    unsafe {
+        gtk_accessible_reset_relation(
+            widget.as_ptr().cast(),
+            gtk::ffi::GTK_ACCESSIBLE_RELATION_LABELLED_BY,
+        );
+    }
 }
 
 pub(crate) fn slider_pixels(scale: &gtk::Scale, size: i32) {
