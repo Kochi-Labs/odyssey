@@ -805,6 +805,9 @@ msgstr ""
 msgid "Comparing files and checking previous sync…"
 msgstr ""
 
+msgid "A previous sync stopped early. Check both folders and any hidden backups. Deletions start skipped."
+msgstr ""
+
 msgid "These folders lack stable identities. Choose Safe mode."
 msgstr ""
 
@@ -843,9 +846,6 @@ msgid "Protected · Skipped"
 msgstr ""
 
 msgid "Skip"
-msgstr ""
-
-msgid "A previous sync stopped early. Check both folders and any hidden backups. Deletions start skipped."
 msgstr ""
 
 msgid "Continue"
