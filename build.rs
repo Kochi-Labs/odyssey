@@ -1,10 +1,18 @@
-// Arrange codec functions together so opening a regular folder touches fewer
-// pages of executable code. This is a layout hint only. No sections are
-// discarded, and the default layout is retained for other targets.
-use std::{env, path::PathBuf};
+// Keep infrequently used functions together, away from ordinary folder startup.
+// This is a layout hint only. Unmatched functions keep their normal placement,
+// including when the compiler changes its symbol mangling.
+use std::{env, fmt::Write, fs, path::PathBuf};
+
+fn section(script: &mut String, name: &str, symbols: &[&str]) {
+    write!(script, "  .{name}_text ALIGN(4096) : {{ *(").unwrap();
+    for symbol in symbols {
+        write!(script, " .text.*{symbol}*").unwrap();
+    }
+    script.push_str(" ) }\n");
+}
+
 fn main() {
     println!("cargo::rerun-if-changed=build.rs");
-    println!("cargo::rerun-if-changed=src/archive/layout.ld");
     println!("cargo::rerun-if-env-changed=ODYSSEY_DEFAULT_LAYOUT");
     if env::var("TARGET").as_deref() != Ok("x86_64-unknown-linux-gnu")
         || env::var("PROFILE").as_deref() != Ok("release")
@@ -12,8 +20,55 @@ fn main() {
     {
         return;
     }
-    let script =
-        PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("src/archive/layout.ld");
+
+    // Rust paths encode identifier lengths. Qualify short application names
+    // to avoid moving common library code such as std::sync out of the hot path.
+    let mut layout = String::from("SECTIONS {\n");
+    section(
+        &mut layout,
+        "archive",
+        &[
+            "7archive",
+            "sevenz_rust2",
+            "rars",
+            "lzma_rust2",
+            "ruzstd",
+            "3zip",
+            "3tar",
+        ],
+    );
+    section(
+        &mut layout,
+        "tools",
+        &[
+            "regex_automata",
+            "regex_syntax",
+            "5regex",
+            "flate2",
+            "zlib_rs",
+            "3png",
+            "10duplicates",
+            "7convert",
+            "14custom_actions",
+            "7inspect",
+            "8job_copy",
+            "14local_recovery",
+            "8transfer",
+            "7pattern",
+            "8trash_ui",
+            "9open_with",
+            "8terminal",
+            "7desktop",
+            "7odyssey4sync",
+            "7odyssey4edit",
+            "7odyssey4undo",
+            "7odyssey6search",
+            "7odyssey7network",
+        ],
+    );
+    layout.push_str("} INSERT BEFORE .text;\n");
+    let script = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("layout.ld");
+    fs::write(&script, layout).expect("write Odyssey release layout");
     println!(
         "cargo::rustc-link-arg-bin=odyssey=-Wl,-T,{}",
         script.display()
