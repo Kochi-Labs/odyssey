@@ -212,6 +212,11 @@ fn render(panel: &gtk::Box, queue: &Queue, error: Option<&str>) {
             title.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
             title.set_lines(1);
             let body = gtk::Box::new(gtk::Orientation::Vertical, 4);
+            if let Some(id) = record.job_id() {
+                let reference = label(&format!("#{id} · {}/{}", record.ordinal, record.total));
+                reference.set_selectable(true);
+                body.append(&reference);
+            }
             let text = label(&details(
                 &record.source,
                 record.target.as_deref(),

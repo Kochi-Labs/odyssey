@@ -172,7 +172,7 @@ fn malformed_record_for_a_directory_cannot_restart_a_tree_copy() {
     let mut journal = Journal::new(false, 1);
     journal.root = Some(state.clone());
     journal.begin(Action::Copy, &src, Some(&target));
-    journal.data[..4].copy_from_slice(b"ODL2");
+    journal.data[journal.body_start..][..4].copy_from_slice(b"ODL2");
     for field in fields {
         journal.data.extend_from_slice(&field.to_le_bytes());
     }
