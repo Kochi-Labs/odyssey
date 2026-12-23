@@ -642,10 +642,10 @@ fn label_menu_items(widget: &gtk::Widget) {
         std::iter::successors(widget.first_child(), |child| child.next_sibling())
             .find_map(|child| text(&child))
     }
-    if widget.property::<gtk::AccessibleRole>("accessible-role") == gtk::AccessibleRole::MenuItem {
-        if let Some(name) = text(widget) {
-            crate::accessibility::set_menu_label(widget, &name);
-        }
+    if widget.property::<gtk::AccessibleRole>("accessible-role") == gtk::AccessibleRole::MenuItem
+        && let Some(name) = text(widget)
+    {
+        crate::accessibility::set_menu_label(widget, &name);
     }
     for child in std::iter::successors(widget.first_child(), |child| child.next_sibling()) {
         label_menu_items(&child);

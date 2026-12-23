@@ -73,6 +73,13 @@ pub(crate) fn in_private_trash_session(test_name: &str, check: impl FnOnce(&Path
     {
         child.env("GSK_RENDERER", "cairo");
     }
+    // The menu assertions need a live accessibility context even on
+    // headless displays that disable AT-SPI or set GTK_A11Y=none.
+    if test_name
+        == "context_menu::tests::blank_click_clears_selection_and_context_menu_in_both_views"
+    {
+        child.env("GTK_A11Y", "test");
+    }
     let result = child
         .arg("--")
         .arg(env::current_exe().unwrap())
