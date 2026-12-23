@@ -673,6 +673,8 @@ Both workloads missed the 150 ms CPU and 50 MiB RSS targets. All eight launches 
 
 A later [installed-build screen on AC](docs/benchmarks/2026-12-23-screening.md#installed-executable-on-ac) at `962cc6b` also missed the memory target at both sizes. The 100,000-file median count rose from 113.05 to 136.65 ms and CPU through count rose from 150 to 185 ms over four alternating pairs.
 
+After upgrading to `7143e29`, a [four-pair AC repeat](docs/benchmarks/2026-12-23-upgrade-ac.jsonl) measured 121.95 ms to count 1,000 files and 118.05 ms to count 100,000 files. Launch CPU measured 100 and 155 ms, cumulative CPU at four seconds measured 110 and 160 ms, and RSS measured 61.42 and 63.13 MiB respectively. The larger slowdown did not repeat. The baseline counted the same folders in 119.20 and 115.55 ms. These short runs do not establish a speed improvement.
+
 ### Launch on AC and battery
 
 We compared `7961e5f` with `ccdc0b2` (release binary SHA-256 prefix `0a15ec61bd98`) on a Core Ultra 5 125H with Fedora 44, Btrfs on NVMe, GTK 4.22.5, Cairo, Adwaita and AT-SPI. Each pair started two fresh processes in alternating order on a running desktop. Load time ends at the full sorted count. RSS and settled CPU were sampled four seconds later. CPU counters advance in 10 ms steps. [Paired measurements](https://github.com/Kochi-Labs/odyssey/pull/203)
@@ -1035,7 +1037,7 @@ bench=target/release/examples/smoke-linux
 
 The timer starts when the harness launches the file manager on a running desktop. It stops when the complete sorted count is accessible. The `--navigation` flag also records the first populated frame and the time to return with **Back**. Omit `--max-load-ms 450` to record timings regardless of duration.
 
-The Rust probe also reports `settled_memory` at four seconds and `return_memory` after scrolling and two more trips up and back. Linux reports private and shared pages in `smaps_rollup`. Proportional set size (PSS) counts each shared page in proportion to the processes using it. Anonymous, file-backed and shared-memory pages from `status` describe the same process by backing type. These groups overlap. Shared memory can include Wayland buffers, and the probe excludes separate compositor and GPU allocations. Missing counters produce `null`. The RSS target still applies to the full resident set.
+The Rust probe also reports `settled_memory` at four seconds and `return_memory` after scrolling and two more trips up and back. Linux reports private and shared pages in `smaps_rollup`. Proportional set size (PSS) counts each shared page in proportion to the processes using it. Anonymous, file-backed and shared-memory pages from `status` describe the same process by backing type. These groups overlap. Shared memory can include Wayland buffers, and the probe excludes separate compositor and GPU allocations. Missing counters produce `null`. The RSS target still applies to the full resident set. Peak measurements use the greater of the kernel high-water mark and every RSS sample observed through that stage. The probe also preserves the raw kernel readings.
 
 To check startup stability, run `"$bench" --stress 1000 --files 1000 target/release/odyssey`. Each fresh process must show the exact visible count, paint the requested folder and exit successfully after closing the only tab. The run stops at the first failure and reports its launch number. The desktop and folder are reused. The JSON keeps count and first-frame samples in launch order and reports the median, nearest-rank p95 and extremes in milliseconds.
 
