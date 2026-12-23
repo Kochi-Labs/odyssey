@@ -2,6 +2,7 @@
 //! with no overwrite and no copy/delete fallback, even across two servers.
 use super::{Item, Journal};
 use crate::transfer::staged::{Staged, Visit};
+use crate::transfer_ui::conflict::Conflict;
 use gtk::{gio, glib, prelude::*};
 use odyssey_core::backend::{Action, Identity};
 use std::path::Path;
@@ -370,21 +371,12 @@ fn describe(file: &gio::File, meta: &gio::FileInfo) -> String {
     format!("{}\n{:?} · {size} · {date}", file.uri(), meta.file_type())
 }
 
-fn conflict(item: &Item, source: &gio::FileInfo, target: &gio::FileInfo) -> String {
-    use gio::FileType::{Directory, Regular};
-    let message = match (source.file_type(), target.file_type()) {
-        (Directory, Directory) => {
-            "Both are folders. Keep Both copies a separate folder without merging."
-        }
-        (Regular, Regular) => {
-            "This destination cannot guarantee a conditional replacement. Keep Both writes a separate file."
-        }
-        _ => "The item types differ or the target is a link. Keep Both uses a separate name.",
-    };
-    format!(
-        "Source {}\nDestination {}\n{message}",
+fn conflict(item: &Item, source: &gio::FileInfo, target: &gio::FileInfo) -> Conflict {
+    Conflict::new(
+        [source.file_type(), target.file_type()],
         describe(&item.source, source),
-        describe(&item.target, target)
+        describe(&item.target, target),
+        item.version.is_some(),
     )
 }
 
@@ -392,7 +384,19 @@ fn conflict(item: &Item, source: &gio::FileInfo, target: &gio::FileInfo) -> Stri
 pub(super) enum Outcome {
     Done,
     Retained,
-    Conflict(String),
+    Conflict(Conflict),
+}
+
+pub(super) fn check_reviewed_parent(item: &Item, parent: &std::fs::File) -> Result<()> {
+    if let Some(held) = &item.reviewed_parent
+        && !crate::transfer::same_file(
+            &held.metadata().map_err(staging_error)?,
+            &parent.metadata().map_err(staging_error)?,
+        )
+    {
+        return Err(error("The download destination changed. Select it again."));
+    }
+    Ok(())
 }
 
 pub(super) fn transfer(
@@ -434,11 +438,17 @@ pub(super) fn transfer(
                     "The destination already exists after an interruption. The transfer may have finished. Compare both locations, then Skip if complete or Discard and select again.",
                 ));
             }
-            // A conflict before the first byte is not an interrupted
-            // transfer. Without a token, allow a new copy under another
-            // name but never turn it into a source-removing move.
-            if item.version.is_none() {
-                item.moving = false;
+            // Only a verified source can be offered an alternate name.
+            // Bind native downloads to the folder present during review.
+            if let Some(path) = parent.path() {
+                use std::os::unix::fs::OpenOptionsExt;
+                let folder = std::fs::File::options()
+                    .read(true)
+                    .custom_flags(libc::O_DIRECTORY | libc::O_PATH)
+                    .open(path)
+                    .map_err(staging_error)?;
+                check_reviewed_parent(item, &folder)?;
+                item.reviewed_parent = Some(std::sync::Arc::new(folder));
             }
             return Ok(Outcome::Conflict(conflict(item, &meta, &existing)));
         }
@@ -508,6 +518,7 @@ pub(super) fn transfer(
         let destination = parent.path().unwrap();
         let (folder, _stage, base, path) = crate::transfer::Stage::download(&destination, None)
             .map_err(|_| error("Could not create a private local staging folder."))?;
+        check_reviewed_parent(item, &folder)?;
         let mut manifest = Staged::new();
         let result = (|| {
             copy_tree(

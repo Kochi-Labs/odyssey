@@ -133,6 +133,15 @@ impl History {
             batch.remove(index);
             if batch.items.is_empty() {
                 stack.remove(position);
+                if position > 0
+                    && let Some(saved) = &inverse
+                {
+                    Batch::advance_permissions(
+                        &mut stack[position - 1],
+                        &original.items[index],
+                        saved,
+                    );
+                }
             }
             self.items -= 1;
         }

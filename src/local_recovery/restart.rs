@@ -104,7 +104,7 @@ impl Journal {
         let Some(record) = self.record.as_mut() else {
             return;
         };
-        if !self.data.starts_with(b"ODL1\x01")
+        if !self.data[self.body_start..].starts_with(b"ODL1\x01")
             || self.data.len() + SIZE > store::MAX_BYTES
             || !source.is_file()
             || !supported(input)
@@ -120,7 +120,7 @@ impl Journal {
         else {
             return;
         };
-        self.data[..4].copy_from_slice(b"ODL2");
+        self.data[self.body_start..][..4].copy_from_slice(b"ODL2");
         for field in fields {
             self.data.extend_from_slice(&field.to_le_bytes());
         }

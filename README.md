@@ -18,6 +18,8 @@ These are medians from ten warm launches per app and folder size **on AC power**
 
 [Current AC and battery results](#launch-on-ac-and-battery) · [Earlier battery results](#battery-performance) · [Browsing 100,000 files](#browsing-100000-files-on-battery) · [Reproduce the measurements](#reproduce-the-measurements)
 
+The [implementation plan](docs/superpowers/plans/2026-12-23-file-manager.md) tracks recovery, performance, desktop workflows and independent testing. See [release evidence](docs/quality-evidence.md) for qualification limits.
+
 ## Run locally
 
 Install a stable Rust toolchain, a C compiler, pkg-config and the GTK4 development headers (`gtk4-devel` on Fedora or `libgtk-4-dev` on Ubuntu).
@@ -385,7 +387,13 @@ To keep a source folder visible while browsing a subfolder, select the subfolder
 
 Press **F3** or choose **Tabs → Split View** to open a second pane at the current folder. Click a pane or press **F6** to switch. The highlighted heading and line above the active pane show where toolbar buttons and file shortcuts apply. Each pane keeps its own selection, filter and navigation history.
 
-Drag files to the other pane and choose **Copy Here** or **Move Here**. Local transfers skip existing names. Network transfers stop for review. Press **F3** again to keep the active pane, or **F4** to browse its folder in Column View. Transfers continue in **Operations** after you close a pane.
+Drag files to the other pane and choose **Copy Here** or **Move Here**. When names collide, local transfers open a review. For a network conflict, open **Operations → Review…**. Press **F3** again to keep the active pane, or **F4** to browse its folder in Column View. Transfers continue in **Operations** after you close a pane.
+
+For two different local folders, choose **More Actions → Panes → Compare Folders…**. The scan includes hidden files in shared subfolders. By default it compares file sizes and modification times. Select **Verify file contents when sizes match** for a byte comparison. You can cancel the scan.
+
+Review the directions and total bytes before choosing **Copy Selected**. Select individual files, one direction, or **Both ways**. Only missing regular files in existing folders are eligible. Odyssey rechecks the source version and destination folder in the copy queue. An occupied name always stays untouched. Compare again to see what remains.
+
+The scan stops at 100,000 combined entries and skips folders below 48 levels. It lists up to 500 exclusions and offers up to 100 copies per pass. Links, special files, missing folders, conflicts and unsupported destinations require manual review. This operation never deletes files or replaces existing copies.
 
 ### Browse a folder hierarchy
 
@@ -456,11 +464,14 @@ Press **Ctrl+Z** to review Undo or **Ctrl+Shift+Z** to review Redo. You can also
 
 | Operation | What Undo does |
 | --- | --- |
+| Change local permissions | Restores the previous mode after confirming the file identity and recorded metadata. Redo reapplies the edit. |
 | New Folder on a supported local filesystem | Moves the empty folder to Trash. Redo restores the same directory and refuses to replace another item. |
 | Rename or Bulk Rename | Restores the previous names in reverse order. Redo reapplies them in the original order. |
 | Queued local copy of a regular file | Moves the unchanged copy to Trash. Redo restores that copy without reading the source again. |
 | Local Cut and Paste or Move Here on the same filesystem | Moves each item back to its original folder. Edits to the same file travel with it. |
 | Move to Trash | Restores the recorded items. Redo sends them back to Trash and records their new Trash entries. |
+
+Permission history covers folders and single-link regular files on supported ext-family, Btrfs and tmpfs filesystems. Remote changes and special mode bits are excluded. Review the octal modes and any increase in access. Later changes can invalidate a receipt. Avoid simultaneous edits because checking and changing a mode are separate operations.
 
 For a queued local copy, Odyssey retains a handle to the published file without keeping it open for writing. Undo and Redo check the file, its parent, timestamps, size, owner, permissions and link count. They refuse a changed file, an extra hard link or an occupied restore name. If Odyssey cannot pin the output, the copy still succeeds and Operations reports the exclusion. Keep the item in Trash if you want to redo the copy. Metadata checks cannot detect every simultaneous edit. If a move to Trash races with a change, inspect both locations before retrying.
 
@@ -490,9 +501,11 @@ For a destination picker, right-click a regular file or a group of files and cho
 
 #### Local copy and move behavior
 
+When an interactive transfer encounters a name collision, compare the source and destination. Choose **Skip**, **Keep Both**, **Use New Name** or **Cancel Batch**. If a network source has no version information, skip or cancel and select it again. Repeat Skip or Keep Both for matching pairs of item types in that batch. Skipped items stay out of local **Retry Failed**. If copying under a different name fails, select the item again. For a cross-drive move under a new name, copy first and verify the destination. Existing folders are never merged by this dialog.
+
 The local copy worker opens the destination folder once per batch. Each regular file uses that same directory handle for the conflict check, staging and publication. Copies of local regular files keep the source modification time to the precision supported by the destination filesystem. Before publication, the worker verifies the byte count for nonzero source sizes and checks the open source again for changes to its size or modification time. If this check or setting the modification time fails, Operations reports the error and the file stays unpublished. These checks depend on filesystem timestamp precision and do not lock out other writers.
 
-Jobs run in submission order. Cancelling a queued job skips it entirely. Cancelling a running job keeps copies already published, discards the unfinished copy and skips the remaining files. If the destination name already exists, Odyssey leaves it untouched, reports that item and continues. Folder copies include hidden items and preserve symlinks without following them. A special file, a folder nested more than 256 levels deep or a destination inside the source prevents publication of that tree. A finished job stays in Operations until you dismiss it.
+Jobs run in submission order. Cancelling a queued job skips it entirely. Cancelling a running job keeps copies already published, discards the unfinished copy and skips the remaining files. If a name becomes occupied after review, publication fails without overwriting it. Folder copies include hidden items and preserve symlinks without following them. A special file, a folder nested more than 256 levels deep or a destination inside the source prevents publication of that tree. A finished job stays in Operations until you dismiss it.
 
 Odyssey publishes each complete file or tree atomically. A move on the same filesystem uses a single rename. Across filesystems, Odyssey checks for source changes and publishes the staged copy before removing the original entries. Cancellation before publication leaves the source intact. On filesystems that require a named temporary file, the destination must allow Odyssey to protect the staging area from other writers. If it cannot, the operation reports the error for that file.
 
@@ -506,11 +519,13 @@ The Rust queue starts a single worker on demand and releases it when the queue d
 
 ### Review an interrupted local job
 
-Open **Operations** with **Ctrl+J** and enable **Keep interruption records** to save the active item of a queued local copy, move, bulk rename or move to Trash. The setting is off by default. It takes effect when the next supported job starts. It adds writes for each item and saves local paths. The network transfer checkpoints described above work independently.
+Open **Operations** with **Ctrl+J** and enable **Keep interruption records** to save the active item and a limited preview of upcoming paths for a queued local copy, move, bulk rename or move to Trash. The setting is off by default. It takes effect when the next supported job starts. It adds writes for each item and saves local paths. The network transfer checkpoints described above work independently.
+
+The review saves up to 32 upcoming items within an 8 KiB limit, including proposed names for bulk renames. Long paths or identity records can reduce this number. The panel shows how much of the remaining selection was recorded. These paths are reminders for manual review and cannot authorize a replay. Ordinary records cover unexpected process exits and may be lost in a power failure.
 
 For a **Cross-drive move** interrupted around publication, inspect the original, destination and staging folder. **Check locations** compares the two parent folders and the two root entries with the saved identifiers. It cannot verify file contents. If the locations match and cleanup has not started, **Keep Both** rechecks the locations and clears only the record. **Decide Later** leaves it available. If cleanup started, inspect individual files on both drives because some originals may already have been removed. Recovery never deletes an original to finish the move.
 
-After an unexpected exit, the warning icon on **File Operations** indicates that there are records to check. Expand a row to see the source, requested destination, total item count and the number of earlier successes and failures. The row also shows the recorded result for the current item and how many items followed it in the queue. **Completed** means the worker reported success. A failure or interruption can leave partial changes. If Odyssey exited before recording the result, it shows **Current item result unknown** even if the file was already published. Inspect both locations and Trash where applicable. Only retry items you have verified still need work. **Dismiss record** removes the record and leaves your files alone. Disabling the preference leaves existing records available.
+After an unexpected exit, the warning icon on **File Operations** indicates that there are records to check. Expand a row to see the source, requested destination, total item count and the number of earlier successes and the combined count of failures and skips. The row also shows the recorded result for the current item and how many items followed it in the queue. **Completed** means the worker reported success. A failure or interruption can leave partial changes. If Odyssey exited before recording the result, it shows **Current item result unknown** even if the file was already published. Inspect both locations and Trash where applicable. Only retry items you have verified still need work. **Dismiss record** removes the record and leaves your files alone. Disabling the preference leaves existing records available.
 
 Only copies with an unknown result and a verified regular file can offer a restart. Completed and failed items stay review-only, even if a destination later disappears. To start over, expand an eligible record and choose **Restart copy from beginning**. This queues a complete new copy. It checks the source version and destination folder again and refuses to overwrite an existing name. Inspect the result in Operations before dismissing the old record. Restart never removes the original, reuses a partial copy or continues the rest of the selection.
 

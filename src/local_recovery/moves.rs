@@ -15,7 +15,7 @@ const READY: u8 = 1;
 const CLEANING: u8 = 2;
 const UUID: usize = 36;
 const WORDS: usize = 4 * 4;
-const SIZE: usize = UUID + WORDS * 8 + 1;
+pub(super) const SIZE: usize = UUID + WORDS * 8 + 1;
 
 fn identity(meta: &Metadata) -> [u64; 4] {
     let born = meta
@@ -37,7 +37,7 @@ pub(crate) struct MoveReview {
 }
 
 impl MoveReview {
-    pub(super) fn decode(bytes: &[u8]) -> Option<(&[u8], Self)> {
+    pub(super) fn decode<'a>(revision: &[u8], bytes: &'a [u8]) -> Option<(&'a [u8], Self)> {
         let (body, proof) = bytes.split_at_checked(bytes.len().checked_sub(SIZE)?)?;
         let id = std::str::from_utf8(&proof[..UUID]).ok()?;
         if id.contains('\0') || !gtk::glib::uuid_string_is_valid(id) {
@@ -53,7 +53,7 @@ impl MoveReview {
             Self {
                 cleaning,
                 id: id.to_owned(),
-                revision: bytes.to_vec(),
+                revision: revision.to_vec(),
             },
         ))
     }
@@ -116,7 +116,7 @@ impl Journal {
     pub(crate) fn preflight_move(&self) -> io::Result<()> {
         if self.root.is_some()
             && (self.record.is_none()
-                || !self.data.starts_with(b"ODL1\x02")
+                || !self.data[self.body_start..].starts_with(b"ODL1\x02")
                 || self.data.len() + SIZE > super::store::MAX_BYTES)
         {
             return Err(io::Error::other(
@@ -143,7 +143,7 @@ impl Journal {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let mut bytes = self.data.clone();
-        bytes[..4].copy_from_slice(b"ODL3");
+        bytes[self.body_start..][..4].copy_from_slice(b"ODL3");
         bytes.extend_from_slice(id.as_bytes());
         for item in [
             &source_parent.metadata()?,
@@ -241,7 +241,7 @@ mod tests {
     #[test]
     fn malformed_move_trailers_are_never_accepted() {
         for n in 0..=SIZE + 4 {
-            assert!(MoveReview::decode(&vec![0; n]).is_none());
+            assert!(MoveReview::decode(&[], &vec![0; n]).is_none());
         }
     }
 

@@ -222,9 +222,12 @@ fn confirm_remote(page: &Rc<Page>, uri: &str, request: RemoteRequest) {
                 if let Some(page) = page.upgrade() {
                     match request {
                         RemoteRequest::Reveal(names) => after_load(&page, names),
-                        RemoteRequest::Properties => {
-                            crate::inspect::properties(&page.list, &page.directory, target)
-                        }
+                        RemoteRequest::Properties => crate::inspect::properties(
+                            &page.list,
+                            &page.directory,
+                            target,
+                            page.view.jobs(),
+                        ),
                         RemoteRequest::Browse => unreachable!(),
                     }
                 }
@@ -269,7 +272,7 @@ fn register(
                 );
                 if properties {
                     let page = tabs.initial_page();
-                    crate::inspect::properties(&page.list, &page.directory, file);
+                    crate::inspect::properties(&page.list, &page.directory, file, &jobs);
                 } else if !names.is_empty() {
                     after_load(&tabs.initial_page(), names);
                 }

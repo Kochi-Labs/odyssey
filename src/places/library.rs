@@ -207,6 +207,7 @@ pub(crate) fn install(
     window: &gtk::ApplicationWindow,
     actions: &gio::SimpleActionGroup,
     directory: &crate::Directory,
+    jobs: &crate::jobs::Jobs,
     reveal: impl Fn(&gio::File) + 'static,
     content_host: &gtk::Box,
     show_library: impl Fn(Option<gtk::ListView>) + 'static,
@@ -295,6 +296,8 @@ pub(crate) fn install(
         }
     ));
     let update = glib::clone!(
+        #[strong]
+        jobs,
         #[weak]
         window,
         #[weak]
@@ -310,7 +313,7 @@ pub(crate) fn install(
                 content_host.remove(&panel.widget);
             }
             if let Some(place) = next {
-                let panel = open_view(&window, directory, place, reveal.clone(), &actions);
+                let panel = open_view(&window, directory, place, reveal.clone(), &actions, &jobs);
                 content_host.append(&panel.widget);
                 let list = panel.list.clone();
                 active.replace(Some(panel));
@@ -649,6 +652,7 @@ fn open_view(
     place: Place,
     reveal: Rc<dyn Fn(&gio::File)>,
     actions: &gio::SimpleActionGroup,
+    jobs: &crate::jobs::Jobs,
 ) -> Panel {
     let content = gtk::Box::builder()
         .name("odyssey-library")
@@ -864,6 +868,7 @@ fn open_view(
                 parent,
                 directory,
                 &list,
+                jobs,
                 [&open, &show, &copy, &forget],
             ),
         );

@@ -211,11 +211,12 @@ pub(super) fn transfer(
     let target = item.target.path().unwrap();
     let total = meta.size() as u64;
     let saved = journal.checkpoint();
-    let (_parent, mut stage, base, path) = Stage::download(
+    let (parent, mut stage, base, path) = Stage::download(
         target.parent().unwrap(),
         saved.as_ref().map(|d| d.id.as_str()),
     )
     .map_err(|_| error("Cannot open the private download folder."))?;
+    super::copy::check_reviewed_parent(item, &parent)?;
     if let Some(d) = &saved
         && (d.target != target || d.offset > total || identity(&base, &path) != Some(d.identity))
     {

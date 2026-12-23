@@ -113,8 +113,13 @@ pub(super) fn install(
                     .and_then(|f| f.path())
                     .ok_or_else(|| "Choose a folder on the local filesystem.".to_owned())
                     .and_then(|destination| {
-                        jobs.enqueue_transfer(files, destination, crate::transfer::Action::Copy)
-                            .map_err(|e| e.to_string())
+                        jobs.enqueue_guarded_transfer(
+                            files,
+                            destination,
+                            crate::transfer::Action::Copy,
+                            crate::transfer::DestinationGuard::interactive(window.upcast_ref()),
+                        )
+                        .map_err(|e| e.to_string())
                     });
                 match result {
                     Ok(_) => {
@@ -390,6 +395,14 @@ impl JobRow {
             "{state} · {} of {} {verb} · {} failed",
             snapshot.completed, snapshot.total, snapshot.failed,
         );
+        if snapshot.skipped > 0 {
+            use std::fmt::Write;
+            let _ = write!(
+                message,
+                "\n{} skipped during conflict review",
+                snapshot.skipped
+            );
+        }
         if snapshot.undo_omitted > 0 {
             use std::fmt::Write;
             let _ = write!(message, "\nExcluded from Undo: {}", snapshot.undo_omitted);
@@ -399,7 +412,10 @@ impl JobRow {
         }
         if snapshot.cancelled && matches!(snapshot.operation, Operation::CopyTo(_)) {
             let skipped = snapshot.total.saturating_sub(
-                snapshot.completed + snapshot.failed + usize::from(snapshot.interrupted_copy),
+                snapshot.completed
+                    + snapshot.failed
+                    + snapshot.skipped
+                    + usize::from(snapshot.interrupted_copy),
             );
             if skipped > 0 {
                 use std::fmt::Write;
@@ -445,8 +461,13 @@ impl JobRow {
                 (false, _) => "Retry Failed",
             });
         }
-        self.failed.set(snapshot.failed);
-        self.failures.set_visible(snapshot.failed != 0);
+        self.failed.set(snapshot.failed + snapshot.skipped);
+        self.failures.set_visible(self.failed.get() != 0);
+        self.failures.set_label(if snapshot.skipped > 0 {
+            "View Details"
+        } else {
+            "View Errors"
+        });
     }
 }
 

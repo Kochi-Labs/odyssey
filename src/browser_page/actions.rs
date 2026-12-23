@@ -259,6 +259,7 @@ impl PageSetup<'_> {
             self.window,
             &self.actions,
             &self.directory,
+            self.jobs,
             reveal_file,
             &layout.body,
             glib::clone!(

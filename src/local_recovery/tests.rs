@@ -122,9 +122,15 @@ fn queue_exit_after_publication_never_replays_completed_moves() {
         assert!(!enabled());
         set_enabled(true).unwrap();
         let jobs = crate::jobs::Jobs::with_user_preferences();
-        let paths = ["one", "conflict", "last", "unvisited"].map(|name| dir.join(name));
+        // Trigger the same exit between the third and fourth transfers. The
+        // worker may resolve up to LIMIT later names before starting an item.
+        let mut paths = ["one", "conflict", "last", "unvisited"]
+            .map(|name| dir.join(name))
+            .to_vec();
+        paths.extend((1..queue::LIMIT).map(|n| dir.join(format!("unvisited-{n}"))));
+        paths.push(dir.join("beyond-snapshot"));
         let queue = paths.into_iter().inspect(|path| {
-            if path.ends_with("unvisited") {
+            if path.ends_with("beyond-snapshot") {
                 std::process::exit(73);
             }
         });
@@ -161,7 +167,17 @@ fn queue_exit_after_publication_never_replays_completed_moves() {
     let state = dir.join("state/odyssey/local");
     let record = load_at(&state).unwrap().pop().unwrap();
     assert_eq!(record.operation, "Move");
-    assert_eq!((record.completed, record.failed, record.total), (1, 1, 4));
+    assert_eq!(
+        (record.completed, record.failed, record.total),
+        (1, 1, 4 + queue::LIMIT)
+    );
+    assert_eq!(record.pending.len(), queue::LIMIT);
+    assert_eq!(record.pending[0].source, dir.join("unvisited"));
+    assert_eq!(
+        record.pending.last().unwrap().source,
+        dir.join(format!("unvisited-{}", queue::LIMIT - 1))
+    );
+    assert!(!record.can_restart());
     assert_eq!(record.outcome, Outcome::Completed);
     assert_eq!(record.source, dir.join("last"));
     assert_eq!(record.target, Some(dir.join("out/last")));
