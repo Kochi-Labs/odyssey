@@ -39,6 +39,12 @@ fn invalid() -> io::Error {
     io::Error::other("Invalid sync history. Review the saved pair.")
 }
 impl History {
+    pub fn recent(&self) -> recent::Recent {
+        recent::Recent::load(&self.path, self.reverse).unwrap_or_default()
+    }
+    pub fn save_recent(&self, log: &recent::Recent) -> Result<()> {
+        log.save(&self.path, self.reverse)
+    }
     pub fn load(dir: &Path, uris: &[String; 2]) -> Result<(Self, File)> {
         let name = key(uris);
         let lock = File::options()

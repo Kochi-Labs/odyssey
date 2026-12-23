@@ -27,7 +27,8 @@ const PLACES: &[(&str, &str)] = &[
     ("trash", "Trash"),
     ("connect", "Connect to Server"),
     ("tags", "Tags"),
-    ("tree", "Folder Tree"),
+    RETIRED, // Former Folder Tree button. The tree is now a menu action.
+    ("storage", "Drive Storage"),
 ];
 // Keep these IDs stable in the v1 file. The first four controls are supplied
 // by the page because their commands and menus depend on its selection.
@@ -148,7 +149,7 @@ fn customize_controls_apply_cancel_and_reset() {
             );
             let sidebar = find(root, &|b: &gtk::Box| b.has_css_class("odyssey-sidebar")).unwrap();
             let dialog = open("win.customize-sidebar");
-            for retired in ["iCloud Drive", "AirDrop"] {
+            for retired in ["iCloud Drive", "AirDrop", "Folder Tree"] {
                 assert!(
                     find(dialog.upcast_ref(), &|c: &gtk::CheckButton| {
                         c.label().as_deref() == Some(retired)
@@ -156,12 +157,16 @@ fn customize_controls_apply_cancel_and_reset() {
                     .is_none()
                 );
             }
+            let storage = sidebar.last_child().unwrap();
+            assert!(storage.get_visible());
+            toggle(&dialog, "Drive Storage");
             toggle(&dialog, "Tags");
             find(dialog.upcast_ref(), &|_: &gtk::DropDown| true)
                 .unwrap()
                 .set_selected(2);
             apply(dialog);
             assert_eq!(sidebar.width_request(), 232);
+            assert!(!storage.get_visible());
             assert!(
                 !find(sidebar.upcast_ref(), &|l: &gtk::Label| l.text() == "Tags")
                     .unwrap()
@@ -178,6 +183,7 @@ fn customize_controls_apply_cancel_and_reset() {
                 apply(dialog);
             }
             assert_eq!(CURRENT.get(), Settings::default());
+            assert!(storage.get_visible());
             assert!(share.get_visible() && !refresh.get_visible());
             window.close();
         },
@@ -358,6 +364,10 @@ fn context(widget: &gtk::Box, sidebar: bool) {
         gesture.set_state(gtk::EventSequenceState::Claimed);
         let menu = gio::Menu::new();
         if sidebar {
+            menu.append(
+                Some(&crate::i18n::tr("Folder Tree")),
+                Some("win.folder-tree"),
+            );
             menu.append(Some("Customize Sidebar…"), Some("win.customize-sidebar"));
             menu.append(Some("Hide Sidebar"), Some("win.toggle-places"));
         } else {
@@ -449,7 +459,7 @@ impl Editor {
                 }
                 let (_, name) = place;
                 let slot = checks.len() as i32;
-                let button = check(i + FIRST_PLACE, name, &mut checks);
+                let button = check(i + FIRST_PLACE, &crate::i18n::tr(name), &mut checks);
                 grid.attach(&button, slot / 8, slot % 8, 1, 1);
             }
             content.append(&grid);

@@ -71,16 +71,28 @@ async fn run(parent: &gtk::Window) -> io::Result<()> {
                         .file()
                         .and_then(local_source)
                         .ok_or(io::ErrorKind::Unsupported)?;
+                    let incoming = worker(move || manifest::Incoming::read(&path)).await?;
+                    if !parent.is_visible()
+                        || !review_import(
+                            parent,
+                            incoming.pack(),
+                            pack.as_ref()
+                                .filter(|_| response == gtk::ResponseType::Other(3)),
+                        )
+                        .await
+                    {
+                        continue;
+                    }
                     worker(move || {
                         let root = glib::user_config_dir();
                         if response == gtk::ResponseType::Other(3) {
                             manifest::change(
                                 &root,
                                 &pack.ok_or(io::ErrorKind::InvalidInput)?,
-                                Change::Update(path),
+                                Change::Update(Box::new(incoming)),
                             )
                         } else {
-                            manifest::import(&root, &path)
+                            manifest::import(&root, incoming)
                         }
                     })
                     .await?;
@@ -102,6 +114,70 @@ async fn run(parent: &gtk::Window) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+async fn review_import(parent: &gtk::Window, pack: &Pack, previous: Option<&Pack>) -> bool {
+    let dialog = gtk::Dialog::builder()
+        .title(tr("Review action pack"))
+        .transient_for(parent)
+        .destroy_with_parent(true)
+        .modal(true)
+        .default_width(480)
+        .default_height(350)
+        .build();
+    let area = dialog.content_area();
+    for edge in ["margin-start", "margin-end", "margin-top", "margin-bottom"] {
+        area.set_property(edge, 12);
+    }
+    area.set_spacing(10);
+    let matches = previous.is_none_or(|old| old.id == pack.id);
+    let notice = if matches {
+        tr("This pack will stay disabled until you enable it.")
+    } else {
+        tr("Choose a pack with the same ID to update it.")
+    };
+    area.append(
+        &gtk::Label::builder()
+            .label(notice)
+            .wrap(true)
+            .xalign(0.)
+            .build(),
+    );
+    let text = gtk::TextView::builder()
+        .editable(false)
+        .monospace(true)
+        .wrap_mode(gtk::WrapMode::Char)
+        .build();
+    crate::accessibility::set_label(text.upcast_ref(), &tr("Review action pack"));
+    let mut review = format!(
+        "{}\n{}{}",
+        pack.action.label,
+        pack.summary(),
+        describe(&pack.action, "")
+    );
+    if let Some(old) = previous {
+        review.push_str(&format!(
+            "\n—— {} ——\n{}{}",
+            tr("Installed version"),
+            old.summary(),
+            describe(&old.action, "")
+        ));
+    }
+    text.buffer().set_text(&review);
+    area.append(
+        &gtk::ScrolledWindow::builder()
+            .child(&text)
+            .vexpand(true)
+            .build(),
+    );
+    dialog.add_button(&tr("Cancel"), gtk::ResponseType::Cancel);
+    dialog
+        .add_button(&tr("Import"), gtk::ResponseType::Accept)
+        .set_sensitive(matches);
+    dialog.set_default_response(gtk::ResponseType::Cancel);
+    let response = dialog.run_future().await;
+    dialog.close();
+    matches && parent.is_visible() && response == gtk::ResponseType::Accept
 }
 
 async fn choose(parent: &gtk::Window, packs: Vec<Pack>) -> (gtk::ResponseType, Option<Pack>) {
@@ -155,6 +231,7 @@ async fn choose(parent: &gtk::Window, packs: Vec<Pack>) -> (gtk::ResponseType, O
             .monospace(true)
             .wrap_mode(gtk::WrapMode::Char)
             .build();
+        crate::accessibility::set_label(text.upcast_ref(), &tr("Action packs"));
         area.append(
             &gtk::ScrolledWindow::builder()
                 .vexpand(true)

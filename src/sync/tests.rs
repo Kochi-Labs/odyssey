@@ -193,6 +193,14 @@ fn edits_conflicts_and_deletions_are_recoverable() {
             assert_eq!(auto.changes[0].action, Action::Trash(1));
             auto.apply(&p.c).unwrap();
             assert!(!p.right.join("note").exists());
+            {
+                let preview = p.scan(Mode::Safe).unwrap();
+                let mut records = preview.recent.iter();
+                assert_eq!(records.next().unwrap().action, Action::Trash(1));
+                let replacement = records.next().unwrap();
+                assert_eq!(replacement.action, Action::Copy(1));
+                assert!(replacement.replace);
+            }
             let versions = trash
                 .join("files")
                 .read_dir()
@@ -205,4 +213,95 @@ fn edits_conflicts_and_deletions_are_recoverable() {
             assert_eq!(p.sync(), 0);
         },
     );
+}
+
+#[test]
+fn cancelled_or_failed_run_reports_only_verified_changes_and_keeps_skipped_deletions_pending() {
+    let p = Pair::new();
+    p.seed();
+    fs::write(p.left.join("a"), b"copy me").unwrap();
+    fs::write(p.left.join("b"), b"before").unwrap();
+    fs::remove_file(p.left.join("note")).unwrap();
+    let plan = p.scan(Mode::Safe).unwrap();
+    fs::write(p.left.join("b"), b"after").unwrap();
+    assert!(plan.apply(&p.c).is_err());
+    assert!(p.right.join("a").exists());
+    assert!(!p.right.join("b").exists());
+
+    let plan = p.scan(Mode::Safe).unwrap();
+    let latest = plan.recent.iter().next().unwrap();
+    assert_eq!(latest.path, Path::new("a"));
+    assert_eq!(latest.action, Action::Copy(0));
+    assert_eq!(plan.recent.iter().count(), 2);
+    assert_eq!(plan.changes.last().unwrap().action, Action::Conflict);
+    assert_eq!(plan.apply(&p.c).unwrap(), 1);
+    assert!(p.scan(Mode::Automatic).is_err());
+    let mut preview = p.scan(Mode::Safe).unwrap();
+    assert!(preview.interrupted);
+    assert_eq!(preview.changes[0].action, Action::Conflict);
+    preview.changes[0].action = preview.changes[0].prefer(1);
+    assert_eq!(preview.apply(&p.c).unwrap(), 1);
+    assert_eq!(fs::read(p.left.join("note")).unwrap(), b"first");
+    assert!(!p.scan(Mode::Automatic).unwrap().interrupted);
+}
+
+#[test]
+fn activity_is_bounded_reorients_with_the_pair_and_never_drives_changes() {
+    let p = Pair::new();
+    for i in 0..48 {
+        fs::write(p.left.join(format!("x{i:02}")), b"ok").unwrap();
+    }
+    let raw = std::ffi::OsStr::from_bytes(b"z\n\xff");
+    fs::write(p.left.join(raw), b"raw").unwrap();
+    assert_eq!(p.sync(), 49);
+    let mut uris = p.uris();
+    uris.reverse();
+    let plan = Plan::at(uris, Mode::Safe, &p.c, &p.state).unwrap();
+    assert_eq!(plan.recent.iter().count(), 40);
+    let latest = plan.recent.iter().next().unwrap();
+    assert_eq!(latest.path, Path::new(raw));
+    assert_eq!(latest.action, Action::Copy(1));
+    assert!(!latest.replace);
+    drop(plan);
+    let path = p.state.join(format!("{}.recent", key(&p.uris())));
+    assert_eq!(path.metadata().unwrap().mode() & 0o077, 0);
+    for bad in [b"C1../private\0".as_slice(), b"T1abc", b"C2name\0"] {
+        fs::write(&path, bad).unwrap();
+        let plan = p.scan(Mode::Safe).unwrap();
+        assert_eq!(plan.recent.iter().count(), 0);
+        assert!(plan.changes.is_empty());
+    }
+}
+
+#[test]
+fn retained_backup_is_prioritized_but_never_applied() {
+    let p = Pair::new();
+    p.seed();
+    let plan = p.scan(Mode::Safe).unwrap();
+    plan.history.begin().unwrap();
+    drop(plan);
+    let backup = ".odyssey-backup-unique";
+    fs::write(p.right.join(backup), b"earlier").unwrap();
+    fs::write(p.left.join(".another"), b"current").unwrap();
+    let plan = p.scan(Mode::Safe).unwrap();
+    assert!(plan.changes[0].possible_backup());
+    assert_eq!(plan.changes[0].present, [false, true]);
+    assert_eq!(plan.changes[0].action, Action::Blocked);
+    assert_eq!(plan.apply(&p.c).unwrap(), 1);
+    assert_eq!(fs::read(p.right.join(backup)).unwrap(), b"earlier");
+    assert!(!p.left.join(backup).exists());
+}
+
+#[test]
+fn cancellation_during_apply_keeps_its_type_without_hiding_other_path_errors() {
+    let p = Pair::new();
+    fs::write(p.left.join("note"), b"v1").unwrap();
+    let plan = p.scan(Mode::Safe).unwrap();
+    let failure = plan.changes[0].with_path(io::Error::other("backup at .odyssey-backup-321"));
+    assert!(!cancellation(&failure));
+    assert!(failure.to_string().contains("note"));
+    assert!(failure.to_string().contains(".odyssey-backup-321"));
+    p.c.cancel();
+    assert!(cancellation(&plan.apply(&p.c).unwrap_err()));
+    assert!(!p.right.join("note").exists());
 }

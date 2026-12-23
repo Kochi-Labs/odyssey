@@ -622,6 +622,24 @@ msgid_plural "Counting… {count} items"
 msgstr[0] "Comptage… {count} élément"
 msgstr[1] "Comptage… {count} éléments"
 
+msgid "Folder Tree"
+msgstr "Arborescence des dossiers"
+
+msgid "Plugins…"
+msgstr "Extensions…"
+
+msgid "Drive Storage"
+msgstr "Espace disque"
+
+msgid "Total"
+msgstr "Total"
+
+msgid "Used"
+msgstr "Utilisé"
+
+msgid "Free"
+msgstr "Libre"
+
 msgid "Show Status Bar"
 msgstr "Afficher la barre d’état"
 
@@ -997,3 +1015,96 @@ msgstr "Continuer en arrière-plan et envoyer les prochaines suppressions à la 
 
 msgid "Apply sync changes?"
 msgstr "Appliquer les modifications ?"
+
+msgid "Choose a destination, then Connect."
+msgstr "Choisissez une destination, puis cliquez sur Connexion."
+
+msgid "Choose a pack with the same ID to update it."
+msgstr "Choisissez un paquet de même identifiant pour le mettre à jour."
+
+msgid "Connect to Server"
+msgstr "Connexion au serveur"
+
+msgid "Connect"
+msgstr "Connexion"
+
+msgid "Discovery stopped."
+msgstr "Recherche arrêtée."
+
+msgid "Enter a folder path or an sftp://, smb://, dav:// or davs:// address with a host."
+msgstr "Saisissez un chemin de dossier ou une adresse sftp://, smb://, dav:// ou davs:// avec un hôte."
+
+msgid "Enter a port from 1 to 65535."
+msgstr "Saisissez un port entre 1 et 65535."
+
+msgid "Enter a server name, IP address or full URI."
+msgstr "Saisissez un nom de serveur, une adresse IP ou un URI complet."
+
+msgid "Installed version"
+msgstr "Version installée"
+
+msgid "Looking for servers…"
+msgstr "Recherche de serveurs…"
+
+msgid "Manage Saved Passwords"
+msgstr "Gérer les mots de passe enregistrés"
+
+msgid "Network discovery unavailable. Enter a server address above."
+msgstr "Découverte réseau indisponible. Saisissez une adresse de serveur ci-dessus."
+
+msgid "No new servers found."
+msgstr "Aucun nouveau serveur trouvé."
+
+msgid "Omit passwords, queries and fragments. Sign in when prompted."
+msgstr "Omettez les mots de passe, les requêtes et les fragments. Identifiez-vous à la demande."
+
+msgid "Open your desktop keyring to remove passwords"
+msgstr "Ouvrez le trousseau de clés du bureau pour supprimer des mots de passe"
+
+msgid "P_ort (optional)"
+msgstr "P_ort (facultatif)"
+
+msgid "Possible backup or partial copy · Press Ctrl+H to inspect"
+msgstr "Sauvegarde possible ou copie partielle · Appuyez sur Ctrl+H pour vérifier"
+
+msgid "Recent sync activity"
+msgstr "Synchronisations récentes"
+
+msgid "Review action pack"
+msgstr "Examiner le paquet d’actions"
+
+msgid "Scaled preview"
+msgstr "Aperçu redimensionné"
+
+msgid "Select WebDAV (HTTPS) for an HTTPS server address."
+msgstr "Sélectionnez WebDAV (HTTPS) pour une adresse de serveur HTTPS."
+
+msgid "Server address"
+msgstr "Adresse du serveur"
+
+msgid "Showing the first 128 destinations."
+msgstr "Affichage des 128 premières destinations."
+
+msgid "This pack will stay disabled until you enable it."
+msgstr "Ce paquet restera désactivé jusqu’à son activation."
+
+msgid "Up to 40 completed changes. A crash can leave gaps. Check Trash for earlier versions."
+msgstr "Jusqu’à 40 modifications effectuées. Des entrées peuvent manquer après un plantage. Vérifiez si la corbeille contient des versions antérieures."
+
+msgid "_Account (optional)"
+msgstr "_Compte (facultatif)"
+
+msgid "_Discover Servers"
+msgstr "_Découvrir les serveurs"
+
+msgid "_Host or URI"
+msgstr "_Hôte ou URI"
+
+msgid "_Protocol"
+msgstr "_Protocole"
+
+msgid "_Refresh Servers"
+msgstr "_Actualiser les serveurs"
+
+msgid "_Share or directory"
+msgstr "Par_tage ou dossier"

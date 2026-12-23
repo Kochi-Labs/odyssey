@@ -135,14 +135,15 @@ window.dialog, window.dialog headerbar, popover.background > contents, popover.b
     background: @od_panel;
     color: @od_ink;
 }
-popover.menu modelbutton.flat > * { color: inherit; }
+popover.menu modelbutton.flat > *, window.dialog list.od-picker row:selected label,
+window.dialog searchentry > text { color: inherit; }
 popover.menu modelbutton.flat:hover:not(:disabled),
 popover.menu modelbutton.flat:focus-visible:not(:disabled) {
     background: @od_selected;
     color: white;
 }
 gridview.view, listview.view, treeview.view, textview, textview > text,
-list:not(.odyssey-bookmarks), entry {
+list:not(.odyssey-bookmarks), entry, window.dialog searchentry {
     color: @od_ink;
     background-color: @od_surface;
 }
@@ -171,7 +172,7 @@ window.dialog button.text-button *, popover button.text-button * {
     color: inherit;
 }
 window.dialog button:disabled, popover button:disabled { opacity: 0.52; }
-dropdown popover listview > row:selected {
+dropdown popover listview > row:selected, window.dialog list.od-picker row:selected {
     color: white;
     background: @od_selected;
 }
@@ -269,13 +270,24 @@ dropdown popover listview > row:selected {
     background: @od_selected;
     color: white;
 }
-popover.menu modelbutton accelerator { margin-left: 18px; color: inherit; opacity: 0.72; }
+popover.menu modelbutton accelerator { color: inherit; opacity: 0.82; }
+popover.menu modelbutton accelerator:dir(ltr) { margin-left: 18px; }
+popover.menu modelbutton accelerator:dir(rtl) { margin-right: 18px; }
 popover.menu separator { margin: 4px 7px; background: @od_line; min-height: 1px; }
 window.dialog, window.dialog headerbar {
     background: @od_panel;
     color: @od_ink;
 }
 window.dialog headerbar { border-bottom: 1px solid @od_line; box-shadow: none; }
+window.dialog list.od-picker { padding: 4px; border-radius: 9px; }
+window.dialog list.od-picker row { border-radius: 6px; }
+window.dialog list.od-picker row:selected .dim-label { opacity: 0.9; }
+window.dialog list.od-picker row:focus-visible,
+window.dialog button:focus-visible, window.dialog checkbutton:focus-visible,
+popover button:focus-visible, popover checkbutton:focus-visible {
+    outline: 2px solid currentColor;
+    outline-offset: -2px;
+}
 window.dialog entry, window.dialog dropdown > button, window.dialog button,
 popover:not(.menu) entry, popover:not(.menu) button { border-radius: 7px; }
 window.dialog .dialog-action-area > button {
@@ -413,6 +425,20 @@ button.odyssey-place.odyssey-unavailable { opacity: 0.52; }
 .od-tint-sidebar:not(.od-strong) .odyssey-sidebar {
     background: linear-gradient(to bottom, mix(@od_rail, @od_selected, 0.14), mix(@od_rail, @od_selected, 0.05));
 }
+.odyssey-storage {
+    padding: 10px 14px 12px;
+    border-top: 1px solid @od_line;
+    color: @od_ink;
+    font-size: 0.92em;
+}
+.odyssey-storage progressbar { margin-top: 5px; }
+.odyssey-storage trough, .odyssey-storage progress {
+    min-width: 0;
+    min-height: 5px;
+    border-radius: 4px;
+    background: @od_line;
+}
+.odyssey-storage progress { background: @od_accent; }
 .odyssey-bookmarks { background: transparent; }
 .odyssey-bookmarks > row { padding: 0; }
 .odyssey-section-label {
@@ -424,7 +450,7 @@ button.odyssey-place.odyssey-unavailable { opacity: 0.52; }
     font-weight: bold;
     color: alpha(@od_ink, 0.80);
 }
-button.odyssey-place, button.odyssey-tool, button.odyssey-tree-toggle,
+button.odyssey-place, button.odyssey-tool,
 .odyssey-toolbar menubutton > button, .odyssey-footer menubutton > button {
     background: transparent;
     color: @od_ink;
@@ -438,7 +464,7 @@ button.odyssey-place {
     font-size: 1em;
     min-height: 20px;
 }
-button.odyssey-place:hover, button.odyssey-tool:hover, button.odyssey-tree-toggle:hover,
+button.odyssey-place:hover, button.odyssey-tool:hover,
 .odyssey-toolbar menubutton > button:hover, .odyssey-footer menubutton > button:hover {
     background: @od_soft;
 }
@@ -447,7 +473,7 @@ button.odyssey-place.current {
     color: @od_ink;
     font-weight: bold;
 }
-button.odyssey-tool:checked, button.odyssey-tree-toggle:checked,
+button.odyssey-tool:checked,
 .odyssey-toolbar menubutton > button:checked, .odyssey-footer menubutton > button:checked {
     color: @od_ink;
     background: alpha(@od_accent, 0.17);
@@ -551,7 +577,7 @@ listview.odyssey-list > row:selected {
 .odyssey-main gridview > child:selected .od-grid-name { color: white; background: @od_selected; }
 listview.odyssey-list > row:focus-visible, .odyssey-main gridview > child:focus-visible,
 button.odyssey-tool:focus-visible, button.odyssey-place:focus-visible,
-button.odyssey-tree-toggle:focus-visible, .odyssey-file-headings > button:focus-visible,
+.odyssey-file-headings > button:focus-visible,
 .odyssey-toolbar menubutton > button:focus-visible, .odyssey-footer menubutton > button:focus-visible {
     outline: 2px solid currentColor;
     outline-offset: -2px;

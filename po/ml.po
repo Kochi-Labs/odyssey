@@ -622,6 +622,24 @@ msgid_plural "Counting… {count} items"
 msgstr[0] "എണ്ണുന്നു… {count} ഇനം"
 msgstr[1] "എണ്ണുന്നു… {count} ഇനങ്ങൾ"
 
+msgid "Folder Tree"
+msgstr "ഫോൾഡർ ട്രീ"
+
+msgid "Plugins…"
+msgstr "പ്ലഗിനുകൾ…"
+
+msgid "Drive Storage"
+msgstr "ഡ്രൈവിലെ സംഭരണ സ്ഥലം"
+
+msgid "Total"
+msgstr "ആകെ"
+
+msgid "Used"
+msgstr "ഉപയോഗിച്ചത്"
+
+msgid "Free"
+msgstr "ലഭ്യം"
+
 msgid "Show Status Bar"
 msgstr "സ്ഥിതിപ്പട്ടി കാണിക്കുക"
 
@@ -997,3 +1015,96 @@ msgstr "പശ്ചാത്തലത്തിൽ തുടരുക. ഇനി
 
 msgid "Apply sync changes?"
 msgstr "സമന്വയ മാറ്റങ്ങൾ പ്രയോഗിക്കണോ?"
+
+msgid "Choose a destination, then Connect."
+msgstr "ലക്ഷ്യസ്ഥാനം തിരഞ്ഞെടുത്ത ശേഷം ബന്ധിപ്പിക്കുക അമർത്തുക."
+
+msgid "Choose a pack with the same ID to update it."
+msgstr "പുതുക്കാൻ ഒരേ ഐഡിയുള്ള പാക്ക് തിരഞ്ഞെടുക്കുക."
+
+msgid "Connect to Server"
+msgstr "സെർവറുമായി ബന്ധിപ്പിക്കുക"
+
+msgid "Connect"
+msgstr "ബന്ധിപ്പിക്കുക"
+
+msgid "Discovery stopped."
+msgstr "തിരയൽ നിർത്തി."
+
+msgid "Enter a folder path or an sftp://, smb://, dav:// or davs:// address with a host."
+msgstr "ഫോൾഡറിന്റെ പാതയോ ഹോസ്റ്റ് ഉൾപ്പെടുന്ന sftp://, smb://, dav:// അല്ലെങ്കിൽ davs:// വിലാസമോ നൽകുക."
+
+msgid "Enter a port from 1 to 65535."
+msgstr "1 മുതൽ 65535 വരെയുള്ള പോർട്ട് നൽകുക."
+
+msgid "Enter a server name, IP address or full URI."
+msgstr "സെർവറിന്റെ പേരോ ഐപി വിലാസമോ പൂർണ്ണമായ URI യോ നൽകുക."
+
+msgid "Installed version"
+msgstr "ഇൻസ്റ്റാൾ ചെയ്ത പതിപ്പ്"
+
+msgid "Looking for servers…"
+msgstr "സെർവറുകൾ തിരയുന്നു…"
+
+msgid "Manage Saved Passwords"
+msgstr "സൂക്ഷിച്ച പാസ്‌വേഡുകൾ കൈകാര്യം ചെയ്യുക"
+
+msgid "Network discovery unavailable. Enter a server address above."
+msgstr "നെറ്റ്‌വർക്കിൽ തിരയാനാവില്ല. മുകളിൽ സെർവർ വിലാസം നൽകുക."
+
+msgid "No new servers found."
+msgstr "പുതിയ സെർവറുകളൊന്നും കണ്ടെത്തിയില്ല."
+
+msgid "Omit passwords, queries and fragments. Sign in when prompted."
+msgstr "പാസ്‌വേഡുകളും ക്വറികളും ഫ്രാഗ്‌മെന്റുകളും ഒഴിവാക്കുക. ആവശ്യപ്പെടുമ്പോൾ പ്രവേശിക്കുക."
+
+msgid "Open your desktop keyring to remove passwords"
+msgstr "പാസ്‌വേഡുകൾ നീക്കാൻ ഡെസ്‌ക്‌ടോപ്പിലെ കീറിങ് തുറക്കുക"
+
+msgid "P_ort (optional)"
+msgstr "പോർട്ട് (_O, നിർബന്ധമില്ല)"
+
+msgid "Possible backup or partial copy · Press Ctrl+H to inspect"
+msgstr "ബാക്കപ്പോ ഭാഗിക പകർപ്പോ ആകാം · പരിശോധിക്കാൻ Ctrl+H അമർത്തുക"
+
+msgid "Recent sync activity"
+msgstr "സമീപകാല സമന്വയ പ്രവർത്തനങ്ങൾ"
+
+msgid "Review action pack"
+msgstr "ആക്ഷൻ പാക്ക് പരിശോധിക്കുക"
+
+msgid "Scaled preview"
+msgstr "വലുപ്പം ക്രമീകരിച്ച തിരനോട്ടം"
+
+msgid "Select WebDAV (HTTPS) for an HTTPS server address."
+msgstr "HTTPS സെർവർ വിലാസത്തിന് WebDAV (HTTPS) തിരഞ്ഞെടുക്കുക."
+
+msgid "Server address"
+msgstr "സെർവർ വിലാസം"
+
+msgid "Showing the first 128 destinations."
+msgstr "ആദ്യത്തെ 128 ലക്ഷ്യസ്ഥാനങ്ങൾ കാണിക്കുന്നു."
+
+msgid "This pack will stay disabled until you enable it."
+msgstr "നിങ്ങൾ പ്രവർത്തനക്ഷമമാക്കുന്നതുവരെ ഈ പാക്ക് പ്രവർത്തനരഹിതമായിരിക്കും."
+
+msgid "Up to 40 completed changes. A crash can leave gaps. Check Trash for earlier versions."
+msgstr "പൂർത്തിയായ 40 മാറ്റങ്ങൾ വരെ. തകരാറുണ്ടായാൽ ചില വിവരങ്ങൾ നഷ്ടപ്പെടാം. പഴയ പതിപ്പുകൾക്കായി ചവറ്റുകുട്ട പരിശോധിക്കുക."
+
+msgid "_Account (optional)"
+msgstr "അക്കൗണ്ട് (_A, നിർബന്ധമില്ല)"
+
+msgid "_Discover Servers"
+msgstr "സെർവറുകൾ തിരയുക (_D)"
+
+msgid "_Host or URI"
+msgstr "ഹോസ്റ്റ് അല്ലെങ്കിൽ URI (_H)"
+
+msgid "_Protocol"
+msgstr "പ്രോട്ടോക്കോൾ (_P)"
+
+msgid "_Refresh Servers"
+msgstr "സെർവറുകളുടെ പട്ടിക പുതുക്കുക (_R)"
+
+msgid "_Share or directory"
+msgstr "പങ്കിട്ട ഇടം അല്ലെങ്കിൽ ഡയറക്ടറി (_S)"

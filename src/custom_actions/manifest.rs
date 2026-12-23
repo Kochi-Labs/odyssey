@@ -311,9 +311,27 @@ fn source(path: &Path) -> io::Result<String> {
     )?);
     config::read(&source, name)
 }
-pub(super) fn import(root: &Path, path: &Path) -> io::Result<()> {
-    let data = source(path)?;
-    let p = parse(&data)?;
+// The UI reviews the exact bounded bytes we will publish. The chooser's
+// path can be replaced or disappear while the user is reading the dialog.
+pub(super) struct Incoming {
+    data: String,
+    pack: Pack,
+}
+
+impl Incoming {
+    pub(super) fn read(path: &Path) -> io::Result<Self> {
+        let data = source(path)?;
+        let pack = parse(&data)?;
+        Ok(Self { data, pack })
+    }
+
+    pub(super) fn pack(&self) -> &Pack {
+        &self.pack
+    }
+}
+
+pub(super) fn import(root: &Path, incoming: Incoming) -> io::Result<()> {
+    let Incoming { data, pack: p } = incoming;
     let dir = config::folder(root, true, true)?;
     let _lock = Lock::acquire(&dir)?;
     scan(&dir, Purpose::Import)?;
@@ -332,7 +350,7 @@ pub(super) enum Change {
     Enable,
     Disable,
     Remove,
-    Update(PathBuf),
+    Update(Box<Incoming>),
     Restore,
 }
 pub(super) fn change(root: &Path, pack: &Pack, op: Change) -> io::Result<()> {
@@ -354,9 +372,12 @@ pub(super) fn change(root: &Path, pack: &Pack, op: Change) -> io::Result<()> {
     match op {
         Change::Enable => atomic(&dir, &pack.approval(), &pack.digest, true),
         Change::Disable => revoke(&dir, pack),
-        Change::Update(path) => {
-            let next = source(&path)?;
-            if parse(&next)?.id != pack.id {
+        Change::Update(incoming) => {
+            let Incoming {
+                data: next,
+                pack: candidate,
+            } = *incoming;
+            if candidate.id != pack.id {
                 return Err(invalid());
             }
             if next == config::read(&dir, &pack.filename())? {

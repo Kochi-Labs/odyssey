@@ -79,12 +79,20 @@ fn populate(tabs: &Tabs, list: &gtk::ListBox) -> Vec<Target> {
                     .build()
             };
             line.append(&label(&title));
-            line.append(&gtk::Label::new(Some(&tag)));
+            let tab_label = gtk::Label::new(Some(&tag));
+            tab_label.set_wrap(true);
+            tab_label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+            tab_label.set_xalign(1.);
+            line.append(&tab_label);
             lines.append(&line);
             let detail = label(&location);
             detail.add_css_class("dim-label");
             lines.append(&detail);
             row.set_child(Some(&lines));
+            crate::accessibility::set_label(
+                row.upcast_ref(),
+                &format!("{tag}, {title}, {location}"),
+            );
             list.append(&row);
             if selected {
                 list.select_row(Some(&row));
@@ -142,6 +150,7 @@ pub(super) fn show(tabs: &Rc<Tabs>, window: &gtk::ApplicationWindow) {
     list.set_placeholder(Some(&gtk::Label::new(Some("No matching tabs"))));
     let scroll = gtk::ScrolledWindow::builder()
         .child(&list)
+        .hscrollbar_policy(gtk::PolicyType::Never)
         .vexpand(true)
         .build();
     content.append(&scroll);

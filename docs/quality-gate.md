@@ -1,4 +1,4 @@
-# Odyssey quality and Dolphin comparison checks
+# Odyssey quality and file manager comparison checks
 
 Use this offline example to score a reviewed study. The [register](benchmarks/quality-register.json) defines 20 categories with four numbered scenarios each. Both modes require 400 quality observations per environment. The comparative mode also requires 300 paired comparisons per environment. The tool reads local JSON and has no effect on the installed application.
 
@@ -35,6 +35,12 @@ Enter anonymous references to the reviewer, observation and supporting raw evide
 | INCOMPLETE | 2 | Evidence is missing, duplicated, out of order, malformed or inconsistent with the frozen plan. |
 
 An Odyssey-only result leaves the Dolphin comparison unassessed. It cannot establish superiority or qualify a release. The remaining instructions cover comparative studies.
+
+## Choose a comparison
+
+Generate a separate plan for each peer with `cargo run --locked --example quality-gate -- template explorer`, `template finder`, `template nautilus` or `template dolphin`. The first three set the version field to `quality-v1-explorer`, `quality-v1-finder` or `quality-v1-nautilus`. Dolphin keeps the original `quality-v1` format. The comparator travels with the plan, appears on worksheets and labels the final verdict. A report submitted with another plan is rejected.
+
+The example below uses Dolphin. Substitute your selected peer throughout, including its artifact ID. Identify both platforms and versions in the environment description. For cross-platform trials, keep identical file contents, match hardware and cache conditions, and define one observable completion signal before testing. Compare the full desktop experience where the systems differ. Leave an unavailable measure incomplete. Never combine timings from incompatible environments.
 
 ## Prepare the comparative study
 

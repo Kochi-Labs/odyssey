@@ -35,6 +35,18 @@ msgstr ""
 msgid "Cancel"
 msgstr ""
 
+msgid "Review action pack"
+msgstr ""
+
+msgid "This pack will stay disabled until you enable it."
+msgstr ""
+
+msgid "Choose a pack with the same ID to update it."
+msgstr ""
+
+msgid "Installed version"
+msgstr ""
+
 msgid "Action packs"
 msgstr ""
 
@@ -62,7 +74,13 @@ msgstr ""
 msgid "Close"
 msgstr ""
 
+msgid "Folder Tree"
+msgstr ""
+
 msgid "Show Status Bar"
+msgstr ""
+
+msgid "Plugins…"
 msgstr ""
 
 msgid "Name (A–Z)"
@@ -179,6 +197,21 @@ msgid_plural "Counting… {count} items"
 msgstr[0] ""
 msgstr[1] ""
 
+msgid "Drive Storage"
+msgstr ""
+
+msgid "Total"
+msgstr ""
+
+msgid "Used"
+msgstr ""
+
+msgid "Free"
+msgstr ""
+
+msgid "Scaled preview"
+msgstr ""
+
 msgid "Open With…"
 msgstr ""
 
@@ -275,6 +308,72 @@ msgstr ""
 msgid "Cannot save a cross-drive move record. The original was kept."
 msgstr ""
 
+msgid "Connect to Server"
+msgstr ""
+
+msgid "Select WebDAV (HTTPS) for an HTTPS server address."
+msgstr ""
+
+msgid "Enter a server name, IP address or full URI."
+msgstr ""
+
+msgid "Enter a port from 1 to 65535."
+msgstr ""
+
+msgid "Connect"
+msgstr ""
+
+msgid "Server address"
+msgstr ""
+
+msgid "_Host or URI"
+msgstr ""
+
+msgid "_Protocol"
+msgstr ""
+
+msgid "P_ort (optional)"
+msgstr ""
+
+msgid "_Share or directory"
+msgstr ""
+
+msgid "_Account (optional)"
+msgstr ""
+
+msgid "Manage Saved Passwords"
+msgstr ""
+
+msgid "Open your desktop keyring to remove passwords"
+msgstr ""
+
+msgid "Network discovery unavailable. Enter a server address above."
+msgstr ""
+
+msgid "_Discover Servers"
+msgstr ""
+
+msgid "Stop"
+msgstr ""
+
+msgid "Discovery stopped."
+msgstr ""
+
+msgid "_Refresh Servers"
+msgstr ""
+
+msgid "Looking for servers…"
+msgstr ""
+
+msgid "Showing the first 128 destinations."
+msgstr ""
+
+msgid "No new servers found."
+msgstr ""
+
+msgid "Choose a destination, then Connect."
+msgstr ""
+
 msgid "Could not load the selected notes."
 msgstr ""
 
@@ -324,6 +423,12 @@ msgid "Use a unique filter name and one tag of up to 64 characters each."
 msgstr ""
 
 msgid "Could not update saved filters. Reopen and try again."
+msgstr ""
+
+msgid "Enter a folder path or an sftp://, smb://, dav:// or davs:// address with a host."
+msgstr ""
+
+msgid "Omit passwords, queries and fragments. Sign in when prompted."
 msgstr ""
 
 msgid "Invalid or too complex regular expression"
@@ -766,9 +871,6 @@ msgstr ""
 msgid "Background sync"
 msgstr ""
 
-msgid "Stop"
-msgstr ""
-
 msgid "Safe · Review both directions"
 msgstr ""
 
@@ -848,6 +950,12 @@ msgstr ""
 msgid "Skip"
 msgstr ""
 
+msgid "Recent sync activity"
+msgstr ""
+
+msgid "Up to 40 completed changes. A crash can leave gaps. Check Trash for earlier versions."
+msgstr ""
+
 msgid "Continue"
 msgstr ""
 
@@ -856,6 +964,9 @@ msgid "{count} differences · Page {page} of {pages}"
 msgstr ""
 
 msgid "Both folders match. Continue to remember this comparison."
+msgstr ""
+
+msgid "Possible backup or partial copy · Press Ctrl+H to inspect"
 msgstr ""
 
 msgid "Conflict"

@@ -620,6 +620,24 @@ msgid_plural "Counting… {count} items"
 msgstr[0] "Zähle… {count} Eintrag"
 msgstr[1] "Zähle… {count} Einträge"
 
+msgid "Folder Tree"
+msgstr "Ordnerbaum"
+
+msgid "Plugins…"
+msgstr "Erweiterungen…"
+
+msgid "Drive Storage"
+msgstr "Laufwerksspeicher"
+
+msgid "Total"
+msgstr "Gesamt"
+
+msgid "Used"
+msgstr "Belegt"
+
+msgid "Free"
+msgstr "Frei"
+
 msgid "Show Status Bar"
 msgstr "Statusleiste anzeigen"
 
@@ -995,3 +1013,96 @@ msgstr "Im Hintergrund fortfahren und künftige Löschungen in den Papierkorb ve
 
 msgid "Apply sync changes?"
 msgstr "Änderungen anwenden?"
+
+msgid "Choose a destination, then Connect."
+msgstr "Ziel auswählen und auf „Verbinden“ klicken."
+
+msgid "Choose a pack with the same ID to update it."
+msgstr "Zum Aktualisieren ein Paket mit derselben ID auswählen."
+
+msgid "Connect to Server"
+msgstr "Mit Server verbinden"
+
+msgid "Connect"
+msgstr "Verbinden"
+
+msgid "Discovery stopped."
+msgstr "Suche angehalten."
+
+msgid "Enter a folder path or an sftp://, smb://, dav:// or davs:// address with a host."
+msgstr "Ordnerpfad oder Adresse mit Rechnernamen und sftp://, smb://, dav:// oder davs:// eingeben."
+
+msgid "Enter a port from 1 to 65535."
+msgstr "Port zwischen 1 und 65535 eingeben."
+
+msgid "Enter a server name, IP address or full URI."
+msgstr "Servernamen, IP-Adresse oder vollständige URI eingeben."
+
+msgid "Installed version"
+msgstr "Installierte Version"
+
+msgid "Looking for servers…"
+msgstr "Server werden gesucht…"
+
+msgid "Manage Saved Passwords"
+msgstr "Gespeicherte Passwörter verwalten"
+
+msgid "Network discovery unavailable. Enter a server address above."
+msgstr "Netzwerksuche nicht verfügbar. Oben eine Serveradresse eingeben."
+
+msgid "No new servers found."
+msgstr "Keine neuen Server gefunden."
+
+msgid "Omit passwords, queries and fragments. Sign in when prompted."
+msgstr "Passwörter, Abfragen und Fragmente weglassen. Bei Aufforderung anmelden."
+
+msgid "Open your desktop keyring to remove passwords"
+msgstr "Zum Entfernen von Passwörtern den Schlüsselbund der Arbeitsumgebung öffnen"
+
+msgid "P_ort (optional)"
+msgstr "P_ort (optional)"
+
+msgid "Possible backup or partial copy · Press Ctrl+H to inspect"
+msgstr "Mögliche Sicherung oder Teilkopie · Mit Strg+H prüfen"
+
+msgid "Recent sync activity"
+msgstr "Letzte Synchronisierungen"
+
+msgid "Review action pack"
+msgstr "Aktionspaket prüfen"
+
+msgid "Scaled preview"
+msgstr "Skalierte Vorschau"
+
+msgid "Select WebDAV (HTTPS) for an HTTPS server address."
+msgstr "Für eine HTTPS-Serveradresse WebDAV (HTTPS) auswählen."
+
+msgid "Server address"
+msgstr "Serveradresse"
+
+msgid "Showing the first 128 destinations."
+msgstr "Die ersten 128 Ziele werden angezeigt."
+
+msgid "This pack will stay disabled until you enable it."
+msgstr "Dieses Paket bleibt deaktiviert, bis Sie es aktivieren."
+
+msgid "Up to 40 completed changes. A crash can leave gaps. Check Trash for earlier versions."
+msgstr "Bis zu 40 abgeschlossene Änderungen. Nach einem Absturz können Einträge fehlen. Frühere Versionen finden Sie eventuell im Papierkorb."
+
+msgid "_Account (optional)"
+msgstr "_Konto (optional)"
+
+msgid "_Discover Servers"
+msgstr "Server _suchen"
+
+msgid "_Host or URI"
+msgstr "_Rechner oder URI"
+
+msgid "_Protocol"
+msgstr "_Protokoll"
+
+msgid "_Refresh Servers"
+msgstr "Server _aktualisieren"
+
+msgid "_Share or directory"
+msgstr "_Freigabe oder Ordner"

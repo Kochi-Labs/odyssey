@@ -270,26 +270,47 @@ impl Plan {
         if writing {
             self.history.begin()?
         }
-        // Parent folders first on creation, empty folders last on deletion.
-        for change in &changes {
-            if let Action::Copy(side) = change.action {
-                self.copy(side, &change.path, c)
-                    .map_err(|e| io::Error::other(format!("{:?}: {e}", change.path)))?;
-                count += 1;
+        // Keep the stop marker for deletions skipped during recovery. Otherwise
+        // the next automatic pass could silently turn Skip back into Trash.
+        let mut unresolved = self.interrupted
+            && changes.iter().any(|change| {
+                matches!(change.action, Action::Conflict | Action::Skip)
+                    && change.present != [true, true]
+            });
+        let result = (|| -> Result<()> {
+            // Parent folders first on creation, empty folders last on deletion.
+            for change in &changes {
+                if let Action::Copy(side) = change.action {
+                    self.copy(side, &change.path, c)
+                        .map_err(|e| change.with_path(e))?;
+                    self.recent.record(change);
+                    count += 1;
+                }
             }
-        }
-        for change in changes.iter().rev() {
-            if let Action::Trash(side) = change.action
-                && self
-                    .trash(side, &change.path, c)
-                    .map_err(|e| io::Error::other(format!("{:?}: {e}", change.path)))?
-            {
-                count += 1
+            for change in changes.iter().rev() {
+                if let Action::Trash(side) = change.action {
+                    if self
+                        .trash(side, &change.path, c)
+                        .map_err(|e| change.with_path(e))?
+                    {
+                        self.recent.record(change);
+                        count += 1;
+                    } else {
+                        unresolved |= self.interrupted;
+                    }
+                }
             }
+            c.set_error_if_cancelled().map_err(io::Error::other)?;
+            self.history.save(&self.trees)
+        })();
+        // Persist once per batch, including partial success. Never hide a
+        // backend error (which can include the location of a retained backup).
+        if count != 0 {
+            result.and(self.history.save_recent(&self.recent))?;
+        } else {
+            result?;
         }
-        c.set_error_if_cancelled().map_err(io::Error::other)?;
-        self.history.save(&self.trees)?;
-        if writing || self.interrupted {
+        if (writing || self.interrupted) && !unresolved {
             self.history.finish()?
         }
         Ok(count)

@@ -88,7 +88,11 @@ impl Section {
     }
 }
 
-pub(super) fn sidebar(location: &Rc<Location>, jobs: &crate::jobs::Jobs) -> (gtk::Box, MountWatch) {
+pub(super) fn sidebar(
+    location: &Rc<Location>,
+    jobs: &crate::jobs::Jobs,
+    actions: &gio::SimpleActionGroup,
+) -> (gtk::Box, MountWatch) {
     let directory = &location.directory;
     let sidebar = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
@@ -223,7 +227,7 @@ pub(super) fn sidebar(location: &Rc<Location>, jobs: &crate::jobs::Jobs) -> (gtk
         .child(&menu)
         .build();
     sidebar.append(&scroll);
-    tree::install(&sidebar, &scroll, location);
+    tree::install(&sidebar, &scroll, location, actions);
     (sidebar, watch)
 }
 

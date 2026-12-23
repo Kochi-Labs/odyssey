@@ -155,13 +155,17 @@ Only opening the New Document dialog reads the XDG Templates folder (by default 
 
 ### Free space and selection size
 
+The bottom of the sidebar shows **Total**, **Used** and **Free** space on the drive containing the current folder. The bar shows the fraction used. Reserved space can make Used plus Free less than Total. A dash means the figure is unavailable. The panel stays visible when you hide the status bar. It disappears in Recent, Starred, Trash and subfolder search results.
+
 The status bar below each folder shows the item count and available space on that drive, for example **24 items, 82 GB available**. Selecting files changes the count to **3 of 24 selected**. Recent, Starred, Trash and subfolder searches show only the item count. **View → Show Status Bar** starts enabled and remembers your choice across windows and restarts.
 
-Odyssey checks space in the background when you navigate, return to a window, finish a file operation or change the folder’s contents. Press **F5** to update the figure after another app uses space elsewhere on the drive. An unknown reading is distinct from zero.
+Both displays share one background check when you navigate, return to a window, finish a file operation or change the folder’s contents. Press **F5** to update the figure after another app uses space elsewhere on the drive. An unknown reading is distinct from zero.
 
 The path bar shows the size of selected regular files. Hover over the total for the exact byte count. A partial total excludes folders, links, special files or items Odyssey could not read. Use **Include folder contents** to count files inside selected folders, including hidden ones. Odyssey skips symbolic links. Toggle the button off or change the selection to cancel.
 
 ### Custom file actions
+
+When importing or updating a pack, check its ID, selection limits, program and arguments in **Review action pack**. Updates also show the installed command. Odyssey installs the exact file contents you reviewed and leaves the pack disabled until you enable it.
 
 Search installed action packs by label or ID. Before restoring a previous version, compare its saved command with the current command. If the backup changes during review, reopen the manager and review it again.
 
@@ -240,7 +244,7 @@ Open a folder and choose **Pin Folder** in the sidebar. Use the pencil beside a 
 
 Run Odyssey in a desktop D-Bus session with GVfs installed. Ubuntu packages the network backends in `gvfs-backends`. On Fedora install the matching backend, such as `gvfs-smb` for Windows shares. If a protocol is unavailable, check that its backend is installed and restart the desktop session.
 
-Open **Locations → Connect to Server** to enter a host, account, port and folder or paste an address. Choose **Discover Servers** to query the desktop network browser on demand. If a server does not advertise itself, enter its address directly. **Ctrl+L**, the desktop launcher and the command line also accept these addresses. When another application uses the desktop launcher or FileManager1, review the address and choose **Connect** before Odyssey contacts the server. An address you type at the command line connects directly.
+Open **Locations → Connect to Server** to enter a host, account, port and folder or paste an address. For a WebDAV service that provides an HTTPS endpoint, select **WebDAV (HTTPS)** and paste the full endpoint in **Host or URI**. The preview shows the corresponding encrypted `davs://` address. Leave passwords, query strings and fragments out of the address. Choose **Discover Servers** to query the desktop network browser on demand. If a server does not advertise itself, enter its address directly. **Ctrl+L**, the desktop launcher and the command line also accept these addresses. When another application uses the desktop launcher or FileManager1, review the address and choose **Connect** before Odyssey contacts the server. An address you type at the command line connects directly.
 
 | Backend | Example | Tested on isolated servers |
 | --- | --- | --- |
@@ -346,7 +350,7 @@ Only the owner or an administrator can edit local permissions. Odyssey checks id
 Press **Alt+P** in the file list or choose **Preview** to follow the selection. Changing the selection or closing the pane cancels the previous request. Preview skips symbolic links and special files, rejects incomplete reads and checks for changes during a read. Remote files need a known size.
 
 - **ICO files** can display a single static PNG or uncompressed 32-bit bitmap frame in Preview, Gallery and thumbnails. Odyssey reads up to 64 frame entries and accepts images up to 256 × 256 pixels. Older indexed bitmap encodings are unsupported.
-- **Images** support PNG, JPEG, BMP, the first frame of a GIF and static WebP when the corresponding system decoder is installed. Images are limited to 8 MiB and 8 million pixels. Odyssey applies embedded orientation when available. Use **Fit**, **100%**, **−** and **+** below the image to inspect details without rereading the file.
+- **Images** support PNG, JPEG, BMP, the first frame of a GIF and static WebP when the corresponding system decoder is installed. Original-size previews accept up to 8 MiB and 8 million pixels. A local JPEG or non-interlaced static PNG up to 32 MiB and 32 million pixels can also open as a **Scaled preview** with a longest edge of at most 1,280 pixels. Here 100% refers to the scaled image. Odyssey applies embedded orientation when available. Use **Fit**, **100%**, **−** and **+** below the image to inspect details without rereading the file.
 - **Local PDFs and videos** use desktop thumbnails when available. For isolated previews, install Bubblewrap, Poppler utilities and FFmpeg. Use **Preview PDF** to navigate pages, **Show video poster** for stills, or **Play muted** for a silent preview. Raise **Volume** to opt into sound. Audio requires `/usr/bin/pacat` and a local PulseAudio or PipeWire Pulse socket. It uses a second isolated decoder and a bounded 24 kHz mono stream. An unavailable audio backend leaves the preview muted. Playback runs at up to 640 × 360 and 15 fps for up to a minute per request. Large or slow files can stop earlier. Use **Open With…** for full playback.
 - **Text** supports UTF-8 up to 64 KiB. For larger local files with a recognized text type, the pane labels the first 64 KiB as a partial preview and stops at a complete character. Larger remote text files show no preview.
 
@@ -366,7 +370,7 @@ Right-click the toolbar or open **View → Customize Toolbar…** to show or hid
 
 In **Customize Toolbar**, focus an item and press **Alt+↑** or **Alt+↓** to move it. Focus stays with the item. Choose **Apply** to keep the layout or **Cancel** to discard the changes.
 
-Right-click the sidebar or open **View → Customize Sidebar…** to choose Narrow, Standard or Wide and show or hide individual places, Tags and Folder Tree. These choices leave your bookmarks and files intact. **Apply** saves changes across windows and launches. **Reset** followed by **Apply** restores the defaults for the current dialog.
+Right-click the sidebar or open **View → Customize Sidebar…** to choose Narrow, Standard or Wide and show or hide individual places, Tags and Drive Storage. These choices leave your bookmarks and files intact. **Apply** saves changes across windows and launches. **Reset** followed by **Apply** restores the defaults for the current dialog.
 
 Choose **View → Icon Layout…** or press **Ctrl+Shift+J** to set the base icon size (48–112 px), grid spacing and number of filename lines (1–3). **Apply** updates all open icon views and saves your choices. Each pane keeps its zoom offset. **Reset** followed by **Apply** restores 72 px icons, Standard spacing and two lines. Hover over a shortened name to read it in full.
 
@@ -378,7 +382,7 @@ Choose **View → Details Columns…** to show or hide Size, Modified and Type. 
 
 Trash has its own column choices. **Date Deleted** shows when the item entered Trash and sorts by that timestamp. **Original Location** shows its former parent folder, so entries with the same name can be distinguished. A dash means the information is unavailable. Leaving a Trash view sorted by deletion date resets the order to Name.
 
-Choose **View → Icons** for automatic thumbnails. Turn off **View → File Thumbnails** for themed icons. Local JPEGs and non-interlaced, static PNGs can produce thumbnails up to 32 million source pixels and 32 MiB per file. These larger limits apply only to thumbnails. Choose **Remote Thumbnails (1 MiB each)** separately for a network folder. That choice resets when you change folders or the connection becomes unavailable. Odyssey keeps remote images out of the thumbnail cache.
+Choose **View → Icons** for automatic thumbnails. Turn off **View → File Thumbnails** for themed icons. Local JPEGs and non-interlaced, static PNGs can produce thumbnails up to 32 million source pixels and 32 MiB per file. Thumbnails stay within 128 pixels per edge. Choose **Remote Thumbnails (1 MiB each)** separately for a network folder. That choice resets when you change folders or the connection becomes unavailable. Odyssey keeps remote images out of the thumbnail cache.
 
 Reads start when a file enters the viewport. Scrolling away or switching off thumbnails cancels work that no visible tile needs. Two background workers share duplicate local requests. The in-memory cache keeps up to 96 recently used local results, including failed decodes of malformed images. Each thumbnail is at most 128 × 128 pixels, for up to 6 MiB of cached pixel data. Unreadable or unsupported files keep their themed icons.
 
@@ -422,7 +426,7 @@ Press **F3** and navigate to a different folder in each pane. Choose **More Acti
 | **Automatic** | Apply the reviewed changes and enable this pair. Later one-sided changes propagate in either direction. A deletion moves an unchanged counterpart to Trash. Conflicting edits wait for review. |
 | **Mirror** | Update the right side from the left. Right-only items are proposed for Trash. This is a one-time action. |
 
-**Preview** shows up to 40 changes per page. Check the paths and directions. The final confirmation counts changes across **all pages**. Select the parent folders when copying a new tree. Replaced files go to Trash where available. If an old version cannot go to Trash, sync stops and reports its backup location. A failed Trash request never becomes permanent deletion. Sync does not create an Undo entry. Cancelling preserves completed changes.
+**Preview** shows up to 40 changes per page. Check the paths and directions. The final confirmation counts changes across **all pages**. Select the parent folders when copying a new tree. Replaced files go to Trash where available. If an old version cannot go to Trash, sync stops and reports its backup location. A failed Trash request never becomes permanent deletion. Sync does not create an Undo entry. Cancelling preserves completed changes. Reopen the preview for that pair and expand **Recent sync activity** to inspect up to 40 completed changes, newest first. The local activity file records relative paths and destinations. A crash or failed verification can leave gaps. Review both folders and any hidden backups before resuming. A cancellation that races with a backup error still reports the error.
 
 Odyssey compares file contents against the last successful comparison. A missing file on the first run counts as new on the other side. If both copies changed differently, or one changed while the other was deleted, the default is **Skip**. Inspect both sides before choosing which version to keep. An updated child prevents automatic removal of a deleted folder tree. Only empty directories go to Trash after their files.
 
@@ -452,7 +456,7 @@ Use **Tabs → New Window** (**Ctrl+N**) to open the current location in a new w
 
 ### Browse a folder tree
 
-Use **Folder Tree** at the bottom of the Places sidebar to switch between shortcuts and a tree. The tree starts with the current local folder, its parent, Home and the filesystem root, omitting duplicates. Press **Right** to expand one level and **Left** to collapse it. Use **Up** and **Down** to select a row, then **Enter** to visit that location. **Back** returns to your previous folder.
+Choose **View → Folder Tree** or right-click the sidebar and choose **Folder Tree** to switch between shortcuts and a tree. The tree starts with the current local folder, its parent, Home and the filesystem root, omitting duplicates. Press **Right** to expand one level and **Left** to collapse it. Use **Up** and **Down** to select a row, then **Enter** to visit that location. **Back** returns to your previous folder.
 
 Each expansion respects the current **Show hidden** setting and skips symbolic links. Collapse and reopen a branch to refresh it.
 
@@ -1212,7 +1216,8 @@ To include the GTK and desktop Trash tests, install Xvfb, D-Bus and GVfs. Give t
   trap 'rm -rf -- "$runtime"' EXIT
   env -u AT_SPI_BUS_ADDRESS -u NO_AT_BRIDGE XDG_RUNTIME_DIR="$runtime" GDK_BACKEND=x11 \
     GDK_DEBUG=no-portals GSETTINGS_BACKEND=memory \
-    dbus-run-session -- xvfb-run -a cargo test --locked -- --include-ignored --test-threads=1
+    ATSPI_DBUS_IMPLEMENTATION=dbus-daemon xvfb-run -a -s "-screen 0 1600x1000x24" \
+    dbus-run-session -- cargo test --locked --workspace -- --include-ignored --test-threads=1
 )
 ```
 

@@ -143,13 +143,37 @@ fn commands_filter_and_activate_enabled_actions_and_appearance_persists() {
             let picker = dialog("Find a Command");
             let input = find(picker.upcast_ref(), &|_: &gtk::SearchEntry| true).unwrap();
             let list = find(picker.upcast_ref(), &|_: &gtk::ListBox| true).unwrap();
+            wait_for(|| list.row_at_index(1).is_some_and(|row| row.height() > 0));
+            assert!(crate::accessibility::has_direct_label(input.upcast_ref()));
+            assert!(crate::accessibility::has_picker_selection(&input));
+            let selected = || list.selected_row().unwrap().index();
+            let keys = input
+                .observe_controllers()
+                .iter::<gtk::glib::Object>()
+                .flatten()
+                .filter_map(|obj| obj.downcast::<gtk::EventControllerKey>().ok())
+                .find(|c| c.propagation_phase() == gtk::PropagationPhase::Capture)
+                .unwrap();
+            let key = |key: gtk::gdk::Key, mods: gtk::gdk::ModifierType| {
+                keys.emit_by_name::<bool>("key-pressed", &[&key, &0u32, &mods])
+            };
+            use gtk::gdk::{Key, ModifierType};
+            assert!(!key(Key::Page_Down, ModifierType::CONTROL_MASK));
+            assert_eq!(selected(), 0);
+            assert!(key(Key::Page_Down, ModifierType::empty()));
+            let page = selected();
+            assert!(page > 1);
+            assert!(key(Key::Page_Up, ModifierType::empty()));
+            assert!(selected() < page);
             input.set_text("delete permanently");
             assert!(list.selected_row().is_none());
+            assert!(!crate::accessibility::has_picker_selection(&input));
             input.emit_activate();
             assert!(picker.is_visible());
-            for key in ["Ctrl+R", "F5", "Ctrl+Tab"] {
+            for key in ["Ctrl+R", "F5", "Ctrl+Tab", "Folder Tree", "Plugins"] {
                 input.set_text(key);
                 assert!(list.selected_row().is_some(), "No command found for {key}");
+                assert!(crate::accessibility::has_picker_selection(&input));
             }
             input.set_text("compact VIEW");
             assert!(list.selected_row().is_some());

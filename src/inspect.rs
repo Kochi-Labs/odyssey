@@ -54,7 +54,9 @@ pub(crate) fn remote_thumbnail(
 ) -> std::io::Result<gdk::Texture> {
     match preview::remote(file, cancel, true)? {
         Content::Image(texture) => Ok(texture),
-        Content::Text(_) | Content::TextPrefix(_) => Err(std::io::ErrorKind::InvalidData.into()),
+        Content::Text(_) | Content::TextPrefix(_) | Content::ScaledImage(_) => {
+            Err(std::io::ErrorKind::InvalidData.into())
+        }
     }
 }
 
@@ -66,7 +68,7 @@ use std::{
 
 use gtk::{gdk, gio, glib, prelude::*};
 
-use crate::{Directory, files::gallery_active, jobs::Jobs};
+use crate::{Directory, files::gallery_active, i18n::tr, jobs::Jobs};
 use preview::Content;
 
 const DETAILS: &str = "standard::display-name,standard::type,standard::fast-content-type,standard::size,standard::symlink-target,time::modified";
@@ -496,6 +498,13 @@ impl Preview {
                 }
                 Ok(Ok(Content::Image(texture))) => {
                     image_view::show(&view, texture, name.as_deref());
+                }
+                Ok(Ok(Content::ScaledImage(texture))) => {
+                    let label = tr("Scaled preview");
+                    let title = name
+                        .as_deref()
+                        .map_or_else(|| label.to_string(), |name| format!("{label} · {name}"));
+                    image_view::show(&view, texture, Some(&title));
                 }
                 result => {
                     let message = result.ok().and_then(Result::err).map_or_else(

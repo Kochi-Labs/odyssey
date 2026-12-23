@@ -584,7 +584,6 @@ impl FileMenu {
         popup.insert_action_group("files", Some(&actions));
         self.popup.replace(Some((popup.downgrade(), targets)));
         present_context_menu(list, &popup, anchor);
-        label_menu_items(popup.upcast_ref());
     }
 }
 
@@ -607,18 +606,22 @@ fn configure_flyouts(widget: &gtk::Widget) {
                 && let Some(flyout) = flyout.upgrade()
                 && let Some(row) = keys.widget()
             {
-                match key {
-                    gdk::Key::Left | gdk::Key::KP_Left if flyout.is_visible() => {
-                        flyout.popdown();
-                        row.grab_focus();
-                        return glib::Propagation::Stop;
-                    }
-                    gdk::Key::Right | gdk::Key::KP_Right if !flyout.is_visible() => {
-                        row.activate();
-                        flyout.child_focus(gtk::DirectionType::TabForward);
-                        return glib::Propagation::Stop;
-                    }
-                    _ => {}
+                let rtl = row.direction() == gtk::TextDirection::Rtl;
+                let forward = match key {
+                    gdk::Key::Left | gdk::Key::KP_Left => rtl,
+                    gdk::Key::Right | gdk::Key::KP_Right => !rtl,
+                    gdk::Key::Escape => false,
+                    _ => return glib::Propagation::Proceed,
+                };
+                if !forward && flyout.is_visible() {
+                    flyout.popdown();
+                    row.grab_focus();
+                    return glib::Propagation::Stop;
+                }
+                if forward && !flyout.is_visible() {
+                    row.activate();
+                    flyout.child_focus(gtk::DirectionType::TabForward);
+                    return glib::Propagation::Stop;
                 }
             }
             glib::Propagation::Proceed
@@ -792,6 +795,9 @@ pub(crate) fn present_context_menu(
             });
         }
     ));
+    // Both directory and library menus are static snapshots. Set their names
+    // before the first focus event, including rows in unopened flyouts.
+    label_menu_items(popup.upcast_ref());
     popup.popup();
     popup.child_focus(gtk::DirectionType::TabForward);
 }
@@ -1135,6 +1141,12 @@ mod tests {
                         wait_for(|| flyout.is_mapped());
                         arrow(gdk::Key::Left);
                         wait_for(|| !flyout.is_mapped());
+                        item.set_direction(gtk::TextDirection::Rtl);
+                        arrow(gdk::Key::Left);
+                        wait_for(|| flyout.is_mapped());
+                        arrow(gdk::Key::Escape);
+                        wait_for(|| !flyout.is_mapped() && item.has_focus());
+                        item.set_direction(gtk::TextDirection::Ltr);
                         assert!(menu.is_visible());
                     }
                     press(a, b);

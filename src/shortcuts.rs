@@ -1,6 +1,13 @@
 //! Build the shortcut reference on demand, using GTK's current window bindings.
 mod commands;
 use gtk::{gdk, gio, glib, prelude::*};
+
+fn label_search(search: &gtk::SearchEntry) {
+    if let Some(label) = search.placeholder_text() {
+        crate::accessibility::set_label(search.upcast_ref(), &label);
+    }
+}
+
 // Keyboard selection keeps text focus in the entry, so GTK won't scroll the
 // list for us. Recheck the selected row when filtering changes its allocation.
 fn reveal(list: &gtk::ListBox, adjustment: &gtk::Adjustment) {
@@ -17,6 +24,12 @@ pub(crate) fn wire_picker(
     list: &gtk::ListBox,
     scroll: &gtk::ScrolledWindow,
 ) {
+    label_search(search);
+    list.add_css_class("od-picker");
+    crate::accessibility::picker_results(search, list);
+    if let Some(title) = dialog.title() {
+        crate::accessibility::set_label(list.upcast_ref(), &title);
+    }
     let adjustment = scroll.vadjustment();
     adjustment.connect_changed(glib::clone!(
         #[weak]
@@ -27,31 +40,55 @@ pub(crate) fn wire_picker(
     list.connect_row_selected(glib::clone!(
         #[weak]
         adjustment,
-        move |list, _| reveal(list, &adjustment)
+        #[weak]
+        search,
+        move |list, row| {
+            crate::accessibility::picker_selection(&search, row);
+            reveal(list, &adjustment);
+        }
     ));
     let keys = gtk::EventControllerKey::new();
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
     keys.connect_key_pressed(glib::clone!(
         #[weak]
         list,
+        #[weak]
+        adjustment,
         #[upgrade_or]
         glib::Propagation::Proceed,
-        move |_, key, _, _| {
-            let step = match key {
-                gdk::Key::Down | gdk::Key::KP_Down => 1,
-                gdk::Key::Up | gdk::Key::KP_Up => -1,
+        move |_, key, _, modifiers| {
+            if !(modifiers & gtk::accelerator_get_default_mod_mask()).is_empty() {
+                return glib::Propagation::Proceed;
+            }
+            let (step, page) = match key {
+                gdk::Key::Down | gdk::Key::KP_Down => (1, false),
+                gdk::Key::Up | gdk::Key::KP_Up => (-1, false),
+                gdk::Key::Page_Down | gdk::Key::KP_Page_Down => (1, true),
+                gdk::Key::Page_Up | gdk::Key::KP_Page_Up => (-1, true),
                 _ => return glib::Propagation::Proceed,
             };
             if let Some(selected) = list.selected_row() {
                 let mut index = selected.index() + step;
+                let mut target = None;
+                let mut remaining = adjustment.page_size() as i32 - selected.allocated_height();
                 while index >= 0
                     && let Some(row) = list.row_at_index(index)
                 {
                     if row.get_visible() {
-                        list.select_row(Some(&row));
-                        break;
+                        let height = row.allocated_height();
+                        if target.is_some() && height > remaining {
+                            break;
+                        }
+                        target = Some(row);
+                        if !page || height <= 0 {
+                            break;
+                        }
+                        remaining -= height;
                     }
                     index += step;
+                }
+                if let Some(target) = target {
+                    list.select_row(Some(&target));
                 }
             }
             glib::Propagation::Stop
@@ -174,6 +211,7 @@ fn show(window: &gtk::ApplicationWindow) {
     let search = gtk::SearchEntry::builder()
         .placeholder_text("Search commands or keys")
         .build();
+    label_search(&search);
     content.append(&search);
     let list = gtk::ListBox::builder()
         .selection_mode(gtk::SelectionMode::None)
@@ -192,9 +230,14 @@ fn show(window: &gtk::ApplicationWindow) {
             .xalign(0.)
             .hexpand(true)
             .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
             .build();
         labels.append(&command);
-        labels.append(&gtk::Label::new(Some(&keys)));
+        let shortcuts = gtk::Label::new(Some(&keys));
+        shortcuts.set_wrap(true);
+        shortcuts.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+        shortcuts.set_xalign(1.);
+        labels.append(&shortcuts);
         row.set_child(Some(&labels));
         list.append(&row);
         entries.push((row, format!("{name} {keys}").to_lowercase()));
@@ -202,6 +245,7 @@ fn show(window: &gtk::ApplicationWindow) {
     content.append(
         &gtk::ScrolledWindow::builder()
             .child(&list)
+            .hscrollbar_policy(gtk::PolicyType::Never)
             .vexpand(true)
             .build(),
     );

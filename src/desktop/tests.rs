@@ -149,6 +149,16 @@ fn dialog_and_restore_use_private_desktop_settings() {
                 b.label().as_deref() == Some("Notify me about background file operations")
             })
             .unwrap();
+            let scroll = find(dialog.upcast_ref(), &|_: &gtk::ScrolledWindow| true).unwrap();
+            assert_eq!(scroll.hscrollbar_policy(), gtk::PolicyType::Never);
+            assert!(notify.is_ancestor(&scroll));
+            assert!(
+                !dialog
+                    .widget_for_response(gtk::ResponseType::Close)
+                    .unwrap()
+                    .is_ancestor(&scroll)
+            );
+            assert!(find(notify.upcast_ref(), &|l: &gtk::Label| l.wraps()).is_some());
             assert!(notify.is_active());
             notify.set_active(false);
             assert!(!notifications_enabled());

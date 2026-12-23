@@ -1,6 +1,7 @@
 //! On-demand, three-way synchronization. Only equal, verified items become
 //! a baseline. An absent entry in an incomplete scan is never a deletion.
 mod apply;
+mod recent;
 mod scan;
 pub(crate) mod service;
 mod state;
@@ -46,7 +47,29 @@ pub(crate) struct Change {
     pub action: Action,
     pub present: [bool; 2],
 }
+pub(crate) fn cancellation(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<glib::Error>())
+        .is_some_and(|e| e.matches(gio::IOErrorEnum::Cancelled))
+}
 impl Change {
+    fn with_path(&self, error: io::Error) -> io::Error {
+        // Preserve the GIO error type so the UI can distinguish an expected
+        // cancellation from an unrelated failure racing with the Stop button.
+        if cancellation(&error) {
+            error
+        } else {
+            io::Error::other(format!("{:?}: {error}", self.path))
+        }
+    }
+    pub fn possible_backup(&self) -> bool {
+        self.action == Action::Blocked
+            && self.path.file_name().is_some_and(|name| {
+                let bytes = name.as_encoded_bytes();
+                bytes.starts_with(b".odyssey-backup-") || bytes.starts_with(b".odyssey-sync-")
+            })
+    }
     pub fn prefer(&self, side: usize) -> Action {
         if self.present[side] {
             Action::Copy(side)
@@ -63,6 +86,7 @@ pub(crate) struct Plan {
     history: History,
     _lock: File,
     pub interrupted: bool,
+    pub recent: recent::Recent,
 }
 fn hash(bytes: &[u8]) -> String {
     glib::compute_checksum_for_data(glib::ChecksumType::Sha256, bytes)
@@ -225,7 +249,12 @@ impl Plan {
                 item.action = Action::Conflict;
             }
         }
+        // Put protected staging paths on the first page during recovery.
+        if interrupted {
+            changes.sort_by_key(|change| !change.possible_backup());
+        }
         Ok(Self {
+            recent: history.recent(),
             roots,
             trees,
             changes,

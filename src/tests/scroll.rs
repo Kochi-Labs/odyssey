@@ -106,16 +106,17 @@ fn until(mut check: impl FnMut() -> bool) {
 }
 
 fn cpu_ms() -> f64 {
+    cpu_time(libc::CLOCK_PROCESS_CPUTIME_ID).as_secs_f64() * 1000.
+}
+
+fn cpu_time(clock: libc::clockid_t) -> Duration {
     let mut t = libc::timespec {
         tv_sec: 0,
         tv_nsec: 0,
     };
     // SAFETY: t is writable and lives through the call.
-    assert_eq!(
-        unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut t) },
-        0
-    );
-    t.tv_sec as f64 * 1000. + t.tv_nsec as f64 / 1e6
+    assert_eq!(unsafe { libc::clock_gettime(clock, &mut t) }, 0);
+    Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
 }
 
 #[test]
@@ -196,6 +197,13 @@ fn browse_for<F: FnOnce(&mut serde_json::Value)>(
     assert!(sizes > 3);
     let mut samples = Vec::with_capacity(pages as usize);
     let mut frames_us = Vec::with_capacity(pages as usize);
+    // Separate main-thread execution from time waiting for a paint. Keep
+    // the original wall-time clock and frame tuple as the acceptance signal.
+    let mut frame_cpu = Vec::with_capacity(if duration.is_zero() {
+        0
+    } else {
+        pages as usize
+    });
     let finish = begin();
     let start = Instant::now();
     let cpu = cpu_ms();
@@ -208,6 +216,7 @@ fn browse_for<F: FnOnce(&mut serde_json::Value)>(
     };
     for step in 1..=pages {
         pace(step - 1);
+        let thread_start = (!duration.is_zero()).then(|| cpu_time(libc::CLOCK_THREAD_CPUTIME_ID));
         let now = Instant::now();
         let before = frames.get();
         let position = adj.page_size() * f64::from(step);
@@ -215,6 +224,10 @@ fn browse_for<F: FnOnce(&mut serde_json::Value)>(
         window.queue_draw();
         until(|| frames.get() > before);
         let painted = now.elapsed();
+        if let Some(begin) = thread_start {
+            let used = cpu_time(libc::CLOCK_THREAD_CPUTIME_ID) - begin;
+            frame_cpu.push(used.as_micros());
+        }
         assert!(
             (adj.value() - position).abs() < 1.0,
             "unexpected position after paint"
@@ -256,6 +269,9 @@ fn browse_for<F: FnOnce(&mut serde_json::Value)>(
                 });
             row["rows"] = d.n_items().into();
             row["frames_us"] = serde_json::json!(frames_us);
+            if !frame_cpu.is_empty() {
+                row["frame_thread_cpu_us"] = serde_json::json!(frame_cpu);
+            }
             row["cpu_ms"] = used.into();
             row["elapsed_us"] = serde_json::json!(elapsed.as_micros());
             row["peak_rss_kib"] = serde_json::json!(rss);

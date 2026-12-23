@@ -18,7 +18,7 @@ fn menus_and_dialogs_share_the_file_view_palette() {
                 "@define-color theme_base_color white;
                  @define-color secondary_sidebar_bg_color white;
                  popover contents { background: @secondary_sidebar_bg_color; }
-                 modelbutton * { color: black; }",
+                 modelbutton *, list row:selected label { color: black; }",
             );
             gtk::style_context_add_provider_for_display(
                 &gtk::gdk::Display::default().unwrap(),
@@ -35,6 +35,12 @@ fn menus_and_dialogs_share_the_file_view_palette() {
             window.set_child(Some(&gtk::MenuButton::builder().popover(&popup).build()));
             let item = find(popup.upcast_ref(), &|l: &gtk::Label| l.label() == "Open").unwrap();
             let dialog = gtk::Dialog::builder().transient_for(&window).build();
+            let picker = gtk::ListBox::new();
+            picker.add_css_class("od-picker");
+            dialog.content_area().append(&picker);
+            let result = gtk::Label::new(Some("Open in Terminal"));
+            picker.append(&result);
+            picker.select_row(picker.row_at_index(0).as_ref());
             for (scheme, dark) in [
                 (super::Scheme::System, true),
                 (super::Scheme::Light, false),
@@ -50,6 +56,7 @@ fn menus_and_dialogs_share_the_file_view_palette() {
                 assert_eq!(ink.red() > 0.75, dark);
                 assert_eq!(item.style_context().color(), ink);
                 assert_eq!(dialog.style_context().color(), ink);
+                assert_eq!(result.style_context().color(), gtk::gdk::RGBA::WHITE);
             }
             let custom = super::Palette {
                 accent: 7,

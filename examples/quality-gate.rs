@@ -86,6 +86,27 @@ fn template() -> Value {
     json!(["quality-v1", null, [[null, null, null]], rules])
 }
 
+// Freeze the comparator into the reviewed plan. A report embeds that
+// exact plan, so evidence cannot be replayed against a different peer.
+fn comparator(plan: &Value) -> Result<&'static str> {
+    match plan[0].as_str() {
+        Some("quality-v1") => Ok("Dolphin"),
+        Some("quality-v1-explorer") => Ok("Windows File Explorer"),
+        Some("quality-v1-finder") => Ok("macOS Finder"),
+        Some("quality-v1-nautilus") => Ok("GNOME Files"),
+        _ => Err("unknown comparison protocol".into()),
+    }
+}
+
+fn peer_template(peer: &str) -> Result<Value> {
+    let mut plan = template();
+    if peer != "dolphin" {
+        plan[0] = json!(format!("quality-v1-{peer}"));
+    }
+    comparator(&plan)?;
+    Ok(plan)
+}
+
 fn identifier(v: &Value) -> bool {
     v.as_str()
         .is_some_and(|s| !s.trim().is_empty() && s.trim() == s && !s.contains(char::is_control))
@@ -110,9 +131,10 @@ fn count(v: &Value) -> Result<u64> {
 
 fn blank(plan: &Value) -> Result<Value> {
     let skeleton = template();
-    if array(plan)?.len() != 4 || plan[0] != skeleton[0] || !identifier(&plan[1]) {
+    if array(plan)?.len() != 4 || !identifier(&plan[1]) {
         return Err("expected quality-v1 and a signed protocol ID".into());
     }
+    comparator(plan)?;
     let rules = array(&plan[3])?;
     let expected = array(&skeleton[3])?;
     if rules.len() != expected.len() {
@@ -331,17 +353,21 @@ fn worksheet(plan: &Value, environment: &str, cohort: &str) -> Result<Value> {
     if reverse {
         tasks.reverse();
     }
-    Ok(json!({"protocol":plan[1],"environment":environment,"cohort":cohort,"tasks":tasks}))
+    Ok(
+        json!({"protocol":plan[1],"comparator":comparator(plan)?,"environment":environment,"cohort":cohort,"tasks":tasks}),
+    )
 }
 
 fn run(args: &[String]) -> Result<bool> {
     match args {
         [mode, rest @ ..] if mode == "odyssey" => return odyssey::run(rest).map_err(|e| format!("Odyssey study INCOMPLETE — {e}")),
+        [mode, peer] if mode == "template" => println!("{:#}", peer_template(peer)?),
         [mode] if mode == "template" => println!("{:#}", template()),
         [mode,file,environment,cohort] if mode=="worksheet"=>println!("{:#}",worksheet(&read(file)?,environment,cohort)?),
         [mode, file] if mode == "blank" => println!("{}", blank(&read(file)?)?),
         [mode, file, data] if mode == "verify" => {
             let (plan, report) = (read(file)?, read(data)?);
+            let peer = comparator(&plan)?;
             let scores = quality(&plan, &report);
             let comparison = comparisons(&plan, &report);
             match &scores {
@@ -359,20 +385,20 @@ fn run(args: &[String]) -> Result<bool> {
             }
             match &comparison {
                 Ok(c) => println!(
-                    "Dolphin comparison  {}  {} wins, {} perfect ties, {} blocked",
+                    "{peer} comparison  {}  {} wins, {} perfect ties, {} blocked",
                     if c.passed() { "PASS" } else { "HOLD" },
                     c.wins,
                     c.perfect,
                     c.blocked
                 ),
-                Err(e) => eprintln!("Dolphin comparison incomplete — {e}"),
+                Err(e) => eprintln!("{peer} comparison incomplete — {e}"),
             }
             return match (scores, comparison) {
                 (Ok(q), Ok(c)) => Ok(q.passed() && c.passed()),
                 _ => Err("incomplete evidence".into()),
             };
         }
-        _ => return Err("usage: quality-gate [odyssey] template | worksheet PLAN ENVIRONMENT A|B | [odyssey] blank PLAN | [odyssey] verify PLAN REPORT".into()),
+        _ => return Err("usage: quality-gate template [dolphin|explorer|finder|nautilus] | odyssey template | worksheet PLAN ENVIRONMENT A|B | [odyssey] blank PLAN | [odyssey] verify PLAN REPORT".into()),
     }
     Ok(true)
 }
