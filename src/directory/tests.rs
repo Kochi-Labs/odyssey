@@ -868,3 +868,40 @@ fn large_text_scrolls_and_stale_shares_release_previews() {
         },
     );
 }
+
+#[test]
+fn large_listing_remains_intact_until_the_last_reader_finishes() {
+    let info = gio::FileInfo::new();
+    info.set_name("visible");
+    info.set_display_name("visible");
+    let count = (8 * 1024 * 1024) / std::mem::size_of::<Entry>() + 1;
+    let mut entries = vec![Entry::from_info(&info); count];
+    // Also exercise non-inline entries whose destructors own allocations.
+    info.set_name("long-file-name-owned-by-a-snapshot");
+    info.set_display_name("long-file-name-owned-by-a-snapshot");
+    entries[count / 2] = Entry::from_info(&info);
+    let listing = Snapshot::names(entries);
+    let reader = listing.clone();
+    drop(listing);
+    assert_eq!(reader.entries.len(), count);
+    assert_eq!(reader.entries[0].display_name(), "visible");
+    assert_eq!(
+        reader.entries[count / 2].display_name(),
+        "long-file-name-owned-by-a-snapshot"
+    );
+    assert_eq!(reader.entries[count - 1].display_name(), "visible");
+    drop(reader);
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[test]
+fn discarded_spare_storage_never_touches_live_bytes() {
+    // An unaligned beginning and a live prefix crossing multiple pages.
+    let mut bytes = Vec::with_capacity(1024 * 1024 + 123);
+    bytes.resize(128 * 1024 + 17, 0x5a_u8);
+    discard_pages(bytes.spare_capacity_mut());
+    assert!(bytes.iter().all(|b| *b == 0x5a));
+    discard_pages(&mut bytes.spare_capacity_mut()[..1]);
+    bytes.resize(bytes.capacity(), 0x7c);
+    assert_eq!(bytes.last(), Some(&0x7c));
+}
