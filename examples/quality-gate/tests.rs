@@ -35,6 +35,14 @@ fn fail(report: &mut Value, i: usize) {
 }
 
 #[test]
+fn perfect_quality_without_comparisons_cannot_support_superiority() {
+    let (plan, mut report) = study();
+    report[2] = json!([]);
+    assert_eq!(quality(&plan, &report).unwrap().points, [20; 20]);
+    assert!(comparisons(&plan, &report).is_err());
+}
+
+#[test]
 fn nineteen_requires_all_mandatory_checks_across_environments() {
     let (plan, mut report) = study();
     let clean = quality(&plan, &report).unwrap();

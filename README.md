@@ -1077,7 +1077,7 @@ The test creates 1,000,000 empty files and one hidden file under `TMPDIR`, runs 
 
 The budget requires a median full count below 1,000 ms, every count below 1,500 ms, settled RSS below 90 MiB, peak RSS below 110 MiB and zero idle ticks in each three-second window. On Fedora 44, Core Ultra 5 125H, Btrfs/NVMe and GTK 4.22.5, build `daefaa1` passed while charging. The median count took **308.7 ms** (281.1–1,169.4 ms), the median first populated frame took 302.9 ms, and median launch CPU was 410 ms. Median settled RSS was **78.69 MiB** and maximum peak RSS was 78.84 MiB. These figures cover short names in a freshly created local folder. Other work ran during part of the series.
 
-For repeatable performance checks, follow the [controlled launch procedure](docs/quality-evidence.md). For release scoring, use the [quality and Dolphin study register](docs/quality-gate.md).
+For repeatable performance checks, follow the [controlled launch procedure](docs/quality-evidence.md). Use the [Odyssey-only study](docs/quality-gate.md#odyssey-only-study) to check all 400 observations per environment against a frozen plan. A failed check blocks 10/10. Missing or mismatched evidence is incomplete. A [Dolphin comparison](docs/quality-gate.md#prepare-the-comparative-study) requires its own paired observations.
 
 To compare two releases, save the first executable as `target/odyssey-before` before rebuilding. On battery, run
 
