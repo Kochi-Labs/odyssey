@@ -68,6 +68,16 @@ impl SortOrder {
         else {
             return;
         };
+        // Some filesystems enumerate newest first. A recently added item
+        // that sorts at the front can hide an otherwise reversed listing
+        // from the standard sorter's whole-slice fast path.
+        if last > 0
+            && compare(&entries[last - 1], entries.last().unwrap()).is_le()
+            && entries[last..].is_sorted_by(|a, b| compare(a, b).is_ge())
+        {
+            entries[last..].reverse();
+            return;
+        }
         let (left, right) = entries.split_at(last + 1);
         if right.is_sorted_by(|a, b| compare(a, b).is_le()) {
             // Trim the already ordered ends. If the remaining blocks do
