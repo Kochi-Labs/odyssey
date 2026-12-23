@@ -35,7 +35,7 @@ impl CopyIdentity {
     pub(crate) fn from_checkpoint(
         device: u64,
         inode: u64,
-        created: std::time::SystemTime,
+        created: impl Into<Option<std::time::SystemTime>>,
         changed: (i64, i64),
         modified: (i64, i64),
         size: u64,
@@ -43,7 +43,7 @@ impl CopyIdentity {
         Self {
             device,
             inode,
-            created: Some(created),
+            created: created.into(),
             changed,
             modified,
             size,

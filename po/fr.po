@@ -766,8 +766,9 @@ msgstr "Comparaison interrompue."
 msgid "Could not compare folders"
 msgstr "Impossible de comparer les dossiers"
 
-msgid "Select missing files to copy. Up to 100 choices per comparison. Compare again after copying to see what remains."
-msgstr "Sélectionnez les fichiers manquants à copier, jusqu’à 100 par comparaison. Relancez la comparaison après la copie pour voir les fichiers restants."
+#, rust-format
+msgid "Page {page} of {pages} · {files} files · {bytes} bytes in total. Select files on this page to copy. Clear the selection to change pages."
+msgstr "Page {page} sur {pages} · {files} fichiers · {bytes} octets au total. Sélectionnez les fichiers à copier sur cette page. Effacez la sélection pour changer de page."
 
 msgid "Copy Selected"
 msgstr "Copier la sélection"
