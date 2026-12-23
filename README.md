@@ -696,6 +696,8 @@ After upgrading to `7143e29`, a [four-pair AC repeat](docs/benchmarks/2026-12-23
 
 ### Launch on AC and battery
 
+In the [million-file AC navigation test](docs/benchmarks/2026-12-23-million.md#extended-validation), the highest RSS across 20 extra returns fell from **94.11 MiB to 78.86 MiB**. The candidate stayed below 90 MiB at every settled, navigation, scroll and return check. Median full-count time was 555.0 ms against 560.8 ms on the control. Both used 720 ms median CPU through the count. These five-launch runs measure a separate workload from the 1,000-file and 100,000-file tests.
+
 The [23 December AC control](docs/benchmarks/2026-12-23-p0-control-ac.jsonl) alternated two pairs per size between the default release at `6c564b2` and a disposable user installation with identical executable bytes. On the same Fedora 44 laptop with a balanced profile and tmpfs fixtures, the installed copy reached the full count in 134.2 ms for 1,000 files and 181.4 ms for 100,000 files (medians). CPU through four seconds after the count was 130 ms and 220 ms respectively. Resident memory was 61.92 MiB and 62.80 MiB. Both sizes missed the memory target and the larger one missed the CPU target. This short control measures variation on AC. Battery qualification remains open.
 
 We compared `7961e5f` with `ccdc0b2` (release binary SHA-256 prefix `0a15ec61bd98`) on a Core Ultra 5 125H with Fedora 44, Btrfs on NVMe, GTK 4.22.5, Cairo, Adwaita and AT-SPI. Each pair started two fresh processes in alternating order on a running desktop. Load time ends at the full sorted count. RSS and settled CPU were sampled four seconds later. CPU counters advance in 10 ms steps. [Paired measurements](https://github.com/Kochi-Labs/odyssey/pull/203)
