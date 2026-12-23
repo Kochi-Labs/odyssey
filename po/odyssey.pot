@@ -707,6 +707,15 @@ msgstr ""
 msgid "Could not compare folders"
 msgstr ""
 
+msgid "Folders changed. Compare again before copying."
+msgstr ""
+
+msgid "Could not queue all copies"
+msgstr ""
+
+msgid "Check Operations."
+msgstr ""
+
 msgid "Copy Selected"
 msgstr ""
 
@@ -731,15 +740,6 @@ msgid "Both ways"
 msgstr ""
 
 msgid "Clear"
-msgstr ""
-
-msgid "Folders changed. Compare again before copying."
-msgstr ""
-
-msgid "Could not queue all copies"
-msgstr ""
-
-msgid "Check Operations."
 msgstr ""
 
 msgid "Choose a Terminal"
