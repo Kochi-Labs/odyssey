@@ -9,6 +9,8 @@ use std::{
 
 use crate::{Directory, columns::Tab, history::FolderHistory, jobs::Jobs};
 
+mod compare;
+
 const CLOSED_LIMIT: usize = 10;
 
 pub(super) struct Page {
@@ -126,6 +128,7 @@ pub(super) fn menu() -> gtk::MenuButton {
         for (title, action) in [
             ("Split View", "win.split-view"),
             ("Switch Pane", "win.switch-pane"),
+            ("Compare Folders…", "win.compare-folders"),
             ("Open Folder in Other Pane", "win.open-folder-other-pane"),
             ("Column View", "win.column-view"),
         ] {
@@ -341,6 +344,7 @@ pub(super) fn install(
         ("move-tab-left", &["<Control><Shift>Page_Up"]),
         ("move-tab-right", &["<Control><Shift>Page_Down"]),
         ("search-tabs", &["<Control><Shift>a"]),
+        ("compare-folders", &[]),
         ("close-tab", &["<Control>w"]),
     ] {
         let action = gio::SimpleAction::new(name, None);
@@ -361,6 +365,10 @@ pub(super) fn install(
                 "previous-tab" => tabs.cycle(index, -1),
                 "move-tab-left" => tabs.move_tab(index, -1),
                 "move-tab-right" => tabs.move_tab(index, 1),
+                "compare-folders" => {
+                    let tab = tabs.pages.borrow()[index as usize].clone();
+                    compare::show(&tab, &tabs.jobs);
+                }
                 "search-tabs" => {
                     if let Some(window) = tabs.book.root().and_downcast::<gtk::ApplicationWindow>()
                     {

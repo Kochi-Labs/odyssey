@@ -4,7 +4,7 @@ use std::io;
 
 use gtk::{gio, glib, prelude::*};
 
-use super::permissions::ApplyError;
+use super::permissions::{ApplyError, Saved};
 use crate::Directory;
 
 pub(super) const ATTRIBUTES: &str = "standard::type,standard::is-symlink,id::file,etag::value,access::can-read,access::can-write,owner::user,owner::group,unix::uid,unix::gid,unix::mode";
@@ -107,6 +107,7 @@ pub(super) fn install(
     info: &gio::FileInfo,
     directory: &Directory,
     request: &gio::Cancellable,
+    jobs: &crate::jobs::Jobs,
 ) {
     let Some(target) = Target::from_info(info) else {
         return;
@@ -115,6 +116,7 @@ pub(super) fn install(
     let directory = directory.downgrade();
     let file = file.clone();
     let request = request.clone();
+    let jobs = jobs.clone();
     glib::spawn_future_local(async move {
         let worker = file.clone();
         let cancel = request.clone();
@@ -134,7 +136,12 @@ pub(super) fn install(
             target.directory,
             true,
             target.mode,
-            move |_, after| target.apply(&worker, after, &cancel),
+            move |_, after| {
+                target.apply(&worker, after, &cancel).map(|mode| Saved {
+                    mode,
+                    reversible: false,
+                })
+            },
             move || {
                 let (Some(grid), Some(directory)) = (grid.upgrade(), directory.upgrade()) else {
                     return;
@@ -145,7 +152,7 @@ pub(super) fn install(
                 {
                     directory.refresh();
                 }
-                super::load_properties(&grid, &directory, &file, &request);
+                super::load_properties(&grid, &directory, &file, &request, &jobs);
             },
         );
     });

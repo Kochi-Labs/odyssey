@@ -66,7 +66,7 @@ use std::{
 
 use gtk::{gdk, gio, glib, prelude::*};
 
-use crate::{Directory, files::gallery_active};
+use crate::{Directory, files::gallery_active, jobs::Jobs};
 use preview::Content;
 
 const DETAILS: &str = "standard::display-name,standard::type,standard::fast-content-type,standard::size,standard::symlink-target,time::modified";
@@ -146,7 +146,12 @@ fn properties_scroll(grid: &gtk::Grid) -> gtk::ScrolledWindow {
         .build()
 }
 
-pub(super) fn properties(list: &gtk::ListView, directory: &Directory, file: gio::File) {
+pub(super) fn properties(
+    list: &gtk::ListView,
+    directory: &Directory,
+    file: gio::File,
+    jobs: &Jobs,
+) {
     let Some(parent) = list.root().and_downcast::<gtk::Window>() else {
         return;
     };
@@ -193,7 +198,7 @@ pub(super) fn properties(list: &gtk::ListView, directory: &Directory, file: gio:
         }
     ));
     dialog.present();
-    load_properties(&grid, directory, &file, &request);
+    load_properties(&grid, directory, &file, &request, jobs);
 }
 
 fn load_properties(
@@ -201,6 +206,7 @@ fn load_properties(
     directory: &Directory,
     file: &gio::File,
     request: &gio::Cancellable,
+    jobs: &Jobs,
 ) {
     while let Some(child) = grid.first_child() {
         grid.remove(&child);
@@ -218,6 +224,8 @@ fn load_properties(
         glib::Priority::DEFAULT,
         Some(request),
         glib::clone!(
+            #[strong]
+            jobs,
             #[strong]
             request,
             #[weak]
@@ -245,10 +253,10 @@ fn load_properties(
                 let next_row = checksum::install(&grid, rows.len() as i32, &file, &info);
                 if permissions::supported(&file, &info) {
                     let next_row = attributes::install(&grid, next_row, &file, &info);
-                    permissions::install(&grid, next_row, &file, &info);
+                    permissions::install(&grid, next_row, &file, &info, &jobs);
                 } else if remote(&file) && !directory.read_only() {
                     remote_permissions::install(
-                        &grid, next_row, &file, &info, &directory, &request,
+                        &grid, next_row, &file, &info, &directory, &request, &jobs,
                     );
                 }
                 for (i, (key, value)) in rows.into_iter().enumerate() {
@@ -517,10 +525,13 @@ pub(super) fn install(
     directory: &Directory,
     mode: &gio::SimpleAction,
     actions: &impl IsA<gio::ActionMap>,
+    jobs: &Jobs,
 ) {
     let group = gio::SimpleActionGroup::new();
     let show = gio::SimpleAction::new("properties", None);
     show.connect_activate(glib::clone!(
+        #[strong]
+        jobs,
         #[weak]
         list,
         #[weak]
@@ -529,7 +540,7 @@ pub(super) fn install(
             if let Some(position) = list.model().as_ref().and_then(selected)
                 && let Some(file) = directory.file_at(position)
             {
-                properties(&list, &directory, file);
+                properties(&list, &directory, file, &jobs);
             }
         }
     ));

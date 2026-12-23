@@ -106,11 +106,53 @@ pub(super) fn verify(app: &gtk::Application) {
     activate("win.close-tab");
     assert!(window.is_action_enabled("switch-pane") && focused(&right));
 
+    // Comparison is opt-in and dismissing its preview publishes nothing.
+    activate("win.compare-folders");
+    let preview = || {
+        gtk::Window::list_toplevels()
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Dialog>().ok())
+            .find(|d| d.is_visible() && d.title().as_deref() == Some("Compare Folders"))
+    };
+    wait_for(|| preview().is_some());
+    let dialog = preview().unwrap();
+    dialog.response(gtk::ResponseType::Apply);
+    wait_for(|| {
+        dialog
+            .widget_for_response(gtk::ResponseType::Accept)
+            .is_some()
+    });
+    let copy = dialog
+        .widget_for_response(gtk::ResponseType::Accept)
+        .unwrap();
+    assert!(!copy.is_sensitive());
+    let choose = find(dialog.upcast_ref(), &|b: &gtk::Button| {
+        b.label().as_deref() == Some("Both ways")
+    })
+    .unwrap();
+    choose.emit_clicked();
+    assert!(copy.is_sensitive());
+    dialog.response(gtk::ResponseType::Cancel);
+    wait_for(|| preview().is_none());
+    assert!(!target.join("b").exists());
+    assert!(jobs.snapshots().is_empty());
+
     // Clipboard and drag-and-drop use the same per-view transfer queue.
     activate("win.switch-pane");
     left.list.activate_action("transfer.copy", None).unwrap();
     activate("win.switch-pane");
     right.list.activate_action("transfer.paste", None).unwrap();
+    let conflict = || {
+        gtk::Window::list_toplevels()
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::MessageDialog>().ok())
+            .find(|d| {
+                d.is_visible()
+                    && d.text().as_deref() == Some("An item with this name already exists")
+            })
+    };
+    wait_for(|| conflict().is_some());
+    conflict().unwrap().response(gtk::ResponseType::Reject);
     let operations = find(right.toolbar.upcast_ref(), &|button: &gtk::MenuButton| {
         button.tooltip_text().as_deref() == Some("File Operations (Ctrl+J)")
     })
@@ -120,7 +162,8 @@ pub(super) fn verify(app: &gtk::Application) {
             && jobs.is_idle()
             && operations.popover().is_some_and(|p| p.is_mapped())
     });
-    assert_eq!(jobs.snapshots()[0].failed, 1);
+    assert_eq!(jobs.snapshots()[0].failed, 0);
+    assert_eq!(jobs.snapshots()[0].skipped, 1);
     assert_eq!(fs::read(target.join("a")).unwrap(), b"original");
     assert_eq!(fs::read(source.join("a")).unwrap(), b"new");
     operations.popdown();

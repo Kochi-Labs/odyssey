@@ -6,6 +6,7 @@ pub(crate) mod edit;
 mod journal;
 mod upload;
 use crate::Directory;
+use crate::transfer_ui::conflict::{Choice, Conflict, Policy, alternate};
 use copy::Outcome;
 pub(crate) use copy::revision;
 use futures_channel::mpsc;
@@ -27,6 +28,7 @@ struct Item {
     moving: bool,
     started: bool,
     version: Option<String>,
+    reviewed_parent: Option<std::sync::Arc<std::fs::File>>,
 }
 
 #[derive(PartialEq, Eq, Clone, Copy)]
@@ -53,6 +55,8 @@ struct Job {
     state: Cell<State>,
     cancel: RefCell<gio::Cancellable>,
     message: RefCell<String>,
+    conflict: RefCell<Option<Rc<Conflict>>>,
+    policy: Cell<Option<Policy>>,
     labels: RefCell<Vec<glib::WeakRef<gtk::Label>>>,
     journal: RefCell<Journal>,
 }
@@ -236,6 +240,7 @@ pub(crate) fn submit_with_owner(
                 moving,
                 started: false,
                 version: None,
+                reviewed_parent: None,
             })
         })
         .collect();
@@ -261,6 +266,7 @@ pub(crate) fn with_queued_transfer(source: gio::File, target: gio::File, check: 
         moving: false,
         started: false,
         version: None,
+        reviewed_parent: None,
     };
     let job = Job::new(VecDeque::from([item]), Journal::new(), State::Waiting);
     JOBS.with_borrow_mut(|jobs| jobs.push(job.clone()));
@@ -269,16 +275,7 @@ pub(crate) fn with_queued_transfer(source: gio::File, target: gio::File, check: 
 }
 
 fn alternate_target(item: &Item) -> gio::File {
-    let mut name = item.source.basename().unwrap().into_os_string();
-    let id = glib::uuid_string_random();
-    let suffix = format!(" (copy {})", &id[..8]);
-    // Do not split an opaque Unix name or a multi-byte character. A
-    // shorter backend limit is still enforced by the server at publish.
-    if name.len() + suffix.len() > 255 {
-        name = format!("Copy-{id}").into();
-    } else {
-        name.push(suffix);
-    }
+    let name = alternate(item.source.basename().unwrap().as_os_str());
     item.target.parent().unwrap().child(name)
 }
 
@@ -296,6 +293,8 @@ impl Job {
             retained: Cell::new(0),
             streamed: Cell::new(0),
             message: RefCell::default(),
+            conflict: RefCell::default(),
+            policy: Cell::default(),
             labels: RefCell::default(),
         })
     }
@@ -373,6 +372,10 @@ impl Job {
             text.push('\n');
             text.push_str(&self.message.borrow());
         }
+        if let Some(review) = self.conflict.borrow().as_ref() {
+            text.push('\n');
+            text.push_str(&review.description);
+        }
         text
     }
 
@@ -411,12 +414,44 @@ impl Job {
             }
             State::Conflict | State::Failed | State::Paused => {
                 if self.state.get() == State::Conflict {
-                    add("Keep Both", |j| {
-                        let mut items = j.items.borrow_mut();
-                        let item = items.front_mut().unwrap();
-                        item.target = alternate_target(item);
-                        j.state.set(State::Waiting);
+                    let review = gtk::Button::with_label("Review…");
+                    let job = self.clone();
+                    review.connect_clicked(move |button| {
+                        let Some(window) = button.root().and_downcast::<gtk::Window>() else {
+                            return;
+                        };
+                        let Some(conflict) = job.conflict.borrow().clone() else {
+                            return;
+                        };
+                        let job = job.clone();
+                        glib::spawn_future_local(async move {
+                            let (choice, policy) =
+                                conflict.ask(&window, gio::Cancellable::new()).await;
+                            // Another window may have already handled this collision.
+                            if job.state.get() == State::Conflict
+                                && job
+                                    .conflict
+                                    .borrow()
+                                    .as_ref()
+                                    .is_some_and(|c| Rc::ptr_eq(c, &conflict))
+                            {
+                                if policy.is_some() {
+                                    job.policy.set(policy);
+                                }
+                                job.resolve(choice);
+                                schedule();
+                            }
+                        });
                     });
+                    buttons.append(&review);
+                    if self
+                        .items
+                        .borrow()
+                        .front()
+                        .is_some_and(|i| i.version.is_some())
+                    {
+                        add("Keep Both", |j| j.resolve(Choice::KeepBoth));
+                    }
                 } else {
                     add(
                         if self.state.get() == State::Paused {
@@ -430,12 +465,7 @@ impl Job {
                 if self.journal.borrow().upload().is_some() {
                     add("Restart Upload", Self::restart_upload);
                 }
-                add("Skip", |j| {
-                    j.skipped.set(j.skipped.get() + 1);
-                    j.items.borrow_mut().pop_front();
-                    j.forget();
-                    j.state.set(State::Waiting);
-                });
+                add("Skip", |j| j.resolve(Choice::Skip));
                 if self.state.get() == State::Conflict {
                     add("Cancel", Self::discard);
                 } else {
@@ -447,6 +477,36 @@ impl Job {
         }
         row.append(&buttons);
         row
+    }
+
+    fn resolve(&self, choice: Choice) {
+        if matches!(choice, Choice::Rename(_) | Choice::KeepBoth)
+            && self
+                .items
+                .borrow()
+                .front()
+                .is_none_or(|i| i.version.is_none())
+        {
+            return;
+        }
+        self.conflict.take();
+        match choice {
+            Choice::Skip => {
+                self.skipped.set(self.skipped.get() + 1);
+                self.items.borrow_mut().pop_front();
+                self.forget();
+            }
+            Choice::Cancel => return self.discard(),
+            other => {
+                let mut items = self.items.borrow_mut();
+                let item = items.front_mut().unwrap();
+                item.target = match other {
+                    Choice::Rename(name) => item.target.parent().unwrap().child(name),
+                    _ => alternate_target(item),
+                };
+            }
+        }
+        self.state.set(State::Waiting);
     }
 
     fn restart_upload(&self) {
@@ -462,6 +522,7 @@ impl Job {
     }
 
     fn discard(&self) {
+        self.conflict.take();
         self.forget();
         JOBS.with_borrow_mut(|jobs| jobs.retain(|job| !std::ptr::eq(job.as_ref(), self)));
     }
@@ -599,9 +660,21 @@ async fn run(job: Rc<Job>) {
             }
         } else {
             match result {
-                Ok(Outcome::Conflict(message)) => {
+                Ok(Outcome::Conflict(conflict)) => {
+                    // Never keep generating alternatives for a colliding
+                    // alternate name. Bring that case back for review.
+                    let original = job
+                        .items
+                        .borrow()
+                        .front()
+                        .is_some_and(|i| i.source.basename() == i.target.basename());
+                    if original && let Some(choice) = conflict.automatic(job.policy.get()) {
+                        job.resolve(choice);
+                        job.state.set(State::Running);
+                        continue;
+                    }
                     job.state.set(State::Conflict);
-                    job.message.replace(message);
+                    job.conflict.replace(Some(Rc::new(conflict)));
                 }
                 Err(e) => {
                     job.state.set(State::Failed);

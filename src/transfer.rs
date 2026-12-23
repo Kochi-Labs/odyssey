@@ -3,7 +3,7 @@ pub(crate) mod siblings;
 pub(crate) mod staged;
 use staged::{Staged, Stamp, Visit};
 use std::{
-    cell::{OnceCell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     ffi::{CString, OsStr, OsString},
     fs::{self, File, Metadata},
     io,
@@ -23,7 +23,10 @@ use std::{
 
 use rustix::fs::{AtFlags, CWD, RenameFlags, renameat_with, statat};
 
-use crate::job_copy::CopyBatch;
+use crate::{
+    job_copy::{CopyBatch, CopyIdentity},
+    transfer_ui::conflict::{Conflict, Policy},
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Action {
@@ -36,6 +39,8 @@ pub(crate) struct Batch {
     destination: OnceCell<io::Result<Arc<File>>>,
     notes: RefCell<crate::places::library::MoveIndex>,
     guard: Option<DestinationGuard>,
+    policy: RefCell<Option<Policy>>,
+    changed_name: Cell<bool>,
 }
 
 // Share the first opened folder's identity across retries. Do not hold a
@@ -47,6 +52,7 @@ pub(super) struct DestinationGuard(Arc<GuardState>);
 struct GuardState {
     identity: OnceLock<FolderIdentity>,
     checkpoint: bool,
+    parent: Option<gtk::glib::SendWeakRef<gtk::Window>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -57,6 +63,14 @@ struct FolderIdentity {
 }
 
 impl DestinationGuard {
+    pub(crate) fn interactive(window: &gtk::Window) -> Self {
+        use gtk::prelude::ObjectExt;
+        Self(Arc::new(GuardState {
+            parent: Some(window.downgrade().into()),
+            ..GuardState::default()
+        }))
+    }
+
     pub(super) fn from_checkpoint(device: u64, inode: u64, created: std::time::SystemTime) -> Self {
         Self(Arc::new(GuardState {
             identity: OnceLock::from(FolderIdentity {
@@ -65,6 +79,7 @@ impl DestinationGuard {
                 created: Some(created),
             }),
             checkpoint: true,
+            parent: None,
         }))
     }
 
@@ -132,6 +147,10 @@ pub(super) enum Request<'a> {
 }
 
 impl Batch {
+    pub(super) fn changed_name(&self) -> bool {
+        self.changed_name.get()
+    }
+
     pub(super) fn guarded(guard: DestinationGuard) -> Self {
         Self {
             guard: Some(guard),
@@ -166,9 +185,10 @@ impl Batch {
         progress: &mut dyn FnMut(u64, u64),
         request: Request<'_>,
     ) -> io::Result<()> {
+        self.changed_name.set(false);
         check(cancel)?;
         let original = source;
-        let (mut verify, mut move_request, tracked) = match request {
+        let (mut verify, mut move_request, mut tracked) = match request {
             Request::Copy(check) => (check, None, None),
             Request::TrackedCopy(check, journal, undo) => {
                 (Some(check), None, Some((journal, undo)))
@@ -199,16 +219,62 @@ impl Batch {
             })
             .as_ref()
             .map_err(|e| io::Error::new(e.kind(), e.to_string()))?;
-        match statat(out.as_ref(), target_name, AtFlags::SYMLINK_NOFOLLOW) {
+        let chosen;
+        let target_name = match statat(out.as_ref(), target_name, AtFlags::SYMLINK_NOFOLLOW) {
             Ok(_) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::AlreadyExists,
-                    "Destination already exists. Neither item was replaced.",
-                ));
+                let Some(window) = self
+                    .guard
+                    .as_ref()
+                    .and_then(|guard| guard.0.parent.as_ref())
+                else {
+                    return Err(io::Error::new(
+                        io::ErrorKind::AlreadyExists,
+                        "Destination already exists. Neither item was replaced.",
+                    ));
+                };
+                let existing = pinned(out).join(target_name);
+                let target = fs::symlink_metadata(&existing)?;
+                chosen = Conflict::local(original, &meta, &destination.join(target_name), &target)
+                    .resolve(window.clone(), &mut self.policy.borrow_mut(), name, cancel)?;
+                self.changed_name.set(true);
+                check(cancel)?;
+                if !same_file(&out.metadata()?, &fs::metadata(destination)?)
+                    || !same_file(
+                        &parent.metadata()?,
+                        &fs::metadata(original.parent().unwrap())?,
+                    )
+                    || CopyIdentity::from_meta(&meta)
+                        != CopyIdentity::from_meta(&fs::symlink_metadata(&source)?)
+                    || CopyIdentity::from_meta(&target)
+                        != CopyIdentity::from_meta(&fs::symlink_metadata(existing)?)
+                {
+                    return Err(io::Error::other(
+                        "An item or folder changed during conflict review. Select the items again.",
+                    ));
+                }
+                match statat(out.as_ref(), chosen.as_os_str(), AtFlags::SYMLINK_NOFOLLOW) {
+                    Err(rustix::io::Errno::NOENT) => {}
+                    Err(error) => return Err(error.into()),
+                    Ok(_) => {
+                        return Err(io::Error::new(
+                            io::ErrorKind::AlreadyExists,
+                            "The new name is already in use. Select the items again.",
+                        ));
+                    }
+                }
+                // The queue recorded the original target before the review.
+                // Update it before opening a staging file or moving anything.
+                use crate::local_recovery::Action as Recorded;
+                if let Some((journal, _)) = tracked.as_mut() {
+                    journal.transfer(Recorded::Copy, original, destination, &chosen);
+                } else if let Some((_, journal)) = move_request.as_mut() {
+                    journal.transfer(Recorded::Move, original, destination, &chosen);
+                }
+                chosen.as_os_str()
             }
-            Err(rustix::io::Errno::NOENT) => {}
+            Err(rustix::io::Errno::NOENT) => target_name,
             Err(error) => return Err(error.into()),
-        }
+        };
 
         if move_request.is_none() && meta.is_file() {
             check(cancel)?;
@@ -289,6 +355,12 @@ impl Batch {
                     publish(&source, &target)
                 }) {
                 Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {
+                    if self.changed_name.get() {
+                        // Cross-device recovery requires matching basenames.
+                        return Err(io::Error::other(
+                            "Use Copy for a different name across drives. The original was kept.",
+                        ));
+                    }
                     journal.preflight_move()?;
                     move_input = Some(item);
                     #[cfg(test)]

@@ -671,6 +671,7 @@ impl RowQuery {
         columns: &Rc<Columns>,
         reads: &Rc<DetailReads>,
         rapid_scroll: bool,
+        prefetch: bool,
     ) {
         if self.finished.get() {
             return;
@@ -694,9 +695,10 @@ impl RowQuery {
             if busy {
                 self.cancel();
             }
-            // Prepare one page of icons ahead of scrolling, using only the
-            // listing. Keep metadata reads strictly inside the viewport.
-            if columns.icon.get().is_some()
+            // The initial bind already covers the first viewport. Avoid
+            // reparenting offscreen rows until the user starts scrolling.
+            if !prefetch
+                || columns.icon.get().is_some()
                 || bounds.height() <= 0.
                 || bounds.y() >= height * 2.
                 || bottom <= -height

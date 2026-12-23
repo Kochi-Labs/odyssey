@@ -27,7 +27,30 @@ const MAX_PINS: usize = 128;
 mod copied;
 mod folder;
 mod history;
+mod permissions;
 pub(crate) use history::History;
+pub(crate) use permissions::PermissionEdit;
+
+#[derive(Debug, PartialEq)]
+struct Version {
+    bytes: u64,
+    modified: (i64, i64),
+    changed: (i64, i64),
+    mode: u32,
+    owner: (u32, u32),
+}
+
+impl From<&fs::Metadata> for Version {
+    fn from(meta: &fs::Metadata) -> Self {
+        Self {
+            bytes: meta.len(),
+            modified: (meta.mtime(), meta.mtime_nsec()),
+            changed: (meta.ctime(), meta.ctime_nsec()),
+            mode: meta.mode(),
+            owner: (meta.uid(), meta.gid()),
+        }
+    }
+}
 
 // O_PATH keeps the inode allocated even if the user deletes the item and
 // creates another with the same name. Never follow the final symlink.
@@ -54,12 +77,15 @@ impl Pins {
         }
     }
 
-    fn open(path: &Path) -> io::Result<Self> {
-        let parent = File::options()
+    fn open_parent(path: &Path) -> io::Result<File> {
+        File::options()
             .read(true)
             .custom_flags(libc::O_PATH | libc::O_DIRECTORY)
-            .open(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
-        Self::open_with_parent(path, Arc::new(parent))
+            .open(path.parent().ok_or(io::ErrorKind::InvalidInput)?)
+    }
+
+    fn open(path: &Path) -> io::Result<Self> {
+        Self::open_with_parent(path, Arc::new(Self::open_parent(path)?))
     }
 
     fn open_with_parent(path: &Path, parent: Arc<File>) -> io::Result<Self> {
@@ -141,8 +167,9 @@ impl RenameSource {
 
 #[derive(Debug)]
 enum Change {
-    Copy(copied::Version),
-    RestoreCopy(Box<(TrashItem, copied::Version)>),
+    Copy(Version),
+    RestoreCopy(Box<(TrashItem, Version)>),
+    Permissions(permissions::Permissions),
     NewFolder,
     RestoreNewFolder(TrashItem),
     Rename(PathBuf),
@@ -169,6 +196,7 @@ impl Item {
         let name = self.original.file_name().unwrap();
         let parent = self.pins.parent.as_ref();
         match &self.change {
+            Change::Permissions(change) => self.apply_permissions(change, committed)?,
             Change::Copy(version) => self.undo_copy(version, committed)?,
             Change::RestoreCopy(receipt) => self.redo_copy(&receipt.0, &receipt.1, committed)?,
             Change::NewFolder => self.undo_folder(committed)?,
@@ -454,6 +482,8 @@ impl Batch {
             };
         }
         match (&self.items[0].change, self.redo) {
+            (Change::Permissions(_), false) => "Undo Permissions",
+            (Change::Permissions(_), true) => "Redo Permissions",
             (Change::Copy(_), _) => "Undo Copy",
             (Change::RestoreCopy(_), _) => "Redo Copy",
             (Change::NewFolder, _) => "Undo New Folder",
@@ -476,6 +506,7 @@ impl Batch {
             .map(|item| {
                 let original = &item.original;
                 match &item.change {
+                    Change::Permissions(change) => change.describe(original),
                     Change::Copy(_) => format!("Move the unchanged copy {original:?} to Trash"),
                     Change::RestoreCopy(_) => format!("Restore the copy {original:?} from Trash"),
                     Change::NewFolder => format!("Move the empty folder {original:?} to Trash"),
@@ -520,6 +551,7 @@ impl Batch {
                     return error;
                 }
                 let recovery = match (&item.change, self.redo) {
+                    (Change::Permissions(_), _) => "Reopen Properties to check the current permissions before retrying.",
                     (Change::Copy(_), _) => "Check the copy and its folder. Only unchanged copies can be moved to Trash.",
                     (Change::RestoreCopy(_), _) => "Check the copy in Trash and free the destination name before retrying Redo.",
                     (Change::NewFolder, _) => {

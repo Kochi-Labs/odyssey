@@ -5,6 +5,126 @@ use crate::{
 };
 use std::{fs, sync::mpsc};
 
+fn conflict_dialog() -> gtk::MessageDialog {
+    let find = || {
+        gtk::Window::list_toplevels()
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::MessageDialog>().ok())
+            .find(|d| {
+                d.is_visible()
+                    && d.text().as_deref() == Some("An item with this name already exists")
+            })
+    };
+    wait_for(|| find().is_some());
+    find().unwrap()
+}
+
+#[test]
+#[ignore = "requires a private GTK display and D-Bus"]
+fn guarded_conflicts_revalidate_names_and_never_replace() {
+    crate::tests::in_private_trash_session(
+        "transfer_ui::tests::guarded_conflicts_revalidate_names_and_never_replace",
+        |home| {
+            gtk::init().unwrap();
+            let window = gtk::Window::new();
+            window.present();
+            let jobs = Jobs::default();
+            let source = home.join("source");
+            let target = home.join("target");
+            fs::create_dir(&source).unwrap();
+            fs::create_dir(&target).unwrap();
+            let from = source.join("one");
+            let occupied = target.join("one");
+            fs::write(&from, "original").unwrap();
+            fs::write(&occupied, "occupied").unwrap();
+            let submit = |action| {
+                jobs.enqueue_guarded_transfer(
+                    [from.clone()],
+                    target.clone(),
+                    action,
+                    crate::transfer::DestinationGuard::interactive(&window),
+                )
+                .unwrap()
+            };
+            let respond = |text: &str| {
+                let dialog = conflict_dialog();
+                let name = dialog
+                    .content_area()
+                    .last_child()
+                    .unwrap()
+                    .prev_sibling()
+                    .unwrap()
+                    .downcast::<gtk::Entry>()
+                    .unwrap();
+                name.set_text(text);
+                dialog.response(gtk::ResponseType::Apply);
+                wait_for(|| jobs.is_idle());
+            };
+            submit(Action::Copy);
+            respond("another");
+            assert_eq!(fs::read(target.join("another")).unwrap(), b"original");
+            assert_eq!(jobs.snapshots()[0].completed, 1);
+
+            submit(Action::Move);
+            let dialog = conflict_dialog();
+            fs::write(&from, "edited during review").unwrap();
+            dialog.response(gtk::ResponseType::Accept);
+            wait_for(|| jobs.is_idle());
+            assert_eq!(jobs.snapshots()[1].failed, 1);
+            assert_eq!(fs::read(&from).unwrap(), b"edited during review");
+
+            submit(Action::Move);
+            respond("another");
+            assert_eq!(jobs.snapshots()[2].failed, 1);
+            assert_eq!(fs::read(target.join("another")).unwrap(), b"original");
+            assert_eq!(fs::read(&occupied).unwrap(), b"occupied");
+
+            submit(Action::Move);
+            conflict_dialog().response(gtk::ResponseType::Cancel);
+            wait_for(|| jobs.is_idle());
+            assert!(jobs.snapshots()[3].cancelled);
+            assert!(from.exists());
+            let id = submit(Action::Copy);
+            let dialog = conflict_dialog();
+            jobs.cancel(id);
+            wait_for(|| jobs.is_idle() && !dialog.is_visible());
+            assert!(jobs.snapshots()[4].cancelled);
+
+            // Applying Skip to regular-file conflicts must exclude them from
+            // Retry Failed even when the original collisions later disappear.
+            fs::write(source.join("two"), "another original").unwrap();
+            fs::write(target.join("two"), "taken").unwrap();
+            let id = jobs
+                .enqueue_guarded_transfer(
+                    [from.clone(), source.join("two"), source.join("missing")],
+                    target.clone(),
+                    Action::Copy,
+                    crate::transfer::DestinationGuard::interactive(&window),
+                )
+                .unwrap();
+            let dialog = conflict_dialog();
+            dialog
+                .content_area()
+                .last_child()
+                .unwrap()
+                .downcast::<gtk::CheckButton>()
+                .unwrap()
+                .set_active(true);
+            dialog.response(gtk::ResponseType::Reject);
+            wait_for(|| jobs.is_idle());
+            let summary = jobs.snapshots().pop().unwrap();
+            assert_eq!((summary.skipped, summary.failed), (2, 1));
+            fs::remove_file(&occupied).unwrap();
+            fs::remove_file(target.join("two")).unwrap();
+            jobs.retry_copy(id).unwrap();
+            wait_for(|| jobs.is_idle());
+            assert_eq!(jobs.snapshots().pop().unwrap().total, 1);
+            assert!(!occupied.exists() && !target.join("two").exists());
+            window.close();
+        },
+    );
+}
+
 #[test]
 #[ignore = "requires a private GTK display and D-Bus"]
 fn local_cut_lifetime_and_desktop_formats() {
@@ -72,13 +192,17 @@ fn local_cut_lifetime_and_desktop_formats() {
 
             fs::write(&to, "collision").unwrap();
             paste();
+            let dialog = conflict_dialog();
+            let message = dialog.secondary_text().unwrap();
+            assert!(message.contains("6 bytes") && message.contains("9 bytes"));
+            dialog.response(gtk::ResponseType::Reject);
             wait_for(|| {
                 jobs.snapshots()
                     .first()
                     .is_some_and(|j| j.phase == Phase::Finished)
             });
             let failed = jobs.snapshots()[0].clone();
-            assert_eq!(failed.failed, 1);
+            assert_eq!((failed.skipped, failed.failed), (1, 0));
             assert_eq!(clipboard.content().as_ref(), Some(&owner));
             jobs.dismiss(failed.id);
             fs::remove_file(&to).unwrap();

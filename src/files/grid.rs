@@ -106,7 +106,7 @@ fn update_columns(grid: &gtk::GridView, width: i32, size: i32) {
 pub(super) struct Grid {
     directory: Directory,
     hidden: gtk::ToggleButton,
-    jobs: Jobs,
+    pub(super) jobs: Jobs,
     active: OnceCell<Rc<Active>>,
     pub(super) zoom: glib::WeakRef<gtk::Scale>,
 }

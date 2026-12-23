@@ -275,6 +275,7 @@ pub(super) struct Controls {
     view: Weak<View>,
     parent: glib::WeakRef<gtk::ApplicationWindow>,
     directory: glib::WeakRef<crate::Directory>,
+    jobs: crate::jobs::Jobs,
     list: glib::WeakRef<gtk::ListView>,
     buttons: [glib::WeakRef<gtk::Button>; 4],
 }
@@ -284,6 +285,7 @@ impl Controls {
         view: &Rc<View>,
         parent: &gtk::ApplicationWindow,
         directory: &crate::Directory,
+        jobs: &crate::jobs::Jobs,
         list: &gtk::ListView,
         buttons: [&gtk::Button; 4],
     ) -> Rc<Self> {
@@ -292,6 +294,7 @@ impl Controls {
             parent: parent.downgrade(),
             list: list.downgrade(),
             directory: directory.downgrade(),
+            jobs: jobs.clone(),
             buttons: buttons.map(|b| b.downgrade()),
         })
     }
@@ -462,7 +465,7 @@ impl Controls {
             }
             let file = gio::File::for_uri(&item.uri);
             if action == "properties" {
-                crate::inspect::properties(&list, &directory, file);
+                crate::inspect::properties(&list, &directory, file, &controls.jobs);
             } else {
                 crate::open_with::choose(list.upcast_ref(), file);
             }

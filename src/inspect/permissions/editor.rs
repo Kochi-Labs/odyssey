@@ -2,7 +2,7 @@
 use gtk::{gio, glib, prelude::*};
 use std::{cell::Cell, rc::Rc, sync::Arc};
 
-use super::{ApplyError, message};
+use super::{ApplyError, Saved, message};
 
 pub(super) fn parse_octal(text: &str) -> Option<u32> {
     if text.len() != 3 || !text.bytes().all(|c| matches!(c, b'0'..=b'7')) {
@@ -130,7 +130,7 @@ pub(in crate::inspect) fn editor(
     directory: bool,
     editable: bool,
     mode: u32,
-    change: impl Fn(u32, u32) -> Result<u32, ApplyError> + Send + Sync + 'static,
+    change: impl Fn(u32, u32) -> Result<Saved, ApplyError> + Send + Sync + 'static,
     saved: impl Fn() + 'static,
 ) {
     let title = message("Permissions");
@@ -237,11 +237,15 @@ pub(in crate::inspect) fn editor(
             async move {
                 let result = gio::spawn_blocking(move || change(before, after)).await;
                 match result {
-                    Ok(Ok(mode)) => {
+                    Ok(Ok(Saved { mode, reversible })) => {
                         editor.matrix.set_sensitive(true);
                         editor.baseline.set(mode);
                         editor.refresh(&button);
-                        editor.status.set_label("Permissions saved.");
+                        editor.status.set_label(if reversible {
+                            "Permissions saved. Review Undo in Operations."
+                        } else {
+                            "Permissions saved. Undo is unavailable for this change."
+                        });
                         saved();
                     }
                     Ok(Err(ApplyError::Retry(error))) => {
