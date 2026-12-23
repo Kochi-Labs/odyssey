@@ -155,11 +155,13 @@ fn commands_filter_and_activate_enabled_actions_and_appearance_persists() {
             assert!(list.selected_row().is_some());
             input.emit_activate();
             wait_for(|| window.action_state("view") == Some("compact".to_variant()));
+            assert!(gtk::prelude::RootExt::focus(&picker).is_none());
             root.activate_action("win.commands", None).unwrap();
             let picker = dialog("Find a Command");
             let input = find(picker.upcast_ref(), &|_: &gtk::SearchEntry| true).unwrap();
             input.set_text("appearance");
             input.emit_activate();
+            assert!(gtk::prelude::RootExt::focus(&picker).is_none());
             let settings = dialog("Appearance");
             wait_for(|| settings.is_sensitive());
             let check = find(settings.upcast_ref(), &|b: &gtk::CheckButton| {

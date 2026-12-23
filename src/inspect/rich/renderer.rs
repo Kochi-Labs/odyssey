@@ -268,7 +268,7 @@ fn render_frame(
     }
 }
 
-fn probe(
+pub(super) fn probe(
     input: &File,
     request: Request,
     deadline: Instant,

@@ -160,6 +160,12 @@ fn show(window: &gtk::ApplicationWindow) {
             dialog.set_response_sensitive(gtk::ResponseType::Accept, first.is_some());
         }
     ));
+    // End the search entry's input session before another command opens
+    // a window. Wayland can deliver text input events during the handoff.
+    dialog.connect_close_request(|dialog| {
+        gtk::prelude::GtkWindowExt::set_focus(dialog, gtk::Widget::NONE);
+        glib::Propagation::Proceed
+    });
     dialog.connect_response(glib::clone!(
         #[weak]
         window,

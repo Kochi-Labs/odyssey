@@ -98,6 +98,20 @@ fn isolated_pdf_and_video_are_bounded_and_seekable() {
     if !native_fixtures_enabled() {
         return;
     }
+    // A valid frame may beat the optional 350 ms metadata budget. Still
+    // require the native tool to read the exact page count or duration.
+    let check_total = |source: &Source, request, total: Option<u32>| {
+        let total = total.unwrap_or_else(|| {
+            probe(
+                &source.open().unwrap(),
+                request,
+                Instant::now() + Duration::from_secs(5),
+                &|| false,
+            )
+            .unwrap()
+        });
+        assert_eq!(total, 2);
+    };
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("pages.pdf");
     pdf_fixture(&path);
@@ -109,7 +123,7 @@ fn isolated_pdf_and_video_are_bounded_and_seekable() {
         matches!(source.thumbnail(super::Kind::Pdf,&||true),Err(e) if e.kind()==std::io::ErrorKind::Interrupted)
     );
     let first = source.render(Request::Page(1), &|| false).unwrap();
-    assert_eq!(first.total, Some(2));
+    check_total(&source, Request::Page(1), first.total);
     assert!(first.frame.width > first.frame.height);
     assert_eq!(&first.frame.pixels[..3], &[255, 0, 0]);
     let last = source.render(Request::Page(2), &|| false).unwrap();
@@ -151,7 +165,7 @@ fn isolated_pdf_and_video_are_bounded_and_seekable() {
     assert_eq!((small.width, small.height), (128, 72));
     assert!(small.pixels.contains(&255));
     let first = source.render(Request::Poster(0), &|| false).unwrap();
-    assert_eq!(first.total, Some(2));
+    check_total(&source, Request::Poster(0), first.total);
     let second = source.render(Request::Poster(1), &|| false).unwrap();
     assert_ne!(first.frame.pixels, second.frame.pixels);
     let mut initial = Vec::new();
@@ -405,6 +419,10 @@ fn stalled_metadata_preserves_only_current_uncancelled_frames() {
         })
     };
     let deadline = Instant::now() + Duration::from_secs(2);
+    let timely = source
+        .finish(&input, frame(), deadline, &|| false, |_| Ok(2))
+        .unwrap();
+    assert_eq!(timely.total, Some(2));
     let rendered = source
         .finish(&input, frame(), deadline, &|| false, |probe_deadline| {
             assert!(probe_deadline < deadline);
