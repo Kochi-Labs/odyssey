@@ -2,6 +2,7 @@
 //! stack grows with depth. Wide trees spill to an unnamed temporary file.
 use super::{check, directory, pinned, verify_name};
 use std::{
+    collections::HashMap,
     ffi::OsStr,
     fs::{self, File, Metadata},
     io::{self, BufRead, BufReader, BufWriter, Read, Seek, Write},
@@ -11,7 +12,12 @@ use std::{
     time::UNIX_EPOCH,
 };
 
-pub(crate) struct Staged(BufWriter<tempfile::SpooledTempFile>);
+pub(crate) struct Staged {
+    log: BufWriter<tempfile::SpooledTempFile>,
+    // Creating another name updates ctime even for the first name, which
+    // may already be on disk in the spool. Only record our own transitions.
+    linked: HashMap<[u64; 4], [u64; 2]>,
+}
 
 #[derive(Clone, Copy)]
 pub(crate) enum Visit<'a> {
@@ -71,8 +77,8 @@ impl Stamp {
         stamp
     }
 
-    // Only the published root was renamed. Capture its new ctime before
-    // syncing anything, still requiring every other recorded field.
+    // A root rename or creation of another hard link changes ctime.
+    // Require every other recorded field to match before accepting it.
     pub(super) fn published(&mut self, meta: &Metadata) -> io::Result<()> {
         let named = Self::from(meta);
         self.change = named.change;
@@ -176,16 +182,29 @@ impl Staged {
     }
 
     pub(crate) fn new() -> Self {
-        Self(BufWriter::new(tempfile::spooled_tempfile(256 * 1024)))
+        Self {
+            log: BufWriter::new(tempfile::spooled_tempfile(256 * 1024)),
+            linked: HashMap::new(),
+        }
+    }
+
+    pub(super) fn link_changed(&mut self, stamp: &Stamp) {
+        self.linked.insert(stamp.object, stamp.change);
+    }
+
+    pub(super) fn refresh(&self, stamp: &mut Stamp) {
+        if let Some(change) = self.linked.get(&stamp.object) {
+            stamp.change = *change;
+        }
     }
 
     // Preorder: nonempty basename and stamp, then children and a zero
     // name length for directories. No native struct layout is serialized.
     pub(crate) fn record(&mut self, name: &OsStr, meta: &Metadata) -> io::Result<()> {
         let bytes = basename(name.as_bytes())?.as_bytes();
-        self.0.write_all(&(bytes.len() as u16).to_le_bytes())?;
-        self.0.write_all(bytes)?;
-        Stamp::from(meta).write(&mut self.0)
+        self.log.write_all(&(bytes.len() as u16).to_le_bytes())?;
+        self.log.write_all(bytes)?;
+        Stamp::from(meta).write(&mut self.log)
     }
 
     // Descend relative to the opened folder even if its name changes.
@@ -199,12 +218,12 @@ impl Staged {
     }
 
     pub(crate) fn leave(&mut self) -> io::Result<()> {
-        self.0.write_all(&0u16.to_le_bytes())
+        self.log.write_all(&0u16.to_le_bytes())
     }
 
     pub(crate) fn visit(&mut self, root: &Path, visit: Visit<'_>) -> io::Result<()> {
-        self.0.flush()?;
-        let spool = self.0.get_mut();
+        self.log.flush()?;
+        let spool = self.log.get_mut();
         spool.rewind()?;
         let mut input = BufReader::new(spool);
         let mut names = [0; libc::PATH_MAX as usize];
@@ -224,7 +243,10 @@ impl Staged {
                 let bytes = names.get_mut(..len).ok_or_else(changed)?;
                 input.read_exact(bytes)?;
                 let name = basename(bytes)?;
-                let stamp = Stamp::read(&mut input)?;
+                let mut stamp = Stamp::read(&mut input)?;
+                if let Some(change) = self.linked.get(&stamp.object) {
+                    stamp.change = *change;
+                }
                 let path = match stack.last_mut() {
                     None => Some(root.to_owned()),
                     Some(None) => None,
@@ -235,7 +257,7 @@ impl Staged {
                 };
                 let published = stack.is_empty() && matches!(visit, Visit::Published);
                 let opened = match path {
-                    Some(path) => match stamp.apply(path, visit, published) {
+                    Some(path) => match stamp.apply(path, visit, published, &mut self.linked) {
                         Err(_) if matches!(visit, Visit::Discard) => None,
                         result => result?,
                     },
@@ -265,6 +287,7 @@ impl Stamp {
         path: PathBuf,
         visit: Visit<'_>,
         published: bool,
+        linked: &mut HashMap<[u64; 4], [u64; 2]>,
     ) -> io::Result<Option<Folder>> {
         if self.kind == libc::S_IFDIR {
             let handle = directory(&path, libc::O_NOFOLLOW)?;
@@ -286,7 +309,24 @@ impl Stamp {
                 return Err(changed());
             }
             if matches!(visit, Visit::Discard) {
-                fs::remove_file(path)?;
+                if let Some(change) = linked.get_mut(&self.object) {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    let file = File::options()
+                        .read(true)
+                        .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
+                        .open(&path)?;
+                    let before = file.metadata()?;
+                    if Self::from(&before) != *self {
+                        return Err(changed());
+                    }
+                    fs::remove_file(path)?;
+                    let after = file.metadata()?;
+                    if after.nlink().checked_add(1) == Some(before.nlink()) {
+                        *change = Self::from(&after).change;
+                    }
+                } else {
+                    fs::remove_file(path)?;
+                }
             }
             Ok(None)
         }
@@ -304,7 +344,10 @@ mod tests {
         fs::create_dir(&root).unwrap();
         let name = OsStr::from_bytes(b"raw-\xff");
         fs::write(root.join(name), b"data").unwrap();
-        let mut log = Staged(BufWriter::new(tempfile::spooled_tempfile(1)));
+        let mut log = Staged {
+            log: BufWriter::new(tempfile::spooled_tempfile(1)),
+            ..Staged::new()
+        };
         log.record(OsStr::new("folder"), &fs::metadata(&root).unwrap())
             .unwrap();
         log.record(name, &fs::metadata(root.join(name)).unwrap())
@@ -312,11 +355,36 @@ mod tests {
         log.leave().unwrap();
         log.visit(&root, Visit::Validate(&AtomicBool::new(false)))
             .unwrap();
-        assert!(log.0.get_ref().is_rolled());
+        assert!(log.log.get_ref().is_rolled());
         let renamed = tmp.path().join("renamed");
         fs::rename(&root, &renamed).unwrap();
         log.visit(&renamed, Visit::Published).unwrap();
         fs::rename(&renamed, &root).unwrap();
+        log.visit(&root, Visit::Discard).unwrap();
+        assert!(!root.exists());
+    }
+
+    #[test]
+    fn discarding_a_staged_link_group_updates_only_its_own_ctime() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("folder");
+        fs::create_dir(&root).unwrap();
+        let mut log = Staged::new();
+        log.record(OsStr::new("folder"), &root.metadata().unwrap())
+            .unwrap();
+        let original = root.join("file");
+        fs::write(&original, b"original").unwrap();
+        log.record(OsStr::new("file"), &original.metadata().unwrap())
+            .unwrap();
+        for alias in ["alias1", "alias2"] {
+            fs::hard_link(&original, root.join(alias)).unwrap();
+            let meta = original.metadata().unwrap();
+            log.link_changed(&Stamp::from(&meta));
+            log.record(OsStr::new(alias), &meta).unwrap();
+        }
+        log.leave().unwrap();
+        log.visit(&root, Visit::Validate(&AtomicBool::new(false)))
+            .unwrap();
         log.visit(&root, Visit::Discard).unwrap();
         assert!(!root.exists());
     }

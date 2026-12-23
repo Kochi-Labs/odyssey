@@ -491,6 +491,10 @@ fn interrupted_cross_drive_move() {
         for folder in [&tree, &out.path().join("tree")] {
             assert_eq!(fs::read(folder.join(raw)).unwrap(), b"original");
             assert_eq!(fs::read(folder.join("hard")).unwrap(), b"original");
+            assert!(same_file(
+                &folder.join(raw).metadata().unwrap(),
+                &folder.join("hard").metadata().unwrap()
+            ));
             assert_eq!(folder.join("empty").metadata().unwrap().len(), 0);
             assert_eq!(
                 fs::read_link(folder.join("link")).unwrap(),
@@ -538,7 +542,7 @@ fn exdev_rejects_source_replaced_between_rename_and_staging() {
 #[test]
 #[ignore = "requires a writable tmpfs on a separate filesystem"]
 fn exdev_cleanup_rechecks_source_and_published_leaves() {
-    for case in ["source", "published", "nested", "missing"] {
+    for case in ["source", "published", "nested", "missing", "linked"] {
         let root = tempfile::tempdir().unwrap();
         let out = tempfile::tempdir_in("/dev/shm").unwrap();
         assert_ne!(
@@ -547,7 +551,7 @@ fn exdev_cleanup_rechecks_source_and_published_leaves() {
         );
         let source = root.path().join("item");
         let target = out.path().join("item");
-        let nested = matches!(case, "nested" | "missing");
+        let nested = matches!(case, "nested" | "missing" | "linked");
         let leaf = if nested {
             fs::create_dir(&source).unwrap();
             source.join("child")
@@ -555,6 +559,9 @@ fn exdev_cleanup_rechecks_source_and_published_leaves() {
             source.clone()
         };
         fs::write(&leaf, b"original").unwrap();
+        if case == "linked" {
+            fs::hard_link(&leaf, source.join("other")).unwrap();
+        }
         let from = leaf.clone();
         BEFORE_CLEANUP.set(Some(Box::new(move || match case {
             "source" => {
@@ -568,6 +575,16 @@ fn exdev_cleanup_rechecks_source_and_published_leaves() {
             }
             "published" => fs::write(target, b"").unwrap(),
             "nested" => fs::write(target.join("child"), b"").unwrap(),
+            "linked" => {
+                let other = target.join("other");
+                let before = other.metadata().unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                fs::write(&other, b"modified").unwrap();
+                File::open(other)
+                    .unwrap()
+                    .set_modified(before.modified().unwrap())
+                    .unwrap();
+            }
             _ => fs::remove_file(target.join("child")).unwrap(),
         })));
         assert!(
@@ -581,6 +598,126 @@ fn exdev_cleanup_rechecks_source_and_published_leaves() {
             } else {
                 b"original"
             }
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires a writable tmpfs on a separate filesystem"]
+fn exdev_preserves_modes_and_hard_links_across_subfolders() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let dest = tempfile::tempdir_in("/dev/shm").unwrap();
+    assert_ne!(
+        root.path().metadata().unwrap().dev(),
+        dest.path().metadata().unwrap().dev()
+    );
+    let tree = root.path().join("tree");
+    fs::create_dir_all(tree.join("sub/readonly")).unwrap();
+    fs::set_permissions(tree.join("sub/readonly"), fs::Permissions::from_mode(0o555)).unwrap();
+    fs::write(tree.join("file"), b"original").unwrap();
+    fs::set_permissions(tree.join("file"), fs::Permissions::from_mode(0o664)).unwrap();
+    fs::hard_link(tree.join("file"), tree.join("sub/second")).unwrap();
+    fs::hard_link(tree.join("file"), tree.join("third")).unwrap();
+
+    transfer(Action::Move, &tree, dest.path()).unwrap();
+    assert!(!tree.exists());
+    let moved = dest.path().join("tree");
+    let first = moved.join("file").metadata().unwrap();
+    assert_eq!(
+        moved.join("sub/readonly").metadata().unwrap().mode() & 0o777,
+        0o555
+    );
+    assert_eq!(first.mode() & 0o777, 0o664);
+    assert_eq!(first.nlink(), 3);
+    for name in ["sub/second", "third"] {
+        assert!(same_file(&first, &moved.join(name).metadata().unwrap()));
+    }
+}
+
+#[test]
+#[ignore = "set ODYSSEY_TEST_BWRAP=1 to exercise private tmpfs and bind mounts"]
+fn exdev_refuses_nested_mounts_before_publication() {
+    use std::process::Command;
+    const CHILD: &str = "ODYSSEY_MOUNT_FIXTURE";
+    if let Ok(kind) = std::env::var(CHILD) {
+        let tree = Path::new("/case/tree");
+        let mounted = tree.join("mounted");
+        let dest = Path::new("/out");
+        assert_ne!(
+            tree.metadata().unwrap().dev(),
+            dest.metadata().unwrap().dev()
+        );
+        assert_eq!(
+            tree.metadata().unwrap().dev() == mounted.metadata().unwrap().dev(),
+            kind == "bind"
+        );
+        assert_eq!(tree.read_dir().unwrap().count(), 1);
+        assert!(mounted.read_dir().unwrap().next().is_none());
+        assert!(dest.read_dir().unwrap().next().is_none());
+        let marker = mounted.join("marker");
+        fs::write(&marker, b"keep me").unwrap();
+        let outcome = transfer(Action::Move, tree, dest);
+        assert_eq!(fs::read(&marker).unwrap(), b"keep me");
+        assert!(dest.read_dir().unwrap().next().is_none());
+        assert_eq!(outcome.unwrap_err().kind(), io::ErrorKind::CrossesDevices);
+        return;
+    }
+    if std::env::var("ODYSSEY_TEST_BWRAP").as_deref() != Ok("1") {
+        eprintln!("Skipped mount fixture. Set ODYSSEY_TEST_BWRAP=1 to require it.");
+        return;
+    }
+    for kind in ["tmpfs", "bind"] {
+        let scratch = tempfile::tempdir().unwrap();
+        fs::create_dir_all(scratch.path().join("tree/mounted")).unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let mut cmd = Command::new("bwrap");
+        cmd.args([
+            "--unshare-all",
+            "--die-with-parent",
+            "--clearenv",
+            "--ro-bind",
+            "/usr",
+            "/usr",
+        ]);
+        for link in ["lib", "lib64"] {
+            if Path::new("/").join(link).exists() {
+                cmd.args(["--ro-bind", &format!("/{link}"), &format!("/{link}")]);
+            }
+        }
+        cmd.args([
+            "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/out", "--bind",
+        ])
+        .arg(scratch.path())
+        .arg("/case");
+        if kind == "bind" {
+            cmd.arg("--bind").arg(other.path());
+        } else {
+            cmd.arg("--tmpfs");
+        }
+        assert!(
+            cmd.args(["/case/tree/mounted", "--ro-bind"])
+                .arg(std::env::current_exe().unwrap())
+                .args([
+                    "/test",
+                    "--setenv",
+                    "HOME",
+                    "/tmp",
+                    "--setenv",
+                    CHILD,
+                    kind,
+                    "--chdir",
+                    "/tmp",
+                    "/test",
+                    "--ignored",
+                    "--exact",
+                    "transfer::tests::exdev_refuses_nested_mounts_before_publication",
+                    "--nocapture"
+                ])
+                .status()
+                .unwrap()
+                .success(),
+            "{kind}"
         );
     }
 }
