@@ -1,5 +1,6 @@
 //! Shared collision review. A choice can only skip an item, cancel the
 //! remaining work, or propose an unoccupied name in the same directory.
+use crate::i18n::{mark, tr};
 use gtk::{gio, glib, prelude::*};
 use std::{
     ffi::{OsStr, OsString},
@@ -39,7 +40,7 @@ pub(crate) struct Skipped;
 
 impl std::fmt::Display for Skipped {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Skipped existing item.")
+        f.write_str(&tr("Skipped existing item."))
     }
 }
 
@@ -94,19 +95,26 @@ impl Conflict {
         use gio::FileType::{Directory, Regular};
         let message = match kinds {
             _ if !can_rename => {
-                "The server cannot identify this version. Skip or cancel and select it again."
+                mark("The server cannot identify this version. Skip or cancel and select it again.")
             }
             [Directory, Directory] => {
-                "Both are folders. Keep Both uses a separate folder without merging."
+                mark("Both are folders. Keep Both uses a separate folder without merging.")
             }
             [Regular, Regular] => {
-                "Keep Both uses a separate name. The existing file stays unchanged."
+                mark("Keep Both uses a separate name. The existing file stays unchanged.")
             }
-            _ => "The item types differ or a link is involved. Keep Both uses a separate name.",
+            _ => {
+                mark("The item types differ or a link is involved. Keep Both uses a separate name.")
+            }
         };
         Self {
             can_rename,
-            description: format!("Source {source}\nDestination {target}\n{message}"),
+            description: format!(
+                "{} {source}\n{} {target}\n{}",
+                tr("Source"),
+                tr("Destination"),
+                tr(message)
+            ),
             kinds,
         }
     }
@@ -159,26 +167,27 @@ impl Conflict {
             .transient_for(window)
             .destroy_with_parent(true)
             .modal(true)
-            .text("An item with this name already exists")
+            .text(tr("An item with this name already exists"))
             .secondary_text(self.description.as_str())
             .build();
         let name = gtk::Entry::builder()
-            .placeholder_text("New name")
+            .placeholder_text(tr("New name"))
             .max_length(255)
             .build();
-        crate::accessibility::set_label(name.upcast_ref(), "New name");
-        let repeat =
-            gtk::CheckButton::with_label("Apply Skip or Keep Both to matching types in this batch");
+        crate::accessibility::set_label(name.upcast_ref(), &tr("New name"));
+        let repeat = gtk::CheckButton::with_label(&tr(
+            "Apply Skip or Keep Both to matching types in this batch",
+        ));
         let area = dialog.content_area();
         area.append(&name);
         area.append(&repeat);
-        dialog.add_button("Cancel Batch", gtk::ResponseType::Cancel);
-        dialog.add_button("Skip", gtk::ResponseType::Reject);
+        dialog.add_button(&tr("Cancel Batch"), gtk::ResponseType::Cancel);
+        dialog.add_button(&tr("Skip"), gtk::ResponseType::Reject);
         dialog
-            .add_button("Keep Both", gtk::ResponseType::Accept)
+            .add_button(&tr("Keep Both"), gtk::ResponseType::Accept)
             .set_visible(self.can_rename);
         name.set_visible(self.can_rename);
-        let rename = dialog.add_button("Use New Name", gtk::ResponseType::Apply);
+        let rename = dialog.add_button(&tr("Use New Name"), gtk::ResponseType::Apply);
         rename.set_visible(self.can_rename);
         rename.set_sensitive(false);
         name.connect_changed(move |entry| rename.set_sensitive(valid(&entry.text())));

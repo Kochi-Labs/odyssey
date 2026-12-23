@@ -15,12 +15,19 @@ pub(super) struct Pack {
     pub id: String,
     pub action: Action,
     pub enabled: bool,
-    pub previous: bool,
+    previous: Previous,
     folder: bool,
     mime: Option<String>,
     min: usize,
     max: usize,
     digest: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum Previous {
+    Missing,
+    Invalid,
+    Saved(Box<Pack>),
 }
 
 fn invalid() -> io::Error {
@@ -120,7 +127,7 @@ pub(super) fn parse(data: &str) -> io::Result<Pack> {
             args,
         },
         enabled: false,
-        previous: false,
+        previous: Previous::Missing,
         folder,
         mime: mime.map(String::from),
         min,
@@ -132,6 +139,17 @@ pub(super) fn parse(data: &str) -> io::Result<Pack> {
 }
 
 impl Pack {
+    pub(super) fn previous(&self) -> Option<&Pack> {
+        match &self.previous {
+            Previous::Saved(pack) => Some(pack),
+            _ => None,
+        }
+    }
+
+    pub(super) fn label(&self) -> String {
+        format!("{} · {}", self.action.label, self.id)
+    }
+
     pub fn matches(&self, targets: &[Target]) -> bool {
         (self.min..=self.max).contains(&targets.len())
             && targets.iter().all(|t| {
@@ -163,19 +181,34 @@ impl Pack {
     }
 }
 
-fn load(dir: &File, name: &str) -> io::Result<Pack> {
+fn load(dir: &File, name: &str, review_backup: bool) -> io::Result<Pack> {
     let mut p = parse(&config::read(dir, name)?)?;
     if p.filename() != name {
         return Err(invalid());
     }
-    p.previous = rustix::fs::statat(dir, p.backup(), AtFlags::SYMLINK_NOFOLLOW).is_ok();
+    // Only the manager needs rollback bytes. Include the exact previous
+    // manifest in the reviewed snapshot so even a same-ID swap invalidates it.
+    if review_backup {
+        p.previous = match config::read(dir, &p.backup()).and_then(|text| parse(&text)) {
+            Ok(previous) if previous.id == p.id => Previous::Saved(Box::new(previous)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Previous::Missing,
+            _ => Previous::Invalid,
+        };
+    }
     p.enabled = config::read(dir, &p.approval()).is_ok_and(|d| d == p.digest);
     Ok(p)
 }
 
 // Hard bounds on both directory iteration and I/O, including invalid entries.
 // The canonical file name gives each ID exactly one slot.
-fn scan(dir: &File, importing: bool) -> io::Result<Vec<Pack>> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    Manager,
+    Commands,
+    Import,
+}
+
+fn scan(dir: &File, purpose: Purpose) -> io::Result<Vec<Pack>> {
     let mut result = vec![];
     let mut seen = 0;
     for (i, entry) in Dir::read_from(dir)?.enumerate() {
@@ -188,10 +221,12 @@ fn scan(dir: &File, importing: bool) -> io::Result<Vec<Pack>> {
         };
         if name.ends_with(".action") {
             seen += 1;
-            if seen + usize::from(importing) > config::MAX_ACTIONS {
+            if seen + usize::from(purpose == Purpose::Import) > config::MAX_ACTIONS {
                 return Err(invalid());
             }
-            if let Ok(p) = load(dir, name) {
+            if purpose != Purpose::Import
+                && let Ok(p) = load(dir, name, purpose == Purpose::Manager)
+            {
                 result.push(p)
             }
         }
@@ -201,8 +236,16 @@ fn scan(dir: &File, importing: bool) -> io::Result<Vec<Pack>> {
 }
 
 pub(super) fn list(root: &Path) -> io::Result<Vec<Pack>> {
+    catalog(root, Purpose::Manager)
+}
+
+pub(super) fn commands(root: &Path) -> io::Result<Vec<Pack>> {
+    catalog(root, Purpose::Commands)
+}
+
+fn catalog(root: &Path, purpose: Purpose) -> io::Result<Vec<Pack>> {
     match config::folder(root, true, false) {
-        Ok(dir) => scan(&dir, false),
+        Ok(dir) => scan(&dir, purpose),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(vec![]),
         Err(e) => Err(e),
     }
@@ -273,7 +316,7 @@ pub(super) fn import(root: &Path, path: &Path) -> io::Result<()> {
     let p = parse(&data)?;
     let dir = config::folder(root, true, true)?;
     let _lock = Lock::acquire(&dir)?;
-    scan(&dir, true)?;
+    scan(&dir, Purpose::Import)?;
     for name in [p.filename(), p.approval(), p.backup()] {
         if !matches!(
             rustix::fs::statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW),
@@ -295,7 +338,7 @@ pub(super) enum Change {
 pub(super) fn change(root: &Path, pack: &Pack, op: Change) -> io::Result<()> {
     let dir = config::folder(root, true, false)?;
     let _lock = Lock::acquire(&dir)?;
-    if load(&dir, &pack.filename())? != *pack {
+    if load(&dir, &pack.filename(), true)? != *pack {
         return Err(invalid());
     }
     // A reserved suffix alone does not establish ownership.
@@ -304,7 +347,8 @@ pub(super) fn change(root: &Path, pack: &Pack, op: Change) -> io::Result<()> {
         Ok(d) if d.len() == 64 && d.bytes().all(|b| b.is_ascii_hexdigit()) => (),
         _ => return Err(invalid()),
     }
-    if pack.previous && parse(&config::read(&dir, &pack.backup())?)?.id != pack.id {
+    // A damaged rollback file must not prevent revoking a valid approval.
+    if pack.previous == Previous::Invalid && !matches!(op, Change::Disable) {
         return Err(invalid());
     }
     match op {
@@ -343,7 +387,7 @@ pub(super) fn change(root: &Path, pack: &Pack, op: Change) -> io::Result<()> {
             dir.sync_all()
         }
         Change::Restore => {
-            if !pack.previous {
+            if pack.previous().is_none() {
                 return Err(invalid());
             }
             revoke(&dir, pack)?;
@@ -358,7 +402,7 @@ pub(super) fn change(root: &Path, pack: &Pack, op: Change) -> io::Result<()> {
         }
         Change::Remove => {
             revoke(&dir, pack)?;
-            if pack.previous {
+            if pack.previous().is_some() {
                 unlinkat(&dir, pack.backup(), AtFlags::empty())?;
             }
             unlinkat(&dir, pack.filename(), AtFlags::empty())?;

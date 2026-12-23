@@ -727,6 +727,12 @@ fn scroll_to_end(app: &mut Process, bus: &gio::DBusConnection, opts: &Options) -
     Ok(true)
 }
 
+// VmHWM in a later /proc snapshot may be below an earlier observed RSS.
+// Preserve the raw reading and charge the highest observation to the budget.
+fn observed_peak(kernel: f64, samples: &[f64]) -> f64 {
+    samples.iter().copied().fold(kernel, f64::max)
+}
+
 fn measure(
     opts: &Options,
     bus: &gio::DBusConnection,
@@ -789,7 +795,8 @@ fn measure(
     let ticks = settled_ticks - before;
     let status = fs::read_to_string(format!("/proc/{pid}/status"))?;
     let resident_mib = memory_mib(&status, "VmRSS:")?;
-    let peak_resident_mib = memory_mib(&status, "VmHWM:")?;
+    let kernel_peak = memory_mib(&status, "VmHWM:")?;
+    let peak_resident_mib = observed_peak(kernel_peak, &[resident_mib]);
     let resident_bytes = (resident_mib * 1_048_576.) as u64;
     let peak_resident_bytes = (peak_resident_mib * 1_048_576.) as u64;
     let settled_memory = memory::snapshot(pid, &status);
@@ -853,13 +860,12 @@ fn measure(
         let navigation_frame_ms = first_frame_ms(&mut app, &frame_log, &uri, navigation_us)?;
         let scrolled_rss = if scroll_to_end(&mut app, bus, opts)? {
             thread::sleep(Duration::from_secs(1));
-            memory_mib(
+            Some(memory_mib(
                 &fs::read_to_string(format!("/proc/{pid}/status"))?,
                 "VmRSS:",
-            )?
-            .to_string()
+            )?)
         } else {
-            "null".to_owned()
+            None
         };
         // Repeat the same round trip after scrolling, outside the timed launch.
         // Compare retained RSS with the same workload on the baseline.
@@ -881,11 +887,22 @@ fn measure(
         let returned = fs::read_to_string(format!("/proc/{pid}/status"))?;
         let returned_rss = memory_mib(&returned, "VmRSS:")?;
         let returned_memory = memory::snapshot(pid, &returned);
-        let navigation_peak = memory_mib(&returned, "VmHWM:")?;
+        let navigation_hwm = memory_mib(&returned, "VmHWM:")?;
+        let navigation_peak = observed_peak(
+            navigation_hwm,
+            &[
+                peak_resident_mib,
+                navigation_rss,
+                scrolled_rss.unwrap_or_default(),
+                returned_rss,
+            ],
+        );
+        let scrolled_rss = serde_json::to_string(&scrolled_rss)?;
         format!(
             r#",
   "return_resident_mib": {returned_rss},
   "return_memory": {returned_memory},
+  "navigation_kernel_hwm_mib": {navigation_hwm},
   "navigation_peak_resident_mib": {navigation_peak},
   "navigation_to_observed_count_ms": {navigation_ms:.1},
   "navigation_to_first_populated_frame_ms": {navigation_frame_ms:.1},
@@ -925,6 +942,7 @@ fn measure(
   "settled_cpu_ms": {settled_cpu_ms:.1},
   "launch_cpu_s": {launch_cpu_s:.2},
   "resident_mib": {resident_mib},
+  "kernel_hwm_mib": {kernel_peak},
   "peak_resident_mib": {peak_resident_mib},
   "resident_bytes": {resident_bytes},
   "peak_resident_bytes": {peak_resident_bytes},
@@ -1160,6 +1178,13 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn peak_includes_every_resident_sample_even_if_kernel_high_water_mark_lags() {
+        let samples = [90.9140625, 92.97265625, 93.4140625, 78.53125];
+        assert_eq!(super::observed_peak(91.56640625, &samples), samples[2]);
+        assert_eq!(super::observed_peak(110.5, &samples), 110.5);
+    }
+
     #[test]
     fn folder_counts_accept_the_status_bar_but_require_the_exact_total() {
         assert!(super::matches_name("12 items, 5 GB available", "12 items"));

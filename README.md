@@ -16,9 +16,9 @@ Each time measures launch until the app reports the full file count on a running
 
 These are medians from ten warm launches per app and folder size **on AC power**. CPU covers the main process through the count. RAM is its resident memory four seconds later. See the [test conditions and limitations](#five-manager-measurements), [raw results](https://github.com/Kochi-Labs/odyssey/pull/246) and [separate battery measurements](#launch-on-ac-and-battery).
 
-[Current AC and battery results](#launch-on-ac-and-battery) · [Earlier battery results](#battery-performance) · [Browsing 100,000 files](#browsing-100000-files-on-battery) · [Reproduce the measurements](#reproduce-the-measurements)
+[Battery screening](#battery-screening) · [Earlier AC and battery results](#launch-on-ac-and-battery) · [Earlier battery results](#battery-performance) · [Browsing 100,000 files](#browsing-100000-files-on-battery) · [Reproduce the measurements](#reproduce-the-measurements)
 
-The [implementation plan](docs/superpowers/plans/2026-12-23-file-manager.md) tracks recovery, performance, desktop workflows and independent testing. See [release evidence](docs/quality-evidence.md) for qualification limits.
+The [implementation plan](docs/superpowers/plans/2026-12-23-file-manager.md) tracks recovery, performance, desktop workflows and independent testing. See [release evidence](docs/quality-evidence.md) for qualification limits and the [independent test worksheets](docs/quality-gate.md#prepare-independent-sessions) for study preparation.
 
 ## Run locally
 
@@ -42,6 +42,8 @@ Build and install the launcher, application service, icon, Xfce helper and catal
 cargo build --release --locked
 cargo run --locked --example desktop-install -- install
 ```
+
+Run `cargo run --locked --example desktop-install -- verify` to check a user installation without launching it or changing files. This compares the executable, launchers, service, icon, metadata and translations against the local installation record. Run it with the same HOME and XDG_DATA_HOME as the install. It checks consistency only. A modified record cannot establish authenticity.
 
 The installer records checksums in `~/.local/share/odyssey/desktop-install.json`. It stops before replacing unrelated files or removing customized files. Keep the same `XDG_DATA_HOME` for upgrades and removal. If you installed Odyssey by hand, back up and move those old files before using the installer.
 
@@ -126,6 +128,12 @@ Choose **Search options** beside the entry or press **Alt+Down** in the search f
 | Exact name | `notes.txt` | `Notes.txt` |
 | Wildcard pattern | `photo-??.p*` | `photo-01.png` |
 | Extension | `jpg, .png, tar.gz` | `photo.JPG`, `map.png`, `backup.tar.gz` |
+| Fuzzy | `rpt` | `report.pdf` |
+| Regular expression | `^log-[0-9]+[.]txt$` | `log-42.txt` |
+
+**Fuzzy** matches letters in order with gaps. **Regular expression** uses Rust regex syntax on filenames. Patterns are limited to 1 KiB, 32 nesting levels and a bounded compiled size. Invalid expressions show an error. File contents always use literal matching.
+
+Use **Save name filter** in Search options to reuse up to 12 filters in this pane. A filter remembers its name query, mode, item type and case setting. It excludes the folder, content phrase, tags and ratings. Closing the pane clears the filters.
 
 Wildcard patterns match the full name. Use `*` for any number of characters and `?` for one character. Extension lists accept optional leading dots and ignore spaces around commas.
 
@@ -155,6 +163,8 @@ The path bar shows the size of selected regular files. Hover over the total for 
 
 ### Custom file actions
 
+Search installed action packs by label or ID. Before restoring a previous version, compare its saved command with the current command. If the backup changes during review, reopen the manager and review it again.
+
 Open **View → Plugins…** to manage action packs or review custom actions. To review a command, select 1–64 local files or folders. You can also right-click the selection and choose **Quick Actions → Custom Actions…**. Define tools in `$XDG_CONFIG_HOME/odyssey/actions.conf` (normally `~/.config/odyssey/actions.conf`). For example, if Kate is installed at `/usr/bin/kate`, you can use the following entry.
 
 ```ini
@@ -170,6 +180,8 @@ The UTF-8 configuration file is limited to 64 KiB and 64 actions. Each action ac
 ### Open in Terminal
 
 In a build with `terminal-panel`, press **Ctrl+Shift+P** and choose **Terminal Panel** in a local folder. Each tab can run its own shell. Hiding it keeps the session alive. **Restart Here** starts a fresh shell in the active folder. **Ctrl+Shift+F6** returns focus to files.
+
+Use **Ctrl++**, **Ctrl+-** and **Ctrl+0** or the panel controls to zoom the current terminal from 60% to 240% or reset its size. Paste review displays control and directional characters so you can inspect them before sending the original text to the shell. Terminal pastes above 64 KiB are rejected in full.
 
 Right-click empty space in a local folder or a single folder row and choose **Open in Terminal**. Odyssey sets the working directory directly. Set `TERMINAL` to an executable name or path to override the desktop choice. Otherwise Odyssey looks for `xdg-terminal-exec`, then `x-terminal-emulator`, then common installed terminals.
 
@@ -333,6 +345,7 @@ Only the owner or an administrator can edit local permissions. Odyssey checks id
 
 Press **Alt+P** in the file list or choose **Preview** to follow the selection. Changing the selection or closing the pane cancels the previous request. Preview skips symbolic links and special files, rejects incomplete reads and checks for changes during a read. Remote files need a known size.
 
+- **ICO files** can display a single static PNG or uncompressed 32-bit bitmap frame in Preview, Gallery and thumbnails. Odyssey reads up to 64 frame entries and accepts images up to 256 × 256 pixels. Older indexed bitmap encodings are unsupported.
 - **Images** support PNG, JPEG, BMP, the first frame of a GIF and static WebP when the corresponding system decoder is installed. Images are limited to 8 MiB and 8 million pixels. Odyssey applies embedded orientation when available. Use **Fit**, **100%**, **−** and **+** below the image to inspect details without rereading the file.
 - **Local PDFs and videos** use desktop thumbnails when available. For isolated previews, install Bubblewrap, Poppler utilities and FFmpeg. Use **Preview PDF** to navigate pages, **Show video poster** for stills, or **Play muted** for a silent preview. Raise **Volume** to opt into sound. Audio requires `/usr/bin/pacat` and a local PulseAudio or PipeWire Pulse socket. It uses a second isolated decoder and a bounded 24 kHz mono stream. An unavailable audio backend leaves the preview muted. Playback runs at up to 640 × 360 and 15 fps for up to a minute per request. Large or slow files can stop earlier. Use **Open With…** for full playback.
 - **Text** supports UTF-8 up to 64 KiB. For larger local files with a recognized text type, the pane labels the first 64 KiB as a partial preview and stops at a complete character. Larger remote text files show no preview.
@@ -350,6 +363,8 @@ Open **View** with the keyboard or mouse. **Details** shows metadata beside each
 Drag the icon size slider at the bottom right or click its small and large icons to zoom the current pane. Hover over the slider to see the pixel size. Turn on **View → Show Status Bar** if the slider is hidden. Use **Ctrl+0** to return to normal size.
 
 Right-click the toolbar or open **View → Customize Toolbar…** to show or hide navigation and search, add Up, Refresh or Quick Look, and reorder the file controls. The first enabled row appears farthest left. Smaller windows make room for the folder title by showing fewer controls. **View** and **More Actions** stay available.
+
+In **Customize Toolbar**, focus an item and press **Alt+↑** or **Alt+↓** to move it. Focus stays with the item. Choose **Apply** to keep the layout or **Cancel** to discard the changes.
 
 Right-click the sidebar or open **View → Customize Sidebar…** to choose Narrow, Standard or Wide and show or hide individual places, Tags and Folder Tree. These choices leave your bookmarks and files intact. **Apply** saves changes across windows and launches. **Reset** followed by **Apply** restores the defaults for the current dialog.
 
@@ -389,7 +404,7 @@ Press **F3** or choose **Tabs → Split View** to open a second pane at the curr
 
 Drag files to the other pane and choose **Copy Here** or **Move Here**. When names collide, local transfers open a review. For a network conflict, open **Operations → Review…**. Press **F3** again to keep the active pane, or **F4** to browse its folder in Column View. Transfers continue in **Operations** after you close a pane.
 
-For two different local folders, choose **More Actions → Panes → Compare Folders…**. The scan includes hidden files in shared subfolders. By default it compares file sizes and modification times. Select **Verify file contents when sizes match** for a byte comparison. You can cancel the scan.
+For two different local folders, choose **More Actions → Panes → Compare Folders…** or press **Ctrl+Shift+P** and search for **Compare Folders**. The scan includes hidden files in shared subfolders. By default it compares file sizes and modification times. Select **Verify file contents when sizes match** for a byte comparison. You can cancel the scan.
 
 Review the directions and total bytes before choosing **Copy Selected**. Select individual files, one direction, or **Both ways**. Only missing regular files in existing folders are eligible. Odyssey rechecks the source version and destination folder in the copy queue. An occupied name always stays untouched. Compare again to see what remains.
 
@@ -665,6 +680,19 @@ We compared `b579afc` with `3010142` (release SHA-256 prefix `34e3e3663bca`) on 
 The same binary completed **10,000 consecutive launches with zero failures** on a private desktop with 1,000 visible files and one hidden file. Each new process had to report the expected count, paint the folder and exit cleanly. The observed count took 93.72 ms by median, 107.08 ms at p95 and 193.25 ms at worst. First populated frame took 70.41 ms by median and 79.24 ms at p95. Reproduce this run with `target/release/examples/smoke-linux --stress 10000 --files 1000 target/release/odyssey`.
 
 Both smaller folders missed the 50 MiB RSS goal. The 10 ms CPU counter resolution and run-to-run timing variation limit conclusions about small differences. This build still needs a separate battery comparison.
+
+### Battery screening
+
+The 23 December screening compared the default Rust release at `eaf0313` with a staged build at `71a0860`. Each folder size had two alternating pairs. The laptop was discharging under the balanced profile. Times below are medians from a fresh process to the full sorted count. These short runs cannot qualify a release.
+
+- **1,000 files** took 221.30 ms, up from 207.55 ms. CPU through the count rose from 170 to 210 ms. Four-second CPU rose from 180 to 215 ms, crossing the relative CPU regression limit. Settled RSS fell from 60.84 to 60.60 MiB.
+- **100,000 files** took 182.60 ms, down from 200.25 ms. Both CPU measurements fell from 245 to 230 ms. Settled and peak RSS went from 62.32 to 62.40 MiB.
+
+Both workloads missed the 150 ms CPU and 50 MiB RSS targets. All eight launches had zero idle CPU ticks. A separate smaller-shadow experiment also missed both targets and was removed. The later network safeguards and new desktop workflows require another battery series. See the [screening notes and raw samples](docs/benchmarks/2026-12-23-screening.md).
+
+A later [installed-build screen on AC](docs/benchmarks/2026-12-23-screening.md#installed-executable-on-ac) at `962cc6b` also missed the memory target at both sizes. The 100,000-file median count rose from 113.05 to 136.65 ms and CPU through count rose from 150 to 185 ms over four alternating pairs.
+
+After upgrading to `7143e29`, a [four-pair AC repeat](docs/benchmarks/2026-12-23-upgrade-ac.jsonl) measured 121.95 ms to count 1,000 files and 118.05 ms to count 100,000 files. Launch CPU measured 100 and 155 ms, cumulative CPU at four seconds measured 110 and 160 ms, and RSS measured 61.42 and 63.13 MiB respectively. The larger slowdown did not repeat. The baseline counted the same folders in 119.20 and 115.55 ms. These short runs do not establish a speed improvement.
 
 ### Launch on AC and battery
 
@@ -1028,9 +1056,11 @@ bench=target/release/examples/smoke-linux
 
 The timer starts when the harness launches the file manager on a running desktop. It stops when the complete sorted count is accessible. The `--navigation` flag also records the first populated frame and the time to return with **Back**. Omit `--max-load-ms 450` to record timings regardless of duration.
 
-The Rust probe also reports `settled_memory` at four seconds and `return_memory` after scrolling and two more trips up and back. Linux reports private and shared pages in `smaps_rollup`. Proportional set size (PSS) counts each shared page in proportion to the processes using it. Anonymous, file-backed and shared-memory pages from `status` describe the same process by backing type. These groups overlap. Shared memory can include Wayland buffers, and the probe excludes separate compositor and GPU allocations. Missing counters produce `null`. The RSS target still applies to the full resident set.
+The Rust probe also reports `settled_memory` at four seconds and `return_memory` after scrolling and two more trips up and back. Linux reports private and shared pages in `smaps_rollup`. Proportional set size (PSS) counts each shared page in proportion to the processes using it. Anonymous, file-backed and shared-memory pages from `status` describe the same process by backing type. These groups overlap. Shared memory can include Wayland buffers, and the probe excludes separate compositor and GPU allocations. Missing counters produce `null`. The RSS target still applies to the full resident set. Peak measurements use the greater of the kernel high-water mark and every RSS sample observed through that stage. The probe also preserves the raw kernel readings.
 
 To check startup stability, run `"$bench" --stress 1000 --files 1000 target/release/odyssey`. Each fresh process must show the exact visible count, paint the requested folder and exit successfully after closing the only tab. The run stops at the first failure and reports its launch number. The desktop and folder are reused. The JSON keeps count and first-frame samples in launch order and reports the median, nearest-rank p95 and extremes in milliseconds.
+
+On AC, the staged default release at `962cc6b` (SHA-256 prefix `1960d02c1a4f`) passed [1,000 consecutive launches](docs/benchmarks/2026-12-23-stress.json) with 1,000 visible files on the Fedora 44 host. The full count took 154.32 ms by median, 260.65 ms at p95 and 604.29 ms at worst. The first populated frame took 115.72 ms by median and 189.55 ms at p95. Other builds ran during part of the test. This checks reliability on a private Wayland desktop and leaves battery performance and system integration open.
 
 On battery, release `c6b320a` (SHA-256 prefix `b4fe8e358381`) ran on a Core Ultra 5 125H with Fedora 44, GTK 4.22.5, Cairo, Adwaita and AT-SPI. Each fixture also contained one hidden file.
 

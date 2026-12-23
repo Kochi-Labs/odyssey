@@ -92,6 +92,7 @@ pub(crate) fn filename_mime(name: &str) -> glib::GString {
             ),
             ("mkv", "video/x-matroska"),
             ("mp4", "video/mp4"),
+            ("ico", "image/vnd.microsoft.icon"),
         ] {
             if ext.eq_ignore_ascii_case(suffix) {
                 return mime.into();

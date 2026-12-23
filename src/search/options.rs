@@ -8,7 +8,7 @@ use super::SearchBar;
 use crate::directory::{ItemKind, NameMode, SearchOptions};
 use crate::i18n::{mark, tr};
 
-const MODES: [(NameMode, &str, &str); 6] = [
+pub(super) const MODES: [(NameMode, &str, &str); 8] = [
     (NameMode::Contains, mark("Contains"), mark("Search by name")),
     (
         NameMode::StartsWith,
@@ -35,8 +35,18 @@ const MODES: [(NameMode, &str, &str); 6] = [
         mark("Extension"),
         mark("Extensions, e.g. jpg, png"),
     ),
+    (
+        NameMode::Fuzzy,
+        mark("Fuzzy"),
+        mark("Letters in order, e.g. rpt"),
+    ),
+    (
+        NameMode::Regex,
+        mark("Regular expression"),
+        mark("Regular expression"),
+    ),
 ];
-const KINDS: [(ItemKind, &str); 4] = [
+pub(super) const KINDS: [(ItemKind, &str); 4] = [
     (ItemKind::Any, mark("All items")),
     (ItemKind::Files, mark("Files")),
     (ItemKind::Folders, mark("Folders")),
@@ -119,6 +129,7 @@ fn build(bar: &Rc<SearchBar>) -> Controls {
     let reset = gtk::Button::with_label(&tr("Reset options"));
     reset.set_tooltip_text(Some("Keep the search text and restore default options"));
     content.append(&reset);
+    super::saved::install(bar, &content);
 
     // Read only the changed field. Programmatic updates therefore cannot
     // feed other controls' old values back into a new search.
@@ -207,6 +218,8 @@ pub(super) fn sync(bar: &SearchBar) {
             NameMode::Pattern => {
                 tr("Match the full name. Use * for any number of characters or ? for one.")
             }
+            NameMode::Fuzzy => tr("Match characters in order, with gaps allowed."),
+            NameMode::Regex => tr("Rust regex, up to 1 KiB. Use ^ and $ to match the full name."),
             NameMode::Extension => {
                 tr("Separate extensions with commas, e.g. jpg, png. Leading dots are optional.")
             }
