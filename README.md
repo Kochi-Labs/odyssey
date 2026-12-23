@@ -170,7 +170,7 @@ In a build with `terminal-panel`, press **Ctrl+Shift+P** and choose **Terminal P
 
 Use **Ctrl++**, **Ctrl+-** and **Ctrl+0** or the panel controls to zoom the current terminal from 60% to 240% or reset its size. Paste review displays control and directional characters so you can inspect them before sending the original text to the shell. Terminal pastes above 64 KiB are rejected in full.
 
-Right-click empty space in a local folder or a single folder row and choose **Open in Terminal**. Odyssey sets the working directory directly. Set `TERMINAL` to an executable name or path to override the desktop choice. Otherwise Odyssey looks for `xdg-terminal-exec`, then `x-terminal-emulator`, then common installed terminals.
+Right-click empty space in a local folder or a single folder row and choose **Open in Terminal**. Odyssey sets the working directory directly. Set `TERMINAL` to an executable name or path to override the desktop choice. Otherwise Odyssey tries `xdg-terminal-exec`. Without that helper it checks the desktop-specific and general `xdg-terminals.list` files in your user configuration for a simple terminal executable, then tries `x-terminal-emulator`. If the override is unavailable or Odyssey cannot find a default, choose a trusted executable for this launch or cancel. **Ctrl+Shift+O** uses the same settings. Odyssey never chooses a terminal solely because it is installed.
 
 ### Show in Folder from another app
 

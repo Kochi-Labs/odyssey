@@ -1,5 +1,6 @@
 //! A tab owns one session. Removing the session retires all its callbacks.
 mod loader;
+use super::local_path;
 use crate::{
     columns::Tab,
     i18n::{plural, tr},
@@ -19,12 +20,6 @@ fn shell(preferred: Option<&OsStr>) -> Option<PathBuf> {
         && path.is_file()
         && rustix::fs::access(path, rustix::fs::Access::EXEC_OK).is_ok())
     .then(|| path.to_path_buf())
-}
-
-fn local_path(folder: &gio::File) -> Option<PathBuf> {
-    folder
-        .path()
-        .filter(|p| folder.is_native() && folder.has_uri_scheme("file") && p.is_absolute())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

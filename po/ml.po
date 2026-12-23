@@ -795,3 +795,33 @@ msgstr "ഒഴിവാക്കുക"
 
 msgid "Use New Name"
 msgstr "പുതിയ പേര് ഉപയോഗിക്കുക"
+
+msgid "Choose a Terminal"
+msgstr "ടെർമിനൽ തിരഞ്ഞെടുക്കുക"
+
+msgid "The executable named by TERMINAL is unavailable. Choose a trusted terminal for this launch."
+msgstr "TERMINAL സൂചിപ്പിക്കുന്ന പ്രോഗ്രാം ലഭ്യമല്ല. ഇത്തവണ തുറക്കാൻ വിശ്വസനീയമായ ഒരു ടെർമിനൽ തിരഞ്ഞെടുക്കുക."
+
+msgid "No default terminal was found. Choose a trusted terminal for this launch or set TERMINAL to its executable."
+msgstr "സ്വതവേയുള്ള ടെർമിനൽ കണ്ടെത്താനായില്ല. ഇത്തവണ തുറക്കാൻ വിശ്വസനീയമായ ഒരു ടെർമിനൽ തിരഞ്ഞെടുക്കുക അല്ലെങ്കിൽ അതിന്റെ പ്രോഗ്രാം TERMINAL എന്ന ചലകത്തിൽ നൽകുക."
+
+msgid "Choose Executable…"
+msgstr "പ്രോഗ്രാം തിരഞ്ഞെടുക്കുക…"
+
+msgid "Choose a Terminal Executable"
+msgstr "ടെർമിനൽ പ്രോഗ്രാം തിരഞ്ഞെടുക്കുക"
+
+msgid "Open"
+msgstr "തുറക്കുക"
+
+msgid "Open in Terminal requires a local folder."
+msgstr "ടെർമിനലിൽ തുറക്കാൻ ഒരു പ്രാദേശിക ഫോൾഡർ ആവശ്യമാണ്."
+
+msgid "Choose a local executable file."
+msgstr "പ്രാദേശികമായി പ്രവർത്തിപ്പിക്കാവുന്ന ഒരു ഫയൽ തിരഞ്ഞെടുക്കുക."
+
+msgid "The terminal exited with an error."
+msgstr "പിശക് മൂലം ടെർമിനൽ അടഞ്ഞു."
+
+msgid "Terminal unavailable"
+msgstr "ടെർമിനൽ ലഭ്യമല്ല"

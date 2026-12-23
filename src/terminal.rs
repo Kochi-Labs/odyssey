@@ -1,55 +1,195 @@
 #[cfg(feature = "terminal-panel")]
 pub(crate) mod panel;
 
-use std::{ffi::OsStr, path::PathBuf};
-
+use crate::i18n::tr;
 use gtk::{gio, glib, prelude::*};
+use std::{
+    ffi::OsStr,
+    path::{Path, PathBuf},
+};
 
+fn local_path(folder: &gio::File) -> Option<PathBuf> {
+    folder
+        .path()
+        .filter(|p| folder.is_native() && folder.has_uri_scheme("file") && p.is_absolute())
+}
+
+// Never guess from the installed emulators. An unavailable explicit choice
+// must also go back to the user instead of silently starting another program.
 fn program(
     preferred: Option<&OsStr>,
     find: impl Fn(&OsStr) -> Option<PathBuf>,
-) -> Result<PathBuf, String> {
-    if let Some(name) = preferred.filter(|name| !name.is_empty()) {
-        return find(name).ok_or_else(|| {
-            format!(
-                "TERMINAL must name an installed executable. Could not find {}.",
-                name.to_string_lossy()
-            )
-        });
+    configured: impl FnOnce() -> Option<PathBuf>,
+) -> Option<PathBuf> {
+    if let Some(name) = preferred {
+        return find(name);
     }
-    [
-        "xdg-terminal-exec",
-        "x-terminal-emulator",
-        "kgx",
-        "gnome-terminal",
-        "konsole",
-        "xfce4-terminal",
-        "mate-terminal",
-        "alacritty",
-        "kitty",
-        "xterm",
-    ]
-    .into_iter()
-    .find_map(|name| find(OsStr::new(name)))
-    .ok_or_else(|| {
-        "No terminal was found. Install a terminal or set TERMINAL to its executable.".into()
+    find(OsStr::new("xdg-terminal-exec"))
+        .or_else(configured)
+        .or_else(|| find(OsStr::new("x-terminal-emulator")))
+}
+
+// Some desktops write an XDG preference without installing the launcher.
+// Accept only a direct terminal executable here. The desktop helper owns
+// action IDs, arguments and field codes, never pass them to a shell.
+fn configured_terminal() -> Option<PathBuf> {
+    let desktops = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+    let config = glib::user_config_dir();
+    configured_in(&config, &desktops, |id| {
+        let app = glib::KeyFile::new();
+        app.load_from_data_dirs(Path::new("applications").join(id), glib::KeyFileFlags::NONE)
+            .ok()?;
+        desktop_executable(&app)
     })
 }
 
-fn launch(folder: &gio::File, preferred: Option<&OsStr>) -> Result<gio::Subprocess, String> {
+fn desktop_executable(app: &glib::KeyFile) -> Option<PathBuf> {
+    let group = "Desktop Entry";
+    if app.string(group, "Type").ok()? != "Application"
+        || app.boolean(group, "Hidden").unwrap_or(false)
+        || app.boolean(group, "Terminal").unwrap_or(false)
+        || !app
+            .string(group, "Categories")
+            .ok()?
+            .split(';')
+            .any(|name| name == "TerminalEmulator")
+    {
+        return None;
+    }
+    let command = app.string(group, "Exec").ok()?;
+    let argv = glib::shell_parse_argv(command.as_str()).ok()?;
+    let [program] = argv.as_slice() else {
+        return None;
+    };
+    if !Path::new(program).is_absolute() && program.as_encoded_bytes().contains(&b'/') {
+        return None;
+    }
+    executable(program)
+}
+
+fn configured_in(
+    config: &Path,
+    desktops: &str,
+    resolve: impl Fn(&str) -> Option<PathBuf>,
+) -> Option<PathBuf> {
+    use std::{fs::File, io::Read, os::unix::fs::OpenOptionsExt};
+    let names = desktops
+        .split(':')
+        .filter(|s| {
+            !s.is_empty()
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+        })
+        .map(|s| format!("{}-xdg-terminals.list", s.to_ascii_lowercase()))
+        .chain(std::iter::once("xdg-terminals.list".to_owned()));
+    for name in names {
+        let Ok(file) = File::options()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(config.join(name))
+        else {
+            continue;
+        };
+        if !file.metadata().ok()?.is_file() {
+            continue;
+        }
+        let mut list = String::new();
+        if file.take(65537).read_to_string(&mut list).ok()? > 65536 {
+            continue;
+        }
+        for id in list.lines().map(str::trim) {
+            if id.is_empty() || id.starts_with('#') {
+                continue;
+            }
+            if !id.ends_with(".desktop")
+                || id.starts_with(['-', '+', '/'])
+                || id.contains(['/', '\0'])
+            {
+                return None;
+            }
+            if let Some(path) = resolve(id) {
+                return Some(path);
+            }
+        }
+    }
+    None
+}
+
+fn executable(name: &OsStr) -> Option<PathBuf> {
+    // Anchor relative paths before changing to the selected folder.
+    let path = std::path::absolute(glib::find_program_in_path(name)?).ok()?;
+    path.is_file().then_some(path)
+}
+
+async fn choose(parent: &gtk::Window, configured: bool) -> Option<gio::File> {
+    let dialog = gtk::MessageDialog::builder()
+        .transient_for(parent)
+        .destroy_with_parent(true)
+        .modal(true)
+        .text(tr("Choose a Terminal"))
+        .secondary_text(if configured {
+            tr("The executable named by TERMINAL is unavailable. Choose a trusted terminal for this launch.")
+        } else {
+            tr("No default terminal was found. Choose a trusted terminal for this launch or set TERMINAL to its executable.")
+        })
+        .build();
+    dialog.add_button(&tr("Cancel"), gtk::ResponseType::Cancel);
+    dialog.add_button(&tr("Choose Executable…"), gtk::ResponseType::Accept);
+    dialog.set_default_response(gtk::ResponseType::Cancel);
+    let answer = dialog.run_future().await;
+    dialog.close();
+    if answer != gtk::ResponseType::Accept || !parent.is_visible() {
+        return None;
+    }
+
+    let chooser = gtk::FileChooserNative::new(
+        Some(&tr("Choose a Terminal Executable")),
+        Some(parent),
+        gtk::FileChooserAction::Open,
+        Some(&tr("Open")),
+        Some(&tr("Cancel")),
+    );
+    chooser.set_modal(true);
+    let _ = chooser.set_current_folder(Some(&gio::File::for_path("/usr/bin")));
+    let answer = chooser.run_future().await;
+    let file = chooser.file();
+    chooser.destroy();
+    if answer != gtk::ResponseType::Accept || !parent.is_visible() {
+        return None;
+    }
+    file
+}
+
+fn launch(path: &Path, executable: &Path) -> Result<gio::Subprocess, glib::Error> {
     #[cfg(test)]
     crate::tests::scroll::TERMINAL.hit();
-    let Some(path) = folder.path().filter(|_| folder.is_native()) else {
-        return Err("Open in Terminal requires a local folder. Virtual locations such as Trash have no local working directory.".into());
-    };
-    // Resolve the executable before changing directory. Neither the selection
-    // nor the configured program is interpreted as shell command text.
-    let executable = program(preferred, |name| glib::find_program_in_path(name))?;
     let launcher = gio::SubprocessLauncher::new(gio::SubprocessFlags::NONE);
-    launcher.set_cwd(&path);
+    launcher.set_cwd(path);
     launcher.setenv("PWD", path.as_os_str(), true);
-    launcher
-        .spawn(&[executable.as_os_str()])
+    launcher.spawn(&[executable.as_os_str()])
+}
+
+async fn start(
+    parent: &gtk::Window,
+    folder: &gio::File,
+    preferred: Option<&OsStr>,
+) -> Result<Option<gio::Subprocess>, String> {
+    let path = local_path(folder)
+        .ok_or_else(|| tr("Open in Terminal requires a local folder.").to_string())?;
+    let preferred = preferred.filter(|name| !name.is_empty());
+    let program = match program(preferred, executable, configured_terminal) {
+        Some(program) => program,
+        None => {
+            let Some(selected) = choose(parent, preferred.is_some()).await else {
+                return Ok(None);
+            };
+            local_path(&selected)
+                .and_then(|path| executable(path.as_os_str()))
+                .ok_or_else(|| tr("Choose a local executable file.").to_string())?
+        }
+    };
+    launch(&path, &program)
+        .map(Some)
         .map_err(|error| error.to_string())
 }
 
@@ -57,14 +197,22 @@ pub(super) fn open(list: &gtk::Widget, folder: &gio::File) {
     let Some(window) = list.root().and_downcast::<gtk::Window>() else {
         return;
     };
+    let folder = folder.clone();
     let window = window.downgrade();
-    let child = launch(folder, std::env::var_os("TERMINAL").as_deref());
     glib::spawn_future_local(async move {
+        let child = {
+            let Some(parent) = window.upgrade().filter(|w| w.is_visible()) else {
+                return;
+            };
+            start(&parent, &folder, std::env::var_os("TERMINAL").as_deref()).await
+        };
+
         let message = match child {
-            Ok(process) => match process.wait_check_future().await {
+            Ok(Some(process)) => match process.wait_check_future().await {
                 Ok(()) => return,
-                Err(error) => format!("The terminal exited with an error. {error}"),
+                Err(error) => format!("{} {error}", tr("The terminal exited with an error.")),
             },
+            Ok(None) => return,
             Err(error) => error,
         };
         if let Some(window) = window.upgrade().filter(|w| w.is_visible()) {
@@ -72,7 +220,7 @@ pub(super) fn open(list: &gtk::Widget, folder: &gio::File) {
                 .transient_for(&window)
                 .destroy_with_parent(true)
                 .modal(true)
-                .text("Terminal unavailable")
+                .text(tr("Terminal unavailable"))
                 .secondary_text(message)
                 .buttons(gtk::ButtonsType::Close)
                 .build();
@@ -83,57 +231,4 @@ pub(super) fn open(list: &gtk::Widget, folder: &gio::File) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::{
-        fs,
-        os::unix::{ffi::OsStrExt, fs::PermissionsExt},
-    };
-
-    #[test]
-    fn terminal_receives_only_the_exact_working_directory() {
-        let root = glib::mkdtemp(std::env::temp_dir().join("odyssey-terminal-XXXXXX")).unwrap();
-        let folder = root.join(OsStr::from_bytes(
-            b"two words ; ' $HOME $(echo text) [*] \xff",
-        ));
-        fs::create_dir(&folder).unwrap();
-        let terminal = root.join("test terminal");
-        fs::write(
-            &terminal,
-            "#!/bin/sh\n[ \"$#\" = 0 ] || exit 42\npwd -P > received\n",
-        )
-        .unwrap();
-        fs::set_permissions(&terminal, fs::Permissions::from_mode(0o700)).unwrap();
-        let file = gio::File::for_path(&folder);
-        launch(&file, Some(terminal.as_os_str()))
-            .unwrap()
-            .wait_check(gio::Cancellable::NONE)
-            .unwrap();
-        let result = fs::read(folder.join("received")).unwrap();
-        assert_eq!(
-            result.strip_suffix(b"\n").unwrap(),
-            folder.canonicalize().unwrap().as_os_str().as_bytes()
-        );
-        fs::remove_dir_all(&root).unwrap();
-    }
-
-    #[test]
-    fn terminal_resolution_prefers_desktop_and_reports_missing_or_virtual_locations() {
-        assert_eq!(
-            program(None, |name| Some(name.into())).unwrap(),
-            PathBuf::from("xdg-terminal-exec")
-        );
-        assert!(program(None, |_| None).unwrap_err().contains("No terminal"));
-        assert!(
-            program(Some(OsStr::new("missing")), |_| None)
-                .unwrap_err()
-                .contains("TERMINAL")
-        );
-        let virtual_folder = gio::File::for_uri("trash:///");
-        assert!(
-            launch(&virtual_folder, Some(OsStr::new("missing")))
-                .unwrap_err()
-                .contains("local folder")
-        );
-    }
-}
+mod tests;
