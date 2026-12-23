@@ -32,6 +32,21 @@ For error measures marked `fraction`, count trials completed without that error.
 
 For a relative measure with a zero reference, hold the study until a separately reviewed protocol and tool revision support an absolute rule. A zero timer reading cannot establish a perfect result.
 
+## Prepare independent sessions
+
+After the protocol is frozen, generate two facilitator worksheets per environment. For an environment named `kde` run the following commands.
+
+```sh
+cargo run --locked --example quality-gate -- worksheet plan.json kde A > kde-a.json
+cargo run --locked --example quality-gate -- worksheet plan.json kde B > kde-b.json
+```
+
+Each worksheet lists the 80 scenario prompts with the two artifact IDs in trial order. Within each category both applications go first twice. Cohort B reverses the scenario order and swaps the first application for every scenario. Assign cohorts before testing. Divide long sessions into blocks with rest breaks. Give each application the same starting dataset and permissions in a fresh disposable account. Never use participants' own files for destructive tasks.
+
+Get consent before recording. Keep anonymous trial IDs and record assistance, failures, aborted tasks and unexpected changes alongside successes. Preserve evidence separately. Repeat on the frozen desktop matrix after upgrades and extended use. Record active hours, backup and recovery outcomes, build IDs and any change in configuration for every interval. Missing observation time, participants or environments leave those checks open.
+
+Worksheets contain no scores. A completed worksheet cannot substitute for a verified report. An independent reviewer must check observations and enter them against the frozen plan.
+
 ## Enter observations
 
 The generated report is `[frozen_plan, checks, comparisons]`. Keep the plan and row order intact. Scenario numbers start at 1 in register order. Each reviewer and evidence field requires a nonempty ID. Evidence must identify the underlying raw observations. Supply a defect ID for a failing check or blocked comparison and JSON `null` for a successful one.

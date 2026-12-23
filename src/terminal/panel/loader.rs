@@ -57,6 +57,8 @@ functions! {
     vte_terminal_new: unsafe extern "C" fn() -> *mut VteTerminal,
     vte_terminal_set_scrollback_lines: unsafe extern "C" fn(*mut VteTerminal, c_long),
     vte_terminal_get_scrollback_lines: unsafe extern "C" fn(*mut VteTerminal) -> c_long,
+    vte_terminal_get_font_scale: unsafe extern "C" fn(*mut VteTerminal) -> f64,
+    vte_terminal_set_font_scale: unsafe extern "C" fn(*mut VteTerminal, f64),
     vte_terminal_copy_clipboard_format: unsafe extern "C" fn(*mut VteTerminal, ffi::VteFormat),
     vte_terminal_paste_text: unsafe extern "C" fn(*mut VteTerminal, *const c_char),
     vte_terminal_spawn_async: unsafe extern "C" fn(

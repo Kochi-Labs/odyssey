@@ -27,6 +27,121 @@ fn local_path(folder: &gio::File) -> Option<PathBuf> {
         .filter(|p| folder.is_native() && folder.has_uri_scheme("file") && p.is_absolute())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Zoom {
+    In,
+    Out,
+    Reset,
+}
+
+impl Zoom {
+    fn scale(self, current: f64) -> f64 {
+        let step = (current * 10.).round();
+        match self {
+            Self::In => (step + 1.).clamp(6., 24.) / 10.,
+            Self::Out => (step - 1.).clamp(6., 24.) / 10.,
+            Self::Reset => 1.,
+        }
+    }
+
+    fn shortcut(key: gdk::Key, modifiers: gdk::ModifierType) -> Option<Self> {
+        use gdk::ModifierType as Mods;
+        let ctrl = Mods::CONTROL_MASK;
+        // '+' needs Shift on some layouts. Leave Ctrl+_ to the shell.
+        if key == gdk::Key::plus && modifiers == (ctrl | Mods::SHIFT_MASK) {
+            return Some(Self::In);
+        }
+        if modifiers != ctrl {
+            return None;
+        }
+        match key {
+            gdk::Key::plus | gdk::Key::equal | gdk::Key::KP_Add => Some(Self::In),
+            gdk::Key::minus | gdk::Key::KP_Subtract => Some(Self::Out),
+            gdk::Key::_0 | gdk::Key::KP_0 => Some(Self::Reset),
+            _ => None,
+        }
+    }
+}
+
+const PASTE_LIMIT: usize = 64 * 1024;
+
+#[derive(Debug, PartialEq, Eq)]
+enum PasteError {
+    Unavailable,
+    TooLarge,
+}
+
+async fn clipboard_text(clipboard: &gdk::Clipboard) -> Result<glib::GString, PasteError> {
+    // A process-local string is already available as a typed value. Avoid
+    // round-tripping it through the backend's MIME serializer on X11.
+    if let Some(content) = clipboard.content()
+        && let Ok(value) = content.value(String::static_type())
+        && let Ok(text) = value.get::<&str>()
+    {
+        return if text.len() <= PASTE_LIMIT {
+            Ok(text.into())
+        } else {
+            Err(PasteError::TooLarge)
+        };
+    }
+    let (input, _) = clipboard
+        .read_future(
+            &["text/plain;charset=utf-8", "text/plain"],
+            glib::Priority::DEFAULT,
+        )
+        .await
+        .map_err(|_| PasteError::Unavailable)?;
+    read_paste(&input).await
+}
+
+async fn read_paste(input: &gio::InputStream) -> Result<glib::GString, PasteError> {
+    // Probe one byte beyond the limit. Never paste a truncated command, or
+    // expand an unbounded clipboard into a still larger escaped review.
+    let mut bytes = Vec::new();
+    loop {
+        let remaining = PASTE_LIMIT - bytes.len();
+        let chunk = input
+            .read_bytes_future((remaining + 1).min(8192), glib::Priority::DEFAULT)
+            .await
+            .map_err(|_| PasteError::Unavailable)?;
+        if chunk.len() > remaining {
+            return Err(PasteError::TooLarge);
+        }
+        if chunk.is_empty() {
+            // Decode only after EOF, as a multibyte character may span chunks.
+            return glib::GString::from_utf8_checked(bytes).map_err(|_| PasteError::Unavailable);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+}
+
+fn paste_review(text: &str) -> Option<String> {
+    // Control keys can accept a command or change the current input.
+    // Make invisible characters visible only in the review, never rewrite
+    // the original clipboard contents sent to VTE.
+    let hidden = |c: char| {
+        c.is_control()
+            || matches!(
+                c,
+                '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+            )
+    };
+    if !text.chars().any(hidden) {
+        return None;
+    }
+    let mut preview = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c == '\n' {
+            preview.push_str("↵\n");
+        } else if hidden(c) || c == '\\' {
+            preview.extend(c.escape_debug());
+        } else {
+            preview.push(c);
+        }
+    }
+    Some(preview)
+}
+
 // The high-level VTE binding takes UTF-8 cwd/argv. Keep the native byte and
 // ownership boundary here; callers never construct a Terminal from a Widget.
 mod vte {
@@ -75,6 +190,17 @@ mod vte {
         pub(super) fn copy(&self) {
             // SAFETY: self owns this VteTerminal throughout the call.
             unsafe { (self.1.vte_terminal_copy_clipboard_format)(self.ptr(), ffi::VTE_FORMAT_TEXT) }
+        }
+
+        pub(super) fn zoom(&self, zoom: Zoom) {
+            // SAFETY: the widget owns the VteTerminal on the GTK thread.
+            unsafe {
+                let current = (self.1.vte_terminal_get_font_scale)(self.ptr());
+                let next = zoom.scale(current);
+                if next != current {
+                    (self.1.vte_terminal_set_font_scale)(self.ptr(), next);
+                }
+            }
         }
 
         pub(super) fn paste(&self, text: &glib::GStr) {
@@ -210,15 +336,29 @@ impl Session {
     }
 
     fn paste(self: &Rc<Self>, clipboard: gdk::Clipboard) {
+        if self.state.get() != State::Running {
+            return;
+        }
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
-            let Ok(Some(text)) = clipboard.read_text_future().await else {
+            let paste = clipboard_text(&clipboard).await;
+            let ready = |s: &Rc<Session>| s.state.get() == State::Running && s.widget().is_mapped();
+            let Some(session) = weak.upgrade().filter(ready) else {
                 return;
             };
-            let Some(session) = weak.upgrade().filter(|s| s.widget().is_mapped()) else {
-                return;
+            let text = match paste {
+                Ok(text) => text,
+                Err(PasteError::Unavailable) => return,
+                Err(PasteError::TooLarge) => {
+                    let message = tr("Paste cancelled. Use up to 64 KiB of text.");
+                    session.status.set_label(&message);
+                    session.status.set_tooltip_text(Some(&message));
+                    return;
+                }
             };
-            if text.contains(['\r', '\n']) {
+            session.status.set_label(&tr("Terminal"));
+            session.status.set_tooltip_text(None);
+            if let Some(preview) = paste_review(&text) {
                 let Some(window) = session.widget().root().and_downcast::<gtk::Window>() else {
                     return;
                 };
@@ -226,14 +366,18 @@ impl Session {
                     .transient_for(&window)
                     .destroy_with_parent(true)
                     .modal(true)
-                    .text(tr("Paste multiple lines into the terminal?"))
+                    .text(if text.contains(['\r', '\n']) {
+                        tr("Paste multiple lines into the terminal?")
+                    } else {
+                        tr("Paste")
+                    })
                     .secondary_text(tr("Pasted lines may run commands immediately."))
                     .build();
                 let review = gtk::TextView::builder()
                     .editable(false)
                     .monospace(true)
                     .build();
-                review.buffer().set_text(&text);
+                review.buffer().set_text(&preview);
                 let scroll = gtk::ScrolledWindow::builder()
                     .min_content_width(360)
                     .min_content_height(140)
@@ -246,7 +390,7 @@ impl Session {
                 dialog.connect_response(move |dialog, response| {
                     dialog.close();
                     if response == gtk::ResponseType::Accept
-                        && let Some(session) = weak.upgrade().filter(|s| s.widget().is_mapped())
+                        && let Some(session) = weak.upgrade().filter(ready)
                     {
                         session.terminal.paste(text.as_gstr());
                     }
@@ -287,6 +431,13 @@ impl Panel {
             .unwrap()
             .terminal
             .scrollback_lines()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn ready_for_input(&self) -> bool {
+        self.session.borrow().as_ref().is_some_and(|session| {
+            session.state.get() == State::Running && session.widget().is_mapped()
+        })
     }
 
     pub(crate) fn stop(&self) {
@@ -384,6 +535,20 @@ impl Panel {
             session,
             move |_| session.paste(session.widget().clipboard())
         ));
+        for (label, icon, zoom) in [
+            (tr("Zoom out"), "zoom-out-symbolic", Zoom::Out),
+            (tr("Reset zoom"), "zoom-original-symbolic", Zoom::Reset),
+            (tr("Zoom in"), "zoom-in-symbolic", Zoom::In),
+        ] {
+            button(&label, icon).connect_clicked(glib::clone!(
+                #[weak]
+                session,
+                move |_| {
+                    session.terminal.zoom(zoom);
+                    session.widget().grab_focus();
+                }
+            ));
+        }
         button(&tr("Restart Here"), "view-refresh-symbolic").connect_clicked(glib::clone!(
             #[weak]
             tab,
@@ -483,6 +648,10 @@ impl Panel {
             return glib::Propagation::Proceed;
         };
         let mods = modifiers & gtk::accelerator_get_default_mod_mask();
+        if let Some(zoom) = Zoom::shortcut(key, mods) {
+            session.terminal.zoom(zoom);
+            return glib::Propagation::Stop;
+        }
         let command = gdk::ModifierType::SHIFT_MASK | gdk::ModifierType::CONTROL_MASK;
         match key.to_lower() {
             gdk::Key::c if mods == command => session.terminal.copy(),
@@ -578,6 +747,70 @@ pub(crate) fn benchmark_terminal(cwd: &Path, program: &Path) -> gtk::Widget {
 mod tests {
     use super::*;
     use std::{fs, os::unix::fs::PermissionsExt};
+
+    #[test]
+    fn panel_zoom_is_bounded_and_leaves_shell_editing_keys_alone() {
+        use gdk::{Key, ModifierType as Mods};
+        let ctrl = Mods::CONTROL_MASK;
+        assert_eq!(
+            Zoom::shortcut(Key::plus, ctrl | Mods::SHIFT_MASK),
+            Some(Zoom::In)
+        );
+        assert_eq!(Zoom::shortcut(Key::KP_Subtract, ctrl), Some(Zoom::Out));
+        assert_eq!(Zoom::shortcut(Key::_0, ctrl), Some(Zoom::Reset));
+        assert_eq!(
+            Zoom::shortcut(Key::underscore, ctrl | Mods::SHIFT_MASK),
+            None
+        );
+        assert_eq!(Zoom::shortcut(Key::minus, Mods::empty()), None);
+        assert_eq!(Zoom::In.scale(2.4), 2.4);
+        assert_eq!(Zoom::Out.scale(0.6), 0.6);
+        assert_eq!(Zoom::Reset.scale(1.4), 1.);
+        assert_eq!(Zoom::Out.scale(Zoom::In.scale(1.)), 1.);
+    }
+
+    #[test]
+    fn paste_stream_is_bounded_before_expanding_controls() {
+        glib::MainContext::new().block_on(async {
+            let read = |bytes| gio::MemoryInputStream::from_bytes(&glib::Bytes::from_owned(bytes));
+            let exact = read(vec![0x1b; PASTE_LIMIT]);
+            let accepted = read_paste(exact.upcast_ref()).await.unwrap();
+            assert_eq!(accepted.len(), PASTE_LIMIT);
+            assert!(paste_review(&accepted).unwrap().len() > PASTE_LIMIT);
+            for length in [PASTE_LIMIT + 1, PASTE_LIMIT * 3] {
+                let oversized = read(vec![0x1b; length]);
+                assert_eq!(
+                    read_paste(oversized.upcast_ref()).await,
+                    Err(PasteError::TooLarge)
+                );
+                assert_eq!(oversized.tell(), (PASTE_LIMIT + 1) as i64);
+            }
+            let unicode = format!("{}🌎", "a".repeat(8191));
+            let split = read(unicode.clone().into_bytes());
+            assert_eq!(
+                read_paste(split.upcast_ref()).await.unwrap().as_str(),
+                unicode
+            );
+            for invalid in [vec![0xff], b"one\0two".to_vec()] {
+                assert_eq!(
+                    read_paste(read(invalid).upcast_ref()).await,
+                    Err(PasteError::Unavailable)
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn paste_review_distinguishes_hidden_keys_from_literal_text() {
+        assert!(paste_review("printf '%s' α").is_none());
+        assert!(paste_review(r"echo \t").is_none());
+        assert_eq!(paste_review("echo \t").unwrap(), r"echo \t");
+        assert_eq!(paste_review("first\nnext").unwrap(), "first↵\nnext");
+        for input in ["a\r", "a\u{1b}", "a\u{202e}", "a\u{2067}"] {
+            let review = paste_review(input).unwrap();
+            assert!(!review.contains(input));
+        }
+    }
 
     #[test]
     fn shell_is_one_absolute_executable() {

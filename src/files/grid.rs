@@ -754,6 +754,13 @@ pub(super) fn verify_thumbnails() {
 }
 
 #[test]
+fn ico_suffix_is_a_thumbnail_candidate_without_mime_data() {
+    for name in ["favicon.ico", "logo.ICO"] {
+        assert!(crate::inspect::image_mime(&super::filename_mime(name)));
+    }
+}
+
+#[test]
 fn icon_pool_allows_every_column_that_can_fit() {
     assert_eq!(icon_columns(0, 96), MAX_COLUMNS);
     assert_eq!(icon_columns(1, 96), 1);

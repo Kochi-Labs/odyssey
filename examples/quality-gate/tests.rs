@@ -137,3 +137,31 @@ fn bounded_error_free_trials_have_a_floor_but_sampled_costs_do_not() {
         assert_ne!(unit(metric), "fraction");
     }
 }
+
+#[test]
+fn worksheets_balance_all_tasks_without_claiming_evidence() {
+    let (plan, _) = study();
+    let a = worksheet(&plan, "kde", "A").unwrap();
+    let b = worksheet(&plan, "kde", "B").unwrap();
+    let tasks = array(&a["tasks"]).unwrap();
+    assert_eq!(tasks.len(), 80);
+    assert_eq!(
+        tasks
+            .iter()
+            .filter(|t| t["order"][0] == "artifact-a")
+            .count(),
+        40
+    );
+    for (x, y) in tasks.iter().zip(array(&b["tasks"]).unwrap().iter().rev()) {
+        assert_eq!(x["scenario"], y["scenario"]);
+        assert_eq!(x["category"], y["category"]);
+        assert_eq!(x["task"], y["task"]);
+        assert_eq!(x["order"][0], y["order"][1]);
+        assert_eq!(x["order"][1], y["order"][0]);
+        assert!(x["outcome"].is_null() && y["evidence"].is_null());
+    }
+    assert!(quality(&plan, &a).is_err());
+    assert!(worksheet(&plan, "missing", "A").is_err());
+    assert!(worksheet(&plan, "kde", "C").is_err());
+    assert!(worksheet(&template(), "kde", "A").is_err());
+}

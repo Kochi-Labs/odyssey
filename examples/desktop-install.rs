@@ -17,11 +17,19 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 type Manifest = BTreeMap<PathBuf, String>;
 const APP: &str = "io.github.kochi_labs.Odyssey";
 const USAGE: &str =
-    "desktop-install install|uninstall|stage [--binary PATH] [--destdir DIR [--flatpak]]";
+    "desktop-install install|uninstall|verify|stage [--binary PATH] [--destdir DIR [--flatpak]]";
 
 fn main() -> Result<()> {
     let mut args = env::args_os().skip(1);
     let command = args.next().ok_or(USAGE)?;
+    if command == "verify" {
+        if args.next().is_some() {
+            return Err(USAGE.into());
+        }
+        let count = Layout::user()?.verify()?;
+        println!("Verified {count} installed files.");
+        return Ok(());
+    }
     if command == "uri" {
         // Used by the private desktop activation test, including paths with spaces and '#'.
         println!(
@@ -138,12 +146,10 @@ impl Layout {
         Ok(items)
     }
 
-    fn apply(&self, source: &Path, remove: bool) -> Result<()> {
-        let binary = self.root.join("bin/odyssey");
-        let templates = self.templates()?;
+    fn catalogs(&self) -> Vec<(&'static str, PathBuf)> {
         // Bind catalogs relative to the executable prefix, also when XDG_DATA_HOME
         // overrides the location of desktop entry files.
-        let catalogs: Vec<_> = include_str!("../po/LINGUAS")
+        include_str!("../po/LINGUAS")
             .split_whitespace()
             .map(|lang| {
                 (
@@ -154,15 +160,48 @@ impl Layout {
                         .join("LC_MESSAGES/odyssey.mo"),
                 )
             })
-            .collect();
+            .collect()
+    }
+
+    // Verification must not create directories, stage files or run the
+    // installed binary. Only read paths independently derived from Layout.
+    fn verify(&self) -> Result<usize> {
+        let manifest = self.root.join("share/odyssey/desktop-install.json");
+        let installed = read_manifest(&manifest)?;
+        let binary = self.root.join("bin/odyssey");
+        let expected = std::iter::once(binary.clone())
+            .chain(self.templates()?.into_iter().map(|(path, _)| path))
+            .chain(self.catalogs().into_iter().map(|(_, path)| path));
+        let mut count = 0;
+        for path in expected {
+            let hash = installed
+                .get(&path)
+                .ok_or_else(|| format!("No installation record for {}", path.display()))?;
+            let file = open_regular(&path)
+                .map_err(|e| format!("Cannot verify {}: {e}", path.display()))?;
+            let before = file.metadata()?;
+            if path == binary && before.mode() & 0o100 == 0 {
+                return Err("Installed Odyssey is not executable".into());
+            }
+            if copy_hash(file, io::sink())? != *hash || identity(&path)? != Some(stamp(before)) {
+                return Err(format!("Installed file changed at {}", path.display()).into());
+            }
+            count += 1;
+        }
+        if installed.len() != count {
+            return Err("Unexpected entries in installation manifest".into());
+        }
+        Ok(count)
+    }
+
+    fn apply(&self, source: &Path, remove: bool) -> Result<()> {
+        let binary = self.root.join("bin/odyssey");
+        let templates = self.templates()?;
+        let catalogs = self.catalogs();
         let manifest = self.root.join("share/odyssey/desktop-install.json");
         let mut record = self.local.then(|| Change::new(&manifest)).transpose()?;
         let installed: Manifest = if record.as_ref().is_some_and(|m| m.before.is_some()) {
-            let record = open_regular(&manifest)?;
-            if record.metadata()?.len() > 128 * 1024 {
-                return Err("oversized installation manifest".into());
-            }
-            let hashes: Manifest = serde_json::from_reader(record)?;
+            let hashes = read_manifest(&manifest)?;
             // Only accept the exact expected set. No command or removal target
             // is ever taken from the manifest.
             // Pre-localization installations have no catalog entries.
@@ -272,6 +311,14 @@ impl Layout {
         }
         Ok(())
     }
+}
+
+fn read_manifest(path: &Path) -> Result<Manifest> {
+    let record = open_regular(path)?;
+    if record.metadata()?.len() > 128 * 1024 {
+        return Err("oversized installation manifest".into());
+    }
+    Ok(serde_json::from_reader(record.take(128 * 1024 + 1))?)
 }
 
 fn open_regular(path: &Path) -> Result<File> {

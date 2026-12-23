@@ -297,9 +297,44 @@ fn read(path: &str) -> Result<Value> {
     serde_json::from_slice(&bytes).map_err(|e| format!("{path}: {e}"))
 }
 
+// A facilitator's worksheet cannot be submitted as an observation report.
+// Alternate the first application inside each category. The second cohort
+// reverses both the task order and the first application for every task.
+fn worksheet(plan: &Value, environment: &str, cohort: &str) -> Result<Value> {
+    blank(plan)?;
+    let env = array(&plan[2])?
+        .iter()
+        .find(|env| env[0] == environment)
+        .ok_or("environment is not in the reviewed plan")?;
+    let reverse = match cohort {
+        "A" => false,
+        "B" => true,
+        _ => return Err("expected cohort A or B".into()),
+    };
+    let mut tasks = Vec::new();
+    for category in categories() {
+        for (index, scenario) in array(&category["scenarios"])?.iter().enumerate() {
+            let order = if (index % 2 == 0) ^ reverse {
+                [&env[1], &env[2]]
+            } else {
+                [&env[2], &env[1]]
+            };
+            tasks.push(json!({
+                "category":category["id"],"scenario":index+1,"task":scenario,
+                "order":order,"evidence":null,"outcome":null,"defect":null
+            }));
+        }
+    }
+    if reverse {
+        tasks.reverse();
+    }
+    Ok(json!({"protocol":plan[1],"environment":environment,"cohort":cohort,"tasks":tasks}))
+}
+
 fn run(args: &[String]) -> Result<bool> {
     match args {
         [mode] if mode == "template" => println!("{:#}", template()),
+        [mode,file,environment,cohort] if mode=="worksheet"=>println!("{:#}",worksheet(&read(file)?,environment,cohort)?),
         [mode, file] if mode == "blank" => println!("{}", blank(&read(file)?)?),
         [mode, file, data] if mode == "verify" => {
             let (plan, report) = (read(file)?, read(data)?);
@@ -333,7 +368,7 @@ fn run(args: &[String]) -> Result<bool> {
                 _ => Err("incomplete evidence".into()),
             };
         }
-        _ => return Err("usage: quality-gate template | blank PLAN | verify PLAN REPORT".into()),
+        _ => return Err("usage: quality-gate template | worksheet PLAN ENVIRONMENT A|B | blank PLAN | verify PLAN REPORT".into()),
     }
     Ok(true)
 }

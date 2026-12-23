@@ -68,6 +68,7 @@ fn production_dependencies_and_costly_features_are_reviewed() {
                 "odyssey-core",
                 "png",
                 "rars",
+                "regex",
                 "rustix",
                 "ruzstd",
                 "sevenz-rust2",
@@ -97,6 +98,12 @@ fn production_dependencies_and_costly_features_are_reviewed() {
                 }
                 "lzma-rust2" => "encoder,optimization,sha2,std,xz",
                 "sevenz-rust2" => "aes256,compress",
+                // Filename patterns need Unicode classes and case folding. Keep the
+                // optional full DFA tables and performance cache features disabled.
+                "regex" => concat!(
+                    "perf-dfa,perf-inline,perf-literal,std,unicode,unicode-age,unicode-bool,",
+                    "unicode-case,unicode-gencat,unicode-perl,unicode-script,unicode-segment"
+                ),
                 "ruzstd" => "default,hash,std",
                 "rustix" => "alloc,default,fs,std",
                 "zip" => "_deflate-any,aes-crypto,deflate-flate2,deflate-flate2-zlib-rs",

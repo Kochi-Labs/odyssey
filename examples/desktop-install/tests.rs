@@ -116,3 +116,39 @@ fn staged_replacement_is_never_written_published_or_cleaned_up() -> Result<()> {
     assert_eq!(fs::read(staging)?, b"sentinel");
     Ok(())
 }
+
+#[test]
+fn verification_is_read_only_and_rejects_missing_modified_and_redirected_files() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("local");
+    let layout = Layout {
+        prefix: root.clone(),
+        root: root.clone(),
+        data: dir.path().join("data"),
+        local: true,
+        flatpak: false,
+    };
+    assert!(layout.verify().is_err());
+    assert!(!root.exists());
+    let source = dir.path().join("source");
+    fs::write(&source, b"not an executable program")?;
+    layout.apply(&source, false)?;
+    let count = layout.verify()?;
+    assert_eq!(
+        count,
+        1 + layout.templates()?.len() + layout.catalogs().len()
+    );
+    let path = root.join("bin/odyssey");
+    fs::set_permissions(&path, Permissions::from_mode(0o644))?;
+    assert!(layout.verify().is_err());
+    fs::set_permissions(&path, Permissions::from_mode(0o755))?;
+    fs::write(&path, b"changed")?;
+    assert!(layout.verify().is_err());
+    assert_eq!(fs::read(&path)?, b"changed");
+    fs::remove_file(&path)?;
+    assert!(layout.verify().is_err());
+    symlink(&source, &path)?;
+    assert!(layout.verify().is_err());
+    assert_eq!(fs::read_link(path)?, source);
+    Ok(())
+}

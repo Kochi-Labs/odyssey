@@ -125,6 +125,14 @@ fn customize_controls_apply_cancel_and_reset() {
             })
             .unwrap()
             .emit_clicked();
+            let moved = find(dialog.upcast_ref(), &|c: &gtk::CheckButton| {
+                c.label().as_deref() == Some("New Folder")
+            })
+            .unwrap();
+            assert_eq!(
+                gtk::prelude::RootExt::focus(&dialog).as_ref(),
+                Some(moved.upcast_ref())
+            );
             apply(dialog);
             assert!(!share.get_visible() && refresh.get_visible());
             let modes = find(root, &|b: &gtk::Box| b.has_css_class("odyssey-view-switch")).unwrap();
@@ -451,7 +459,10 @@ impl Editor {
             fixed.append(&check(SEARCH, "Search", &mut checks));
             content.append(&fixed);
             content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-            let hint = gtk::Label::new(Some("Arrange these buttons from left to right."));
+            let hint = gtk::Label::new(Some(
+                "Arrange buttons from left to right with Alt+↑ and Alt+↓.",
+            ));
+            hint.set_wrap(true);
             hint.add_css_class("dim-label");
             hint.set_xalign(0.);
             content.append(&hint);
@@ -462,7 +473,9 @@ impl Editor {
                 let arrow = |direction: &str, symbol: &str| {
                     let button = gtk::Button::from_icon_name(symbol);
                     button.add_css_class("flat");
-                    button.set_tooltip_text(Some(&format!("Move {title} {direction}")));
+                    let label = format!("Move {title} {direction}");
+                    button.set_tooltip_text(Some(&label));
+                    crate::accessibility::set_label(button.upcast_ref(), &label);
                     row.append(&button);
                     button
                 };
@@ -481,23 +494,52 @@ impl Editor {
             order: Cell::new(DEFAULT_ORDER),
         });
         for (id, (_, up, down)) in editor.rows.iter().enumerate() {
+            let keys = gtk::EventControllerKey::new();
+            keys.connect_key_pressed(glib::clone!(
+                #[weak]
+                editor,
+                #[upgrade_or]
+                glib::Propagation::Proceed,
+                move |_, key, _, mods| {
+                    use gtk::gdk::{Key, ModifierType};
+                    if mods & gtk::accelerator_get_default_mod_mask() != ModifierType::ALT_MASK {
+                        return glib::Propagation::Proceed;
+                    }
+                    let step = match key {
+                        Key::Up => -1,
+                        Key::Down => 1,
+                        _ => return glib::Propagation::Proceed,
+                    };
+                    editor.move_button(id, step);
+                    glib::Propagation::Stop
+                }
+            ));
+            editor.rows[id].0.add_controller(keys);
             for (button, step) in [(up, -1), (down, 1)] {
                 button.connect_clicked(glib::clone!(
                     #[weak]
                     editor,
                     move |_| {
-                        let mut order = editor.order.get();
-                        let i = order.iter().position(|v| usize::from(*v) == id).unwrap();
-                        if let Some(j) = i.checked_add_signed(step).filter(|j| *j < order.len()) {
-                            order.swap(i, j);
-                            editor.arrange(order);
-                        }
+                        editor.move_button(id, step);
                     }
                 ));
             }
         }
         editor.populate(CURRENT.get());
         editor
+    }
+
+    fn move_button(&self, id: usize, step: isize) {
+        let mut order = self.order.get();
+        let i = order.iter().position(|v| usize::from(*v) == id).unwrap();
+        if let Some(j) = i.checked_add_signed(step).filter(|j| *j < order.len()) {
+            order.swap(i, j);
+            self.arrange(order);
+            // Keep focus on this option even when the arrow becomes disabled.
+            if let Some((_, check)) = self.checks.iter().find(|(index, _)| *index == id) {
+                check.grab_focus();
+            }
+        }
     }
 
     fn arrange(&self, order: Order) {
