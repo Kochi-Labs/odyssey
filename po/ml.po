@@ -766,8 +766,9 @@ msgstr "താരതമ്യം തടസ്സപ്പെട്ടു."
 msgid "Could not compare folders"
 msgstr "ഫോൾഡറുകൾ താരതമ്യം ചെയ്യാനായില്ല"
 
-msgid "Select missing files to copy. Up to 100 choices per comparison. Compare again after copying to see what remains."
-msgstr "പകർത്താൻ ഇല്ലാത്ത ഫയലുകൾ തിരഞ്ഞെടുക്കുക. ഓരോ താരതമ്യത്തിലും 100 വരെ തിരഞ്ഞെടുക്കാം. ബാക്കിയുള്ളവ കാണാൻ പകർത്തിയ ശേഷം വീണ്ടും താരതമ്യം ചെയ്യുക."
+#, rust-format
+msgid "Page {page} of {pages} · {files} files · {bytes} bytes in total. Select files on this page to copy. Clear the selection to change pages."
+msgstr "{pages} പേജുകളിൽ {page} · ആകെ {files} ഫയലുകൾ · {bytes} ബൈറ്റുകൾ. പകർത്താൻ ഈ പേജിലെ ഫയലുകൾ തിരഞ്ഞെടുക്കുക. പേജ് മാറ്റാൻ തിരഞ്ഞെടുപ്പ് ഒഴിവാക്കുക."
 
 msgid "Copy Selected"
 msgstr "തിരഞ്ഞെടുത്തവ പകർത്തുക"

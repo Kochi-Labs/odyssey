@@ -94,10 +94,63 @@ pub(super) fn show(tab: &Rc<Tab>, jobs: &Jobs) {
                 return;
             }
         };
-        status.set_text(&tr("Select missing files to copy. Up to 100 choices per comparison. Compare again after copying to see what remains."));
+        let decision = review(&dialog, &status, plan).await;
+        dialog.close();
+        let (plan, selected) = match decision {
+            Ok(Some(result)) => result,
+            Ok(None) => return,
+            Err(error) => {
+                page.directory
+                    .set_status_text(&format!("{}: {error}", tr("Could not compare folders")));
+                return;
+            }
+        };
+        if !tab.content.is_mapped() || roots(&tab).as_ref() != Some(&paths) {
+            page.directory
+                .set_status_text(&tr("Folders changed. Compare again before copying."));
+            return;
+        }
+        let Some(app) = window.application() else {
+            return;
+        };
+        let submitted = plan.submit(&jobs, selected);
+        crate::job_ui::track(&app, &jobs, &Rc::new(Cell::new(false)));
+        let _ = gtk::prelude::WidgetExt::activate_action(&window, "win.operations", None);
+        if let Err(e) = submitted {
+            page.directory.set_status_text(&format!(
+                "{}: {e}. {}",
+                tr("Could not queue all copies"),
+                tr("Check Operations.")
+            ));
+        }
+    });
+}
+
+async fn review(
+    dialog: &gtk::Dialog,
+    status: &gtk::Label,
+    mut plan: Plan,
+) -> std::io::Result<Option<(Plan, Vec<bool>)>> {
+    let body = dialog.content_area();
+    let previous = dialog.add_button(&tr("Previous page"), gtk::ResponseType::Other(1));
+    let next_page = dialog.add_button(&tr("Next page"), gtk::ResponseType::Other(2));
+    let submit = dialog.add_button(&tr("Copy Selected"), gtk::ResponseType::Accept);
+    let pages = plan.total_choices.div_ceil(crate::undo::MAX_ITEMS).max(1);
+    previous.set_visible(pages > 1);
+    next_page.set_visible(pages > 1);
+    let selected = loop {
+        let can_go_back = plan.page > 0;
+        let can_go_forward = plan.page + 1 < pages;
+        previous.set_sensitive(can_go_back);
+        next_page.set_sensitive(can_go_forward);
+        status.set_text(&tr("Page {page} of {pages} · {files} files · {bytes} bytes in total. Select files on this page to copy. Clear the selection to change pages.")
+                .replace("{page}", &(plan.page + 1).to_string())
+                .replace("{pages}", &pages.to_string())
+                .replace("{files}", &plan.total_choices.to_string())
+                .replace("{bytes}", &plan.total_bytes.to_string()));
+        let section = gtk::Box::new(gtk::Orientation::Vertical, 8);
         let list = gtk::Box::new(gtk::Orientation::Vertical, 6);
         let filters = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        let submit = dialog.add_button(&tr("Copy Selected"), gtk::ResponseType::Accept);
         submit.set_sensitive(false);
         let totals = gtk::Label::builder()
             .xalign(0.)
@@ -122,6 +175,10 @@ pub(super) fn show(tab: &Rc<Tab>, jobs: &Jobs) {
                 sum,
                 #[strong]
                 selection_text,
+                #[strong]
+                previous,
+                #[strong]
+                next_page,
                 move |button| {
                     let (count, size) = sum.get();
                     let sign = if button.is_active() { 1 } else { -1 };
@@ -133,6 +190,8 @@ pub(super) fn show(tab: &Rc<Tab>, jobs: &Jobs) {
                             .replace("{bytes}", &next.1.to_string()),
                     );
                     submit.set_sensitive(next.0 > 0);
+                    previous.set_sensitive(next.0 == 0 && can_go_back);
+                    next_page.set_sensitive(next.0 == 0 && can_go_forward);
                 }
             ));
             list.append(&check);
@@ -155,7 +214,7 @@ pub(super) fn show(tab: &Rc<Tab>, jobs: &Jobs) {
             filters.append(&button);
         }
         filters.set_visible(!choices.is_empty());
-        body.append(&filters);
+        section.append(&filters);
         list.append(
             &gtk::Label::builder()
                 .label(&plan.report)
@@ -165,7 +224,7 @@ pub(super) fn show(tab: &Rc<Tab>, jobs: &Jobs) {
                 .xalign(0.)
                 .build(),
         );
-        body.append(
+        section.append(
             &gtk::ScrolledWindow::builder()
                 .child(&list)
                 .vexpand(true)
@@ -175,29 +234,47 @@ pub(super) fn show(tab: &Rc<Tab>, jobs: &Jobs) {
                 .propagate_natural_height(true)
                 .build(),
         );
-        body.append(&totals);
-        let accept = dialog.run_future().await == gtk::ResponseType::Accept;
-        dialog.close();
-        if !accept {
-            return;
-        }
-        if !tab.content.is_mapped() || roots(&tab).as_ref() != Some(&paths) {
-            page.directory
-                .set_status_text(&tr("Folders changed. Compare again before copying."));
-            return;
-        }
-        let Some(app) = window.application() else {
-            return;
+        section.append(&totals);
+
+        body.append(&section);
+        let response = dialog.run_future().await;
+        body.remove(&section);
+        let index = match response {
+            gtk::ResponseType::Accept if sum.get().0 > 0 => {
+                break choices
+                    .iter()
+                    .map(|(_, check)| check.is_active())
+                    .collect::<Vec<_>>();
+            }
+            gtk::ResponseType::Other(1) if can_go_back && sum.get().0 == 0 => plan.page - 1,
+            gtk::ResponseType::Other(2) if can_go_forward && sum.get().0 == 0 => plan.page + 1,
+            _ => {
+                return Ok(None);
+            }
         };
-        let submitted = plan.submit(&jobs, choices.iter().map(|(_, check)| check.is_active()));
-        crate::job_ui::track(&app, &jobs, &Rc::new(Cell::new(false)));
-        let _ = gtk::prelude::WidgetExt::activate_action(&window, "win.operations", None);
-        if let Err(e) = submitted {
-            page.directory.set_status_text(&format!(
-                "{}: {e}. {}",
-                tr("Could not queue all copies"),
-                tr("Check Operations.")
-            ));
+        previous.set_sensitive(false);
+        next_page.set_sensitive(false);
+        status.set_text(&tr("Comparing folders…"));
+        let read = gio::spawn_blocking(move || {
+            plan.show_page(index)?;
+            Ok::<_, std::io::Error>(plan)
+        });
+        match futures_util::future::select(read, Box::pin(dialog.run_future())).await {
+            futures_util::future::Either::Left((Ok(Ok(loaded)), _)) => plan = loaded,
+            futures_util::future::Either::Left((Ok(Err(error)), _)) => return Err(error),
+            futures_util::future::Either::Left(_) => {
+                return Err(std::io::Error::other(
+                    tr("Comparison interrupted.").to_string(),
+                ));
+            }
+            futures_util::future::Either::Right(_) => {
+                return Ok(None);
+            }
         }
-    });
+    };
+
+    Ok(Some((plan, selected)))
 }
+
+#[cfg(test)]
+mod paging_tests;

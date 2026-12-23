@@ -408,7 +408,9 @@ For two different local folders, choose **More Actions → Panes → Compare Fol
 
 Review the directions and total bytes before choosing **Copy Selected**. Select individual files, one direction, or **Both ways**. Only missing regular files in existing folders are eligible. Odyssey rechecks the source version and destination folder in the copy queue. An occupied name always stays untouched. Compare again to see what remains.
 
-The scan stops at 100,000 combined entries and skips folders below 48 levels. It lists up to 500 exclusions and offers up to 100 copies per pass. Links, special files, missing folders, conflicts and unsupported destinations require manual review. This operation never deletes files or replaces existing copies.
+The preview shows the total number and size of eligible files. Use **Previous page** and **Next page** to review up to 100 choices at a time. Direction buttons apply to the current page. Clear the selection before changing pages or copy this batch and compare again. No files are selected by default.
+
+The scanner uses private temporary storage for large comparisons. It stops at 2,000,000 combined entries, 100,000 shared folder pairs or 512 MiB of saved choices. It skips folders below 48 levels and lists up to 500 exclusions. Links, special files, missing folders, conflicts and unsupported destinations require manual review. This operation never deletes files or replaces existing copies.
 
 ### Browse a folder hierarchy
 

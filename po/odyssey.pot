@@ -707,10 +707,11 @@ msgstr ""
 msgid "Could not compare folders"
 msgstr ""
 
-msgid "Select missing files to copy. Up to 100 choices per comparison. Compare again after copying to see what remains."
+msgid "Copy Selected"
 msgstr ""
 
-msgid "Copy Selected"
+#, rust-format
+msgid "Page {page} of {pages} · {files} files · {bytes} bytes in total. Select files on this page to copy. Clear the selection to change pages."
 msgstr ""
 
 msgid "No files selected"
