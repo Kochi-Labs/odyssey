@@ -741,6 +741,36 @@ msgstr ""
 msgid "Check Operations."
 msgstr ""
 
+msgid "Choose a Terminal"
+msgstr ""
+
+msgid "The executable named by TERMINAL is unavailable. Choose a trusted terminal for this launch."
+msgstr ""
+
+msgid "No default terminal was found. Choose a trusted terminal for this launch or set TERMINAL to its executable."
+msgstr ""
+
+msgid "Choose Executable…"
+msgstr ""
+
+msgid "Choose a Terminal Executable"
+msgstr ""
+
+msgid "Open"
+msgstr ""
+
+msgid "Open in Terminal requires a local folder."
+msgstr ""
+
+msgid "Choose a local executable file."
+msgstr ""
+
+msgid "The terminal exited with an error."
+msgstr ""
+
+msgid "Terminal unavailable"
+msgstr ""
+
 msgid "Shell unavailable. Check SHELL or use Open in Terminal."
 msgstr ""
 

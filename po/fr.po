@@ -837,3 +837,33 @@ msgstr "Ignorer"
 
 msgid "Use New Name"
 msgstr "Utiliser le nouveau nom"
+
+msgid "Choose a Terminal"
+msgstr "Choisir un terminal"
+
+msgid "The executable named by TERMINAL is unavailable. Choose a trusted terminal for this launch."
+msgstr "L’exécutable indiqué par TERMINAL est indisponible. Choisissez un terminal de confiance pour ce lancement."
+
+msgid "No default terminal was found. Choose a trusted terminal for this launch or set TERMINAL to its executable."
+msgstr "Aucun terminal par défaut trouvé. Choisissez un terminal de confiance pour ce lancement ou indiquez son exécutable dans TERMINAL."
+
+msgid "Choose Executable…"
+msgstr "Choisir un exécutable…"
+
+msgid "Choose a Terminal Executable"
+msgstr "Choisir l’exécutable d’un terminal"
+
+msgid "Open"
+msgstr "Ouvrir"
+
+msgid "Open in Terminal requires a local folder."
+msgstr "L’ouverture dans un terminal nécessite un dossier local."
+
+msgid "Choose a local executable file."
+msgstr "Choisissez un fichier exécutable local."
+
+msgid "The terminal exited with an error."
+msgstr "Le terminal s’est fermé avec une erreur."
+
+msgid "Terminal unavailable"
+msgstr "Terminal indisponible"
