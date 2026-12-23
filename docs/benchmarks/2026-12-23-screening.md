@@ -1,6 +1,6 @@
 # Battery screening, 23 December 2026
 
-The [latest measurements after PR #274](#launch-after-pr-274) follow the initial screens below.
+The [measurements after PR #274](#launch-after-pr-274) follow the initial screens below. See the [GTK startup tests after PR #275](2026-12-23-gtk.md) for the next comparison.
 
 Both initial screens missed the CPU and RSS targets. The 1,000-file CPU regressions require a controlled repeat before release. These are development measurements. Do not use them as a comparison with other file managers.
 
