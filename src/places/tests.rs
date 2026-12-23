@@ -37,6 +37,25 @@ fn special_places_only_build_buttons_for_directories_in_sidebar_order() {
         "places::tests::special_places_only_build_buttons_for_directories_in_sidebar_order",
         |home| {
             gtk::init().unwrap();
+
+            // Complete pending directory checks in reverse order, leaving a
+            // missing folder between them. Reservations must not create widgets.
+            let host = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            let section = Section::new(&host, "Favorites");
+            let first = section.reserve();
+            let _missing = section.reserve();
+            let last = section.reserve();
+            assert_eq!(host.first_child(), host.last_child());
+            let documents = gtk::Button::new();
+            let desktop = gtk::Button::new();
+            section.insert(&host, last, "documents", documents.clone());
+            section.insert(&host, first, "desktop", desktop.clone());
+            assert_eq!(
+                desktop.next_sibling().as_ref(),
+                Some(documents.upcast_ref())
+            );
+            assert_eq!(host.last_child().as_ref(), Some(documents.upcast_ref()));
+
             fs::create_dir(home.join("Public")).unwrap();
             fs::create_dir(home.join("Desktop")).unwrap();
             fs::create_dir(home.join("Documents")).unwrap();

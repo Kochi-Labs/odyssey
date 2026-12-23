@@ -2,7 +2,7 @@
 mod remote;
 
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     collections::HashSet,
     ffi::{CStr, OsStr},
     os::fd::AsFd,
@@ -247,14 +247,18 @@ pub(super) fn show_results(host: &gtk::Box, list: Option<gtk::ListView>) {
     host.append(&label);
 }
 
+struct SelectionTools {
+    total: gtk::Label,
+    folders: gtk::ToggleButton,
+}
+
 struct Indicators {
     directory: glib::WeakRef<Directory>,
     tools: glib::WeakRef<gtk::Box>,
     summary: gtk::Label,
     space: RefCell<String>,
     read_only: gtk::Label,
-    total: gtk::Label,
-    folders: gtk::ToggleButton,
+    selection_tools: OnceCell<SelectionTools>,
     capacity: Pending,
     capacity_dirty: Cell<bool>,
     sizes: Pending,
@@ -351,26 +355,49 @@ impl Indicators {
         });
     }
 
-    fn selection(&self, recursive: bool) {
+    fn selection(self: &Rc<Self>, recursive: bool) {
         self.sizes.cancel();
-        if !self.tools.upgrade().is_some_and(|t| t.is_mapped()) {
+        let Some(tools) = self.tools.upgrade().filter(|tools| tools.is_mapped()) else {
             return;
-        }
-        self.folders.set_active(recursive);
-        self.folders.set_visible(recursive);
+        };
         let Some(directory) = self.directory.upgrade() else {
             return;
         };
-        let selection = directory.selection_model();
-        let empty = selection.selection().is_empty();
-        self.total.set_visible(!empty);
-        if empty {
+        if directory.selection_model().selection().is_empty() {
+            if let Some(controls) = self.selection_tools.get() {
+                controls.folders.set_active(false);
+                controls.folders.set_visible(false);
+                controls.total.set_visible(false);
+            }
             return;
         }
-        self.total.set_label(&tr("Calculating…"));
-        self.total.set_tooltip_text(None);
-        let total = self.total.clone();
-        let folders = self.folders.clone();
+        // A normal folder opens without a selection. Keep the read-only
+        // warning independent and insert totals ahead of the pattern menu.
+        let controls = self.selection_tools.get_or_init(|| {
+            let total = gtk::Label::builder()
+                .css_classes(["odyssey-status"])
+                .wrap(true)
+                .build();
+            let folders: gtk::ToggleButton = crate::tool_button(
+                &tr("Include folder contents"),
+                "accessories-calculator-symbolic",
+            );
+            folders.connect_clicked(glib::clone!(
+                #[weak(rename_to = state)]
+                self,
+                move |button| state.selection(button.is_active())
+            ));
+            tools.insert_child_after(&folders, Some(&self.read_only));
+            tools.insert_child_after(&total, Some(&folders));
+            SelectionTools { total, folders }
+        });
+        controls.folders.set_active(recursive);
+        controls.folders.set_visible(recursive);
+        controls.total.set_visible(true);
+        controls.total.set_label(&tr("Calculating…"));
+        controls.total.set_tooltip_text(None);
+        let total = controls.total.clone();
+        let folders = controls.folders.clone();
         let directory = self.directory.clone();
         self.sizes.start(async move |cancel| {
             let Some(dir) = directory.upgrade() else {
@@ -414,29 +441,13 @@ pub(super) fn install(
         summary: summary_label(),
         space: RefCell::new(tr("Checking space…").to_string()),
         read_only: gtk::Label::new(Some(&tr("Read only"))),
-        total: gtk::Label::builder()
-            .css_classes(["odyssey-status"])
-            .wrap(true)
-            .build(),
-        folders: crate::tool_button(
-            &tr("Include folder contents"),
-            "accessories-calculator-symbolic",
-        ),
+        selection_tools: OnceCell::new(),
         capacity: Pending::default(),
         capacity_dirty: Cell::new(false),
         sizes: Pending::default(),
     });
     state.read_only.set_visible(false);
-    state.folders.set_visible(false);
-    state.total.set_visible(false);
     tools.append(&state.read_only);
-    tools.append(&state.folders);
-    tools.append(&state.total);
-    state.folders.connect_clicked(glib::clone!(
-        #[weak]
-        state,
-        move |button| state.selection(button.is_active())
-    ));
     tools.connect_map(glib::clone!(
         #[weak]
         state,
@@ -570,9 +581,18 @@ mod tests {
                 settle();
                 let initial = SPACE_QUERIES.get();
                 assert!(initial > 0);
+                let calculator = || {
+                    find(pane, &|button: &gtk::ToggleButton| {
+                        button.tooltip_text().as_deref() == Some("Include folder contents")
+                    })
+                };
+                assert!(calculator().is_none());
                 directory.selection_model().select_item(0, true);
+                let button = calculator().unwrap();
                 assert!(summary(pane).starts_with("1 of 1 selected,"));
                 directory.selection_model().unselect_all();
+                assert!(!button.is_visible());
+                assert!(!button.is_active());
                 settle();
                 assert_eq!(SPACE_QUERIES.get(), initial, "selection and idle");
                 for _ in 0..20 {
