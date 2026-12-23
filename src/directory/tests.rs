@@ -749,7 +749,7 @@ fn stale_share_exits_recursive_search_and_drops_selected_hits() {
             let page = tabs.initial_page();
             wait_for(|| directory.is_ready() && page.search.toggle.is_mapped());
             page.search.focus(true);
-            page.search.entry.set_text("report.pdf");
+            page.search.fields().entry.set_text("report.pdf");
             wait_for(|| {
                 page.search
                     .result_list()
@@ -761,9 +761,9 @@ fn stale_share_exits_recursive_search_and_drops_selected_hits() {
             directory.imp().file.replace(Some(remote.clone()));
             directory.mark_stale();
             assert!(page.search.result_list().is_none());
-            assert!(!page.search.scope.is_active());
-            assert!(!page.search.scope.is_sensitive());
-            page.search.entry.emit_activate();
+            assert!(!page.search.fields().scope.is_active());
+            assert!(!page.search.fields().scope.is_sensitive());
+            page.search.fields().entry.emit_activate();
             assert!(directory.file().unwrap().equal(&remote));
             assert!(directory.status().contains("stale"));
             window.close();

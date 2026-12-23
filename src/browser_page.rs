@@ -45,6 +45,7 @@ struct Controls {
     places: gtk::ToggleButton,
     navigation: Navigation,
     focus_filter: gio::SimpleAction,
+    focus_files: Rc<dyn Fn()>,
 }
 
 struct Layout {
@@ -167,7 +168,7 @@ impl PageSetup<'_> {
         controls.append(&navigation.title);
         let file_controls = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         controls.append(&file_controls);
-        let focus_filter = self.search_actions(&search, focus_files);
+        let focus_filter = self.search_actions(&search);
         self.visibility_actions(&hidden, &search);
         let modes = gtk::Box::builder()
             .css_classes(["odyssey-view-switch"])
@@ -208,6 +209,7 @@ impl PageSetup<'_> {
             places,
             navigation,
             focus_filter,
+            focus_files: Rc::new(focus_files),
         }
     }
 
@@ -275,24 +277,6 @@ impl PageSetup<'_> {
         controls.address.append_to(&heading);
         body.set_margin_top(6);
 
-        // The query belongs to the pane even when its toolbar moves into
-        // the shared split-view stack.
-        let search = &controls.search;
-        let filters = gtk::Box::builder()
-            .spacing(6)
-            .margin_start(8)
-            .margin_end(8)
-            .margin_bottom(10)
-            .build();
-        filters.append(&search.entry);
-        filters.append(&search.options);
-        filters.append(&search.scope);
-        search
-            .toggle
-            .bind_property("active", &filters, "visible")
-            .sync_create()
-            .build();
-        body.append(&filters);
         let files = gtk::Box::new(gtk::Orientation::Vertical, 0);
         body.append(&files);
         files.append(&controls.view.headings);

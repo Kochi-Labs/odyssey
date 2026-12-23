@@ -63,11 +63,11 @@ impl Saved {
         };
         bar.syncing.set(true);
         bar.sync_settings(self.options);
-        bar.entry.set_text(&self.name);
+        bar.fields().entry.set_text(&self.name);
         bar.syncing.set(false);
         bar.update(&directory);
-        bar.options.popdown();
-        bar.entry.grab_focus();
+        bar.fields().options.popdown();
+        bar.fields().entry.grab_focus();
     }
 }
 
@@ -145,7 +145,7 @@ pub(super) fn install(bar: &Rc<SearchBar>, content: &gtk::Box) {
         #[strong]
         model,
         move |_| {
-            let value = match Saved::capture(&bar.entry.text(), bar.settings()) {
+            let value = match Saved::capture(&bar.fields().entry.text(), bar.settings()) {
                 Ok(value) => value,
                 Err(message) => {
                     error.set_label(&tr(message));
