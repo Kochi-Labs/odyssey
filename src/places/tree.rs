@@ -214,33 +214,32 @@ fn view(location: &Rc<Location>) -> gtk::ListView {
     list
 }
 
-pub(super) fn install(sidebar: &gtk::Box, places: &gtk::ScrolledWindow, location: &Rc<Location>) {
-    let toggle = gtk::ToggleButton::builder()
-        .label("Folder Tree")
-        .css_classes(["odyssey-tree-toggle"])
-        .margin_top(8)
-        .margin_bottom(8)
-        .margin_start(10)
-        .margin_end(10)
-        .build();
-    sidebar.append(&toggle);
-    crate::customize::sidebar_item(&toggle, "tree");
-    // Hiding the switch while the tree is open must restore Places.
-    toggle.connect_visible_notify(|toggle| {
-        if !toggle.get_visible() {
-            toggle.set_active(false);
-        }
-    });
+pub(super) fn install(
+    sidebar: &gtk::Box,
+    places: &gtk::ScrolledWindow,
+    location: &Rc<Location>,
+    actions: &gio::SimpleActionGroup,
+) {
+    let toggle = gio::SimpleAction::new_stateful("folder-tree", None, &false.to_variant());
     let widgets = OnceCell::new();
-    toggle.connect_toggled(glib::clone!(
+    toggle.connect_change_state(glib::clone!(
         #[weak]
         places,
         #[weak]
         sidebar,
         #[weak]
         location,
-        move |toggle| {
-            let active = toggle.is_active();
+        move |toggle, value| {
+            let Some(active) = value.and_then(glib::Variant::get::<bool>) else {
+                return;
+            };
+            if toggle.state().as_ref() == value {
+                return;
+            }
+            if active && !sidebar.get_visible() {
+                let _ = sidebar.activate_action("win.toggle-places", None);
+            }
+            toggle.set_state(&active.to_variant());
             let (current, scroll) = widgets.get_or_init(|| {
                 let current = gtk::Label::builder()
                     .ellipsize(gtk::pango::EllipsizeMode::Start)
@@ -273,9 +272,10 @@ pub(super) fn install(sidebar: &gtk::Box, places: &gtk::ScrolledWindow, location
             }
         }
     ));
+    actions.add_action(&toggle);
     sidebar.connect_visible_notify(move |sidebar| {
-        if !sidebar.is_visible() {
-            toggle.set_active(false);
+        if !sidebar.get_visible() {
+            toggle.change_state(&false.to_variant());
         }
     });
 }

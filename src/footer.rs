@@ -1,5 +1,6 @@
 //! Event-driven disk space and selection totals. No periodic filesystem reads.
 mod remote;
+mod storage;
 
 use std::{
     cell::{Cell, RefCell},
@@ -251,6 +252,7 @@ struct Indicators {
     directory: glib::WeakRef<Directory>,
     tools: glib::WeakRef<gtk::Box>,
     summary: gtk::Label,
+    storage: storage::Storage,
     space: RefCell<String>,
     read_only: gtk::Label,
     total: gtk::Label,
@@ -277,6 +279,13 @@ impl Indicators {
 
     fn reset_space(self: &Rc<Self>) {
         self.capacity.cancel();
+        self.storage.update(None);
+        let show = self.tools.upgrade().is_some_and(|t| t.is_mapped())
+            && self
+                .directory
+                .upgrade()
+                .is_some_and(|dir| dir.file().is_some() && !dir.is_trash() && !dir.is_library());
+        self.storage.grid.set_visible(show);
         self.space.replace(tr("Checking space…").to_string());
         self.render();
         self.refresh_space();
@@ -299,17 +308,18 @@ impl Indicators {
         {
             return;
         }
-        // Keep the read-only warning independent of the optional summary.
-        let visible = self.summary.is_mapped();
         let remote = crate::inspect::remote(&folder);
-        let attributes = if visible {
-            "filesystem::free,filesystem::readonly"
-        } else {
-            "filesystem::readonly"
-        };
         let weak = Rc::downgrade(self);
         self.capacity.start(async move |cancel| {
             let Some(state) = weak.upgrade() else { return };
+            // A panel may have opened or closed during the debounce interval.
+            // Always check read-only status, even if both space displays are hidden.
+            let visible = state.summary.is_mapped() || state.storage.grid.is_mapped();
+            let attributes = if visible {
+                "filesystem::free,filesystem::size,filesystem::used,filesystem::readonly"
+            } else {
+                "filesystem::readonly"
+            };
             state.capacity_dirty.set(false);
             drop(state);
             let info = if folder.is_native() || remote {
@@ -342,6 +352,7 @@ impl Indicators {
                 state.read_only.set_visible(read_only);
             }
             if visible {
+                state.storage.update(info.as_ref());
                 state.space.replace(free_space(info.as_ref()));
                 state.render();
             }
@@ -407,11 +418,13 @@ pub(super) fn install(
     tools: &gtk::Box,
     directory: &Directory,
     selection: &FileSelection,
+    sidebar: &gtk::Box,
 ) -> gtk::Label {
     let state = Rc::new(Indicators {
         directory: directory.downgrade(),
         tools: tools.downgrade(),
         summary: summary_label(),
+        storage: storage::Storage::new(sidebar),
         space: RefCell::new(tr("Checking space…").to_string()),
         read_only: gtk::Label::new(Some(&tr("Read only"))),
         total: gtk::Label::builder()
@@ -442,15 +455,25 @@ pub(super) fn install(
         state,
         move |_| {
             state.selection(false);
-            state.refresh_space();
+            state.reset_space();
         }
     ));
     tools.connect_unmap(glib::clone!(
         #[weak]
         state,
         move |_| {
+            state.storage.grid.set_visible(false);
             state.capacity.cancel();
             state.sizes.cancel();
+        }
+    ));
+    state.storage.grid.connect_map(glib::clone!(
+        #[weak]
+        state,
+        move |_| {
+            if !state.summary.is_mapped() {
+                state.refresh_space();
+            }
         }
     ));
     state.summary.connect_map(glib::clone!(
@@ -568,6 +591,28 @@ mod tests {
                 };
                 wait_for(|| summary(pane).ends_with(" available") && directory.is_ready());
                 settle();
+                let window = app.active_window().unwrap();
+                let grid = find(window.upcast_ref(), &|g: &gtk::Grid| {
+                    g.has_css_class("odyssey-storage")
+                })
+                .unwrap();
+                let value = |row| {
+                    grid.child_at(1, row)
+                        .and_downcast::<gtk::Label>()
+                        .unwrap()
+                        .text()
+                };
+                assert!(grid.is_mapped());
+                for row in 0..3 {
+                    assert_ne!(value(row), "—");
+                }
+                assert!(summary(pane).contains(value(2).as_str()));
+                let bar = grid
+                    .child_at(0, 3)
+                    .and_downcast::<gtk::ProgressBar>()
+                    .unwrap();
+                assert!(bar.is_mapped());
+                assert!((0.0..=1.0).contains(&bar.fraction()));
                 let initial = SPACE_QUERIES.get();
                 assert!(initial > 0);
                 directory.selection_model().select_item(0, true);
@@ -603,9 +648,19 @@ mod tests {
                 );
                 directory.refresh_space();
                 settle();
-                assert_eq!(SPACE_QUERIES.get(), busy, "hidden bar");
+                assert!(SPACE_QUERIES.get() > busy, "sidebar reads independently");
+                assert_ne!(value(0), "—");
+                pane.activate_action("win.toggle-places", None).unwrap();
+                assert!(!grid.is_mapped());
+                let hidden = SPACE_QUERIES.get();
+                directory.refresh_space();
+                settle();
+                assert_eq!(SPACE_QUERIES.get(), hidden, "both hidden");
                 pane.activate_action("app.show-status-bar", None).unwrap();
                 wait_for(|| summary(pane).ends_with(" available"));
+
+                pane.activate_action("win.toggle-places", None).unwrap();
+                assert!(grid.is_mapped());
 
                 // Build output and the private home can be on different filesystems.
                 let binary = std::env::current_exe().unwrap();
@@ -613,20 +668,30 @@ mod tests {
                 let drive = gio::File::for_path(empty.path());
                 directory.open(&drive);
                 assert!(!summary(pane).contains("available"));
+                assert_eq!(value(0), "—");
                 wait_for(|| directory.is_ready() && summary(pane).ends_with(" available"));
                 let space = drive
-                    .query_filesystem_info("filesystem::free", gio::Cancellable::NONE)
+                    .query_filesystem_info(
+                        "filesystem::free,filesystem::size",
+                        gio::Cancellable::NONE,
+                    )
                     .unwrap();
                 assert_eq!(
                     summary(pane),
                     format!("0 items, {}", free_space(Some(&space)))
                 );
+                assert_eq!(
+                    value(0),
+                    glib::format_size(space.attribute_uint64(gio::FILE_ATTRIBUTE_FILESYSTEM_SIZE))
+                );
+                assert!(summary(pane).contains(value(2).as_str()));
                 let before = SPACE_QUERIES.get();
                 pane.activate_action("win.refresh", None).unwrap();
                 wait_for(|| SPACE_QUERIES.get() > before);
                 directory.open(&gio::File::for_uri("odyssey-library:///starred"));
                 settle();
                 assert_eq!(summary(pane), "0 items");
+                assert!(!grid.is_mapped());
                 assert_eq!(SPACE_QUERIES.get(), before + 1);
             },
         );

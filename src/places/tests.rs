@@ -44,7 +44,11 @@ fn special_places_only_build_buttons_for_directories_in_sidebar_order() {
             fs::create_dir(home.join("Videos")).unwrap();
             let directory = crate::Directory::for_folder(&gio::File::for_path(home.join("Videos")));
             let location = Location::new(&directory, || {});
-            let (places, _watch) = sidebar(&location, &crate::jobs::Jobs::default());
+            let (places, _watch) = sidebar(
+                &location,
+                &crate::jobs::Jobs::default(),
+                &gio::SimpleActionGroup::new(),
+            );
             let button = |name: &str| {
                 find(places.upcast_ref(), &|button: &gtk::Button| {
                     button.has_css_class("odyssey-place")
@@ -258,19 +262,24 @@ fn folder_tree_expands_one_level_and_discards_collapsed_requests() {
             crate::show_browser(&app, directory.clone(), &crate::jobs::Jobs::default());
             let window = app.active_window().unwrap();
             let root = window.upcast_ref::<gtk::Widget>();
-            let toggle = find(root, &|button: &gtk::ToggleButton| {
-                button.label().as_deref() == Some("Folder Tree")
-            })
-            .unwrap();
+            let sidebar = find(root, &|b: &gtk::Box| b.has_css_class("odyssey-sidebar")).unwrap();
+            assert!(
+                find(root, &|button: &gtk::ToggleButton| button
+                    .label()
+                    .as_deref()
+                    == Some("Folder Tree"))
+                .is_none()
+            );
+            let toggle = || root.activate_action("win.folder-tree", None).unwrap();
             let view = || {
                 find(root, &|list: &gtk::ListView| {
                     list.has_css_class("odyssey-tree")
                 })
             };
-            let previous = toggle.prev_sibling().unwrap();
-            assert!(previous.is_visible());
+            let previous = find(sidebar.upcast_ref(), &|_: &gtk::ScrolledWindow| true).unwrap();
+            assert!(previous.get_visible());
             assert!(view().is_none());
-            toggle.set_active(true);
+            toggle();
             let list = view().unwrap();
             let selection = list.model().and_downcast::<gtk::SingleSelection>().unwrap();
             let tree = selection
@@ -340,19 +349,29 @@ fn folder_tree_expands_one_level_and_discards_collapsed_requests() {
                 })
                 .is_some()
             });
-            toggle.set_active(false);
+            toggle();
             assert!(view().is_none());
-            assert!(previous.is_visible());
-            let scroll = toggle.prev_sibling().unwrap();
+            assert!(previous.get_visible());
+            let storage = sidebar.last_child().unwrap();
+            assert!(
+                storage
+                    .first_child()
+                    .unwrap()
+                    .has_css_class("odyssey-storage")
+            );
+            let scroll = storage.prev_sibling().unwrap();
             assert!(!scroll.is_visible());
-            toggle.set_active(true);
-            assert_eq!(toggle.prev_sibling().unwrap(), scroll);
+            toggle();
+            assert_eq!(storage.prev_sibling().unwrap(), scroll);
             assert_ne!(view().unwrap(), list);
-            assert!(!previous.is_visible());
-            toggle.set_visible(false);
-            assert!(!toggle.is_active());
+            assert!(!previous.get_visible());
+            root.activate_action("win.toggle-places", None).unwrap();
+            assert!(!sidebar.get_visible());
             assert!(view().is_none());
-            assert!(previous.is_visible());
+            assert!(previous.get_visible());
+            toggle();
+            assert!(sidebar.get_visible());
+            assert!(view().is_some());
             window.close();
         },
     );

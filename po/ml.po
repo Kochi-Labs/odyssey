@@ -622,6 +622,24 @@ msgid_plural "Counting… {count} items"
 msgstr[0] "എണ്ണുന്നു… {count} ഇനം"
 msgstr[1] "എണ്ണുന്നു… {count} ഇനങ്ങൾ"
 
+msgid "Folder Tree"
+msgstr "ഫോൾഡർ ട്രീ"
+
+msgid "Plugins…"
+msgstr "പ്ലഗിനുകൾ…"
+
+msgid "Drive Storage"
+msgstr "ഡ്രൈവിലെ സംഭരണ സ്ഥലം"
+
+msgid "Total"
+msgstr "ആകെ"
+
+msgid "Used"
+msgstr "ഉപയോഗിച്ചത്"
+
+msgid "Free"
+msgstr "ലഭ്യം"
+
 msgid "Show Status Bar"
 msgstr "സ്ഥിതിപ്പട്ടി കാണിക്കുക"
 
