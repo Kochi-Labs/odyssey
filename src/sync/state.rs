@@ -110,6 +110,15 @@ impl History {
     pub fn pending(&self) -> PathBuf {
         self.path.with_extension("pending")
     }
+    pub fn interrupted(&self) -> Result<bool> {
+        // A dangling symlink must never look like an absent stop marker.
+        match fs::symlink_metadata(self.pending()) {
+            Ok(meta) if meta.is_file() && meta.len() == 0 => Ok(true),
+            Ok(_) => Err(invalid()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
     pub fn begin(&self) -> Result<()> {
         let dir = self.path.parent().unwrap();
         tempfile::NamedTempFile::new_in(dir)?.persist(self.pending())?;

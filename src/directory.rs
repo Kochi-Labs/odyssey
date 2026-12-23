@@ -1201,8 +1201,18 @@ impl Directory {
         };
         let visible = if let Some(groups) = &snapshot.groups {
             groups.visible(entries.len(), include)
-        } else if show_hidden && query.is_none() {
-            VisibleRows::all(entries.len())
+        } else if query.is_none() {
+            if show_hidden {
+                VisibleRows::all(entries.len())
+            } else {
+                // Keep the unfiltered scan independent of the search matcher.
+                VisibleRows::from_positions(
+                    entries
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, entry)| (!entry.hidden()).then_some(i)),
+                )
+            }
         } else {
             VisibleRows::from_positions((0..entries.len()).filter(|&i| include(i)))
         };

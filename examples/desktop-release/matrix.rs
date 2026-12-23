@@ -20,6 +20,10 @@ fn required() -> impl Iterator<Item = (&'static str, &'static str)> {
     )
 }
 
+pub(super) fn supported(target: &str) -> bool {
+    required().any(|(package, _)| package == target)
+}
+
 fn hash(value: &Value) -> Result<&str> {
     value
         .as_str()
@@ -94,10 +98,21 @@ impl Matrix {
 
     pub(super) fn verify(&self, folder: &Path) -> Result<()> {
         let mut expected = BTreeSet::new();
+        let mut payloads = BTreeMap::new();
         for (key, record) in &self.0 {
             let path = folder.join(format!("{key}.json"));
             let report = read_json(&path).map_err(|e| format!("Missing or invalid {key}: {e}"))?;
             let target = record["target"].as_str().unwrap();
+            let payload = hash(&report["payload"])
+                .map_err(|_| format!("Invalid installed payload digest for {key}"))?;
+            if payloads
+                .insert(record["artifact"].as_str().unwrap(), payload.to_owned())
+                .is_some_and(|prior| prior != payload)
+            {
+                return Err(
+                    format!("Different installed files for the same package at {key}").into(),
+                );
+            }
             if report["release"] != *record
                 || report["session"] != record["session"]
                 || report["peer"].as_str().is_none_or(|s| s.trim().is_empty())

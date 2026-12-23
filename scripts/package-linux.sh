@@ -36,6 +36,7 @@ if [[ "$format" == flatpak ]]; then
     flatpak info "$runtime" >/dev/null
     mkdir -p "$work/app/files"
     cargo run --locked --example desktop-install -- stage --binary "${CARGO_TARGET_DIR:-target}/release/odyssey" --flatpak --destdir "$work/app/files"
+    cargo run --locked --example desktop-release -- verify-payload flatpak "$work/app/files/bin/odyssey"
     cat > "$work/app/metadata" <<EOF
 [Application]
 name=$id
@@ -50,6 +51,9 @@ EOF
     exit
 fi
 cargo run --locked --example desktop-install -- stage --binary "${CARGO_TARGET_DIR:-target}/release/odyssey" --destdir "$work/root"
+target=debian-deb
+if [[ "$format" == rpm ]]; then target=fedora-rpm; fi
+cargo run --locked --example desktop-release -- verify-payload "$target" "$work/root/usr/bin/odyssey"
 install -Dm644 LICENSE "$work/root/usr/share/doc/odyssey/copyright"
 if [[ "$format" == rpm ]]; then
     rpmbuild -bb --define "odyssey_full $full" --define "_tmppath $work" --define "_topdir $work/rpm" --define "_rpmdir $output" \

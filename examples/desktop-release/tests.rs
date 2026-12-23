@@ -53,6 +53,7 @@ fn rejects_missing_or_reordered_steps_and_invalid_sessions() {
         ("passed", json!(skipped)),
         ("passed", json!(reordered)),
         ("completed", json!("")),
+        ("completed", json!("pending")),
         ("session", json!("tty")),
         ("binary", json!("other")),
     ] {
@@ -180,6 +181,7 @@ fn reports_are_bound_to_the_manifest_package_build_and_session() {
         let report = json!({
             "release":release,"desktop":desktop,"session":session,"binary":binary,
             "host":target.split('-').next().unwrap(),"peer":"nemo","previous":"",
+            "payload":"e".repeat(64),
             "completed":"2026-01-01T00:00:00Z", "passed":check_names(portable(target)),
         });
         write_new(&folder.join(format!("{key}.json")), &report).unwrap();
@@ -202,6 +204,9 @@ fn reports_are_bound_to_the_manifest_package_build_and_session() {
         ("release", Value::Null),
         ("previous", Value::Null),
         ("peer", json!("")),
+        ("payload", Value::Null),
+        ("payload", json!("not-a-digest")),
+        ("payload", json!("a".repeat(64))),
     ] {
         let mut altered = good.clone();
         altered[field] = bad;

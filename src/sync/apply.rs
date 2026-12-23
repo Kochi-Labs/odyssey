@@ -39,7 +39,15 @@ fn swap(a: &gio::File, b: &gio::File) -> Result<()> {
     )?;
     Ok(())
 }
-fn staged_backup(stage: &gio::File, target: &gio::File, old: &Entry) -> Result<()> {
+pub(super) fn staged_backup(
+    stage: &gio::File,
+    target: &gio::File,
+    old: &Entry,
+    staged: &Entry,
+    cancel: &gio::Cancellable,
+) -> Result<Entry> {
+    // A cancelled request cannot interrupt the check of the displaced file
+    // or a rollback. Once published, verifying the new file is cancellable.
     let c = gio::Cancellable::new();
     let backup = if stage.is_native() {
         swap(stage, target)?;
@@ -52,22 +60,36 @@ fn staged_backup(stage: &gio::File, target: &gio::File, old: &Entry) -> Result<(
         publish(target, &backup)?;
         backup
     };
+    let retained = |error: io::Error| {
+        io::Error::other(format!(
+            "Check both versions. Backup location: {}. {error}",
+            backup.parse_name()
+        ))
+    };
     let verified = info(&backup, &c)
         .and_then(|m| entry(&backup, &m, None, &c))
         .is_ok_and(|e| e.content == old.content && (!backup.is_native() || e.id == old.id));
     if !verified {
         if backup.is_native() {
-            swap(stage, target)?
+            swap(stage, target).map_err(retained)?
         } else {
-            publish(&backup, target)?
+            publish(&backup, target).map_err(retained)?
         }
         return Err(changed());
     }
     if !backup.is_native()
         && let Err(error) = publish(stage, target)
     {
-        publish(&backup, target)?;
+        publish(&backup, target).map_err(retained)?;
         return Err(error);
+    }
+    // Reuse the final read of the destination. If the new file cannot be
+    // verified, leave both names in place rather than touching a racing edit.
+    let now = info(target, cancel)
+        .and_then(|m| entry(target, &m, None, cancel))
+        .map_err(retained)?;
+    if now.content != staged.content || (target.is_native() && now.id != staged.id) {
+        return Err(retained(changed()));
     }
     // Publication already succeeded. Keep the previous version if the
     // destination (especially a server) does not implement Trash.
@@ -77,7 +99,7 @@ fn staged_backup(stage: &gio::File, target: &gio::File, old: &Entry) -> Result<(
             backup.parse_name()
         ))
     })?;
-    Ok(())
+    Ok(now)
 }
 impl Plan {
     fn reviewed(&self, side: usize, path: &Path, c: &gio::Cancellable) -> Result<gio::File> {
@@ -132,7 +154,7 @@ impl Plan {
         let dst = self.reviewed(1 - side, path, c)?;
         let original = &self.trees[side][path];
         let prior = self.trees[1 - side].get(path);
-        if original.content == "D" {
+        let now = if original.content == "D" {
             if prior.is_some() {
                 return Err(changed());
             }
@@ -144,6 +166,7 @@ impl Plan {
             } else {
                 dst.make_directory(Some(c)).map_err(io::Error::other)?;
             }
+            entry(&dst, &info(&dst, c)?, None, c)?
         } else {
             let parent = dst.parent().ok_or_else(changed)?;
             let stage = parent.child(format!(".odyssey-sync-{}", glib::uuid_string_random()));
@@ -215,12 +238,12 @@ impl Plan {
                 return Err(e);
             }
             if let Some(old) = prior {
-                staged_backup(&stage, &dst, old)?
+                staged_backup(&stage, &dst, old, &staged, c)?
             } else {
-                publish(&stage, &dst)?
+                publish(&stage, &dst)?;
+                entry(&dst, &info(&dst, c)?, None, c)?
             }
-        }
-        let now = entry(&dst, &info(&dst, c)?, None, c)?;
+        };
         if now.content != original.content {
             return Err(changed());
         }
@@ -270,12 +293,11 @@ impl Plan {
         if writing {
             self.history.begin()?
         }
-        // Keep the stop marker for deletions skipped during recovery. Otherwise
-        // the next automatic pass could silently turn Skip back into Trash.
+        // Keep the stop marker if a skipped choice would be silently applied
+        // by the next automatic pass. Unrelated copies can still proceed.
         let mut unresolved = self.interrupted
             && changes.iter().any(|change| {
-                matches!(change.action, Action::Conflict | Action::Skip)
-                    && change.present != [true, true]
+                matches!(change.action, Action::Conflict | Action::Skip) && change.would_replay
             });
         let result = (|| -> Result<()> {
             // Parent folders first on creation, empty folders last on deletion.

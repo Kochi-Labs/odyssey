@@ -299,6 +299,19 @@ impl Layout {
             pending.push(record);
         }
         publish(&mut pending)?;
+        // Keep displaced originals until the desktop has accepted the new
+        // launchers. A failed helper can have already replaced its cache.
+        if let Err(error) = self.refresh() {
+            rollback(&mut pending);
+            if let Err(retry) = self.refresh() {
+                eprintln!("could not rebuild desktop cache after rollback: {retry}");
+            }
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    fn refresh(&self) -> Result<()> {
         let apps = self.data.join("applications");
         if self.local && apps.is_dir() {
             match Command::new("update-desktop-database").arg(apps).status() {
@@ -397,6 +410,8 @@ impl Change {
         let file = self.staged.as_file_mut();
         let hash = copy_hash(input, &mut *file)?;
         file.set_permissions(Permissions::from_mode(mode))?;
+        // Surface delayed write errors before replacing an installed file.
+        file.sync_all()?;
         self.after = Some(stamp(file.metadata()?));
         Ok(hash)
     }
@@ -448,19 +463,23 @@ impl Change {
 fn publish(changes: &mut [Change]) -> Result<()> {
     for i in 0..changes.len() {
         if let Err(error) = changes[i].swap() {
-            for previous in changes[..i].iter_mut().rev() {
-                if let Err(reason) = previous.swap() {
-                    previous.staged.disable_cleanup(true);
-                    eprintln!(
-                        "rollback failed ({reason}), check {}",
-                        previous.staged.path().display()
-                    );
-                }
-            }
+            rollback(&mut changes[..i]);
             return Err(error);
         }
     }
     Ok(())
+}
+
+fn rollback(changes: &mut [Change]) {
+    for previous in changes.iter_mut().rev() {
+        if let Err(reason) = previous.swap() {
+            previous.staged.disable_cleanup(true);
+            eprintln!(
+                "rollback failed ({reason}), check {}",
+                previous.staged.path().display()
+            );
+        }
+    }
 }
 
 #[cfg(test)]

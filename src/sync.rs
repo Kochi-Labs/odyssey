@@ -46,6 +46,9 @@ pub(crate) struct Change {
     pub path: PathBuf,
     pub action: Action,
     pub present: [bool; 2],
+    // Captured before the preview changes the selected action. A skipped
+    // ordinary two-sided conflict already stays skipped on the next scan.
+    would_replay: bool,
 }
 pub(crate) fn cancellation(error: &io::Error) -> bool {
     error
@@ -165,7 +168,10 @@ impl Plan {
             ));
         }
         let (history, lock) = History::load(dir, &uris)?;
-        if mode == Mode::Automatic && !history.exists {
+        // A worker retrying an interrupted pair should not walk or hash either
+        // folder, especially if one side is a disconnected network share.
+        let interrupted = history.interrupted()?;
+        if mode == Mode::Automatic && (!history.exists || interrupted) {
             return Err(io::Error::other(
                 "Review this pair again before automatic sync.",
             ));
@@ -174,10 +180,7 @@ impl Plan {
             scan::tree(&roots[0], &history, 0, cancel)?,
             scan::tree(&roots[1], &history, 1, cancel)?,
         ];
-        let interrupted = history.pending().try_exists()?;
-        if mode == Mode::Automatic
-            && (interrupted || trees.iter().any(|t| t[Path::new("")].id.is_empty()))
-        {
+        if mode == Mode::Automatic && trees.iter().any(|t| t[Path::new("")].id.is_empty()) {
             return Err(io::Error::other(
                 "Automatic sync requires a reviewed pair with stable folder identities.",
             ));
@@ -214,6 +217,11 @@ impl Plan {
                     path: path.clone(),
                     action,
                     present: values.map(|v| v.is_some()),
+                    would_replay: interrupted
+                        && matches!(
+                            decide(values, old, Mode::Automatic),
+                            Some(Action::Trash(_) | Action::Copy(_))
+                        ),
                 });
             }
         }
@@ -244,7 +252,10 @@ impl Plan {
             if item.path.ancestors().any(|p| protected.contains(p)) {
                 item.action = Action::Blocked
             } else if item.path.ancestors().any(|p| conflicts.contains(p))
-                || (interrupted && matches!(item.action, Action::Trash(_)))
+                || (interrupted
+                    && (matches!(item.action, Action::Trash(_))
+                        || (item.present == [true, true]
+                            && matches!(item.action, Action::Copy(_)))))
             {
                 item.action = Action::Conflict;
             }

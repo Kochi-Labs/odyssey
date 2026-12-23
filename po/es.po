@@ -987,8 +987,8 @@ msgstr "A la papelera desde la derecha"
 msgid "Protected · Skipped"
 msgstr "Protegido · Omitido"
 
-msgid "A previous sync stopped early. Check both folders and any hidden backups. Deletions start skipped."
-msgstr "Se interrumpió una sincronización anterior. Revise ambas carpetas y las copias ocultas. Las eliminaciones se omiten inicialmente."
+msgid "A previous sync stopped early. Check both folders and any hidden backups. Replacements and deletions start skipped."
+msgstr "Se interrumpió una sincronización anterior. Revise ambas carpetas y las copias ocultas. Las sustituciones y eliminaciones se omiten inicialmente."
 
 msgid "Continue"
 msgstr "Continuar"
@@ -1108,3 +1108,21 @@ msgstr "_Actualizar servidores"
 
 msgid "_Share or directory"
 msgstr "_Recurso compartido o directorio"
+
+msgid "Search results"
+msgstr "Resultados de búsqueda"
+
+msgid "Keep the search text and restore default options"
+msgstr "Conservar el texto de búsqueda y restablecer las opciones predeterminadas"
+
+msgid "Add to Starred"
+msgstr "Añadir a destacados"
+
+msgid "Add a tag"
+msgstr "Añadir una etiqueta"
+
+msgid "Select an item to tag"
+msgstr "Seleccione un elemento para etiquetarlo"
+
+msgid "Manage Tags…"
+msgstr "Gestionar etiquetas…"

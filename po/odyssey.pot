@@ -80,7 +80,19 @@ msgstr ""
 msgid "Show Status Bar"
 msgstr ""
 
+msgid "Appearance…"
+msgstr ""
+
+msgid "Customize Toolbar…"
+msgstr ""
+
+msgid "Customize Sidebar…"
+msgstr ""
+
 msgid "Plugins…"
+msgstr ""
+
+msgid "Desktop Integration…"
 msgstr ""
 
 msgid "Name (A–Z)"
@@ -425,6 +437,18 @@ msgstr ""
 msgid "Could not update saved filters. Reopen and try again."
 msgstr ""
 
+msgid "Add to Starred"
+msgstr ""
+
+msgid "Add a tag"
+msgstr ""
+
+msgid "Select an item to tag"
+msgstr ""
+
+msgid "Manage Tags…"
+msgstr ""
+
 msgid "Enter a folder path or an sftp://, smb://, dav:// or davs:// address with a host."
 msgstr ""
 
@@ -483,16 +507,19 @@ msgstr[1] ""
 msgid "Search failed"
 msgstr ""
 
+msgid "Search results"
+msgstr ""
+
 msgid "_Containing text"
 msgstr ""
 
 msgid "Any rating"
 msgstr ""
 
-msgid "_Tag"
+msgid "Minimum rating"
 msgstr ""
 
-msgid "Minimum rating"
+msgid "_Tag"
 msgstr ""
 
 msgid "Copy Location (URI)"
@@ -620,6 +647,9 @@ msgid "Match case"
 msgstr ""
 
 msgid "Reset options"
+msgstr ""
+
+msgid "Keep the search text and restore default options"
 msgstr ""
 
 msgid "Match the full name. Use * for any number of characters or ? for one."
@@ -751,19 +781,7 @@ msgstr ""
 msgid "Reset zoom"
 msgstr ""
 
-msgid "Appearance…"
-msgstr ""
-
 msgid "Icon Layout…"
-msgstr ""
-
-msgid "Customize Toolbar…"
-msgstr ""
-
-msgid "Customize Sidebar…"
-msgstr ""
-
-msgid "Desktop Integration…"
 msgstr ""
 
 msgid "Keyboard shortcuts"
@@ -907,7 +925,7 @@ msgstr ""
 msgid "Comparing files and checking previous sync…"
 msgstr ""
 
-msgid "A previous sync stopped early. Check both folders and any hidden backups. Deletions start skipped."
+msgid "A previous sync stopped early. Check both folders and any hidden backups. Replacements and deletions start skipped."
 msgstr ""
 
 msgid "These folders lack stable identities. Choose Safe mode."

@@ -150,6 +150,35 @@ pub(crate) struct View {
     viewport: Cell<i32>,
 }
 
+fn navigation_menu() -> gio::Menu {
+    let navigation = gio::Menu::new();
+    navigation.append(Some("Refresh Folder"), Some("win.refresh"));
+    navigation.append(Some("Toggle Places"), Some("win.toggle-places"));
+    navigation.append(Some(&tr("Folder Tree")), Some("win.folder-tree"));
+    navigation.append(Some(&tr("Show Status Bar")), Some("app.show-status-bar"));
+    navigation.append(Some(&tr("Appearance…")), Some("win.appearance"));
+    navigation.append(Some("Customize This Folder…"), Some("win.customize-folder"));
+    navigation.append(
+        Some(&tr("Customize Toolbar…")),
+        Some("win.customize-toolbar"),
+    );
+    navigation.append(
+        Some(&tr("Customize Sidebar…")),
+        Some("win.customize-sidebar"),
+    );
+    navigation.append(Some(&tr("Plugins…")), Some("win.plugins"));
+    let tools = gio::Menu::new();
+    tools.append(
+        Some(&tr("Desktop Integration…")),
+        Some("win.desktop-integration"),
+    );
+    tools.append(Some("Find a Command…"), Some("win.commands"));
+    tools.append(Some("Keyboard Shortcuts"), Some("win.shortcut-guide"));
+    tools.append(Some("About Odyssey"), Some("win.support"));
+    navigation.append_submenu(Some("Odyssey"), &tools);
+    navigation
+}
+
 impl View {
     pub(crate) fn jobs(&self) -> &crate::jobs::Jobs {
         &self.grid.jobs
@@ -514,31 +543,18 @@ impl View {
         actions.add_action(&columns);
         self.menu
             .append(Some("Details Columns…"), Some("win.columns"));
-        let navigation = gio::Menu::new();
-        navigation.append(Some("Refresh Folder"), Some("win.refresh"));
-        navigation.append(Some("Toggle Places"), Some("win.toggle-places"));
-        navigation.append(Some(&tr("Folder Tree")), Some("win.folder-tree"));
-        navigation.append(Some(&tr("Show Status Bar")), Some("app.show-status-bar"));
-        navigation.append(Some("Appearance…"), Some("win.appearance"));
-        navigation.append(Some("Customize This Folder…"), Some("win.customize-folder"));
-        navigation.append(Some("Customize Toolbar…"), Some("win.customize-toolbar"));
-        navigation.append(Some("Customize Sidebar…"), Some("win.customize-sidebar"));
-        navigation.append(Some(&tr("Plugins…")), Some("win.plugins"));
-        let tools = gio::Menu::new();
-        tools.append(
-            Some("Desktop Integration…"),
-            Some("win.desktop-integration"),
-        );
-        tools.append(Some("Find a Command…"), Some("win.commands"));
-        tools.append(Some("Keyboard Shortcuts"), Some("win.shortcut-guide"));
-        tools.append(Some("About Odyssey"), Some("win.support"));
-        navigation.append_submenu(Some("Odyssey"), &tools);
-        self.menu.append_section(None, &navigation);
         let button = crate::icon_menu("View", "finder-group", "view-sort-ascending-symbolic");
         // The app-wide status toggle also belongs in count-only views.
         // Keep folder-specific actions out of their menu.
         let menu = self.menu.clone();
+        // Both signal closures must reuse the same section after first open.
+        let section = Rc::new(std::cell::OnceCell::new());
         let active_menu = move |body: &gtk::Box| {
+            let navigation = section.get_or_init(|| {
+                let navigation = navigation_menu();
+                menu.append_section(None, &navigation);
+                navigation
+            });
             if body.get_visible() {
                 menu.clone()
             } else {

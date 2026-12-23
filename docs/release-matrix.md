@@ -33,7 +33,16 @@ Keep the test utility on the host. The installed package must work without the b
 - For a user Flatpak installation use `binary="$(flatpak info --user --show-location io.github.kochi_labs.Odyssey)/files/bin/odyssey"` and keep the original bundle as the artifact.
 - For AppImage set `artifact` to the absolute path of the trusted image. In a fresh temporary directory run `"$artifact" --appimage-extract` and use `binary="$PWD/squashfs-root/usr/bin/odyssey"`. Launch the image itself via a host launcher named `io.github.kochi_labs.Odyssey.desktop`. Confirm it passes folder arguments and uses a stable image path. A missing launcher or unavailable artifact leaves the case open.
 
-Run `sha256sum "$artifact" "$binary"` for each package. Create one JSON file named `release.json` outside the reports directory. Use lowercase SHA-256 values throughout. Set `source` to the inventory hash and `lock` to the Cargo.lock hash. This abbreviated example shows the field names. Replace the placeholders and include all claims before use.
+Install gettext on the verifier host for `msgunfmt`. Run the read-only payload check with the target ID from the table and the extracted or installed binary. For example, on Fedora run
+
+```sh
+target/debug/examples/desktop-release verify-payload fedora-rpm "$binary"
+sha256sum "$artifact" "$binary"
+```
+
+The check reads the executable permissions, desktop launcher, D-Bus service, icon, software metadata, native Xfce helper and locale catalogs. It never starts the installed application. Both login steps repeat the check and record the `payload` digest. Reports for the same artifact must agree. Regenerate older reports that lack the digest. Staging and extraction alone cannot establish desktop behavior.
+
+Create one JSON file named `release.json` outside the reports directory. Use lowercase SHA-256 values throughout. Set `source` to the inventory hash and `lock` to the Cargo.lock hash. This abbreviated example shows the field names. Replace the placeholders and include all claims before use.
 
 ```json
 {

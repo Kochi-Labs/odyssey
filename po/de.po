@@ -985,8 +985,8 @@ msgstr "Rechts in den Papierkorb"
 msgid "Protected · Skipped"
 msgstr "Geschützt · Übersprungen"
 
-msgid "A previous sync stopped early. Check both folders and any hidden backups. Deletions start skipped."
-msgstr "Eine frühere Synchronisierung wurde unterbrochen. Beide Ordner und versteckte Sicherungen prüfen. Löschungen werden zunächst übersprungen."
+msgid "A previous sync stopped early. Check both folders and any hidden backups. Replacements and deletions start skipped."
+msgstr "Eine frühere Synchronisierung wurde unterbrochen. Beide Ordner und versteckte Sicherungen prüfen. Ersetzungen und Löschungen werden zunächst übersprungen."
 
 msgid "Continue"
 msgstr "Weiter"
@@ -1106,3 +1106,21 @@ msgstr "Server _aktualisieren"
 
 msgid "_Share or directory"
 msgstr "_Freigabe oder Ordner"
+
+msgid "Search results"
+msgstr "Suchergebnisse"
+
+msgid "Keep the search text and restore default options"
+msgstr "Suchtext behalten und Standardoptionen wiederherstellen"
+
+msgid "Add to Starred"
+msgstr "Zu Favoriten hinzufügen"
+
+msgid "Add a tag"
+msgstr "Schlagwort hinzufügen"
+
+msgid "Select an item to tag"
+msgstr "Ein Objekt zum Verschlagworten auswählen"
+
+msgid "Manage Tags…"
+msgstr "Schlagwörter verwalten…"

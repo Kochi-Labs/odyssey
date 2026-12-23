@@ -987,8 +987,8 @@ msgstr "വലത്തുള്ളത് ചവറ്റുകുട്ടയ�
 msgid "Protected · Skipped"
 msgstr "സംരക്ഷിതം · ഒഴിവാക്കി"
 
-msgid "A previous sync stopped early. Check both folders and any hidden backups. Deletions start skipped."
-msgstr "മുൻ സമന്വയം ഇടയ്ക്ക് നിർത്തി. രണ്ട് ഫോൾഡറുകളും മറഞ്ഞിരിക്കുന്ന പകർപ്പുകളും പരിശോധിക്കുക. നീക്കം ചെയ്യൽ ആദ്യം ഒഴിവാക്കും."
+msgid "A previous sync stopped early. Check both folders and any hidden backups. Replacements and deletions start skipped."
+msgstr "മുൻ സമന്വയം ഇടയ്ക്ക് നിർത്തി. രണ്ട് ഫോൾഡറുകളും മറഞ്ഞിരിക്കുന്ന പകർപ്പുകളും പരിശോധിക്കുക. മാറ്റിയെഴുതലും നീക്കം ചെയ്യലും ആദ്യം ഒഴിവാക്കും."
 
 msgid "Continue"
 msgstr "തുടരുക"
@@ -1108,3 +1108,21 @@ msgstr "സെർവറുകളുടെ പട്ടിക പുതുക്�
 
 msgid "_Share or directory"
 msgstr "പങ്കിട്ട ഇടം അല്ലെങ്കിൽ ഡയറക്ടറി (_S)"
+
+msgid "Search results"
+msgstr "തിരയൽ ഫലങ്ങൾ"
+
+msgid "Keep the search text and restore default options"
+msgstr "തിരയൽ വാചകം നിലനിർത്തി ഡിഫോൾട്ട് ഓപ്ഷനുകൾ പുനഃസ്ഥാപിക്കുക"
+
+msgid "Add to Starred"
+msgstr "നക്ഷത്രമിട്ടവയിലേക്ക് ചേർക്കുക"
+
+msgid "Add a tag"
+msgstr "ടാഗ് ചേർക്കുക"
+
+msgid "Select an item to tag"
+msgstr "ടാഗ് ചെയ്യാൻ ഒരു ഇനം തിരഞ്ഞെടുക്കുക"
+
+msgid "Manage Tags…"
+msgstr "ടാഗുകൾ കൈകാര്യം ചെയ്യുക…"

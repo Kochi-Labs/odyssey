@@ -237,7 +237,7 @@ async fn run(dialog: &gtk::Dialog, tab: &Tab) -> io::Result<()> {
         return Ok(());
     };
     if mode == Mode::Automatic && plan.interrupted {
-        return Err(io::Error::other(tr("A previous sync stopped early. Check both folders and any hidden backups. Deletions start skipped.").to_string()));
+        return Err(io::Error::other(tr("A previous sync stopped early. Check both folders and any hidden backups. Replacements and deletions start skipped.").to_string()));
     }
     if mode == Mode::Automatic && !plan.can_enable() {
         return Err(io::Error::other(
@@ -265,7 +265,7 @@ async fn run(dialog: &gtk::Dialog, tab: &Tab) -> io::Result<()> {
     .await?
     else {
         tab.active().directory.set_status_text(&tr(
-            "A previous sync stopped early. Check both folders and any hidden backups. Deletions start skipped.",
+            "A previous sync stopped early. Check both folders and any hidden backups. Replacements and deletions start skipped.",
         ));
         return Ok(());
     };
@@ -326,7 +326,7 @@ async fn approve(
         body.append(&details);
     }
     if plan.interrupted {
-        body.append(&text(&tr("A previous sync stopped early. Check both folders and any hidden backups. Deletions start skipped.")))
+        body.append(&text(&tr("A previous sync stopped early. Check both folders and any hidden backups. Replacements and deletions start skipped.")))
     }
     let list = gtk::Box::new(gtk::Orientation::Vertical, 6);
     let scroll = gtk::ScrolledWindow::builder()

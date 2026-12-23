@@ -987,8 +987,8 @@ msgstr "Mettre à la corbeille à droite"
 msgid "Protected · Skipped"
 msgstr "Protégé · Ignoré"
 
-msgid "A previous sync stopped early. Check both folders and any hidden backups. Deletions start skipped."
-msgstr "Une synchronisation précédente a été interrompue. Vérifiez les deux dossiers et les sauvegardes cachées. Les suppressions sont ignorées par défaut."
+msgid "A previous sync stopped early. Check both folders and any hidden backups. Replacements and deletions start skipped."
+msgstr "Une synchronisation précédente a été interrompue. Vérifiez les deux dossiers et les sauvegardes cachées. Les remplacements et les suppressions sont ignorés par défaut."
 
 msgid "Continue"
 msgstr "Continuer"
@@ -1108,3 +1108,21 @@ msgstr "_Actualiser les serveurs"
 
 msgid "_Share or directory"
 msgstr "Par_tage ou dossier"
+
+msgid "Search results"
+msgstr "Résultats de recherche"
+
+msgid "Keep the search text and restore default options"
+msgstr "Conserver le texte de recherche et rétablir les options par défaut"
+
+msgid "Add to Starred"
+msgstr "Ajouter aux favoris"
+
+msgid "Add a tag"
+msgstr "Ajouter une étiquette"
+
+msgid "Select an item to tag"
+msgstr "Sélectionnez un élément à étiqueter"
+
+msgid "Manage Tags…"
+msgstr "Gérer les étiquettes…"

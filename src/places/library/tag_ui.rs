@@ -4,6 +4,7 @@ use super::{
     catalog::{self, Tag},
     stars, stars_dir,
 };
+use crate::i18n::{mark, tr};
 use gtk::{gio, glib, prelude::*};
 use std::{cell::RefCell, io};
 
@@ -110,6 +111,31 @@ pub(crate) fn install(
     actions: &gio::SimpleActionGroup,
 ) {
     button.set_widget_name("odyssey-tag-toolbar");
+    button.set_create_popup_func(glib::clone!(
+        #[weak]
+        parent,
+        #[weak]
+        directory,
+        #[weak]
+        actions,
+        move |button| {
+            if button.popover().is_none() {
+                install_popover(button, &parent, &directory, &actions);
+            }
+        }
+    ));
+}
+
+fn install_popover(
+    button: &gtk::MenuButton,
+    parent: &gtk::ApplicationWindow,
+    directory: &crate::Directory,
+    actions: &gio::SimpleActionGroup,
+) {
+    const STAR: &str = mark("Add to Starred");
+    const ADD: &str = mark("Add a tag");
+    const SELECT: &str = mark("Select an item to tag");
+    const MANAGE: &str = mark("Manage Tags…");
     let popover = gtk::Popover::new();
     popover.set_has_arrow(false);
     popover.connect_show(glib::clone!(
@@ -136,7 +162,7 @@ pub(crate) fn install(
                 .min_content_width(220)
                 .hscrollbar_policy(gtk::PolicyType::Never)
                 .build();
-            let edit = gtk::Button::with_label("Tags and Rating…");
+            let edit = gtk::Button::with_label(&tr("Tags and Rating…"));
             edit.add_css_class("flat");
             edit.set_sensitive(enabled);
             edit.connect_clicked(glib::clone!(
@@ -159,7 +185,7 @@ pub(crate) fn install(
             ));
             body.append(&edit);
             if !library {
-                let star = gtk::Button::with_label("Add to Starred");
+                let star = gtk::Button::with_label(&tr(STAR));
                 star.set_action_name(Some("win.star-selection"));
                 star.add_css_class("flat");
                 star.connect_clicked(glib::clone!(
@@ -170,11 +196,7 @@ pub(crate) fn install(
                 body.append(&star);
             }
             body.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-            let hint = gtk::Label::new(Some(if enabled {
-                "Add a tag"
-            } else {
-                "Select an item to tag"
-            }));
+            let hint = gtk::Label::new(Some(&if enabled { tr(ADD) } else { tr(SELECT) }));
             hint.add_css_class("dim-label");
             body.append(&hint);
             for tag in tags() {
@@ -183,6 +205,7 @@ pub(crate) fn install(
                     .sensitive(enabled)
                     .build();
                 add.add_css_class("flat");
+                crate::accessibility::set_label(add.upcast_ref(), &tag.name);
                 add.connect_clicked(glib::clone!(
                     #[weak]
                     popup,
@@ -205,7 +228,7 @@ pub(crate) fn install(
                 list.append(&add);
             }
             body.append(&scroll);
-            let manage = gtk::Button::with_label("Manage Tags…");
+            let manage = gtk::Button::with_label(&tr(MANAGE));
             manage.add_css_class("flat");
             manage.connect_clicked(glib::clone!(
                 #[weak]
@@ -568,6 +591,10 @@ mod tests {
                 })
                 .unwrap();
                 wait_for(|| tags.is_mapped());
+                assert!(
+                    tags.popover().is_none(),
+                    "tag menu allocated before first use"
+                );
                 tags.popup();
                 let pop = tags.popover().unwrap();
                 wait_for(|| pop.is_visible());

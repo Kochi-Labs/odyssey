@@ -436,7 +436,7 @@ The background worker continues after the last window closes. It checks only ena
 
 - Use local folders, mounted drives or connected SFTP, SMB and WebDAV locations. Sign in through Odyssey first. Automatic mode needs stable folder identities. Choose Safe when the server lacks them. Server permissions, rename and Trash support vary.
 - Each side supports 99,999 entries and 64 levels. Links, special files, Odyssey working files and desktop Trash are protected. Nested mounts, overlapping roots and incomplete scans stop the operation. New local directories are private. Sync does not replicate ownership, ACLs or hard-link relationships.
-- The private directory under `$XDG_STATE_HOME/odyssey/sync` (normally `~/.local/state/odyssey/sync`) contains path and version records, checksums and enabled folder addresses. Avoid simultaneous edits. An interrupted update pauses automatic replay until a manual review. Check both locations and any hidden `.odyssey-sync-…` or `.odyssey-backup-…` entries before continuing.
+- The private directory under `$XDG_STATE_HOME/odyssey/sync` (normally `~/.local/state/odyssey/sync`) contains path and version records, checksums and enabled folder addresses. Avoid simultaneous edits. An interrupted update pauses automatic replay. Review replacements and deletions explicitly, even in Mirror mode. Skipping a change that would replay automatically keeps the pair paused. If verification fails after replacement, check both locations and the reported hidden `.odyssey-sync-…` or `.odyssey-backup-…` file before continuing.
 
 ### Browse a folder hierarchy
 
