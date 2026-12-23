@@ -72,7 +72,7 @@ pub(super) fn button() -> gtk::MenuButton {
 }
 
 pub(super) fn install(bar: &Rc<SearchBar>) {
-    bar.options.set_create_popup_func(glib::clone!(
+    bar.fields().options.set_create_popup_func(glib::clone!(
         #[weak]
         bar,
         move |button| {
@@ -175,7 +175,7 @@ fn build(bar: &Rc<SearchBar>) -> Controls {
         bar,
         move |_| bar.set_settings(SearchOptions::default())
     ));
-    bar.options.set_popover(Some(&popover));
+    bar.fields().options.set_popover(Some(&popover));
     Controls {
         mode,
         kind,
@@ -190,24 +190,28 @@ pub(super) fn sync(bar: &SearchBar) {
     let active = options != SearchOptions::default();
     let mode = MODES.iter().position(|m| m.0 == options.mode).unwrap();
     let kind = KINDS.iter().position(|k| k.0 == options.kind).unwrap();
-    bar.entry.set_placeholder_text(Some(&tr(MODES[mode].2)));
-    bar.options.set_has_frame(active);
+    bar.fields()
+        .entry
+        .set_placeholder_text(Some(&tr(MODES[mode].2)));
+    bar.fields().options.set_has_frame(active);
     if active {
         let case = if options.case_sensitive {
             format!(" · {}", tr("Match case"))
         } else {
             String::new()
         };
-        bar.options.set_tooltip_text(Some(&format!(
+        bar.fields().options.set_tooltip_text(Some(&format!(
             "{} · {} · {}{case}",
             tr("Search options"),
             tr(MODES[mode].1),
             tr(KINDS[kind].1)
         )));
-        bar.options.add_css_class("suggested-action");
+        bar.fields().options.add_css_class("suggested-action");
     } else {
-        bar.options.set_tooltip_text(Some(&tr("Search options")));
-        bar.options.remove_css_class("suggested-action");
+        bar.fields()
+            .options
+            .set_tooltip_text(Some(&tr("Search options")));
+        bar.fields().options.remove_css_class("suggested-action");
     }
     if let Some(controls) = bar.option_controls.get() {
         controls.mode.set_selected(mode as u32);

@@ -207,6 +207,12 @@ fn two_name_runs_match_full_sort_for_every_partition() {
         };
         let mut expected = rows.clone();
         expected.sort_by(|a, b| order.compare_names(a.sort_key(), b.sort_key()));
+        for split in 0..expected.len() {
+            let mut actual = expected.clone();
+            actual[split..].reverse();
+            order.sort_names(&mut actual);
+            assert_eq!(actual, expected, "reversed suffix at {split}");
+        }
         // Includes an append, a misplaced range within the list, and
         // interleaved runs that must fall back to the general sorter.
         for mask in 0..1 << rows.len() {

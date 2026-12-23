@@ -273,12 +273,15 @@ fn options_follow_scope_hide_links_preserve_tabs_and_clear_on_reveal() {
             let page = tabs.initial_page();
             let bar = &page.search;
             wait_for(|| directory.is_ready() && bar.toggle.is_mapped());
-            assert!(!bar.entry.is_mapped());
+            assert!(bar.fields.get().is_none());
+            bar.reset();
+            assert!(!bar.has_query());
+            assert!(bar.fields.get().is_none());
             bar.toggle.emit_clicked();
-            assert!(bar.entry.is_mapped());
-            assert!(bar.options.popover().is_none());
-            bar.options.popup();
-            let panel = bar.options.popover().unwrap();
+            assert!(bar.fields().entry.is_mapped());
+            assert!(bar.fields().options.popover().is_none());
+            bar.fields().options.popup();
+            let panel = bar.fields().options.popover().unwrap();
             let field = |id: &str| {
                 find(panel.upcast_ref(), &|d: &gtk::DropDown| {
                     d.widget_name() == id
@@ -298,25 +301,25 @@ fn options_follow_scope_hide_links_preserve_tabs_and_clear_on_reveal() {
             kind.set_selected(2);
             assert_eq!(directory.n_items(), 1);
             assert_eq!(directory.filter_options().kind, ItemKind::Folders);
-            assert!(bar.options.has_css_class("suggested-action"));
+            assert!(bar.fields().options.has_css_class("suggested-action"));
             assert!(
                 directory
                     .file_at(0)
                     .unwrap()
                     .equal(&gio::File::for_path(root.join("sub")))
             );
-            bar.options.popdown();
-            bar.entry.emit_stop_search();
+            bar.fields().options.popdown();
+            bar.fields().entry.emit_stop_search();
             assert_eq!(directory.n_items(), 3);
             assert_eq!(kind.selected(), 0);
 
             mode.set_selected(7);
-            bar.entry.set_text("[");
-            assert!(bar.entry.has_css_class("error"));
+            bar.fields().entry.set_text("[");
+            assert!(bar.fields().entry.has_css_class("error"));
             assert!(directory.invalid_filter());
             assert_eq!(directory.n_items(), 0);
-            bar.entry.set_text(r"^report\.pdf$");
-            assert!(!bar.entry.has_css_class("error"));
+            bar.fields().entry.set_text(r"^report\.pdf$");
+            assert!(!bar.fields().entry.has_css_class("error"));
             assert_eq!(directory.n_items(), 1);
             let filter_button = |id: &str| {
                 find(panel.upcast_ref(), &|b: &gtk::Button| b.widget_name() == id).unwrap()
@@ -328,7 +331,7 @@ fn options_follow_scope_hide_links_preserve_tabs_and_clear_on_reveal() {
             save.emit_clicked();
             assert_eq!(saved.model().unwrap().n_items(), 1);
             mode.set_selected(6);
-            bar.entry.set_text("rpt");
+            bar.fields().entry.set_text("rpt");
             assert_eq!(directory.n_items(), 1);
             save.emit_clicked();
             assert_eq!(saved.model().unwrap().n_items(), 2);
@@ -339,12 +342,12 @@ fn options_follow_scope_hide_links_preserve_tabs_and_clear_on_reveal() {
             assert_eq!(directory.filter_options().mode, NameMode::Regex);
             assert_eq!(directory.filter_options().kind, ItemKind::Files);
             assert_eq!(directory.n_items(), 1);
-            assert_eq!(bar.entry.text(), r"^report\.pdf$");
+            assert_eq!(bar.fields().entry.text(), r"^report\.pdf$");
             filter_button("odyssey-remove-filter").emit_clicked();
             assert_eq!(saved.model().unwrap().n_items(), 1);
             mode.set_selected(5);
             kind.set_selected(1);
-            bar.entry.set_text("pdf, txt");
+            bar.fields().entry.set_text("pdf, txt");
             assert_eq!(directory.n_items(), 1);
             assert_eq!(directory.filter_options().mode, NameMode::Extension);
             run("win.search-subfolders");
@@ -358,14 +361,14 @@ fn options_follow_scope_hide_links_preserve_tabs_and_clear_on_reveal() {
             };
             done(2);
             mode.set_selected(7);
-            bar.entry.set_text("(");
+            bar.fields().entry.set_text("(");
             done(0);
             assert_eq!(
                 bar.panel.borrow().as_ref().unwrap().status.text(),
                 INVALID_REGEX
             );
             mode.set_selected(5);
-            bar.entry.set_text("pdf, txt");
+            bar.fields().entry.set_text("pdf, txt");
             done(2);
             assert_eq!(crate::tests::summary(window.upcast_ref()), "2 items");
             assert_eq!(directory.n_items(), 3);
@@ -378,13 +381,13 @@ fn options_follow_scope_hide_links_preserve_tabs_and_clear_on_reveal() {
             assert_eq!(directory.n_items(), 1);
             assert!(directory.filter_options().case_sensitive);
             reset.emit_clicked();
-            assert_eq!(bar.entry.text(), "pdf, txt");
+            assert_eq!(bar.fields().entry.text(), "pdf, txt");
             assert_eq!(directory.n_items(), 0);
             assert_eq!(bar.settings(), SearchOptions::default());
-            assert!(!bar.options.has_css_class("suggested-action"));
+            assert!(!bar.fields().options.has_css_class("suggested-action"));
 
             mode.set_selected(3);
-            bar.entry.set_text("Report.PDF");
+            bar.fields().entry.set_text("Report.PDF");
             case.set_active(true);
             assert_eq!(directory.n_items(), 0);
             run("win.new-tab");
@@ -392,9 +395,16 @@ fn options_follow_scope_hide_links_preserve_tabs_and_clear_on_reveal() {
             run("win.close-tab");
             run("win.reopen-tab");
             let restored = tabs.initial_page();
-            wait_for(|| restored.directory.is_ready() && restored.search.entry.is_mapped());
+            wait_for(|| {
+                restored.directory.is_ready()
+                    && restored
+                        .search
+                        .fields
+                        .get()
+                        .is_some_and(|fields| fields.entry.is_mapped())
+            });
             assert_eq!(restored.search.settings(), bar.settings());
-            assert_eq!(restored.search.entry.text(), "Report.PDF");
+            assert_eq!(restored.search.fields().entry.text(), "Report.PDF");
             assert_eq!(restored.directory.n_items(), 0);
             run("win.search-subfolders");
             wait_for(|| {
@@ -405,7 +415,7 @@ fn options_follow_scope_hide_links_preserve_tabs_and_clear_on_reveal() {
                     .as_ref()
                     .is_some_and(|p| p.active.borrow().is_none() && p.results.n_items() == 1)
             });
-            restored.search.entry.emit_activate();
+            restored.search.fields().entry.emit_activate();
             wait_for(|| {
                 restored
                     .directory
@@ -416,6 +426,21 @@ fn options_follow_scope_hide_links_preserve_tabs_and_clear_on_reveal() {
             assert!(!restored.search.has_query());
             assert_eq!(restored.search.settings(), SearchOptions::default());
             wait_for(|| restored.directory.selection_model().selection().size() == 1);
+
+            // An empty query can still carry an active type filter. Restoring
+            // it must open the controls even before the first search action.
+            restored.search.filter_kind(ItemKind::Folders);
+            assert_eq!(restored.directory.n_items(), 0);
+            run("win.close-tab");
+            run("win.reopen-tab");
+            let filtered = tabs.initial_page();
+            wait_for(|| filtered.directory.is_ready() && filtered.search.toggle.is_mapped());
+            assert!(filtered.search.toggle.is_active());
+            assert!(filtered.search.fields().entry.text().is_empty());
+            assert_eq!(filtered.search.settings().kind, ItemKind::Folders);
+            assert_eq!(filtered.directory.n_items(), 0);
+            filtered.search.reset();
+            assert!(filtered.directory.n_items() > 0);
             window.close();
         },
     );
@@ -512,9 +537,9 @@ fn content_search_debounces_respects_case_and_clears_on_scope_change() {
                 ..Default::default()
             });
             done(1);
-            bar.entry.set_text("a.txt");
+            bar.fields().entry.set_text("a.txt");
             done(0);
-            bar.entry.set_text("");
+            bar.fields().entry.set_text("");
             panel.cancel.emit_clicked();
             assert!(!panel.cancel.is_sensitive());
             assert!(panel.status.text().contains("cancelled"));
