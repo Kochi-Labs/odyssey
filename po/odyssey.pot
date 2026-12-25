@@ -17,6 +17,12 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=INTEGER; plural=EXPRESSION;\n"
 
+msgid "Back"
+msgstr ""
+
+msgid "Forward"
+msgstr ""
+
 msgid "Tags and Rating…"
 msgstr ""
 
@@ -74,6 +80,74 @@ msgstr ""
 msgid "Close"
 msgstr ""
 
+msgid "descending"
+msgstr ""
+
+msgid "ascending"
+msgstr ""
+
+msgid "Name"
+msgstr ""
+
+#, rust-format
+msgid "Name, sorted by {title}, {direction}"
+msgstr ""
+
+msgid "Size"
+msgstr ""
+
+msgid "Modified"
+msgstr ""
+
+msgid "Type"
+msgstr ""
+
+msgid "Date Deleted"
+msgstr ""
+
+msgid "Original Location"
+msgstr ""
+
+msgid "unavailable"
+msgstr ""
+
+msgid "Folder"
+msgstr ""
+
+msgid "Details Columns"
+msgstr ""
+
+msgid "Apply"
+msgstr ""
+
+msgid "Name uses the remaining space. Widths are in pixels."
+msgstr ""
+
+msgid "_Width"
+msgstr ""
+
+#, rust-format
+msgid "{field} width in pixels"
+msgstr ""
+
+msgid "Details"
+msgstr ""
+
+msgid "Compact"
+msgstr ""
+
+msgid "Icons"
+msgstr ""
+
+msgid "Gallery"
+msgstr ""
+
+msgid "Refresh Folder"
+msgstr ""
+
+msgid "Toggle Places"
+msgstr ""
+
 msgid "Folder Tree"
 msgstr ""
 
@@ -81,6 +155,9 @@ msgid "Show Status Bar"
 msgstr ""
 
 msgid "Appearance…"
+msgstr ""
+
+msgid "Customize This Folder…"
 msgstr ""
 
 msgid "Customize Toolbar…"
@@ -93,6 +170,45 @@ msgid "Plugins…"
 msgstr ""
 
 msgid "Desktop Integration…"
+msgstr ""
+
+msgid "Find a Command…"
+msgstr ""
+
+msgid "Keyboard Shortcuts"
+msgstr ""
+
+msgid "About Odyssey"
+msgstr ""
+
+msgid "Icon Layout…"
+msgstr ""
+
+msgid "File Thumbnails"
+msgstr ""
+
+msgid "Clear Thumbnail Cache…"
+msgstr ""
+
+msgid "Remote Thumbnails (1 MiB each)"
+msgstr ""
+
+msgid "Zoom In"
+msgstr ""
+
+msgid "Zoom Out"
+msgstr ""
+
+msgid "Reset Zoom"
+msgstr ""
+
+msgid "Zoom"
+msgstr ""
+
+msgid "Details Columns…"
+msgstr ""
+
+msgid "View"
 msgstr ""
 
 msgid "Name (A–Z)"
@@ -320,6 +436,135 @@ msgstr ""
 msgid "Cannot save a cross-drive move record. The original was kept."
 msgstr ""
 
+#, rust-format
+msgid "{count} match"
+msgid_plural "{count} matches"
+msgstr[0] ""
+msgstr[1] ""
+
+msgid "Select by Pattern"
+msgstr ""
+
+msgid "_Subtract"
+msgstr ""
+
+msgid "_Add"
+msgstr ""
+
+msgid "_Replace"
+msgstr ""
+
+msgid "_Pattern"
+msgstr ""
+
+msgid "Match the entire displayed name of each visible item. * matches any number of characters and ? matches one. All other characters are literal. Case is ignored unless you turn on Match case."
+msgstr ""
+
+msgid "_Match case"
+msgstr ""
+
+msgid "Select"
+msgstr ""
+
+msgid "Select by Pattern…"
+msgstr ""
+
+msgid "Invert Selection"
+msgstr ""
+
+msgid "Shared"
+msgstr ""
+
+msgid "No public folder is configured"
+msgstr ""
+
+msgid "Favorites"
+msgstr ""
+
+msgid "Applications"
+msgstr ""
+
+msgid "System applications folder unavailable"
+msgstr ""
+
+msgid "Desktop"
+msgstr ""
+
+msgid "Documents"
+msgstr ""
+
+msgid "Downloads"
+msgstr ""
+
+msgid "Music"
+msgstr ""
+
+msgid "Pictures"
+msgstr ""
+
+msgid "Movies"
+msgstr ""
+
+msgid "Locations"
+msgstr ""
+
+msgid "Home"
+msgstr ""
+
+msgid "File System"
+msgstr ""
+
+msgid "Trash"
+msgstr ""
+
+msgid "Tags"
+msgstr ""
+
+#, rust-format
+msgid "Show items tagged {tag}"
+msgstr ""
+
+msgid "All Tags…"
+msgstr ""
+
+msgid "Show all tagged items"
+msgstr ""
+
+msgid "Pin Folder"
+msgstr ""
+
+#, rust-format
+msgid "Bookmarks unavailable. {message}"
+msgstr ""
+
+msgid "Rename, reorder or remove bookmark"
+msgstr ""
+
+#, rust-format
+msgid "Rename, reorder or remove {name}"
+msgstr ""
+
+msgid "Edit Bookmark"
+msgstr ""
+
+msgid "Move Up"
+msgstr ""
+
+msgid "Move Down"
+msgstr ""
+
+msgid "Rename"
+msgstr ""
+
+msgid "Bookmark name"
+msgstr ""
+
+msgid "Parent Folders"
+msgstr ""
+
+msgid "Edit location (Ctrl+L)"
+msgstr ""
+
 msgid "Connect to Server"
 msgstr ""
 
@@ -386,6 +631,39 @@ msgstr ""
 msgid "Choose a destination, then Connect."
 msgstr ""
 
+msgid "Recents"
+msgstr ""
+
+msgid "Starred"
+msgstr ""
+
+msgid "Recent file history is disabled in desktop settings."
+msgstr ""
+
+msgid "No recent files"
+msgstr ""
+
+msgid "No starred files match these filters"
+msgstr ""
+
+msgid "No starred files"
+msgstr ""
+
+msgid "Open"
+msgstr ""
+
+msgid "Show in Folder"
+msgstr ""
+
+msgid "Clear Recent History…"
+msgstr ""
+
+msgid "Unstar"
+msgstr ""
+
+msgid "Copy Location (URI)"
+msgstr ""
+
 msgid "Could not load the selected notes."
 msgstr ""
 
@@ -417,9 +695,6 @@ msgid "Saved filters"
 msgstr ""
 
 msgid "Could not load saved filters."
-msgstr ""
-
-msgid "Apply"
 msgstr ""
 
 msgid "Filter name"
@@ -520,12 +795,6 @@ msgid "Minimum rating"
 msgstr ""
 
 msgid "_Tag"
-msgstr ""
-
-msgid "Copy Location (URI)"
-msgstr ""
-
-msgid "Show in Folder"
 msgstr ""
 
 msgid "Search (Ctrl+F)"
@@ -781,9 +1050,6 @@ msgstr ""
 msgid "Reset zoom"
 msgstr ""
 
-msgid "Icon Layout…"
-msgstr ""
-
 msgid "Keyboard shortcuts"
 msgstr ""
 
@@ -1016,9 +1282,6 @@ msgid "Choose Executable…"
 msgstr ""
 
 msgid "Choose a Terminal Executable"
-msgstr ""
-
-msgid "Open"
 msgstr ""
 
 msgid "Open in Terminal requires a local folder."

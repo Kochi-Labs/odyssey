@@ -15,6 +15,7 @@ use std::{
     rc::Rc,
 };
 
+use crate::i18n::tr;
 use futures_util::{
     FutureExt,
     future::{LocalBoxFuture, Shared, WeakShared},
@@ -383,14 +384,15 @@ fn file_size(info: &gio::FileInfo) -> Option<glib::GString> {
 
 fn show_sort_order(row: &gtk::Box, order: SortOrder) {
     let (arrow, direction, sort) = if order.descending {
-        ("↓", "descending", gtk::AccessibleSort::Descending)
+        ("↓", tr("descending"), gtk::AccessibleSort::Descending)
     } else {
-        ("↑", "ascending", gtk::AccessibleSort::Ascending)
+        ("↑", tr("ascending"), gtk::AccessibleSort::Ascending)
     };
+    let name = tr("Name");
     let mut hidden = None;
     let fields = FIELDS.map(|field| (field.key(), field.title()));
     let children = std::iter::successors(row.first_child(), |child| child.next_sibling());
-    for ((key, title), child) in std::iter::once((Some(SortKey::Name), "Name"))
+    for ((key, title), child) in std::iter::once((Some(SortKey::Name), name.as_str()))
         .chain(fields)
         .zip(children)
     {
@@ -418,8 +420,10 @@ fn show_sort_order(row: &gtk::Box, order: SortOrder) {
     if let Some(title) = hidden {
         let button = row.first_child().and_downcast::<gtk::Button>().unwrap();
         let label = button.child().and_downcast::<gtk::Label>().unwrap();
-        label.set_label(&format!("Name   ·   {title} {arrow}"));
-        let full = format!("Name, sorted by {title}, {direction}");
+        label.set_label(&format!("{name}   ·   {title} {arrow}"));
+        let full = tr("Name, sorted by {title}, {direction}")
+            .replace("{title}", title)
+            .replace("{direction}", &direction);
         button.set_tooltip_text(Some(&full));
         crate::accessibility::set_sort_accessibility(&button, &full, gtk::AccessibleSort::None);
     }
@@ -435,7 +439,7 @@ fn column_headings(directory: &Directory) -> (gtk::Box, gtk::Label) {
         .build();
     let mut name = None;
     let fields = FIELDS.map(|field| (field.key(), field.title()));
-    for (key, title) in std::iter::once((Some(SortKey::Name), "Name")).chain(fields) {
+    for (key, title) in std::iter::once((Some(SortKey::Name), tr("Name").as_str())).chain(fields) {
         let label = gtk::Label::builder()
             .label(title)
             .xalign(0.0)

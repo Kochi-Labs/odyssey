@@ -349,18 +349,41 @@ fn restart_revalidates_both_endpoints_and_never_replaces_targets() {
             "dangling" => symlink("missing", &target).unwrap(),
             _ => {}
         }
-        jobs.restart_copy(&record).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !jobs.is_idle() {
-            assert!(Instant::now() < deadline);
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        let snapshot = jobs.snapshots().pop().unwrap();
+        let finished = |id| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !jobs.is_idle() {
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            jobs.snapshots()
+                .into_iter()
+                .find(|job| job.id == id)
+                .unwrap()
+        };
+        let id = jobs.restart_copy(&record).unwrap();
+        let snapshot = finished(id);
         assert_eq!(snapshot.failed, usize::from(case != "unchanged"), "{case}");
         assert_eq!(snapshot.completed, usize::from(case == "unchanged"));
         match case {
             "unchanged" => assert_eq!(fs::read(&target).unwrap(), b"old version"),
-            "present" => assert_eq!(fs::read(&target).unwrap(), b"somebody else's"),
+            "present" => {
+                assert_eq!(fs::read(&target).unwrap(), b"somebody else's");
+                let previous = root.join("previous");
+                fs::rename(&folder, &previous).unwrap();
+                fs::create_dir(&folder).unwrap();
+                let retry = jobs.retry_copy(id).unwrap();
+                assert_eq!(finished(retry).failed, 1);
+                assert!(
+                    jobs.errors(retry, 0, 1)[0]
+                        .1
+                        .contains("Destination folder changed")
+                );
+                assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+                assert_eq!(
+                    fs::read(previous.join("source")).unwrap(),
+                    b"somebody else's"
+                );
+            }
             "dangling" => assert_eq!(fs::read_link(&target).unwrap(), Path::new("missing")),
             _ => assert!(fs::symlink_metadata(&target).is_err()),
         }

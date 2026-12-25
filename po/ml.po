@@ -1126,3 +1126,266 @@ msgstr "ടാഗ് ചെയ്യാൻ ഒരു ഇനം തിരഞ്�
 
 msgid "Manage Tags…"
 msgstr "ടാഗുകൾ കൈകാര്യം ചെയ്യുക…"
+
+msgid "Back"
+msgstr "പിന്നോട്ട്"
+
+msgid "Forward"
+msgstr "മുന്നോട്ട്"
+
+msgid "descending"
+msgstr "അവരോഹണക്രമം"
+
+msgid "ascending"
+msgstr "ആരോഹണക്രമം"
+
+msgid "Name"
+msgstr "പേര്"
+
+#, rust-format
+msgid "Name, sorted by {title}, {direction}"
+msgstr "പേര്, {title} അനുസരിച്ച് ക്രമീകരിച്ചു, {direction}"
+
+msgid "Size"
+msgstr "വലുപ്പം"
+
+msgid "Modified"
+msgstr "മാറ്റിയത്"
+
+msgid "Type"
+msgstr "തരം"
+
+msgid "Date Deleted"
+msgstr "ഇല്ലാതാക്കിയ തീയതി"
+
+msgid "Original Location"
+msgstr "യഥാർഥ സ്ഥാനം"
+
+msgid "unavailable"
+msgstr "ലഭ്യമല്ല"
+
+msgid "Folder"
+msgstr "ഫോൾഡർ"
+
+msgid "Details Columns"
+msgstr "വിശദാംശങ്ങളുടെ നിരകൾ"
+
+msgid "Name uses the remaining space. Widths are in pixels."
+msgstr "ശേഷിക്കുന്ന സ്ഥലം പേരിനായി ഉപയോഗിക്കും. വീതി പിക്സലിലാണ്."
+
+msgid "_Width"
+msgstr "_വീതി"
+
+#, rust-format
+msgid "{field} width in pixels"
+msgstr "{field} എന്ന നിരയുടെ വീതി പിക്സലിൽ"
+
+msgid "Details"
+msgstr "വിശദാംശങ്ങൾ"
+
+msgid "Compact"
+msgstr "ഒതുക്കമുള്ള കാഴ്ച"
+
+msgid "Icons"
+msgstr "ഐക്കണുകൾ"
+
+msgid "Gallery"
+msgstr "ഗാലറി"
+
+msgid "Refresh Folder"
+msgstr "ഫോൾഡർ പുതുക്കുക"
+
+msgid "Toggle Places"
+msgstr "സ്ഥാനങ്ങൾ കാണിക്കുക അല്ലെങ്കിൽ മറയ്ക്കുക"
+
+msgid "Customize This Folder…"
+msgstr "ഈ ഫോൾഡർ ഇഷ്ടാനുസൃതമാക്കുക…"
+
+msgid "Find a Command…"
+msgstr "ഒരു കമാൻഡ് കണ്ടെത്തുക…"
+
+msgid "Keyboard Shortcuts"
+msgstr "കീബോർഡ് കുറുക്കുവഴികൾ"
+
+msgid "About Odyssey"
+msgstr "Odyssey സംബന്ധിച്ച്"
+
+msgid "File Thumbnails"
+msgstr "ഫയലുകളുടെ ലഘുചിത്രങ്ങൾ"
+
+msgid "Clear Thumbnail Cache…"
+msgstr "ലഘുചിത്രങ്ങളുടെ കാഷെ മായ്ക്കുക…"
+
+msgid "Remote Thumbnails (1 MiB each)"
+msgstr "വിദൂര ലഘുചിത്രങ്ങൾ (ഓരോന്നും 1 MiB)"
+
+msgid "Zoom In"
+msgstr "വലുതാക്കുക"
+
+msgid "Zoom Out"
+msgstr "ചെറുതാക്കുക"
+
+msgid "Reset Zoom"
+msgstr "സൂം പുനഃസജ്ജമാക്കുക"
+
+msgid "Zoom"
+msgstr "സൂം"
+
+msgid "Details Columns…"
+msgstr "വിശദാംശങ്ങളുടെ നിരകൾ…"
+
+msgid "View"
+msgstr "കാഴ്ച"
+
+#, rust-format
+msgid "{count} match"
+msgid_plural "{count} matchs"
+msgstr[0] "{count} പൊരുത്തം"
+msgstr[1] "{count} പൊരുത്തങ്ങൾ"
+
+msgid "Select by Pattern"
+msgstr "പാറ്റേൺ അനുസരിച്ച് തിരഞ്ഞെടുക്കുക"
+
+msgid "_Subtract"
+msgstr "_ഒഴിവാക്കുക"
+
+msgid "_Add"
+msgstr "_ചേർക്കുക"
+
+msgid "_Replace"
+msgstr "_മാറ്റിസ്ഥാപിക്കുക"
+
+msgid "_Pattern"
+msgstr "_പാറ്റേൺ"
+
+msgid "Match the entire displayed name of each visible item. * matches any number of characters and ? matches one. All other characters are literal. Case is ignored unless you turn on Match case."
+msgstr "ദൃശ്യമായ ഓരോ ഇനത്തിന്റെയും പ്രദർശിപ്പിച്ച പേര് മുഴുവനായി പൊരുത്തപ്പെടണം. * എത്ര അക്ഷരങ്ങളുമായും ? ഒരു അക്ഷരവുമായും പൊരുത്തപ്പെടും. മറ്റു ചിഹ്നങ്ങൾ അതേപടി കണക്കാക്കും. ഓപ്ഷൻ പ്രവർത്തനക്ഷമമാക്കിയാൽ മാത്രം വലിയക്ഷരവും ചെറിയക്ഷരവും വേർതിരിക്കും."
+
+msgid "_Match case"
+msgstr "_വലിയക്ഷരവും ചെറിയക്ഷരവും വേർതിരിക്കുക"
+
+msgid "Select"
+msgstr "തിരഞ്ഞെടുക്കുക"
+
+msgid "Select by Pattern…"
+msgstr "പാറ്റേൺ അനുസരിച്ച് തിരഞ്ഞെടുക്കുക…"
+
+msgid "Invert Selection"
+msgstr "തിരഞ്ഞെടുപ്പ് വിപരീതമാക്കുക"
+
+msgid "Shared"
+msgstr "പങ്കിട്ടവ"
+
+msgid "No public folder is configured"
+msgstr "പൊതു ഫോൾഡർ സജ്ജമാക്കിയിട്ടില്ല"
+
+msgid "Favorites"
+msgstr "പ്രിയപ്പെട്ടവ"
+
+msgid "Applications"
+msgstr "ആപ്ലിക്കേഷനുകൾ"
+
+msgid "System applications folder unavailable"
+msgstr "സിസ്റ്റം ആപ്ലിക്കേഷനുകളുടെ ഫോൾഡർ ലഭ്യമല്ല"
+
+msgid "Desktop"
+msgstr "ഡെസ്ക്ടോപ്പ്"
+
+msgid "Documents"
+msgstr "രേഖകൾ"
+
+msgid "Downloads"
+msgstr "ഡൗൺലോഡുകൾ"
+
+msgid "Music"
+msgstr "സംഗീതം"
+
+msgid "Pictures"
+msgstr "ചിത്രങ്ങൾ"
+
+msgid "Movies"
+msgstr "സിനിമകൾ"
+
+msgid "Locations"
+msgstr "സ്ഥാനങ്ങൾ"
+
+msgid "Home"
+msgstr "ഹോം"
+
+msgid "File System"
+msgstr "ഫയൽ സിസ്റ്റം"
+
+msgid "Trash"
+msgstr "ചവറ്റുകുട്ട"
+
+msgid "Tags"
+msgstr "ടാഗുകൾ"
+
+#, rust-format
+msgid "Show items tagged {tag}"
+msgstr "{tag} ടാഗുള്ള ഇനങ്ങൾ കാണിക്കുക"
+
+msgid "All Tags…"
+msgstr "എല്ലാ ടാഗുകളും…"
+
+msgid "Show all tagged items"
+msgstr "ടാഗുള്ള എല്ലാ ഇനങ്ങളും കാണിക്കുക"
+
+msgid "Pin Folder"
+msgstr "ഫോൾഡർ പിൻ ചെയ്യുക"
+
+#, rust-format
+msgid "Bookmarks unavailable. {message}"
+msgstr "ബുക്ക്മാർക്കുകൾ ലഭ്യമല്ല. {message}"
+
+msgid "Rename, reorder or remove bookmark"
+msgstr "ബുക്ക്മാർക്കിന്റെ പേരോ ക്രമമോ മാറ്റുക അല്ലെങ്കിൽ നീക്കം ചെയ്യുക"
+
+#, rust-format
+msgid "Rename, reorder or remove {name}"
+msgstr "{name} എന്നതിന്റെ പേരോ ക്രമമോ മാറ്റുക അല്ലെങ്കിൽ നീക്കം ചെയ്യുക"
+
+msgid "Edit Bookmark"
+msgstr "ബുക്ക്മാർക്ക് തിരുത്തുക"
+
+msgid "Move Up"
+msgstr "മുകളിലേക്ക് നീക്കുക"
+
+msgid "Move Down"
+msgstr "താഴേക്ക് നീക്കുക"
+
+msgid "Rename"
+msgstr "പേര് മാറ്റുക"
+
+msgid "Bookmark name"
+msgstr "ബുക്ക്മാർക്കിന്റെ പേര്"
+
+msgid "Parent Folders"
+msgstr "മാതൃ ഫോൾഡറുകൾ"
+
+msgid "Edit location (Ctrl+L)"
+msgstr "സ്ഥാനം തിരുത്തുക (Ctrl+L)"
+
+msgid "Recents"
+msgstr "സമീപകാല ഇനങ്ങൾ"
+
+msgid "Starred"
+msgstr "നക്ഷത്രമിട്ടവ"
+
+msgid "Recent file history is disabled in desktop settings."
+msgstr "ഡെസ്ക്ടോപ്പ് ക്രമീകരണങ്ങളിൽ സമീപകാല ഫയലുകളുടെ ചരിത്രം പ്രവർത്തനരഹിതമാണ്."
+
+msgid "No recent files"
+msgstr "സമീപകാല ഫയലുകളില്ല"
+
+msgid "No starred files match these filters"
+msgstr "ഈ ഫിൽട്ടറുകളുമായി പൊരുത്തപ്പെടുന്ന നക്ഷത്രമിട്ട ഫയലുകളില്ല"
+
+msgid "No starred files"
+msgstr "നക്ഷത്രമിട്ട ഫയലുകളില്ല"
+
+msgid "Clear Recent History…"
+msgstr "സമീപകാല ചരിത്രം മായ്ക്കുക…"
+
+msgid "Unstar"
+msgstr "നക്ഷത്രം നീക്കുക"

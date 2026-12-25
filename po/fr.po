@@ -1126,3 +1126,266 @@ msgstr "Sélectionnez un élément à étiqueter"
 
 msgid "Manage Tags…"
 msgstr "Gérer les étiquettes…"
+
+msgid "Back"
+msgstr "Précédent"
+
+msgid "Forward"
+msgstr "Suivant"
+
+msgid "descending"
+msgstr "décroissant"
+
+msgid "ascending"
+msgstr "croissant"
+
+msgid "Name"
+msgstr "Nom"
+
+#, rust-format
+msgid "Name, sorted by {title}, {direction}"
+msgstr "Nom, tri par {title}, ordre {direction}"
+
+msgid "Size"
+msgstr "Taille"
+
+msgid "Modified"
+msgstr "Modification"
+
+msgid "Type"
+msgstr "Type"
+
+msgid "Date Deleted"
+msgstr "Date de suppression"
+
+msgid "Original Location"
+msgstr "Emplacement d’origine"
+
+msgid "unavailable"
+msgstr "indisponible"
+
+msgid "Folder"
+msgstr "Dossier"
+
+msgid "Details Columns"
+msgstr "Colonnes de détails"
+
+msgid "Name uses the remaining space. Widths are in pixels."
+msgstr "Le nom occupe l’espace restant. Les largeurs sont en pixels."
+
+msgid "_Width"
+msgstr "_Largeur"
+
+#, rust-format
+msgid "{field} width in pixels"
+msgstr "Largeur de « {field} » en pixels"
+
+msgid "Details"
+msgstr "Détails"
+
+msgid "Compact"
+msgstr "Compact"
+
+msgid "Icons"
+msgstr "Icônes"
+
+msgid "Gallery"
+msgstr "Galerie"
+
+msgid "Refresh Folder"
+msgstr "Actualiser le dossier"
+
+msgid "Toggle Places"
+msgstr "Afficher ou masquer les emplacements"
+
+msgid "Customize This Folder…"
+msgstr "Personnaliser ce dossier…"
+
+msgid "Find a Command…"
+msgstr "Rechercher une commande…"
+
+msgid "Keyboard Shortcuts"
+msgstr "Raccourcis clavier"
+
+msgid "About Odyssey"
+msgstr "À propos d’Odyssey"
+
+msgid "File Thumbnails"
+msgstr "Miniatures des fichiers"
+
+msgid "Clear Thumbnail Cache…"
+msgstr "Vider le cache des miniatures…"
+
+msgid "Remote Thumbnails (1 MiB each)"
+msgstr "Miniatures distantes (1 Mio chacune)"
+
+msgid "Zoom In"
+msgstr "Zoom avant"
+
+msgid "Zoom Out"
+msgstr "Zoom arrière"
+
+msgid "Reset Zoom"
+msgstr "Réinitialiser le zoom"
+
+msgid "Zoom"
+msgstr "Zoom"
+
+msgid "Details Columns…"
+msgstr "Colonnes de détails…"
+
+msgid "View"
+msgstr "Affichage"
+
+#, rust-format
+msgid "{count} match"
+msgid_plural "{count} matchs"
+msgstr[0] "{count} correspondance"
+msgstr[1] "{count} correspondances"
+
+msgid "Select by Pattern"
+msgstr "Sélectionner par motif"
+
+msgid "_Subtract"
+msgstr "_Soustraire"
+
+msgid "_Add"
+msgstr "_Ajouter"
+
+msgid "_Replace"
+msgstr "_Remplacer"
+
+msgid "_Pattern"
+msgstr "_Motif"
+
+msgid "Match the entire displayed name of each visible item. * matches any number of characters and ? matches one. All other characters are literal. Case is ignored unless you turn on Match case."
+msgstr "Le motif doit correspondre à la totalité du nom affiché de chaque élément visible. * représente un nombre quelconque de caractères et ? un seul. Les autres caractères sont pris tels quels. La casse est ignorée sauf si vous activez « Respecter la casse »."
+
+msgid "_Match case"
+msgstr "Respecter la _casse"
+
+msgid "Select"
+msgstr "Sélectionner"
+
+msgid "Select by Pattern…"
+msgstr "Sélectionner par motif…"
+
+msgid "Invert Selection"
+msgstr "Inverser la sélection"
+
+msgid "Shared"
+msgstr "Partagé"
+
+msgid "No public folder is configured"
+msgstr "Aucun dossier public configuré"
+
+msgid "Favorites"
+msgstr "Favoris"
+
+msgid "Applications"
+msgstr "Applications"
+
+msgid "System applications folder unavailable"
+msgstr "Dossier des applications système indisponible"
+
+msgid "Desktop"
+msgstr "Bureau"
+
+msgid "Documents"
+msgstr "Documents"
+
+msgid "Downloads"
+msgstr "Téléchargements"
+
+msgid "Music"
+msgstr "Musique"
+
+msgid "Pictures"
+msgstr "Images"
+
+msgid "Movies"
+msgstr "Films"
+
+msgid "Locations"
+msgstr "Emplacements"
+
+msgid "Home"
+msgstr "Dossier personnel"
+
+msgid "File System"
+msgstr "Système de fichiers"
+
+msgid "Trash"
+msgstr "Corbeille"
+
+msgid "Tags"
+msgstr "Étiquettes"
+
+#, rust-format
+msgid "Show items tagged {tag}"
+msgstr "Afficher les éléments portant l’étiquette « {tag} »"
+
+msgid "All Tags…"
+msgstr "Toutes les étiquettes…"
+
+msgid "Show all tagged items"
+msgstr "Afficher tous les éléments étiquetés"
+
+msgid "Pin Folder"
+msgstr "Épingler le dossier"
+
+#, rust-format
+msgid "Bookmarks unavailable. {message}"
+msgstr "Signets indisponibles. {message}"
+
+msgid "Rename, reorder or remove bookmark"
+msgstr "Renommer, déplacer ou supprimer le signet"
+
+#, rust-format
+msgid "Rename, reorder or remove {name}"
+msgstr "Renommer, déplacer ou supprimer « {name} »"
+
+msgid "Edit Bookmark"
+msgstr "Modifier le signet"
+
+msgid "Move Up"
+msgstr "Monter"
+
+msgid "Move Down"
+msgstr "Descendre"
+
+msgid "Rename"
+msgstr "Renommer"
+
+msgid "Bookmark name"
+msgstr "Nom du signet"
+
+msgid "Parent Folders"
+msgstr "Dossiers parents"
+
+msgid "Edit location (Ctrl+L)"
+msgstr "Modifier l’emplacement (Ctrl+L)"
+
+msgid "Recents"
+msgstr "Récents"
+
+msgid "Starred"
+msgstr "Favoris étoilés"
+
+msgid "Recent file history is disabled in desktop settings."
+msgstr "L’historique des fichiers récents est désactivé dans les paramètres du bureau."
+
+msgid "No recent files"
+msgstr "Aucun fichier récent"
+
+msgid "No starred files match these filters"
+msgstr "Aucun fichier étoilé ne correspond à ces filtres"
+
+msgid "No starred files"
+msgstr "Aucun fichier étoilé"
+
+msgid "Clear Recent History…"
+msgstr "Effacer l’historique récent…"
+
+msgid "Unstar"
+msgstr "Retirer l’étoile"

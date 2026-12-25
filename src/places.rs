@@ -12,6 +12,7 @@ pub(crate) use mounts::MountWatch;
 use std::rc::Rc;
 
 use crate::customize::sidebar_item;
+use crate::i18n::{mark, tr};
 use gtk::{gio, glib, prelude::*};
 use odyssey_core::backend::Backend;
 
@@ -121,61 +122,74 @@ pub(super) fn sidebar(
             &menu,
             directory,
             &top,
-            ("shared", "Shared"),
+            ("shared", mark("Shared")),
             "finder-shared",
             public,
-            Some("No public folder is configured"),
+            Some(mark("No public folder is configured")),
         );
     } else {
         top.append(
             &menu,
             "shared",
-            unavailable("Shared", "finder-shared", "No public folder is configured"),
+            unavailable(
+                &tr("Shared"),
+                "finder-shared",
+                &tr("No public folder is configured"),
+            ),
         );
     }
 
-    let favorites = Section::new(&menu, "Favorites");
+    let favorites = Section::new(&menu, &tr("Favorites"));
     checked_folder(
         &menu,
         directory,
         &favorites,
-        ("applications", "Applications"),
+        ("applications", mark("Applications")),
         "finder-applications",
         "/usr/share/applications".into(),
-        Some("System applications folder unavailable"),
+        Some(mark("System applications folder unavailable")),
     );
     for (kind, key, folder, icon) in [
-        (Desktop, "desktop", "Desktop", "user-desktop-symbolic"),
+        (Desktop, "desktop", mark("Desktop"), "user-desktop-symbolic"),
         (
             Documents,
             "documents",
-            "Documents",
+            mark("Documents"),
             "folder-documents-symbolic",
         ),
         (
             Downloads,
             "downloads",
-            "Downloads",
+            mark("Downloads"),
             "folder-download-symbolic",
         ),
         (Videos, "movies", "Videos", "folder-videos-symbolic"),
-        (Music, "music", "Music", "folder-music-symbolic"),
-        (Pictures, "pictures", "Pictures", "folder-pictures-symbolic"),
+        (Music, "music", mark("Music"), "folder-music-symbolic"),
+        (
+            Pictures,
+            "pictures",
+            mark("Pictures"),
+            "folder-pictures-symbolic",
+        ),
     ] {
         let path = glib::user_special_dir(kind).unwrap_or_else(|| home.join(folder));
         if path.is_absolute() && seen.insert(path.clone()) {
-            let label = if kind == Videos { "Movies" } else { folder };
+            let label = if kind == Videos {
+                mark("Movies")
+            } else {
+                folder
+            };
             checked_folder(&menu, directory, &favorites, (key, label), icon, path, None);
         }
     }
     favorites.append(&menu, "starred", library::Place::Starred.button(directory));
-    let locations = Section::new(&menu, "Locations");
+    let locations = Section::new(&menu, &tr("Locations"));
     locations.append(
         &menu,
         "home",
         folder_button(
             directory,
-            "Home",
+            &tr("Home"),
             "user-home-symbolic",
             gio::File::for_path(home),
         ),
@@ -185,12 +199,12 @@ pub(super) fn sidebar(
         "filesystem",
         folder_button(
             directory,
-            "File System",
+            &tr("File System"),
             "drive-harddisk-symbolic",
             gio::File::for_path("/"),
         ),
     );
-    let trash = place_button("Trash", "user-trash-symbolic");
+    let trash = place_button(&tr("Trash"), "user-trash-symbolic");
     trash_indicator::watch(&trash);
     crate::trash_ui::install_drop(&trash, jobs);
     trash.connect_clicked(glib::clone!(
@@ -215,7 +229,7 @@ pub(super) fn sidebar(
 
     bookmarks::install(&menu, location);
 
-    let tags = section_label("Tags");
+    let tags = section_label(&tr("Tags"));
     sidebar_item(&tags, "tags");
     menu.append(&tags);
     refresh_tags(&menu);
@@ -264,9 +278,9 @@ fn checked_folder(
             move |result| {
                 let button =
                     if result.is_ok_and(|info| info.file_type() == gio::FileType::Directory) {
-                        Some(folder_button(&directory, label, icon, file))
+                        Some(folder_button(&directory, &tr(label), icon, file))
                     } else {
-                        missing.map(|message| unavailable(label, icon, message))
+                        missing.map(|message| unavailable(&tr(label), icon, &tr(message)))
                     };
                 if let Some(button) = button {
                     section.register(key, &button);
@@ -346,15 +360,17 @@ fn refresh_tags(menu: &gtk::Box) {
         let dot = library::tag_ui::dot(tag.color);
         let button = sidebar_button(&tag.name, &dot);
         button.set_widget_name("odyssey-tag-link");
-        button.set_tooltip_text(Some(&format!("Show items tagged {}", tag.name)));
+        button.set_tooltip_text(Some(
+            &tr("Show items tagged {tag}").replace("{tag}", &tag.name),
+        ));
         button.set_action_target_value(Some(&tag.name.to_variant()));
         button.set_action_name(Some("win.starred-tag"));
         sidebar_item(&button, "tags");
         menu.append(&button);
     }
-    let all = place_button("All Tags…", "finder-tags");
+    let all = place_button(&tr("All Tags…"), "finder-tags");
     all.set_widget_name("odyssey-tag-link");
-    all.set_tooltip_text(Some("Show all tagged items"));
+    all.set_tooltip_text(Some(&tr("Show all tagged items")));
     all.set_action_target_value(Some(&"".to_variant()));
     all.set_action_name(Some("win.starred-tag"));
     sidebar_item(&all, "tags");

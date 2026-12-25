@@ -18,7 +18,11 @@ use super::{
     fields::{self, Widths},
     show_sort_order,
 };
-use crate::{Directory, context_menu::FileMenu, i18n::tr};
+use crate::{
+    Directory,
+    context_menu::FileMenu,
+    i18n::{mark, tr},
+};
 
 const ICON_SIZES: [i32; 7] = [12, 16, 20, 24, 32, 48, 64];
 const MIN: i8 = -1;
@@ -43,10 +47,10 @@ impl Mode {
     // The stable v1 preference key is also the menu's action target.
     const fn definition(self) -> (&'static str, &'static str) {
         match self {
-            Self::Details => ("details", "Details"),
-            Self::Compact => ("compact", "Compact"),
-            Self::Icons => ("icons", "Icons"),
-            Self::Gallery => ("gallery", "Gallery"),
+            Self::Details => ("details", mark("Details")),
+            Self::Compact => ("compact", mark("Compact")),
+            Self::Icons => ("icons", mark("Icons")),
+            Self::Gallery => ("gallery", mark("Gallery")),
         }
     }
 
@@ -62,7 +66,7 @@ impl Mode {
         let menu = gio::Menu::new();
         for mode in Self::ALL {
             let (key, label) = mode.definition();
-            let item = gio::MenuItem::new(Some(label), None);
+            let item = gio::MenuItem::new(Some(&tr(label)), None);
             item.set_action_and_target_value(Some("win.view"), Some(&key.to_variant()));
             menu.append_item(&item);
         }
@@ -152,12 +156,15 @@ pub(crate) struct View {
 
 fn navigation_menu() -> gio::Menu {
     let navigation = gio::Menu::new();
-    navigation.append(Some("Refresh Folder"), Some("win.refresh"));
-    navigation.append(Some("Toggle Places"), Some("win.toggle-places"));
+    navigation.append(Some(&tr("Refresh Folder")), Some("win.refresh"));
+    navigation.append(Some(&tr("Toggle Places")), Some("win.toggle-places"));
     navigation.append(Some(&tr("Folder Tree")), Some("win.folder-tree"));
     navigation.append(Some(&tr("Show Status Bar")), Some("app.show-status-bar"));
     navigation.append(Some(&tr("Appearance…")), Some("win.appearance"));
-    navigation.append(Some("Customize This Folder…"), Some("win.customize-folder"));
+    navigation.append(
+        Some(&tr("Customize This Folder…")),
+        Some("win.customize-folder"),
+    );
     navigation.append(
         Some(&tr("Customize Toolbar…")),
         Some("win.customize-toolbar"),
@@ -172,9 +179,9 @@ fn navigation_menu() -> gio::Menu {
         Some(&tr("Desktop Integration…")),
         Some("win.desktop-integration"),
     );
-    tools.append(Some("Find a Command…"), Some("win.commands"));
-    tools.append(Some("Keyboard Shortcuts"), Some("win.shortcut-guide"));
-    tools.append(Some("About Odyssey"), Some("win.support"));
+    tools.append(Some(&tr("Find a Command…")), Some("win.commands"));
+    tools.append(Some(&tr("Keyboard Shortcuts")), Some("win.shortcut-guide"));
+    tools.append(Some(&tr("About Odyssey")), Some("win.support"));
     navigation.append_submenu(Some("Odyssey"), &tools);
     navigation
 }
@@ -212,14 +219,14 @@ impl View {
         let (headings, name) = column_headings(directory);
         let menu = gio::Menu::new();
         menu.append_section(None, &Mode::menu());
-        menu.append(Some("Icon Layout…"), Some("win.icon-layout"));
-        menu.append(Some("File Thumbnails"), Some("win.thumbnails"));
+        menu.append(Some(&tr("Icon Layout…")), Some("win.icon-layout"));
+        menu.append(Some(&tr("File Thumbnails")), Some("win.thumbnails"));
         menu.append(
-            Some("Clear Thumbnail Cache…"),
+            Some(&tr("Clear Thumbnail Cache…")),
             Some("win.clear-thumbnail-cache"),
         );
         menu.append(
-            Some("Remote Thumbnails (1 MiB each)"),
+            Some(&tr("Remote Thumbnails (1 MiB each)")),
             Some("win.remote-thumbnails"),
         );
         let view = Rc::new(Self {
@@ -321,8 +328,8 @@ impl View {
             glib::spawn_future_local(async move {
                 let dialog=gtk::MessageDialog::builder().transient_for(&parent).modal(true).destroy_with_parent(true)
                     .text("Clear Odyssey’s saved thumbnails?").secondary_text("Only Odyssey’s disk cache will be removed. Original files are unchanged.").build();
-                dialog.add_button("Cancel",gtk::ResponseType::Cancel);
-                dialog.add_button("Clear",gtk::ResponseType::Accept);
+                dialog.add_button(&tr("Cancel"),gtk::ResponseType::Cancel);
+                dialog.add_button(&tr("Clear"),gtk::ResponseType::Accept);
                 let response=dialog.run_future().await;dialog.close();
                 if response==gtk::ResponseType::Accept && let Err(e)=crate::inspect::clear_thumbnail_cache().await{
                     crate::places::library::tag_ui::alert(&parent,&format!("Could not clear thumbnails: {e}"));
@@ -485,19 +492,19 @@ impl View {
         for (action, label, step, shortcuts) in [
             (
                 &larger,
-                "Zoom In",
+                tr("Zoom In"),
                 1,
                 &["<Control>plus", "<Control>equal", "<Control>KP_Add"][..],
             ),
             (
                 &smaller,
-                "Zoom Out",
+                tr("Zoom Out"),
                 -1,
                 &["<Control>minus", "<Control>KP_Subtract"][..],
             ),
             (
                 &reset,
-                "Reset Zoom",
+                tr("Reset Zoom"),
                 0,
                 &["<Control>0", "<Control>KP_0"][..],
             ),
@@ -511,10 +518,10 @@ impl View {
             ));
             actions.add_action(action);
             let name = format!("win.{}", action.name());
-            zoom.append(Some(label), Some(&name));
+            zoom.append(Some(&label), Some(&name));
             app.set_accels_for_action(&name, shortcuts);
         }
-        self.menu.append_submenu(Some("Zoom"), &zoom);
+        self.menu.append_submenu(Some(&tr("Zoom")), &zoom);
         preferences::install(self, app, actions, body, move |layout| {
             restore(layout, true)
         });
@@ -542,8 +549,8 @@ impl View {
         ));
         actions.add_action(&columns);
         self.menu
-            .append(Some("Details Columns…"), Some("win.columns"));
-        let button = crate::icon_menu("View", "finder-group", "view-sort-ascending-symbolic");
+            .append(Some(&tr("Details Columns…")), Some("win.columns"));
+        let button = crate::icon_menu(&tr("View"), "finder-group", "view-sort-ascending-symbolic");
         // The app-wide status toggle also belongs in count-only views.
         // Keep folder-specific actions out of their menu.
         let menu = self.menu.clone();
