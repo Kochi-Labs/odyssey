@@ -2,6 +2,10 @@
 
 Odyssey is a native Linux file explorer written in Rust with GTK4. It lists folders first, lets you sort by name, size or modification time, and opens files with your desktop’s default application.
 
+**Preview development** · [Try a safe workflow](docs/preview.md) · [Report a vulnerability privately](SECURITY.md) · [Release status](docs/release-checklist.md)
+
+Keep your current file manager and use disposable copies. Odyssey has no stable release yet. Build instructions below are intended for development and evaluation.
+
 ## Odyssey vs. Dolphin, Nautilus, Thunar and Nemo
 
 Each time measures launch until the app reports the full file count on a running desktop. **The count signals differ.** They can appear at different stages of sorting and painting, so these timings do not establish a speed ranking.
@@ -62,6 +66,8 @@ For a system package, run `odyssey --restore-desktop` as each user who enabled i
 ### Build Linux packages
 
 Native package builds use the default feature set unless you set `ODYSSEY_PACKAGE_PROFILE=full`. For example, `ODYSSEY_PACKAGE_PROFILE=full scripts/package-linux.sh rpm` enables SQLite and the GTK4 VTE terminal. Install the matching runtime libraries on the target. Check `odyssey --diagnostics` to see what was compiled. The Flatpak script supports the default profile only. See the [qualification report](docs/qualification-2026-12-22.md) for measured workloads and remaining release gates.
+
+Native prerelease versions use a tilde before the preview identifier. Preview Flatpaks use the beta branch. Both packaging entry points refuse to replace existing artifacts. Give each profile a fresh output directory. See the [Fedora preview rehearsal](docs/preview-process.md) for preparing and checking a local review kit.
 
 For default-profile packages, run `cargo run --locked --example package-linux -- rpm` (or replace `rpm` with `deb` or `flatpak`).
 

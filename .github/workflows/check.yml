@@ -65,6 +65,8 @@ jobs:
         run: cargo +stable test --locked --example desktop-release --example desktop-install --example package-linux
       - name: Reject incomplete or regressed benchmark and study evidence
         run: cargo +stable test --locked --example compare-launch --example quality-gate
+      - name: Check preview manifest integrity and rejection paths
+        run: scripts/test-preview-kit.sh
       - name: Check performance runner exit codes and result preservation
         run: scripts/test-screen-performance.sh
       - name: Test cold and warm desktop activation in an isolated session

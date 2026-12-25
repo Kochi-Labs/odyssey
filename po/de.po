@@ -1237,7 +1237,7 @@ msgstr "Ansicht"
 
 #, rust-format
 msgid "{count} match"
-msgid_plural "{count} matchs"
+msgid_plural "{count} matches"
 msgstr[0] "{count} Treffer"
 msgstr[1] "{count} Treffer"
 

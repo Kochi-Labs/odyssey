@@ -105,6 +105,33 @@ impl Build<'_> {
     fn stage(&self, dest: &Path, target: &str) -> Result<()> {
         // Ask Cargo for the actual path, including any configured target directory.
         let mut build = self.command(env!("CARGO"));
+        // Panic locations survive symbol stripping, including registry paths.
+        // Apply remapping to the packaged binary and its dependencies only.
+        let home = env::var("HOME")?;
+        let mut flags = env::var("CARGO_ENCODED_RUSTFLAGS").unwrap_or_else(|_| {
+            env::var("RUSTFLAGS")
+                .unwrap_or_default()
+                .split_ascii_whitespace()
+                .collect::<Vec<_>>()
+                .join("\x1f")
+        });
+        for (from, to) in [
+            (home.clone(), "/build"),
+            (
+                env::var("CARGO_HOME").unwrap_or_else(|_| format!("{home}/.cargo")),
+                "/cargo",
+            ),
+            (env!("CARGO_MANIFEST_DIR").to_owned(), "/src/odyssey"),
+        ] {
+            if from.is_empty() || from.contains(['=', '\x1f']) {
+                return Err("Unsupported build path for source remapping".into());
+            }
+            if !flags.is_empty() {
+                flags.push('\x1f');
+            }
+            flags.push_str(&format!("--remap-path-prefix={from}={to}"));
+        }
+        build.env("CARGO_ENCODED_RUSTFLAGS", flags);
         build.args([
             "build",
             "--release",
@@ -220,7 +247,7 @@ impl Build<'_> {
 
     fn rpm(&self, root: &Path) -> Result<()> {
         let mut rpm = self.command("rpmbuild");
-        rpm.arg("-bb");
+        rpm.args(["-bb", "--define", "_buildhost odyssey-builder"]);
         for (name, path) in [
             ("_tmppath", self.work),
             ("_topdir", &self.work.join("rpm")),

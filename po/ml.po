@@ -1239,7 +1239,7 @@ msgstr "കാഴ്ച"
 
 #, rust-format
 msgid "{count} match"
-msgid_plural "{count} matchs"
+msgid_plural "{count} matches"
 msgstr[0] "{count} പൊരുത്തം"
 msgstr[1] "{count} പൊരുത്തങ്ങൾ"
 

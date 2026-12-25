@@ -58,9 +58,16 @@ if [[ ${1:-} == --update ]]; then
     exit
 fi
 diff -u po/odyssey.pot "$tmp/template"
+# msgcmp keys plural pairs by their singular alone. Compare both source forms.
+plural_keys() {
+    msgcat --no-wrap --sort-output "$1" | sed -n '/^msgid /h; /^msgid_plural /{H;x;p;}'
+}
+plural_keys po/odyssey.pot > "$tmp/template.plurals"
 while read -r lang; do
     msgfmt --check --check-accelerators=_ --statistics -o "$tmp/$lang.mo" "po/$lang.po"
     msgcmp --no-fuzzy-matching "po/$lang.po" po/odyssey.pot
+    plural_keys "po/$lang.po" > "$tmp/$lang.plurals"
+    diff -u "$tmp/template.plurals" "$tmp/$lang.plurals"
 done < po/LINGUAS
 
 # Runtime substitutions require exact named tokens, even if a translator
