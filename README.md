@@ -655,7 +655,7 @@ Ten alternating pairs per size compared the local pre-archive snapshot at `55ba9
 | 1,000 | 168.70 → 162.75 ms | 337.60 ms | 135 → 120 ms | 57.34 → 57.81 MiB |
 | 100,000 | 139.65 → 145.35 ms | 204.60 ms | 155 → 150 ms | 58.95 → 59.58 MiB |
 
-The first build exceeded the existing RAM tolerance. Grouping archive functions in the release executable reduced the paired 100,000-file RSS difference from 1.38 to 0.63 MiB. Both sizes then passed the existing launch, navigation, CPU and RSS checks, including the 700 ms ceiling for every launch. The extra codecs and UI increased the stripped executable from 4.13 to 6.85 MiB. The grouping applies to x86-64 GNU/Linux release builds. Set `ODYSSEY_DEFAULT_LAYOUT=1` at build time for linkers without GNU linker script support.
+The first build exceeded the existing RAM tolerance. Grouping archive functions in the release executable reduced the paired 100,000-file RSS difference from 1.38 to 0.63 MiB. Both sizes then passed the existing launch, navigation, CPU and RSS checks, including the 700 ms ceiling for every launch. The extra codecs and UI increased the stripped executable from 4.13 to 6.85 MiB. On x86-64 GNU/Linux, the Rust [build script](build.rs) groups archive code and other optional tools onto separate pages in release builds. The system can load these pages on demand. Set `ODYSSEY_DEFAULT_LAYOUT=1` at build time for linkers without GNU linker script support.
 
 #### Reproducing archive measurements
 
@@ -697,6 +697,8 @@ For a network filesystem mounted as a local path, Odyssey starts folder monitori
 
 When a folder starts with names in order and the rest are in reverse order, Odyssey checks that the two parts fit together. If they do, it reverses the second part in place without allocating another list.
 
+The sidebar reserves folder positions in Rust while checks run independently. A missing shortcut needs no temporary GTK widget. The selection total and folder calculator appear on first selection. Offscreen list rows keep accessible filenames, and only rows promoted to show icons need handlers to cancel metadata reads.
+
 Folder scans use up to four Rust workers. They start on demand and retire after 15 seconds without work. If a scan cannot start or a worker fails, press **F5** to reopen the folder and restart monitoring. A remote folder keeps its previous rows with a warning that the listing may be stale.
 
 After a local folder opens, Odyssey batches creates, deletes, and renames. It looks up the affected names, sorts the replacements, and merges them with the existing list in memory. A large batch, an ambiguous event, or a change to the folder’s hidden-file rules triggers a fresh scan.
@@ -718,6 +720,15 @@ The same binary completed **10,000 consecutive launches with zero failures** on 
 Both smaller folders missed the 50 MiB RSS goal. The 10 ms CPU counter resolution and run-to-run timing variation limit conclusions about small differences. These AC results apply to that build only.
 
 ### Battery screening
+
+After [PR #275](https://github.com/Kochi-Labs/odyssey/pull/275), the GTK startup changes reduced resident RAM in both workloads. **Total CPU and RAM still exceed 150 ms and 50 MiB.** The results below compare `116045d` with `9a2ef37` on battery. Each number is the median of ten fresh launches per build and folder size across two runs.
+
+- **1,000 files** reached the sorted count in 207.25 ms, up from 195.40 ms. CPU through the count rose from 170 to 185 ms and cumulative CPU four seconds later rose from 180 to 190 ms. RSS fell from 62.49 to 62.07 MiB.
+- **100,000 files** reached the count in 185.80 ms, down from 204.15 ms. CPU through the count fell from 235 to 220 ms and cumulative CPU fell from 235 to 230 ms. RSS fell from 63.95 to 63.26 MiB.
+
+The small-folder slowdown crossed the regression threshold in the first run. It did not repeat in the second run or in a separate 120-launch speed check. The results do not establish that launch speed is preserved. See [individual runs, GTK memory measurements and raw data](docs/benchmarks/2026-12-23-gtk.md).
+
+#### Previous comparison after PR #274
 
 On battery, Odyssey used **245 ms of total CPU and 64.62 MiB of RAM** at 100,000 files. Both exceed the goals of under 150 ms and under 50 MiB. The results below are medians from six alternating pairs of fresh launches per folder size, comparing the [merge of #274](https://github.com/Kochi-Labs/odyssey/pull/274) with `71a9bb8` on the same discharging laptop.
 

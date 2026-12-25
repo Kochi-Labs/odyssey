@@ -133,7 +133,7 @@ struct Columns {
     widths: Cell<Widths>,
     initial_icon_rows: Cell<u32>,
     item: glib::WeakRef<gtk::ListItem>,
-    query: Rc<RowQuery>,
+    query: RowQuery,
     details_dirty: Rc<Cell<bool>>,
 }
 
@@ -154,7 +154,7 @@ impl Columns {
             widths: Cell::new(Widths::NONE),
             initial_icon_rows: Cell::new(0),
             item: item.downgrade(),
-            query: Rc::default(),
+            query: RowQuery::default(),
             details_dirty,
         }
     }
@@ -314,7 +314,7 @@ impl Columns {
         self.details_dirty.set(true);
     }
 
-    fn ensure_icon(&self, item: &gtk::ListItem, name: &str) -> &gtk::Image {
+    fn ensure_icon(self: &Rc<Self>, item: &gtk::ListItem, name: &str) -> &gtk::Image {
         // GTK binds a large buffer of offscreen names. Wait until the row
         // needs an icon before enabling tooltip tracking and copying text.
         // Rebinding an existing icon must also replace any Trash tooltip.
@@ -326,6 +326,13 @@ impl Columns {
                 .pixel_size(self.name.height_request())
                 .build();
             let row = self.ensure_row(item);
+            // Only promoted rows can start metadata reads. Install this once,
+            // after reparenting the label, and keep it across row recycling.
+            self.name.connect_unmap(glib::clone!(
+                #[weak(rename_to = columns)]
+                self,
+                move |_| columns.query.cancel()
+            ));
             self.name.set_margin_start(0);
             self.name.set_height_request(-1);
             row.prepend(&icon);
@@ -663,6 +670,12 @@ struct RowQuery {
     requests: Cell<usize>,
 }
 
+impl Drop for RowQuery {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
 impl RowQuery {
     fn cancel(&self) {
         if let Some(previous) = self.request.take() {
@@ -671,7 +684,7 @@ impl RowQuery {
     }
 
     fn load(
-        self: &Rc<Self>,
+        &self,
         list: &gtk::ListView,
         columns: &Rc<Columns>,
         reads: &Rc<DetailReads>,
@@ -772,7 +785,6 @@ impl RowQuery {
         };
         let request = gio::Cancellable::new();
         self.request.replace(Some(request.clone()));
-        let state = self.clone();
         // The stored name is an opaque key. Show the original location for
         // visible Trash rows so identical display names can be distinguished.
         let in_trash = file.has_uri_scheme("trash");
@@ -808,10 +820,10 @@ impl RowQuery {
                 if request.is_cancelled() {
                     return;
                 }
-                state.request.take();
+                columns.query.request.take();
                 // A failed read must not retry on every scroll. A fresh
                 // binding (including refresh) permits another attempt.
-                state.finished.set(true);
+                columns.query.finished.set(true);
                 if let Ok(details) = result {
                     if let Some((reads, _, _, listed)) = remote {
                         // A partial response must not erase values that
@@ -898,14 +910,8 @@ pub(super) fn entry_rows(view: &Rc<View>) -> gtk::SignalListItemFactory {
         view.track(&columns);
         columns.name.add_css_class("odyssey-file-name");
         item.set_child(Some(&columns.name));
-        let query = columns.query.clone();
         let dirty = view.details_dirty.clone();
         columns.name.connect_map(move |_| dirty.set(true));
-        columns.name.connect_unmap(glib::clone!(
-            #[strong]
-            query,
-            move |_| query.cancel()
-        ));
         item.connect_item_notify(move |item| columns.bind_item(item));
     });
     factory
@@ -914,6 +920,21 @@ pub(super) fn entry_rows(view: &Rc<View>) -> gtk::SignalListItemFactory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dropping_a_recycled_row_cancels_its_current_read() {
+        let query = RowQuery::default();
+        let first = gio::Cancellable::new();
+        query.request.replace(Some(first.clone()));
+        query.cancel();
+        assert!(first.is_cancelled());
+
+        let next = gio::Cancellable::new();
+        query.request.replace(Some(next.clone()));
+        assert!(!next.is_cancelled());
+        drop(query);
+        assert!(next.is_cancelled());
+    }
 
     #[test]
     #[ignore = "requires GTK and a private session bus"]

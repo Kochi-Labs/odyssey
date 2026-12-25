@@ -306,6 +306,9 @@ msgstr ""
 msgid "Checking space…"
 msgstr ""
 
+msgid "Include folder contents"
+msgstr ""
+
 msgid "Calculating…"
 msgstr ""
 
@@ -314,9 +317,6 @@ msgid "Regular files counted: {files}. Total bytes: {bytes}."
 msgstr ""
 
 msgid "Read only"
-msgstr ""
-
-msgid "Include folder contents"
 msgstr ""
 
 #, rust-format
