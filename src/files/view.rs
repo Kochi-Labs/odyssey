@@ -1185,8 +1185,19 @@ mod tests {
                     });
                     let row = rows().bound_row(pos).unwrap();
                     let label = find(&row, &|l: &gtk::Label| l.text() == expected).unwrap();
+                    assert_eq!(
+                        model.is_selected(pos),
+                        selected,
+                        "model selection for {expected}"
+                    );
+                    assert_eq!(
+                        row.state_flags().contains(gtk::StateFlags::SELECTED),
+                        selected,
+                        "visible selection for {expected}"
+                    );
                     crate::accessibility::assert_file_row(&row, &label, selected);
                 };
+                check(0, "a.txt", false);
                 model.select_item(0, true);
                 check(0, "a.txt", true);
                 assert!(rows().bound_row(0).unwrap().grab_focus());

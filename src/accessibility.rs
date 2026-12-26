@@ -161,9 +161,18 @@ pub(crate) fn assert_action_context(button: &gtk::Button, title: &gtk::Label, de
 // Keep its name tied to the recycled filename, independent of neighbouring
 // metadata, badges and group headings.
 pub(crate) fn file_row(row: &gtk::Widget, name: &gtk::Label) {
-    // SAFETY: Both widgets implement GtkAccessible. LABELLED_BY takes a
-    // NULL-terminated list of accessible pointers, then -1 ends the call.
+    // GTK 4.14 can leave SELECTED undefined until the first selection
+    // change. Seed it when the row is named, including initially unselected
+    // rows. GTK owns subsequent selection changes.
+    // SAFETY: Both widgets implement GtkAccessible. SELECTED takes a C int
+    // and LABELLED_BY takes a NULL-terminated list. Both end with -1.
     unsafe {
+        gtk_accessible_update_state(
+            row.as_ptr().cast(),
+            gtk::ffi::GTK_ACCESSIBLE_STATE_SELECTED,
+            i32::from(row.state_flags().contains(gtk::StateFlags::SELECTED)),
+            -1i32,
+        );
         gtk_accessible_update_relation(
             row.as_ptr().cast(),
             gtk::ffi::GTK_ACCESSIBLE_RELATION_LABELLED_BY,
