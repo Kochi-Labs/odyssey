@@ -19,7 +19,8 @@ export XDG_RUNTIME_DIR=$runtime
 # --all-targets includes the examples already opted into cargo test. A
 # separate --examples pass used to run those harnesses a second time.
 echo "[$1] workspace and examples"
-xvfb-run -n "$((100 + $$ % 500))" -a -s '-screen 0 1600x1000x24' \
+# Keep the private server alive between short-lived GTK processes.
+xvfb-run -n "$((100 + $$ % 500))" -a -s '-noreset -screen 0 1600x1000x24' \
     dbus-run-session -- cargo test --locked --workspace --all-targets "${opts[@]}" \
     -- --include-ignored --test-threads=1
 
