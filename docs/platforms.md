@@ -1,10 +1,10 @@
 # Odyssey desktop builds
 
-These unsigned x86-64 builds are for testing with disposable copies of files. Keep your current file manager and backups. Choose the file for your system in the [download table](../README.md#download) and compare its SHA-256 with the [release checksums](https://github.com/Kochi-Labs/odyssey/releases/download/v1.0.0-rc.2/SHA256SUMS). On Windows use `Get-FileHash -Algorithm SHA256`. On Linux use `sha256sum`.
+These unsigned x86-64 builds are for testing with disposable copies of files. Keep your current file manager and backups. Choose the file for your system in the [download table](../README.md#download) and compare its SHA-256 with the [release checksums](https://github.com/Kochi-Labs/odyssey/releases/download/v1.0.0-rc.3/SHA256SUMS). On Windows use `Get-FileHash -Algorithm SHA256`. On Linux use `sha256sum`.
 
 ## Windows
 
-The [Windows workflow](https://github.com/Kochi-Labs/odyssey/actions/workflows/windows.yml) produces a portable executable. Open `odyssey-1.0.0-rc.2-windows-x86_64.exe` without administrator privileges. It starts in your profile folder. You can also supply a folder path as the first argument.
+The [Windows workflow](https://github.com/Kochi-Labs/odyssey/actions/workflows/windows.yml) produces a portable executable. Open `odyssey-1.0.0-rc.3-windows-x86_64.exe` without administrator privileges. It starts in your profile folder. You can also supply a folder path as the first argument.
 
 This edition embeds Windows Shell views in a native Rust window. System settings and installed Shell extensions provide thumbnails, drag and drop, context menus and file operations. Windows handles transfers and deletion. The Linux app's custom folder styles, tags, archive browser, transfer recovery, index and embedded terminal are unavailable in this edition.
 
@@ -33,18 +33,18 @@ The [native Linux workflow](https://github.com/Kochi-Labs/odyssey/actions/workfl
 On Arch Linux, run this command from the folder containing the downloaded package.
 
 ```sh
-sudo pacman -U ./odyssey-1.0.0rc2-1-x86_64.pkg.tar.zst
+sudo pacman -U ./odyssey-1.0.0rc3-1-x86_64.pkg.tar.zst
 ```
 
 For other Linux packages, use only the command for your system in the download directory.
 
 | System | Install |
 | --- | --- |
-| Linux Mint 22 | `sudo apt install ./odyssey-1.0.0-rc.2-linuxmint22-amd64.deb` |
-| Ubuntu 24.04 | `sudo apt install ./odyssey-1.0.0-rc.2-ubuntu2404-amd64.deb` |
-| Debian 13 | `sudo apt install ./odyssey-1.0.0-rc.2-debian13-amd64.deb` |
-| Fedora 44 | `sudo dnf install ./odyssey-1.0.0-rc.2-fedora44-x86_64.rpm` |
-| Linux with GNOME Platform 50 | `flatpak install --user ./odyssey-1.0.0-rc.2-x86_64.flatpak` |
+| Linux Mint 22 | `sudo apt install ./odyssey-1.0.0-rc.3-linuxmint22-amd64.deb` |
+| Ubuntu 24.04 | `sudo apt install ./odyssey-1.0.0-rc.3-ubuntu2404-amd64.deb` |
+| Debian 13 | `sudo apt install ./odyssey-1.0.0-rc.3-debian13-amd64.deb` |
+| Fedora 44 | `sudo dnf install ./odyssey-1.0.0-rc.3-fedora44-x86_64.rpm` |
+| Linux with GNOME Platform 50 | `flatpak install --user ./odyssey-1.0.0-rc.3-x86_64.flatpak` |
 
 The Flatpak requires GNOME Platform 50 and uses the beta branch. Start it with `flatpak run io.github.kochi_labs.Odyssey//beta`.
 

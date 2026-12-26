@@ -1,6 +1,6 @@
 [package]
 name = "odyssey-windows"
-version = "1.0.0-rc.2"
+version = "1.0.0-rc.3"
 edition = "2024"
 license = "GPL-3.0-only"
 description = "Odyssey file manager for Windows"
