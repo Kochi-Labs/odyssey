@@ -221,8 +221,8 @@ fn exercise(
     let (attempts, _) = attempt("", "other", fingerprint.clone(), Some(&password));
     assert!(attempts > 0);
     check_local();
-    let check_listing = || {
-        assert!(!error.is_visible());
+    let check_listing = |phase: &str| {
+        assert!(!error.is_visible(), "{scheme} {phase}: {}", error.text());
         assert!(directory.file().unwrap().has_uri_scheme(scheme));
         wait_for(|| directory.is_ready() && directory.n_items() == 3);
         assert!(
@@ -231,7 +231,7 @@ fn exercise(
         );
     };
     assert!(request("", Some(&password)) > 0);
-    check_listing();
+    check_listing("initial listing");
     if scheme == "sftp" {
         crate::file_manager::tests::check_remote_launches(&directory.file().unwrap());
     } else {
@@ -303,15 +303,26 @@ fn exercise(
     assert!(error.is_visible());
     check_local();
     let _restarted = start(&mut command);
-    // The SFTP backend tears down the lost mount asynchronously.
-    for _ in 0..10 {
+    // The old SFTP backend can finish disconnecting after the new prompt.
+    // Rehearse Retry only for the two connection diagnostics seen during
+    // teardown. Never retry a sign-in, host identity or permission error.
+    for n in 1..=10 {
         request("", Some(&password));
-        if !error.is_visible() || !error.text().contains("Backend currently unmounting") {
+        if !error.is_visible() {
+            break;
+        }
+        check_local();
+        let message = error.text();
+        if scheme != "sftp"
+            || n == 10
+            || !(message.starts_with("Backend currently unmounting")
+                || message.starts_with("Could not open this location."))
+        {
             break;
         }
         glib::MainContext::default().block_on(glib::timeout_future(Duration::from_millis(200)));
     }
-    check_listing();
+    check_listing("reconnected listing");
 }
 
 fn fixture(
