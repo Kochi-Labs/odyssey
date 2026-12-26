@@ -9,12 +9,13 @@ fn desktop_files(target: &str) -> Vec<(String, String)> {
     } else {
         r#""/usr/bin/odyssey""#
     };
+    let mut launcher = include_str!("../../data/io.github.kochi_labs.Odyssey.desktop")
+        .replace("Exec=odyssey ", &format!("Exec={command} "));
+    if target == "arch" {
+        launcher = launcher.replace("DBusActivatable=true", "DBusActivatable=false");
+    }
     let mut files = vec![
-        (
-            format!("applications/{HANDLER}"),
-            include_str!("../../data/io.github.kochi_labs.Odyssey.desktop")
-                .replace("Exec=odyssey ", &format!("Exec={command} ")),
-        ),
+        (format!("applications/{HANDLER}"), launcher),
         (
             format!("dbus-1/services/{APP}.service"),
             include_str!("../../data/io.github.kochi_labs.Odyssey.service.in")
@@ -115,7 +116,7 @@ mod tests {
 
     #[test]
     fn checks_native_and_portable_installations_without_running_them() -> Result<()> {
-        for target in ["fedora-rpm", "flatpak", "appimage"] {
+        for target in ["fedora-rpm", "arch", "flatpak", "appimage"] {
             let temp = tempfile::tempdir()?;
             let binary = temp.path().join("bin/odyssey");
             let share = temp.path().join("share");

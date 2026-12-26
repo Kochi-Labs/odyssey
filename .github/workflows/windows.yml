@@ -1,0 +1,41 @@
+name: Windows application
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'crates/odyssey-windows/**'
+      - 'scripts/package-windows.ps1'
+      - '.github/workflows/windows.yml'
+      - 'Cargo.toml'
+  pull_request:
+    paths:
+      - 'crates/odyssey-windows/**'
+      - 'scripts/package-windows.ps1'
+      - '.github/workflows/windows.yml'
+      - 'Cargo.toml'
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check Rust formatting
+        run: cargo fmt --manifest-path crates/odyssey-windows/Cargo.toml -- --check
+      - name: Build x64 executable and open a real Windows folder
+        shell: pwsh
+        run: ./scripts/package-windows.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: odyssey-windows-x86_64
+          path: |
+            target/windows/*.exe
+            LICENSE
+          if-no-files-found: error
+          retention-days: 7

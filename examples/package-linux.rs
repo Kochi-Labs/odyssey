@@ -179,6 +179,17 @@ impl Build<'_> {
             dest.join("usr/bin/odyssey")
         };
         run(&mut installer)?;
+        // On Arch a short-lived GIO launcher can exit before its initial
+        // Open reaches the newly activated service. Exec forwards the same
+        // URIs through Odyssey's normal single-instance desktop entry.
+        if target == "arch" {
+            let launcher = dest.join(format!("usr/share/applications/{APP}.desktop"));
+            let text = fs::read_to_string(&launcher)?;
+            fs::write(
+                launcher,
+                text.replace("DBusActivatable=true", "DBusActivatable=false"),
+            )?;
+        }
         run(self
             .command(env!("CARGO"))
             .args([
