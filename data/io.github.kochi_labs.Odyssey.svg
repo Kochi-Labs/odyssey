@@ -1,7 +1,22 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
-  <path fill="#243755" d="M8 32a11 11 0 0 1 11-11h29l12 12h49a11 11 0 0 1 11 11v52a11 11 0 0 1-11 11H19A11 11 0 0 1 8 96z"/>
-  <path fill="#4285bd" d="M8 51a7 7 0 0 1 7-7h98a7 7 0 0 1 7 7v45a11 11 0 0 1-11 11H19A11 11 0 0 1 8 96z"/>
-  <circle cx="64" cy="75" r="23" fill="#243755"/>
-  <path fill="#eef7ff" d="m79 60-9 21-21 9 9-21z"/>
-  <circle cx="64" cy="75" r="3" fill="#243755"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="220 212 814 814">
+  <title>Odyssey</title>
+  <defs>
+    <linearGradient id="folder" x1="35%" y1="0%" x2="65%" y2="100%">
+      <stop stop-color="#810028"/>
+      <stop offset=".54" stop-color="#58001e"/>
+      <stop offset="1" stop-color="#310014"/>
+    </linearGradient>
+    <linearGradient id="edge" x2="0%" y2="100%">
+      <stop stop-color="#da4266"/>
+      <stop offset="1" stop-color="#83133a"/>
+    </linearGradient>
+    <linearGradient id="bolt" x1="58%" y1="13%" x2="70%" y2="98%">
+      <stop stop-color="#ff9db2"/>
+      <stop offset=".58" stop-color="#d55174"/>
+      <stop offset="1" stop-color="#ac1546"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#folder)" stroke="url(#edge)" stroke-width="5"
+        d="M274 420Q274 362 333 362H544Q580 362 598 399L612 425Q617 436 634 436H927Q981 436 981 490V867Q981 924 924 924H331Q274 924 274 867Z"/>
+  <path fill="url(#bolt)" d="M982 314 815 599 920 596 550 924 724 688H604Z"/>
 </svg>

@@ -1548,3 +1548,9 @@ msgstr "_Fondo"
 
 msgid "_Color scheme"
 msgstr "_Esquema de color"
+
+msgid "Burgundy Lightning"
+msgstr "Rayo burdeos"
+
+msgid "Burgundy"
+msgstr "Burdeos"

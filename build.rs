@@ -1,7 +1,7 @@
 // Keep infrequently used functions together, away from ordinary folder startup.
 // This is a layout hint only. Unmatched functions keep their normal placement,
 // including when the compiler changes its symbol mangling.
-use std::{env, fmt::Write, fs, path::PathBuf};
+use std::{env, fmt::Write, fs, path::PathBuf, process::Command};
 
 fn section(script: &mut String, name: &str, symbols: &[&str]) {
     write!(script, "  .{name}_text ALIGN(4096) : {{ *(").unwrap();
@@ -13,6 +13,17 @@ fn section(script: &mut String, name: &str, symbols: &[&str]) {
 
 fn main() {
     println!("cargo::rerun-if-changed=build.rs");
+    // Use the same scalable icon for portable builds and desktop installs.
+    println!("cargo::rerun-if-changed=data/odyssey.gresource.xml");
+    println!("cargo::rerun-if-changed=data/io.github.kochi_labs.Odyssey.svg");
+    let resource = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("odyssey.gresource");
+    let status = Command::new("glib-compile-resources")
+        .args(["--sourcedir=data", "data/odyssey.gresource.xml", "--target"])
+        .arg(resource)
+        .status()
+        .expect("install the GLib development tools to build Odyssey's icons");
+    assert!(status.success(), "could not compile Odyssey's icons");
+
     println!("cargo::rerun-if-env-changed=ODYSSEY_DEFAULT_LAYOUT");
     if env::var("TARGET").as_deref() != Ok("x86_64-unknown-linux-gnu")
         || env::var("PROFILE").as_deref() != Ok("release")

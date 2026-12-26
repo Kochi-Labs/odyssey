@@ -1548,3 +1548,9 @@ msgstr "_പശ്ചാത്തലം"
 
 msgid "_Color scheme"
 msgstr "_വർണപദ്ധതി"
+
+msgid "Burgundy Lightning"
+msgstr "ബർഗണ്ടി മിന്നൽ"
+
+msgid "Burgundy"
+msgstr "ബർഗണ്ടി"

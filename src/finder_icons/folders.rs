@@ -19,6 +19,7 @@ pub(crate) const COLORS: &[(&str, &str)] = &[
     (mark("Pink"), "#eb599c"),
     (mark("Purple"), "#9965e5"),
     (mark("Graphite"), "#758094"),
+    (mark("Burgundy"), "#ad1847"),
 ];
 pub(crate) const SYMBOLS: &[&str] = &[
     "None", "Star", "Heart", "Work", "Home", "Music", "Photos", "Code", "Book", "Cloud",
@@ -61,6 +62,10 @@ fn draw(cr: &Context, color: usize, symbol: usize) {
         face.add_color_stop_rgb(0., 0.62, 0.88, 1.);
         face.add_color_stop_rgb(0.05, 0.49, 0.83, 1.);
         face.add_color_stop_rgb(1., 0.16, 0.62, 0.96);
+    } else if color == usize::from(crate::style::BURGUNDY_INDEX) {
+        cr.set_source_rgb(0.51, 0.04, 0.20);
+        face.add_color_stop_rgb(0., 1., 0.54, 0.65);
+        face.add_color_stop_rgb(1., r, g, b);
     } else {
         cr.set_source_rgb(r * 0.82, g * 0.82, b * 0.82);
         for (offset, tint) in [(0., 0.56), (0.05, 0.39), (1., 0.)] {
@@ -79,7 +84,11 @@ fn draw(cr: &Context, color: usize, symbol: usize) {
     rect(cr, 4., 30., 88., 54., 7.);
     let _ = cr.fill();
     if symbol != 0 {
-        cr.set_source_rgb(r * 0.25, g * 0.25, b * 0.25);
+        if color == usize::from(crate::style::BURGUNDY_INDEX) {
+            cr.set_source_rgb(0.33, 0.00, 0.13);
+        } else {
+            cr.set_source_rgb(r * 0.25, g * 0.25, b * 0.25);
+        }
         cr.translate(28., 37.);
         cr.scale(2., 2.);
         cr.set_line_width(2.);

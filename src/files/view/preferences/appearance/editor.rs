@@ -2,7 +2,7 @@
 use super::{Appearance, OPTIONS, Palette, Scheme, folder_style, style};
 use crate::i18n::{mark, tr};
 use gtk::{gdk, prelude::*};
-use std::rc::Rc;
+use std::{cell::Cell, rc::Rc};
 
 #[derive(Clone, Copy)]
 struct Preset {
@@ -188,7 +188,12 @@ impl Editor {
         let dropdown = |items: &[gtk::glib::GString]| {
             gtk::DropDown::from_strings(&items.iter().map(|s| s.as_str()).collect::<Vec<_>>())
         };
-        let scheme = dropdown(&[tr("System"), tr("Light"), tr("Dark")]);
+        let scheme = dropdown(&[
+            tr("System"),
+            tr("Light"),
+            tr("Dark"),
+            tr("Burgundy Lightning"),
+        ]);
         let background = dropdown(&style::BACKGROUNDS.map(tr));
         for (row, text, control) in [
             (0, tr("_Color scheme"), &scheme),
@@ -251,14 +256,30 @@ impl Editor {
                 }
             });
         }
-        for picker in [&editor.scheme, &editor.background] {
-            let weak = Rc::downgrade(&editor);
-            picker.connect_selected_notify(move |_| {
-                if let Some(editor) = weak.upgrade() {
-                    editor.preview();
+        let weak = Rc::downgrade(&editor);
+        let previous = Cell::new(Scheme::System);
+        editor.scheme.connect_selected_notify(move |_| {
+            if let Some(editor) = weak.upgrade() {
+                let scheme = editor.settings().scheme;
+                let was = previous.replace(scheme);
+                let burgundy = usize::from(style::BURGUNDY_INDEX);
+                // Only swap the stock colors. Keep personal choices and backgrounds.
+                for buttons in [&editor.accents, &editor.folders] {
+                    if scheme == Scheme::Burgundy && buttons[0].is_active() {
+                        buttons[burgundy].set_active(true);
+                    } else if was == Scheme::Burgundy && buttons[burgundy].is_active() {
+                        buttons[0].set_active(true);
+                    }
                 }
-            });
-        }
+                editor.preview();
+            }
+        });
+        let weak = Rc::downgrade(&editor);
+        editor.background.connect_selected_notify(move |_| {
+            if let Some(editor) = weak.upgrade() {
+                editor.preview();
+            }
+        });
         for button in editor.accents.iter().chain(&editor.folders) {
             let weak = Rc::downgrade(&editor);
             button.connect_toggled(move |button| {
@@ -292,6 +313,7 @@ impl Editor {
         let (surface, ink) = match scheme {
             Scheme::Light => ("#ffffff", "#1d1e22"),
             Scheme::Dark => ("#1e1f22", "#f0f1f4"),
+            Scheme::Burgundy => ("#201a1f", "#fff7f8"),
             Scheme::System => ("@theme_base_color", "@theme_fg_color"),
         };
         let (accent, text, outline, background) = if strong {
@@ -352,6 +374,7 @@ impl Editor {
             Scheme::System => 0,
             Scheme::Light => 1,
             Scheme::Dark => 2,
+            Scheme::Burgundy => 3,
         });
         self.choose(settings.palette, settings.folder);
         for (index, check) in self.checks.iter().enumerate() {
@@ -375,6 +398,7 @@ impl Editor {
             scheme: match self.scheme.selected() {
                 1 => Scheme::Light,
                 2 => Scheme::Dark,
+                3 => Scheme::Burgundy,
                 _ => Scheme::System,
             },
             palette: Palette {

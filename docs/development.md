@@ -6,7 +6,7 @@ Run commands from the repository root. Use a disposable account for desktop inte
 
 ## Run locally
 
-Install a stable Rust toolchain, a C compiler, pkg-config and the GTK4 development headers (`gtk4-devel` on Fedora or `libgtk-4-dev` on Ubuntu).
+Install a stable Rust toolchain, a C compiler, pkg-config, `glib-compile-resources` and the GTK4 development headers (`gtk4-devel` on Fedora or `libgtk-4-dev` on Ubuntu).
 
 Optional builds add local text indexing and a terminal panel. Use `cargo build --release --locked --features content-index,terminal-panel` for both. These require SQLite with FTS5 trigram support and GTK4 VTE development libraries respectively. The terminal library loads only when the panel opens. If unavailable, use **Open in Terminal**. Restart Odyssey after installing the VTE runtime. The default build omits both dependencies.
 
