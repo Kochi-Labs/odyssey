@@ -2,7 +2,9 @@
 
 **Decision today — hold stable distribution.** Build one Linux release line. No public alpha is required. Rehearse with private release candidates, then test the actual signed 1.0.0 files before making them public. Keep [the existing checklist](release-checklist.md), [desktop matrix](release-matrix.md) and [measurement protocol](quality-evidence.md) in force.
 
-Use the [work tracker](stable-1.0.csv) to assign people and link results. Each ID below is a reviewable change or a separate qualification task. All are open against 1.0.0. A passing development test can guide a fix but cannot clear a final package.
+Use the [work tracker](stable-1.0.csv) to assign people and link results. Each ID below is a reviewable change or a separate qualification task. A passing development test can guide a fix but cannot clear a final package.
+
+**1.0 release decision update.** The owner has waived the startup memory and CPU targets for 1.0.0. Treat the launch RSS and CPU comparisons in C03 and G04 as diagnostics. Retain raw samples and report other gates separately. See the [checklist](release-checklist.md#performance-and-distribution).
 
 ## Starting point and scope
 

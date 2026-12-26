@@ -8,6 +8,6 @@ If you suspect unintended writes, stop the affected operation. Preserve the orig
 
 ## Scope
 
-Odyssey is in preview development. There is no supported stable branch yet. The current preview and main branch are the focus for fixes. Keep your existing file manager and use disposable copies for tests. Treat action packs and custom commands as executable software.
+The 1.0.0 release candidate and the main branch are in scope for private reports. Public support for stable 1.0 has not started. Keep your existing file manager and use disposable copies for tests. Treat action packs and custom commands as executable software.
 
 Maintainers should triage privately, assess affected builds, pause distribution for credible critical reports, coordinate a fix and retest with synthetic files. Publish a minimal advisory and recovery instructions when safe. Never include the reporter's private paths or data.

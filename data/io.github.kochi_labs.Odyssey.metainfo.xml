@@ -28,6 +28,11 @@
   <url type="bugtracker">https://github.com/Kochi-Labs/odyssey/issues</url>
   <url type="help">https://github.com/Kochi-Labs/odyssey#readme</url>
   <releases>
+    <release version="1.0.0-rc.1" date="2026-12-26" type="development">
+      <description>
+        <p>Browse folders in tabs and split panes, preview documents and media, customize folders and review interrupted transfers.</p>
+      </description>
+    </release>
     <release version="0.1.0-alpha.2" date="2026-12-26" type="development">
       <description>
         <p>Preview for testing tabbed browsing, split panes, file previews and recovery with disposable files.</p>

@@ -23,6 +23,8 @@ Follow the [stable 1.0 implementation plan](stable-1.0.md), record results in th
 
 ## Performance and distribution
 
+For the first 1.0 release, the project owner waived the launch RSS and startup CPU limits. Preserve the measured results as diagnostics. This exception covers memory and CPU consumption at startup only. The other reliability, responsiveness, recovery, accessibility and distribution checks remain in force.
+
 - [ ] Compare ten alternating pairs per folder size with an unchanged power profile. Repeat on battery. Run the million-file probe. Retain raw counts, hashes, CPU, memory, paint and navigation timings.
 - [ ] Run ten pairs of the complete mixed workload from P2. Include input events, indexing, video, terminal output, transfers and total process-tree resource use. Treat missing frames and failed launches as failures.
 - [ ] Validate RPM and DEB on clean native targets and Flatpak in its declared runtime. Confirm dependencies and locale catalogs from installed files, absent optional tools, rollback and ownership-preserving removal.

@@ -13,7 +13,7 @@ body:
     attributes:
       label: Odyssey version and installation method
       description: See About Odyssey or run odyssey --version.
-      placeholder: "0.1.0-alpha.2, default RPM"
+      placeholder: "1.0.0-rc.1, default RPM"
     validations:
       required: true
   - type: input
