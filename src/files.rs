@@ -750,7 +750,7 @@ impl RowQuery {
         if !columns.named.get()
             && let Some(wrapper) = item.child().and_then(|child| child.parent())
         {
-            crate::accessibility::file_row(&wrapper, &columns.name);
+            crate::accessibility::file_row(&wrapper, &columns.name, &item);
             columns.named.set(true);
         }
         let Some(file) = info

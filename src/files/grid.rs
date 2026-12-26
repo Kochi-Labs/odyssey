@@ -541,8 +541,9 @@ impl Tile {
         if !self.named.get()
             && visible(self.container.upcast_ref())
             && let Some(wrapper) = self.container.parent()
+            && let Some(item) = self.item.upgrade()
         {
-            crate::accessibility::file_row(&wrapper, &self.name);
+            crate::accessibility::file_row(&wrapper, &self.name, &item);
             self.named.set(true);
         }
         let candidate = self.candidate.borrow();

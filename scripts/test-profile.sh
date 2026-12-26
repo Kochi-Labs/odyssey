@@ -24,7 +24,8 @@ check() {
 }
 # Select a different initial display per process to avoid the teardown
 # interval of another Xvfb instance. -a still handles occupied displays.
-check "$1" workspace xvfb-run -n "$((100 + $$ % 500))" -a -s '-screen 0 1600x1000x24' \
+# Keep the display alive across the gaps between private GTK child processes.
+check "$1" workspace xvfb-run -n "$((100 + $$ % 500))" -a -s '-noreset -screen 0 1600x1000x24' \
     dbus-run-session -- cargo test --locked --workspace --no-fail-fast "${opts[@]}" \
     -- --include-ignored --test-threads=1
 check "$1" examples cargo test --locked --workspace --examples --no-fail-fast "${opts[@]}" \

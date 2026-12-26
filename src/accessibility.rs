@@ -160,7 +160,7 @@ pub(crate) fn assert_action_context(button: &gtk::Button, title: &gtk::Label, de
 // GTK puts focus and selection on the wrapper around the factory child.
 // Keep its name tied to the recycled filename, independent of neighbouring
 // metadata, badges and group headings.
-pub(crate) fn file_row(row: &gtk::Widget, name: &gtk::Label) {
+pub(crate) fn file_row(row: &gtk::Widget, name: &gtk::Label, item: &gtk::ListItem) {
     // SAFETY: Both widgets implement GtkAccessible. LABELLED_BY takes a
     // NULL-terminated list of accessible pointers, then -1 ends the call.
     unsafe {
@@ -172,6 +172,27 @@ pub(crate) fn file_row(row: &gtk::Widget, name: &gtk::Label) {
             -1i32,
         );
     }
+    // Some GTK versions leave the wrapper's SELECTED state undefined even
+    // when the list item is selectable. Publish both true and false. This
+    // runs once per displayed item, including items reused after filtering.
+    fn selection(row: &gtk::Widget, selected: bool) {
+        // SAFETY: GtkWidget implements GtkAccessible. SELECTED is an optional
+        // boolean represented by a C int, followed by the end marker.
+        unsafe {
+            gtk_accessible_update_state(
+                row.as_ptr().cast(),
+                gtk::ffi::GTK_ACCESSIBLE_STATE_SELECTED,
+                i32::from(selected),
+                -1i32,
+            );
+        }
+    }
+    selection(row, item.is_selected());
+    item.connect_selected_notify(|item| {
+        if let Some(wrapper) = item.child().and_then(|child| child.parent()) {
+            selection(&wrapper, item.is_selected());
+        }
+    });
 }
 
 #[cfg(test)]
