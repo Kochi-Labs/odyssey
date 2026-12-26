@@ -63,12 +63,30 @@ impl Section {
         }
     }
 
-    fn register(&self, key: &'static str, button: &gtk::Button) {
-        sidebar_item(button, key);
+    fn reserve(&self) -> usize {
+        let mut rows = self.rows.borrow_mut();
+        let index = rows.len();
+        rows.push(glib::WeakRef::new());
+        index
+    }
+
+    fn insert(&self, menu: &gtk::Box, index: usize, key: &'static str, button: gtk::Button) {
+        // A slower query can finish after later buttons are already present.
+        // Keep the configured order without creating hidden placeholder widgets.
+        let previous = self.rows.borrow()[..index]
+            .iter()
+            .rev()
+            .find_map(glib::WeakRef::upgrade);
+        let anchor = previous
+            .as_ref()
+            .map(gtk::Button::upcast_ref::<gtk::Widget>)
+            .or_else(|| self.heading.as_ref().map(gtk::Label::upcast_ref));
+        sidebar_item(&button, key);
+        self.rows.borrow()[index].set(Some(&button));
+        menu.insert_child_after(&button, anchor);
         let Some(heading) = self.heading.clone() else {
             return;
         };
-        self.rows.borrow_mut().push(button.downgrade());
         let rows = self.rows.clone();
         let update = move || {
             let visible = rows
@@ -83,8 +101,7 @@ impl Section {
     }
 
     fn append(&self, menu: &gtk::Box, key: &'static str, button: gtk::Button) {
-        self.register(key, &button);
-        menu.append(&button);
+        self.insert(menu, self.reserve(), key, button);
     }
 }
 
@@ -231,8 +248,7 @@ pub(super) fn sidebar(
     (sidebar, watch)
 }
 
-// A hidden slot preserves the configured order while each directory is checked
-// independently. A slow mount cannot delay another folder or retain the sidebar.
+// Independent queries keep a slow mount from blocking other folders.
 fn checked_folder(
     menu: &gtk::Box,
     directory: &crate::Directory,
@@ -242,8 +258,7 @@ fn checked_folder(
     path: std::path::PathBuf,
     missing: Option<&'static str>,
 ) {
-    let slot = gtk::Box::builder().visible(false).build();
-    menu.append(&slot);
+    let index = section.reserve();
     let file = gio::File::for_path(path);
     file.query_info_async(
         gio::FILE_ATTRIBUTE_STANDARD_TYPE,
@@ -253,8 +268,6 @@ fn checked_folder(
         glib::clone!(
             #[weak]
             menu,
-            #[weak]
-            slot,
             #[weak]
             directory,
             #[strong]
@@ -269,10 +282,8 @@ fn checked_folder(
                         missing.map(|message| unavailable(label, icon, message))
                     };
                 if let Some(button) = button {
-                    section.register(key, &button);
-                    menu.insert_child_after(&button, Some(&slot));
+                    section.insert(&menu, index, key, button);
                 }
-                menu.remove(&slot);
             }
         ),
     );
