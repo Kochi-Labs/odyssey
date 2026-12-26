@@ -51,9 +51,16 @@ pub(super) fn show(tab: &Rc<Tab>) {
         dialog.add_button(&tr("Cancel"), Response::Cancel);
         if let Err(e) = run(&dialog, &tab).await {
             page.directory.set_status_text(&e.to_string());
-            if dialog.is_visible() {
+            // The sync dialog is hidden immediately on Cancel. Keep a late
+            // failure visible while the originating window is still open.
+            if window.is_visible() {
+                let parent: &gtk::Window = if dialog.is_visible() {
+                    dialog.upcast_ref()
+                } else {
+                    window.upcast_ref()
+                };
                 let msg = gtk::MessageDialog::builder()
-                    .transient_for(&dialog)
+                    .transient_for(parent)
                     .modal(true)
                     .destroy_with_parent(true)
                     .message_type(gtk::MessageType::Warning)
@@ -83,21 +90,30 @@ async fn worker<T: Send + 'static>(
         .and_then(|w| w.application())
         .map(|a| a.hold());
     let mut task = gio::spawn_blocking(move || work(&token));
-    let result = match futures_util::future::select(&mut task, Box::pin(dialog.run_future())).await
-    {
-        futures_util::future::Either::Left((result, _)) => result
-            .map_err(|_| io::Error::other("Sync worker stopped."))?
-            .map(Some),
-        futures_util::future::Either::Right(_) => {
-            cancel.cancel();
-            dialog.set_visible(false);
-            let _ = task.await;
-            Ok(None)
-        }
-    };
+    let (result, stopped) =
+        match futures_util::future::select(&mut task, Box::pin(dialog.run_future())).await {
+            futures_util::future::Either::Left((result, _)) => (result, false),
+            futures_util::future::Either::Right(_) => {
+                cancel.cancel();
+                dialog.set_visible(false);
+                (task.await, true)
+            }
+        };
     drop(hold);
     dialog.content_area().remove(&spinner);
-    result
+    worker_result(
+        result.map_err(|_| io::Error::other("Sync worker stopped."))?,
+        stopped,
+    )
+}
+
+fn worker_result<T>(result: io::Result<T>, stopped: bool) -> io::Result<Option<T>> {
+    match result {
+        Ok(_) if stopped => Ok(None),
+        Ok(value) => Ok(Some(value)),
+        Err(e) if stopped && crate::sync::cancellation(&e) => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 async fn run(dialog: &gtk::Dialog, tab: &Tab) -> io::Result<()> {
@@ -221,7 +237,7 @@ async fn run(dialog: &gtk::Dialog, tab: &Tab) -> io::Result<()> {
         return Ok(());
     };
     if mode == Mode::Automatic && plan.interrupted {
-        return Err(io::Error::other(tr("A previous sync stopped early. Check both folders and any hidden backups. Deletions start skipped.").to_string()));
+        return Err(io::Error::other(tr("A previous sync stopped early. Check both folders and any hidden backups. Replacements and deletions start skipped.").to_string()));
     }
     if mode == Mode::Automatic && !plan.can_enable() {
         return Err(io::Error::other(
@@ -248,6 +264,9 @@ async fn run(dialog: &gtk::Dialog, tab: &Tab) -> io::Result<()> {
     })
     .await?
     else {
+        tab.active().directory.set_status_text(&tr(
+            "A previous sync stopped early. Check both folders and any hidden backups. Replacements and deletions start skipped.",
+        ));
         return Ok(());
     };
     let message = tr("Applied {count} changes").replace("{count}", &count.to_string());
@@ -281,8 +300,33 @@ async fn approve(
     ids: &[String; 2],
 ) -> bool {
     let body = dialog.content_area();
+    if plan.recent.iter().next().is_some() {
+        let details = gtk::Expander::new(Some(&tr("Recent sync activity")));
+        let mut summary = tr(
+            "Up to 40 completed changes. A crash can leave gaps. Check Trash for earlier versions.",
+        )
+        .to_string();
+        for item in plan.recent.iter() {
+            summary.push_str(&format!(
+                "\n{}  {:?}",
+                title(item.action, item.replace),
+                item.path
+            ));
+        }
+        let label = text(&summary);
+        label.set_selectable(true);
+        details.set_child(Some(
+            &gtk::ScrolledWindow::builder()
+                .child(&label)
+                .propagate_natural_height(true)
+                .max_content_height(130)
+                .hscrollbar_policy(gtk::PolicyType::Never)
+                .build(),
+        ));
+        body.append(&details);
+    }
     if plan.interrupted {
-        body.append(&text(&tr("A previous sync stopped early. Check both folders and any hidden backups. Deletions start skipped.")))
+        body.append(&text(&tr("A previous sync stopped early. Check both folders and any hidden backups. Replacements and deletions start skipped.")))
     }
     let list = gtk::Box::new(gtk::Orientation::Vertical, 6);
     let scroll = gtk::ScrolledWindow::builder()
@@ -332,6 +376,17 @@ async fn approve(
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
             let conflict = item.action == Action::Conflict;
             let mut name = format!("{:?}", item.path);
+            if item.possible_backup() {
+                let side = match item.present {
+                    [true, false] => tr("Left").to_string(),
+                    [false, true] => tr("Right").to_string(),
+                    _ => format!("{} + {}", tr("Left"), tr("Right")),
+                };
+                name = format!(
+                    "{side}  {name}\n{}",
+                    tr("Possible backup or partial copy · Press Ctrl+H to inspect")
+                );
+            }
             if conflict {
                 name = format!("{}  {name}", tr("Conflict"))
             }
@@ -413,4 +468,21 @@ async fn approve(
     scroll.set_visible(false);
     summary.set_visible(false);
     approved
+}
+
+#[test]
+fn cancel_only_suppresses_expected_cancellation_and_never_loses_a_backup_location() {
+    let cancel = gio::Cancellable::new();
+    cancel.cancel();
+    let error = || cancel.set_error_if_cancelled().map_err(io::Error::other);
+    assert!(worker_result(error(), true).unwrap().is_none());
+    assert!(worker_result(error(), false).is_err());
+    assert_eq!(worker_result(Ok(3), false).unwrap(), Some(3));
+    assert_eq!(worker_result(Ok(3), true).unwrap(), None);
+
+    let retained = "Previous version kept at /folder/.odyssey-backup-123";
+    let stopped = worker_result::<()>(Err(io::Error::other(retained)), true);
+    assert_eq!(stopped.unwrap_err().to_string(), retained);
+    let backend = glib::Error::new(gio::IOErrorEnum::Failed, "verification failed");
+    assert!(worker_result::<()>(Err(io::Error::other(backend)), true).is_err());
 }

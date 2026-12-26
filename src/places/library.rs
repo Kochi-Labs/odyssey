@@ -12,6 +12,7 @@ mod stars;
 pub(crate) use stars::MoveIndex;
 #[cfg(test)]
 mod tests;
+use crate::i18n::tr;
 use gtk::{gio, glib, prelude::*};
 use std::{
     cell::{Cell, RefCell},
@@ -135,8 +136,16 @@ impl Place {
 
     fn title(self) -> &'static str {
         match self {
-            Self::Recent => "Recents",
-            Self::Starred => "Starred",
+            Self::Recent => {
+                static TITLE: std::sync::LazyLock<glib::GString> =
+                    std::sync::LazyLock::new(|| tr("Recents"));
+                &TITLE
+            }
+            Self::Starred => {
+                static TITLE: std::sync::LazyLock<glib::GString> =
+                    std::sync::LazyLock::new(|| tr("Starred"));
+                &TITLE
+            }
         }
     }
     fn action(self) -> &'static str {
@@ -578,17 +587,17 @@ impl View {
             }
         }
         let text = if self.place == Place::Recent && !history_enabled() {
-            "Recent file history is disabled in desktop settings."
+            tr("Recent file history is disabled in desktop settings.")
         } else if rows.is_empty() {
             match self.place {
-                Place::Recent => "No recent files",
-                Place::Starred if filtered => "No starred files match these filters",
-                Place::Starred => "No starred files",
+                Place::Recent => tr("No recent files"),
+                Place::Starred if filtered => tr("No starred files match these filters"),
+                Place::Starred => tr("No starred files"),
             }
         } else {
-            ""
+            glib::GString::default()
         };
-        self.status.set_label(text);
+        self.status.set_label(&text);
     }
 
     fn item_at(&self, pos: u32) -> Option<stars::Item> {
@@ -760,16 +769,16 @@ fn open_view(
             .child(&buttons)
             .build(),
     );
-    let open = gtk::Button::with_label("Open");
-    let show = gtk::Button::with_label("Show in Folder");
-    let forget = gtk::Button::with_label(if place == Place::Recent {
-        "Clear Recent History…"
+    let open = gtk::Button::with_label(&tr("Open"));
+    let show = gtk::Button::with_label(&tr("Show in Folder"));
+    let forget = gtk::Button::with_label(&if place == Place::Recent {
+        tr("Clear Recent History…")
     } else {
-        "Unstar"
+        tr("Unstar")
     });
     buttons.append(&open);
     buttons.append(&show);
-    let copy = gtk::Button::with_label("Copy Location (URI)");
+    let copy = gtk::Button::with_label(&tr("Copy Location (URI)"));
     buttons.append(&copy);
     copy.connect_clicked(glib::clone!(
         #[weak]
@@ -1076,7 +1085,7 @@ async fn forget_selected(
             .transient_for(&parent)
             .destroy_with_parent(true)
             .build();
-        confirm.add_button("Cancel", gtk::ResponseType::Cancel);
+        confirm.add_button(&tr("Cancel"), gtk::ResponseType::Cancel);
         confirm
             .add_button(action, gtk::ResponseType::Accept)
             .add_css_class("destructive-action");

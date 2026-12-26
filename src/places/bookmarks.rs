@@ -6,6 +6,7 @@ use std::{
     rc::Rc,
 };
 
+use crate::i18n::tr;
 use futures_channel::mpsc;
 use futures_util::StreamExt;
 use gtk::{gio, glib, prelude::*};
@@ -240,7 +241,7 @@ thread_local! {
 }
 
 pub(super) fn install(menu: &gtk::Box, location: &Rc<Location>) {
-    let add = super::place_button("Pin Folder", "bookmark-new-symbolic");
+    let add = super::place_button(&tr("Pin Folder"), "bookmark-new-symbolic");
     location.directory.watch_folder(glib::clone!(
         #[weak]
         add,
@@ -274,7 +275,7 @@ pub(super) fn install(menu: &gtk::Box, location: &Rc<Location>) {
             match &*item.borrow::<Item>() {
                 Ok(book) => bookmark_row(&location, book).upcast(),
                 Err(message) => gtk::Label::builder()
-                    .label(format!("Bookmarks unavailable. {message}"))
+                    .label(tr("Bookmarks unavailable. {message}").replace("{message}", message))
                     .wrap(true)
                     .wrap_mode(gtk::pango::WrapMode::WordChar)
                     .max_width_chars(16)
@@ -318,10 +319,12 @@ fn bookmark_row(location: &Rc<Location>, book: &Rc<Bookmark>) -> gtk::Box {
     ));
     row.append(&open);
     let edit = crate::tool_button::<gtk::Button>(
-        "Rename, reorder or remove bookmark",
+        &tr("Rename, reorder or remove bookmark"),
         "document-edit-symbolic",
     );
-    edit.set_tooltip_text(Some(&format!("Rename, reorder or remove {}", book.name)));
+    edit.set_tooltip_text(Some(
+        &tr("Rename, reorder or remove {name}").replace("{name}", &book.name),
+    ));
     let book = book.clone();
     edit.connect_clicked(move |button| {
         let Some(parent) = button.root().and_downcast::<gtk::Window>() else {
@@ -335,21 +338,21 @@ fn bookmark_row(location: &Rc<Location>, book: &Rc<Bookmark>) -> gtk::Box {
 
 async fn edit_bookmark(parent: gtk::Window, book: Bookmark) {
     let dialog = gtk::Dialog::builder()
-        .title("Edit Bookmark")
+        .title(tr("Edit Bookmark"))
         .transient_for(&parent)
         .destroy_with_parent(true)
         .modal(true)
         .build();
-    dialog.add_button("Remove", gtk::ResponseType::Reject);
-    dialog.add_button("Move Up", gtk::ResponseType::Other(1));
-    dialog.add_button("Move Down", gtk::ResponseType::Other(2));
-    dialog.add_button("Cancel", gtk::ResponseType::Cancel);
-    let rename = dialog.add_button("Rename", gtk::ResponseType::Accept);
+    dialog.add_button(&tr("Remove"), gtk::ResponseType::Reject);
+    dialog.add_button(&tr("Move Up"), gtk::ResponseType::Other(1));
+    dialog.add_button(&tr("Move Down"), gtk::ResponseType::Other(2));
+    dialog.add_button(&tr("Cancel"), gtk::ResponseType::Cancel);
+    let rename = dialog.add_button(&tr("Rename"), gtk::ResponseType::Accept);
     dialog.set_default_response(gtk::ResponseType::Accept);
     let entry = gtk::Entry::builder()
         .text(&book.name)
         .activates_default(true)
-        .placeholder_text("Bookmark name")
+        .placeholder_text(tr("Bookmark name"))
         .margin_top(12)
         .margin_bottom(12)
         .margin_start(12)

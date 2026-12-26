@@ -13,9 +13,11 @@ use gtk::{gdk, gdk_pixbuf::PixbufLoader, gio, prelude::*};
 use odyssey_core::backend::Identity;
 
 const IMAGE_BYTES: u64 = 8 * 1024 * 1024;
-// Only local thumbnails may use the larger, downsampled input budget.
-const LOCAL_THUMB_BYTES: u64 = 32 << 20;
-const LOCAL_THUMB_PIXELS: i64 = 32_000_000;
+// Only downsampled local JPEG and PNG images use the larger input budget.
+const LOCAL_SCALED_BYTES: u64 = 32 << 20;
+const LOCAL_SCALED_PIXELS: i64 = 32_000_000;
+const THUMB_EDGE: i32 = 128;
+const PREVIEW_EDGE: i32 = 1280;
 const TEXT_BYTES: u64 = 64 * 1024;
 const THUMBNAIL_BYTES: u64 = 1024 * 1024;
 const PIXELS: i64 = 8_000_000;
@@ -24,6 +26,7 @@ pub(super) enum Content {
     Text(String),
     TextPrefix(String),
     Image(gdk::Texture),
+    ScaledImage(gdk::Texture),
 }
 
 pub(super) fn read(path: &Path, cancel: &gio::Cancellable) -> io::Result<Content> {
@@ -42,7 +45,7 @@ pub(super) fn thumbnail_in(
 ) -> io::Result<gdk::Texture> {
     match load(path, cancel, Some(epoch))? {
         Content::Image(texture) => Ok(texture),
-        Content::Text(_) | Content::TextPrefix(_) => Err(io::ErrorKind::InvalidData.into()),
+        _ => Err(io::ErrorKind::InvalidData.into()),
     }
 }
 
@@ -168,7 +171,7 @@ impl Read for RemoteReader<'_> {
 // Metadata can be missing or stale, so workers still enforce their own limits.
 pub(crate) fn local_image_candidate(info: &gio::FileInfo) -> bool {
     !info.has_attribute(gio::FILE_ATTRIBUTE_STANDARD_SIZE)
-        || (1..=LOCAL_THUMB_BYTES as i64).contains(&info.size())
+        || (1..=LOCAL_SCALED_BYTES as i64).contains(&info.size())
 }
 
 pub(crate) fn thumbnail_candidate(info: &gio::FileInfo) -> bool {
@@ -272,15 +275,16 @@ fn render(
                 mime.starts_with("text/") || gio::content_type_is_a(&mime, "text/plain")
             })
     };
-    let local_thumb = thumbnail && local.is_some();
-    if bytes > IMAGE_BYTES && (!local_thumb || bytes > LOCAL_THUMB_BYTES) {
+    if bytes > IMAGE_BYTES {
         if known_text() {
             return text_prefix(file, cancel);
         }
-        return Err(io::Error::new(
-            io::ErrorKind::FileTooLarge,
-            "Images are limited to 8 MiB and text to 64 KiB.",
-        ));
+        if local.is_none() || bytes > LOCAL_SCALED_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::FileTooLarge,
+                "Images over 8 MiB require a local JPEG or PNG up to 32 MiB.",
+            ));
+        }
     }
     // Backends may return only part of a PNG signature in the first read.
     // Fetch small previews in a single read and reuse that buffer for text.
@@ -313,11 +317,10 @@ fn render(
             u32::from_be_bytes([*a, *b, *c, *d]),
             u32::from_be_bytes([*e, *f, *g, *h]),
         );
-        if thumbnail
-            && let Some((_, file)) = local
+        if let Some((_, file)) = local
             && (bytes > IMAGE_BYTES || u64::from(w) * u64::from(h) > PIXELS as u64)
         {
-            return large_png(file, bytes, cancel);
+            return large_png(file, bytes, cancel, thumbnail);
         }
         formats::dimensions(w, h)?;
         "png"
@@ -362,7 +365,14 @@ fn render(
         }
         if icon {
             cancel.set_error_if_cancelled().map_err(io::Error::other)?;
-            return finish_image(ico::decode(&small)?, thumbnail);
+            return finish_image(
+                ico::decode(&small)?,
+                if thumbnail {
+                    Scale::Thumbnail
+                } else {
+                    Scale::Original
+                },
+            );
         }
         let format = if gif {
             formats::first_gif_frame(&mut small)?;
@@ -382,8 +392,8 @@ fn render(
     };
     let remaining = input.limit().min(32 * 1024) as usize;
     let mut stream = header.chain(BufReader::with_capacity(remaining, input));
-    let budget = if local_thumb && jpeg {
-        LOCAL_THUMB_PIXELS
+    let budget = if local.is_some() && jpeg {
+        LOCAL_SCALED_PIXELS
     } else {
         PIXELS
     };
@@ -392,7 +402,12 @@ fn render(
 
 // Downsample oversized local PNGs row by row. Never allocate the full image.
 // Reject interlacing here because its passes require revisiting output rows.
-fn large_png(mut file: &File, bytes: u64, cancel: &gio::Cancellable) -> io::Result<Content> {
+fn large_png(
+    mut file: &File,
+    bytes: u64,
+    cancel: &gio::Cancellable,
+    thumbnail: bool,
+) -> io::Result<Content> {
     use std::io::Seek;
     file.rewind()?;
     let mut decoder = png::Decoder::new(BufReader::new(file.take(bytes)));
@@ -402,8 +417,8 @@ fn large_png(mut file: &File, bytes: u64, cancel: &gio::Cancellable) -> io::Resu
     decoder.set_transformations(png::Transformations::normalize_to_color8());
     let info = decoder.read_header_info()?;
     let (w, h) = (info.width, info.height);
-    if u64::from(w) * u64::from(h) > LOCAL_THUMB_PIXELS as u64 || w.max(h) > 65536 {
-        return Err(invalid("Too many pixels for a thumbnail."));
+    if u64::from(w) * u64::from(h) > LOCAL_SCALED_PIXELS as u64 || w.max(h) > 65536 {
+        return Err(invalid("Too many pixels for a scaled image."));
     }
     if info.interlaced {
         return Err(invalid("Large interlaced PNG."));
@@ -417,7 +432,8 @@ fn large_png(mut file: &File, bytes: u64, cancel: &gio::Cancellable) -> io::Resu
         return Err(invalid("Unsupported PNG."));
     }
     let stride = color.samples();
-    let size = |d: u32| (d * 128 / w.max(h).max(128)).max(1);
+    let edge = if thumbnail { THUMB_EDGE } else { PREVIEW_EDGE } as u32;
+    let size = |d: u32| (d * edge / w.max(h).max(edge)).max(1);
     let (tw, th) = (size(w), size(h));
     let mut output = Vec::with_capacity((tw * th * 4) as usize);
     let center = |d: u32, src: u32, dst: u32| (2 * d + 1) * src / (2 * dst);
@@ -446,16 +462,40 @@ fn large_png(mut file: &File, bytes: u64, cancel: &gio::Cancellable) -> io::Resu
         next += 1;
     }
     reader.finish()?;
-    Ok(Content::Image(
-        gdk::MemoryTexture::new(
-            tw as i32,
-            th as i32,
-            gdk::MemoryFormat::R8g8b8a8,
-            &gtk::glib::Bytes::from_owned(output),
-            tw as usize * 4,
-        )
-        .upcast(),
-    ))
+    let texture = gdk::MemoryTexture::new(
+        tw as i32,
+        th as i32,
+        gdk::MemoryFormat::R8g8b8a8,
+        &gtk::glib::Bytes::from_owned(output),
+        tw as usize * 4,
+    )
+    .upcast();
+    Ok(if thumbnail {
+        Content::Image(texture)
+    } else {
+        Content::ScaledImage(texture)
+    })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scale {
+    Original,
+    Thumbnail,
+    Preview,
+    Rejected,
+}
+
+impl Scale {
+    fn fit(self, width: i32, height: i32) -> Option<(i32, i32)> {
+        let bound = match self {
+            Self::Thumbnail => THUMB_EDGE,
+            Self::Preview => PREVIEW_EDGE,
+            _ => return None,
+        };
+        let longest = width.max(height);
+        let size = |d: i32| (i64::from(d) * i64::from(bound) / i64::from(longest)).max(1) as i32;
+        (longest > bound).then(|| (size(width), size(height)))
+    }
 }
 
 fn decode(
@@ -472,17 +512,27 @@ fn decode(
             format!("No {format} decoder is installed."),
         )
     })?;
-    let oversized = Rc::new(Cell::new(false));
+    let scale = Rc::new(Cell::new(if thumbnail {
+        Scale::Thumbnail
+    } else {
+        Scale::Original
+    }));
+    let large_input = remaining > IMAGE_BYTES;
     loader.connect_size_prepared({
-        let oversized = oversized.clone();
+        let scale = scale.clone();
         move |loader, width, height| {
-            if width <= 0 || height <= 0 || i64::from(width) * i64::from(height) > budget {
-                oversized.set(true);
+            let pixels = i64::from(width) * i64::from(height);
+            if width <= 0 || height <= 0 || pixels > budget {
+                scale.set(Scale::Rejected);
                 loader.set_size(1, 1);
-            } else if thumbnail && width.max(height) > 128 {
-                let size =
-                    |d: i32| (i64::from(d) * 128 / i64::from(width.max(height))).max(1) as i32;
-                loader.set_size(size(width), size(height));
+                return;
+            }
+            // Request decoder-side scaling before the JPEG raster is allocated.
+            if !thumbnail && (pixels > PIXELS || large_input) {
+                scale.set(Scale::Preview);
+            }
+            if let Some((w, h)) = scale.get().fit(width, height) {
+                loader.set_size(w, h);
             }
         }
     });
@@ -500,7 +550,7 @@ fn decode(
             let count = chunk.len().min(32 * 1024);
             remaining -= count as u64;
             let written = loader.write(&chunk[..count]);
-            if oversized.get() {
+            if scale.get() == Scale::Rejected {
                 return Err(invalid("Image exceeds the allowed number of pixels."));
             }
             written.map_err(|_| invalid("Invalid image."))?;
@@ -512,29 +562,32 @@ fn decode(
     let finished = loader.close();
     result?;
     cancel.set_error_if_cancelled().map_err(io::Error::other)?;
-    if oversized.get() {
+    if scale.get() == Scale::Rejected {
         return Err(invalid("Image exceeds the allowed number of pixels."));
     }
     finished.map_err(|_| invalid("Invalid image."))?;
     let pixbuf = loader.pixbuf().ok_or_else(|| invalid("Invalid image."))?;
-    finish_image(pixbuf, thumbnail)
+    finish_image(pixbuf, scale.get())
 }
 
-fn finish_image(mut pixbuf: gtk::gdk_pixbuf::Pixbuf, thumbnail: bool) -> io::Result<Content> {
-    let (w, h) = (pixbuf.width(), pixbuf.height());
-    formats::dimensions(w as u32, h as u32)?;
-    if thumbnail && w.max(h) > 128 {
-        let size = |d: i32| (d * 128 / w.max(h)).max(1);
-        pixbuf = pixbuf
-            .scale_simple(size(w), size(h), gtk::gdk_pixbuf::InterpType::Bilinear)
-            .ok_or_else(|| io::Error::other("Could not scale image."))?;
-    }
+fn finish_image(mut pixbuf: gtk::gdk_pixbuf::Pixbuf, scale: Scale) -> io::Result<Content> {
+    formats::dimensions(pixbuf.width() as u32, pixbuf.height() as u32)?;
     if pixbuf.option("orientation").is_some() {
         pixbuf = pixbuf
             .apply_embedded_orientation()
             .ok_or_else(|| invalid("Invalid image orientation."))?;
     }
-    Ok(Content::Image(gdk::Texture::for_pixbuf(&pixbuf)))
+    if let Some((w, h)) = scale.fit(pixbuf.width(), pixbuf.height()) {
+        pixbuf = pixbuf
+            .scale_simple(w, h, gtk::gdk_pixbuf::InterpType::Bilinear)
+            .ok_or_else(|| io::Error::other("Could not scale image."))?;
+    }
+    let texture = gdk::Texture::for_pixbuf(&pixbuf);
+    Ok(if scale == Scale::Preview {
+        Content::ScaledImage(texture)
+    } else {
+        Content::Image(texture)
+    })
 }
 
 #[cfg(test)]
@@ -551,8 +604,10 @@ mod tests {
         let data = pixels.save_to_bufferv("png", &[]).unwrap();
         std::fs::write(source.path(), &data).unwrap();
         let cancel = gio::Cancellable::new();
-        assert!(large_png(source.as_file(), 40, &cancel).is_err());
-        assert!(large_png(source.as_file(), data.len() as u64, &cancel).is_ok());
+        for thumbnail in [true, false] {
+            assert!(large_png(source.as_file(), 40, &cancel, thumbnail).is_err());
+            assert!(large_png(source.as_file(), data.len() as u64, &cancel, thumbnail).is_ok());
+        }
     }
 
     #[test]

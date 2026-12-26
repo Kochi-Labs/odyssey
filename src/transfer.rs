@@ -53,19 +53,43 @@ pub(super) struct DestinationGuard(Arc<GuardState>);
 
 #[derive(Default)]
 struct GuardState {
-    identity: OnceLock<FolderIdentity>,
+    identity: OnceLock<EntryIdentity>,
     checkpoint: bool,
     parent: Option<gtk::glib::SendWeakRef<gtk::Window>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct FolderIdentity {
+pub(crate) struct EntryIdentity {
     device: u64,
     inode: u64,
     created: Option<std::time::SystemTime>,
 }
 
+impl EntryIdentity {
+    pub(crate) fn from_meta(meta: &Metadata) -> Self {
+        Self {
+            device: meta.dev(),
+            inode: meta.ino(),
+            created: meta.created().ok(),
+        }
+    }
+}
+
 impl DestinationGuard {
+    // Explicitly chosen destinations must be checked before the job waits
+    // in the queue. The worker rechecks the identity on its own descriptor.
+    pub(crate) fn select(&self, path: &Path) -> io::Result<()> {
+        use rustix::fs::{Access, accessat};
+        let folder = directory(path, libc::O_NOFOLLOW)?;
+        accessat(
+            &folder,
+            ".",
+            Access::WRITE_OK | Access::EXEC_OK,
+            AtFlags::EACCESS,
+        )?;
+        self.verify(&folder)
+    }
+
     pub(crate) fn interactive(window: &gtk::Window) -> Self {
         use gtk::prelude::ObjectExt;
         Self(Arc::new(GuardState {
@@ -76,7 +100,7 @@ impl DestinationGuard {
 
     pub(super) fn from_checkpoint(device: u64, inode: u64, created: std::time::SystemTime) -> Self {
         Self(Arc::new(GuardState {
-            identity: OnceLock::from(FolderIdentity {
+            identity: OnceLock::from(EntryIdentity {
                 device,
                 inode,
                 created: Some(created),
@@ -91,12 +115,7 @@ impl DestinationGuard {
     }
 
     fn verify(&self, folder: &File) -> io::Result<()> {
-        let meta = folder.metadata()?;
-        let current = FolderIdentity {
-            device: meta.dev(),
-            inode: meta.ino(),
-            created: meta.created().ok(),
-        };
+        let current = EntryIdentity::from_meta(&folder.metadata()?);
         if *self.0.identity.get_or_init(|| current) != current {
             return Err(io::Error::other(
                 "Destination folder changed. Select the destination again.",
@@ -117,8 +136,8 @@ fn pinned(directory: &File) -> PathBuf {
     PathBuf::from(format!("/proc/self/fd/{}", directory.as_raw_fd()))
 }
 
-// Resolve a single entry relative to its pinned parent. Checking st_dev
-// alone would miss bind mounts of folders from the same filesystem.
+// Resolve a relative entry beneath a pinned directory without crossing
+// intermediate symlinks or mount points, including same-device bind mounts.
 fn move_entry(parent: &File, name: &OsStr) -> io::Result<File> {
     openat2(
         parent,
@@ -180,6 +199,7 @@ pub(super) enum Request<'a> {
         &'a mut crate::undo::Batch,
     ),
     Move(
+        Option<EntryIdentity>,
         &'a mut crate::undo::Batch,
         &'a mut crate::local_recovery::Journal,
     ),
@@ -211,7 +231,7 @@ impl Batch {
         let mut journal = crate::local_recovery::Journal::new(false, 1);
         let request = match action {
             Action::Copy => Request::Copy(None),
-            Action::Move => Request::Move(&mut undo, &mut journal),
+            Action::Move => Request::Move(None, &mut undo, &mut journal),
         };
         self.transfer_checked(source, (destination, name), cancel, progress, request)
     }
@@ -227,17 +247,26 @@ impl Batch {
         self.changed_name.set(false);
         check(cancel)?;
         let original = source;
+        let mut expected = None;
         let (mut verify, mut move_request, mut tracked) = match request {
             Request::Copy(check) => (check, None, None),
             Request::TrackedCopy(check, journal, undo) => {
                 (Some(check), None, Some((journal, undo)))
             }
-            Request::Move(undo, journal) => (None, Some((undo, journal)), None),
+            Request::Move(identity, undo, journal) => {
+                expected = identity;
+                (None, Some((undo, journal)), None)
+            }
         };
         let name = source.file_name().ok_or(io::ErrorKind::InvalidInput)?;
         let parent = directory(source.parent().ok_or(io::ErrorKind::InvalidInput)?, 0)?;
         let source = pinned(&parent).join(name);
         let meta = fs::symlink_metadata(&source)?;
+        if expected.is_some_and(|id| id != EntryIdentity::from_meta(&meta)) {
+            return Err(io::Error::other(
+                "Source changed after selection. Select it again.",
+            ));
+        }
         if let Some(check_source) = &mut verify {
             check_source(&meta)?;
         }
@@ -362,6 +391,31 @@ impl Batch {
                 "A folder cannot be transferred into itself or a subfolder.",
             ));
         }
+        let check_move_folders = || {
+            if !same_file(&out.metadata()?, &fs::metadata(destination)?)
+                || !same_file(
+                    &parent.metadata()?,
+                    &fs::metadata(original.parent().unwrap())?,
+                )
+            {
+                return Err(io::Error::other("A folder changed before moving"));
+            }
+            Ok(())
+        };
+        // Remember the named parents as well as their resolved directories.
+        // A new symlink to a parked folder can leave both visible roots and
+        // the pinned inodes unchanged. Keep existing user-selected aliases.
+        let named_parents = || -> io::Result<_> {
+            Ok([
+                EntryIdentity::from_meta(&fs::symlink_metadata(original.parent().unwrap())?),
+                // A trailing slash or "/." otherwise makes lstat follow
+                // the final link. Keep ".." and the filesystem root intact.
+                EntryIdentity::from_meta(&fs::symlink_metadata(
+                    destination.components().as_path(),
+                )?),
+            ])
+        };
+        let mut move_parents = None;
         let mut move_input = None;
         if let Some((undo, journal)) = move_request.as_mut() {
             // Pin the source before publication, including dangling symlinks.
@@ -377,20 +431,17 @@ impl Batch {
                 .borrow_mut()
                 .track(original, &current, &|| check(cancel), || {
                     check(cancel)?;
-                    if !same_file(&out.metadata()?, &fs::metadata(destination)?)
-                        || !same_file(
-                            &parent.metadata()?,
-                            &fs::metadata(original.parent().unwrap())?,
-                        )
-                    {
-                        return Err(io::Error::other("A folder changed before moving"));
-                    }
+                    check_move_folders()?;
                     if !same_file(&meta, &item.metadata()?)
                         || !same_file(&meta, &fs::symlink_metadata(&source)?)
                     {
                         return Err(io::Error::other("Source changed before moving"));
                     }
                     check(cancel)?;
+                    #[cfg(test)]
+                    if tests::FORCE_EXDEV.replace(false) {
+                        return Err(io::ErrorKind::CrossesDevices.into());
+                    }
                     publish(&source, &target)
                 }) {
                 Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {
@@ -401,6 +452,7 @@ impl Batch {
                         ));
                     }
                     journal.preflight_move()?;
+                    move_parents = Some(named_parents()?);
                     move_input = Some(item);
                     #[cfg(test)]
                     if let Some(change) = tests::BEFORE_STAGING.take() {
@@ -466,6 +518,11 @@ impl Batch {
                     .expect("only moves create a source manifest");
                 pending =
                     journal.ready_to_publish(stage.id(), &parent, &node.metadata, out, &root)?;
+                // The pinned parents can outlive their names during a long copy.
+                check_move_folders()?;
+                if Some(named_parents()?) != move_parents {
+                    return Err(io::Error::other("A folder changed before moving"));
+                }
             }
             check(cancel)?;
             verify_name(&staged, &root)?;
@@ -488,6 +545,8 @@ impl Batch {
         verify_name(&target, &root)?;
         if let Some(node) = manifest {
             #[cfg(test)]
+            tests::interruption::after_publish();
+            #[cfg(test)]
             if let Some(root) = std::env::var_os("ODYSSEY_TEST_MOVE_ROOT") {
                 fs::write(PathBuf::from(root).join("published"), b"")?;
                 std::thread::sleep(std::time::Duration::from_secs(30));
@@ -501,29 +560,61 @@ impl Batch {
                 None
             };
             outputs.visit(&target, Visit::Published)?;
-            if !same_file(
-                &parent.metadata()?,
-                &fs::metadata(original.parent().unwrap())?,
-            ) {
-                return Err(io::Error::other("A folder changed before moving"));
-            }
+            check_move_folders()?;
             verify_name(&target, &root)?;
-            verify_name(&destination.join(target_name), &root)?;
+            let published = destination.join(target_name);
+            verify_name(&published, &root)?;
             #[cfg(test)]
             if let Some(change) = tests::BEFORE_CLEANUP.take() {
                 change();
             }
             // Publication commits the move. Finish source cleanup rather than
             // interrupting it half way through a directory.
-            node.cleanup(&parent, name, &target, &mut LinkChanges::new())
-                .map_err(|error| {
-                    io::Error::new(
-                        error.kind(),
-                        format!(
-                            "Copied successfully, but could not finish removing the source: {error}"
-                        ),
-                    )
-                })?;
+            // Pinned descendants still resolve if either tree is moved away
+            // while cleaning earlier siblings. Check both visible roots at
+            // every removal, using the identities pinned across publication.
+            let published_meta = root.metadata()?;
+            let source_root = move_input
+                .as_ref()
+                .expect("a move manifest pins its source");
+            let check_locations = |item: &Node, relative: &Path| {
+                if Some(named_parents()?) != move_parents
+                    || !same_file(&node.metadata, &fs::symlink_metadata(original)?)
+                    || !same_file(&published_meta, &fs::symlink_metadata(&published)?)
+                {
+                    return Err(io::Error::other("A move location changed"));
+                }
+                // A parked subfolder can still resolve to the same leaf via
+                // a replacement symlink. Walk from the original pinned roots
+                // without following aliases. Direct children already have
+                // these checks through their pinned parent in cleanup().
+                if relative.components().nth(1).is_some() {
+                    let from = move_entry(source_root, relative.as_os_str())?;
+                    let to = move_entry(&root, relative.as_os_str())?;
+                    if !same_file(&item.metadata, &from.metadata()?)
+                        || item.output != Stamp::from(&to.metadata()?)
+                    {
+                        return Err(io::Error::other("A move location changed"));
+                    }
+                }
+                Ok(())
+            };
+            node.cleanup(
+                &parent,
+                name,
+                &target,
+                Path::new(""),
+                &mut LinkChanges::new(),
+                &check_locations,
+            )
+            .map_err(|error| {
+                // The published tree may itself have changed. Avoid
+                // promising a complete copy after an uncertain cleanup.
+                let warning = crate::i18n::tr(
+                    "The copy was published. Some originals may be missing. Inspect both locations before dismissing.",
+                );
+                io::Error::new(error.kind(), format!("{warning} {error}"))
+            })?;
             if let (Some(record), Some(folder)) = (pending, cleanup) {
                 folder.sync_all()?;
                 record.retire()?;
@@ -973,11 +1064,20 @@ impl Node {
         parent: &File,
         name: &OsStr,
         target: &Path,
+        relative: &Path,
         links: &mut LinkChanges,
+        check_locations: &dyn Fn(&Node, &Path) -> io::Result<()>,
     ) -> io::Result<()> {
         let path = pinned(parent).join(name);
         let entry = move_entry(parent, name)?;
         self.check_source(&entry.metadata()?, Some(links))?;
+        let before_remove = || {
+            #[cfg(test)]
+            if let Some(change) = tests::BEFORE_REMOVE.take() {
+                change();
+            }
+            check_locations(self, relative)
+        };
         if self.metadata.is_dir() {
             let out = directory(target, libc::O_NOFOLLOW)?;
             let dest = pinned(&out);
@@ -989,18 +1089,29 @@ impl Node {
                 ));
             }
             for (name, child) in &self.children {
-                child.cleanup(&entry, name, &dest.join(name), links)?;
+                child.cleanup(
+                    &entry,
+                    name,
+                    &dest.join(name),
+                    &relative.join(name),
+                    links,
+                    check_locations,
+                )?;
             }
+            before_remove()?;
             verify_name(target, &out)?;
             verify_name(&path, &entry)?;
             return fs::remove_dir(path);
         }
         // Another process can modify either leaf while earlier siblings
         // are being removed. Recheck both versions at this removal too.
+        before_remove()?;
         self.output.verify(target)?;
         let current = fs::symlink_metadata(&path)?;
         self.check_source(&current, Some(links))?;
         fs::remove_file(path)?;
+        #[cfg(test)]
+        tests::interruption::after_remove();
         if self.metadata.nlink() > 1 {
             let after = entry.metadata()?;
             if after.nlink().checked_add(1) != Some(current.nlink()) {

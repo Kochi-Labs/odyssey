@@ -1,6 +1,7 @@
 name: Linux checks
 
 on:
+  workflow_dispatch:
   push:
     branches: [main]
     paths-ignore:
@@ -57,26 +58,30 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: env -u AT_SPI_BUS_ADDRESS -u NO_AT_BRIDGE XDG_RUNTIME_DIR="$(mktemp -d)" GDK_BACKEND=x11 dbus-run-session -- xvfb-run -a cargo +stable test --locked -p odyssey -- --include-ignored --test-threads=1
       - run: cargo +stable build --locked
       - name: Test staged install, upgrade and removal
         run: scripts/test-desktop-install.sh
-      - name: Validate packaging and desktop release reports
-        run: cargo +stable test --locked --example desktop-release --example desktop-install --example package-linux
-      - name: Reject incomplete or regressed benchmark and study evidence
-        run: cargo +stable test --locked --example compare-launch --example quality-gate
+      - name: Check preview manifest integrity and rejection paths
+        run: scripts/test-preview-kit.sh
+      - name: Check private stable kit assembly and rejection paths
+        run: |
+          scripts/test-stable-kit.sh
+          scripts/test-release-evidence.sh
+      - name: Check performance runner exit codes and result preservation
+        run: scripts/test-screen-performance.sh
       - name: Test cold and warm desktop activation in an isolated session
         run: xvfb-run -a scripts/test-desktop-activation.sh
-      - run: cargo +stable clippy --locked --workspace --all-targets -- -D warnings
-
-      - name: Check optional components independently
+      - name: Test and lint all four feature profiles
+        env:
+          RUSTUP_TOOLCHAIN: stable
+          ODYSSEY_TEST_SQUASHFS: '1'
         run: |
-          cargo +stable check --locked --no-default-features --features content-index
-          cargo +stable check --locked --no-default-features --features terminal-panel
-      - name: Test all optional components with a private display
-        run: |
-          env -u AT_SPI_BUS_ADDRESS -u NO_AT_BRIDGE XDG_RUNTIME_DIR="$(mktemp -d)" GDK_BACKEND=x11 dbus-run-session -- xvfb-run -a cargo +stable test --locked --workspace --all-features -- --include-ignored --test-threads=1
-          cargo +stable clippy --locked --workspace --all-targets --all-features -- -D warnings
+          sudo apt-get install -y --no-install-recommends squashfs-tools
+          failed=0
+          for profile in default content-index terminal-panel full; do
+            scripts/test-profile.sh "$profile" || failed=1
+          done
+          exit "$failed"
       - name: Check translation catalogs
         run: |
           while read -r lang; do
@@ -104,7 +109,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Run twice with fresh servers and private sessions
         run: |
-          xvfb-run -a scripts/network-tests.sh
-          xvfb-run -a scripts/samba-tests.sh
-          xvfb-run -a scripts/network-tests.sh
-          xvfb-run -a scripts/samba-tests.sh
+          xvfb-run -a -s "-screen 0 1600x1000x24" scripts/network-tests.sh
+          xvfb-run -a -s "-screen 0 1600x1000x24" scripts/samba-tests.sh
+          xvfb-run -a -s "-screen 0 1600x1000x24" scripts/network-tests.sh
+          xvfb-run -a -s "-screen 0 1600x1000x24" scripts/samba-tests.sh

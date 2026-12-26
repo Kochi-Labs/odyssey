@@ -1,5 +1,6 @@
 //! The sample owns its CSS provider. Editing or cancelling never changes a live pane.
 use super::{Appearance, OPTIONS, Palette, Scheme, folder_style, style};
+use crate::i18n::{mark, tr};
 use gtk::{gdk, prelude::*};
 use std::rc::Rc;
 
@@ -21,24 +22,39 @@ impl Preset {
 }
 
 const PRESETS: [Preset; 6] = [
-    Preset::new("Classic", 0, 0, 0),
-    Preset::new("Lagoon", 1, 1, 3),
-    Preset::new("Grove", 2, 2, 1),
-    Preset::new("Plum", 7, 7, 2),
-    Preset::new("Dusk", 8, 4, 4),
-    Preset::new("Glass", 0, 1, 6),
+    Preset::new(mark("Classic"), 0, 0, 0),
+    Preset::new(mark("Lagoon"), 1, 1, 3),
+    Preset::new(mark("Grove"), 2, 2, 1),
+    Preset::new(mark("Plum"), 7, 7, 2),
+    Preset::new(mark("Dusk"), 8, 4, 4),
+    Preset::new(mark("Glass"), 0, 1, 6),
 ];
 
-fn swatches(grid: &gtk::Grid, row: i32, title: &str, folders: bool) -> Vec<gtk::ToggleButton> {
+fn swatches(panel: &gtk::Box, title: &str, folders: bool) -> Vec<gtk::ToggleButton> {
+    let caption = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let label = gtk::Label::builder()
+        .label(title)
+        .xalign(0.)
+        .wrap(true)
+        .build();
+    let value = gtk::Label::builder()
+        .css_classes(["dim-label"])
+        .hexpand(true)
+        .xalign(1.)
+        .build();
+    caption.append(&label);
+    caption.append(&value);
+    panel.append(&caption);
     let strip = gtk::Box::new(gtk::Orientation::Horizontal, 3);
     strip.set_homogeneous(true);
     strip.set_hexpand(true);
-    grid.attach(&strip, 1, row, 2, 1);
+    panel.append(&strip);
     let mut buttons = Vec::new();
     for (index, (name, _)) in folder_style::COLORS.iter().enumerate() {
+        let name = tr(name);
         let button = gtk::ToggleButton::builder()
             .css_classes(["flat", "od-swatch"])
-            .tooltip_text(*name)
+            .tooltip_text(name.as_str())
             .build();
         crate::accessibility::set_label(button.upcast_ref(), &format!("{title} {name}"));
         if folders {
@@ -59,14 +75,17 @@ fn swatches(grid: &gtk::Grid, row: i32, title: &str, folders: bool) -> Vec<gtk::
             });
             button.set_child(Some(&dot));
         }
+        let caption = value.clone();
+        button.connect_toggled(move |button| {
+            if button.is_active() {
+                caption.set_label(&name);
+            }
+        });
         button.set_group(buttons.first());
         strip.append(&button);
         buttons.push(button);
     }
-    let label = gtk::Label::new(Some(title));
-    label.set_xalign(0.);
     label.set_mnemonic_widget(buttons.first());
-    grid.attach(&label, 0, row, 1, 1);
     buttons
 }
 
@@ -84,25 +103,64 @@ pub(super) struct Editor {
     accents: Vec<gtk::ToggleButton>,
     folders: Vec<gtk::ToggleButton>,
     checks: [gtk::CheckButton; OPTIONS.len()],
-    sample: gtk::Image,
+    sample: [gtk::Image; 2],
     css: gtk::CssProvider,
 }
 
 impl Editor {
-    pub fn build(area: &gtk::Box) -> Rc<Self> {
+    pub fn build(area: &gtk::Box, height: i32) -> Rc<Self> {
+        // Keep a selection and an ordinary row in view while editing. Scope
+        // the CSS to this sample so Cancel never has to undo window changes.
+        let card = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .margin_start(18)
+            .margin_end(18)
+            .margin_top(12)
+            .css_classes(["od-preview"])
+            .build();
+        let css = gtk::CssProvider::new();
+        let style_sample = |widget: &gtk::Widget| {
+            widget
+                .style_context()
+                .add_provider(&css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1);
+        };
+        style_sample(card.upcast_ref());
+        let sample = [
+            ("od-preview-selected", tr("Projects")),
+            ("od-preview-row", tr("Documents")),
+        ]
+        .map(|(class, title)| {
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+            row.add_css_class(class);
+            let icon = folder_icon(0, 21);
+            row.append(&icon);
+            let label = gtk::Label::builder()
+                .label(title)
+                .ellipsize(gtk::pango::EllipsizeMode::End)
+                .css_classes(["od-preview-name"])
+                .build();
+            row.append(&label);
+            style_sample(row.upcast_ref());
+            style_sample(label.upcast_ref());
+            card.append(&row);
+            icon
+        });
+        area.append(&card);
         let panel = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
-            .spacing(12)
-            .margin_top(14)
+            .spacing(8)
+            .margin_top(12)
             .margin_start(18)
             .margin_end(18)
             .margin_bottom(12)
             .build();
         let scroll = gtk::ScrolledWindow::builder()
             .child(&panel)
+            .overlay_scrolling(false)
+            .margin_bottom(8)
             .hscrollbar_policy(gtk::PolicyType::Never)
             .propagate_natural_height(true)
-            .max_content_height(530)
+            .max_content_height((height - 230).clamp(140, 500))
             .vexpand(true)
             .build();
         area.append(&scroll);
@@ -114,65 +172,64 @@ impl Editor {
                 .css_classes(["heading"])
                 .build()
         };
-        panel.append(&heading("Presets"));
-        let presets = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        presets.set_homogeneous(true);
+        panel.append(&heading(tr("Presets")));
+        let presets = gtk::FlowBox::builder()
+            .min_children_per_line(1)
+            .max_children_per_line(6)
+            .homogeneous(true)
+            .selection_mode(gtk::SelectionMode::None)
+            .build();
         panel.append(&presets);
         let grid = gtk::Grid::builder()
             .row_spacing(9)
             .column_spacing(12)
             .build();
         panel.append(&grid);
-        let scheme = gtk::DropDown::from_strings(&["System", "Light", "Dark"]);
-        let background = gtk::DropDown::from_strings(&style::BACKGROUNDS);
+        let dropdown = |items: &[gtk::glib::GString]| {
+            gtk::DropDown::from_strings(&items.iter().map(|s| s.as_str()).collect::<Vec<_>>())
+        };
+        let scheme = dropdown(&[tr("System"), tr("Light"), tr("Dark")]);
+        let background = dropdown(&style::BACKGROUNDS.map(tr));
         for (row, text, control) in [
-            (0, "_Color scheme", &scheme),
-            (1, "_Background", &background),
+            (0, tr("_Color scheme"), &scheme),
+            (1, tr("_Background"), &background),
         ] {
-            let label = gtk::Label::with_mnemonic(text);
+            let label = gtk::Label::with_mnemonic(&text);
+            label.set_wrap(true);
+            control.set_hexpand(true);
             label.set_xalign(0.);
             label.set_mnemonic_widget(Some(control));
             grid.attach(&label, 0, row, 1, 1);
             grid.attach(control, 1, row, 1, 1);
         }
-        let sample = folder_icon(0, 42);
-        let card = gtk::Box::new(gtk::Orientation::Vertical, 2);
-        card.set_hexpand(true);
-        card.set_valign(gtk::Align::Fill);
-        card.add_css_class("od-preview");
-        sample.set_vexpand(true);
-        let name = gtk::Label::new(Some("Projects"));
-        name.add_css_class("od-preview-name");
-        name.set_halign(gtk::Align::Center);
-        let css = gtk::CssProvider::new();
-        for context in [card.style_context(), name.style_context()] {
-            context.add_provider(&css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1);
-        }
-        card.append(&sample);
-        card.append(&name);
-        grid.attach(&card, 2, 0, 1, 2);
-        let accents = swatches(&grid, 2, "Accent", false);
-        let folders = swatches(&grid, 3, "Default folder", true);
+        let accents = swatches(&panel, &tr("Accent"), false);
+        let folders = swatches(&panel, &tr("Default folder"), true);
         panel.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        panel.append(&heading("File browser"));
+        panel.append(&heading(tr("File browser")));
         let options = gtk::Box::new(gtk::Orientation::Vertical, 3);
         let checks = OPTIONS.map(|(_, label)| {
-            let check = gtk::CheckButton::with_label(label);
-            options.append(&check);
+            let check = gtk::CheckButton::with_label(&tr(label));
+            if let Some(label) = check.last_child().and_downcast::<gtk::Label>() {
+                label.set_wrap(true);
+                label.set_xalign(0.);
+            }
             check
         });
+        for i in [0, 6, 1, 2, 4, 5, 3, 7] {
+            options.append(&checks[i]);
+        }
         panel.append(&options);
 
         let presets = PRESETS.map(|preset| {
             let tile = gtk::Box::new(gtk::Orientation::Vertical, 3);
             tile.append(&folder_icon(preset.folder, 36));
-            tile.append(&gtk::Label::new(Some(preset.name)));
+            tile.append(&gtk::Label::new(Some(&tr(preset.name))));
             let button = gtk::ToggleButton::builder()
                 .child(&tile)
                 .css_classes(["od-preset"])
                 .build();
-            crate::accessibility::set_label(button.upcast_ref(), preset.name);
-            presets.append(&button);
+            crate::accessibility::set_label(button.upcast_ref(), &tr(preset.name));
+            presets.insert(&button, -1);
             button
         });
         let editor = Rc::new(Self {
@@ -212,6 +269,14 @@ impl Editor {
                 }
             });
         }
+        for check in &editor.checks {
+            let weak = Rc::downgrade(&editor);
+            check.connect_toggled(move |_| {
+                if let Some(editor) = weak.upgrade() {
+                    editor.preview();
+                }
+            });
+        }
         editor
     }
 
@@ -221,23 +286,59 @@ impl Editor {
             button
                 .set_active(preset.palette == settings.palette && preset.folder == settings.folder);
         }
-        let accent = style::ACCENTS[usize::from(settings.palette.accent)];
-        let surface = match settings.scheme {
-            Scheme::Light => "#ffffff",
-            Scheme::Dark => "#1e1f22",
-            Scheme::System => "@od_surface",
+        let (scheme, desktop_contrast) =
+            style::desktop_scheme(&self.scheme.settings(), settings.scheme);
+        let strong = desktop_contrast || self.checks[3].is_active();
+        let (surface, ink) = match scheme {
+            Scheme::Light => ("#ffffff", "#1d1e22"),
+            Scheme::Dark => ("#1e1f22", "#f0f1f4"),
+            Scheme::System => ("@theme_base_color", "@theme_fg_color"),
         };
-        let fill = settings
-            .palette
-            .fill()
+        let (accent, text, outline, background) = if strong {
+            (
+                "@theme_selected_bg_color",
+                "@theme_selected_fg_color",
+                "inset 0 0 0 2px currentColor",
+                surface,
+            )
+        } else {
+            (
+                style::ACCENTS[usize::from(settings.palette.accent)],
+                "white",
+                "none",
+                settings.palette.fill(),
+            )
+        };
+        let fill = background
             .replace("@od_surface", surface)
             .replace("@od_selected", accent);
+        let size = if self.checks[0].is_active() {
+            "115%"
+        } else {
+            "100%"
+        };
+        let padding = if self.checks[1].is_active() { 8 } else { 4 };
+        let line = u8::from(self.checks[2].is_active());
+        let stripe = if self.checks[4].is_active() {
+            "transparent".to_owned()
+        } else {
+            format!("alpha({ink}, 0.04)")
+        };
+        let weight = if self.checks[6].is_active() {
+            "bold"
+        } else {
+            "normal"
+        };
         self.css.load_from_data(&format!(
-            ".od-preview {{ background: {fill}; padding: 4px; border-radius: 9px; border: 1px solid @od_line; }}
-             .od-preview-name {{ background: {accent}; color: white; border-radius: 4px; padding: 1px 5px; font-size: 0.9em; }}"
+            ".od-preview {{ background: {fill}; padding: 6px; border-radius: 10px; border: 1px solid @od_line; }}
+             .od-preview-selected, .od-preview-row {{ padding: {padding}px 10px; border-radius: 6px; border-bottom: {line}px solid alpha({ink}, 0.24); }}
+             .od-preview-selected {{ background: {accent}; color: {text}; box-shadow: {outline}; }}
+             .od-preview-row {{ background: {stripe}; color: {ink}; }}
+             .od-preview-name {{ color: inherit; font-size: {size}; font-weight: {weight}; }}"
         ));
-        self.sample
-            .set_paintable(Some(&folder_style::preview(settings.folder, 0)));
+        for icon in &self.sample {
+            icon.set_paintable(Some(&folder_style::preview(settings.folder, 0)));
+        }
     }
 
     fn choose(&self, palette: Palette, folder: u8) {

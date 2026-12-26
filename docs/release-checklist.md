@@ -1,6 +1,8 @@
 # Release decision
 
-**Hold general release.** The [qualification report](qualification-2026-12-22.md) gives the evidence for the current development build. Check each item against a single release revision before publishing. Use disposable accounts and test files.
+Follow the [stable 1.0 implementation plan](stable-1.0.md), record results in the [work tracker](stable-1.0.csv) and use the [private kit procedure](stable-build.md) before promotion.
+
+**Hold general release.** The [earlier qualification report](qualification-2026-12-22.md) records development results. Check each item against a single release revision before publishing. Use disposable accounts and test files.
 
 ## Build and correctness
 
@@ -20,6 +22,8 @@
 - [ ] Exercise split panes, shell focus, paste confirmation and closing tabs with running children. Check suspension, repeated teardown and failure to start the shell.
 
 ## Performance and distribution
+
+For the first 1.0 release, the project owner waived the launch RSS and startup CPU limits. Preserve the measured results as diagnostics. This exception covers memory and CPU consumption at startup only. The other reliability, responsiveness, recovery, accessibility and distribution checks remain in force.
 
 - [ ] Compare ten alternating pairs per folder size with an unchanged power profile. Repeat on battery. Run the million-file probe. Retain raw counts, hashes, CPU, memory, paint and navigation timings.
 - [ ] Run ten pairs of the complete mixed workload from P2. Include input events, indexing, video, terminal output, transfers and total process-tree resource use. Treat missing frames and failed launches as failures.

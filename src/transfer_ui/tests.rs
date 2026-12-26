@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     jobs::{Operation, Phase},
-    tests::wait_for,
+    tests::{find, wait_for},
 };
 use std::{fs, sync::mpsc};
 
@@ -17,6 +17,109 @@ fn conflict_dialog() -> gtk::MessageDialog {
     };
     wait_for(|| find().is_some());
     find().unwrap()
+}
+
+#[test]
+#[ignore = "requires a private GTK display and D-Bus"]
+fn conflict_review_keeps_long_paths_scrollable_and_actions_reachable() {
+    crate::tests::in_private_trash_session(
+        "transfer_ui::tests::conflict_review_keeps_long_paths_scrollable_and_actions_reachable",
+        |_| {
+            gtk::init().unwrap();
+            let settings = gtk::Settings::default().unwrap();
+            settings.set_gtk_font_name(Some("Sans 20"));
+            settings.set_gtk_enable_animations(false);
+            crate::style::install();
+            let parent = gtk::Window::new();
+            parent.present();
+            let conflict = conflict::Conflict::new(
+                [gio::FileType::Regular; 2],
+                "source/".repeat(180),
+                "destination/".repeat(120),
+                true,
+            );
+            let description = conflict.description.clone();
+            let owner = parent.clone();
+            let handle = glib::spawn_future_local(async move {
+                conflict.ask(&owner, gio::Cancellable::new()).await
+            });
+            let dialog = conflict_dialog();
+            wait_for(|| dialog.is_mapped());
+            let root = dialog.upcast_ref::<gtk::Widget>();
+            assert!(root.measure(gtk::Orientation::Horizontal, -1).0 <= 560);
+            assert!(root.measure(gtk::Orientation::Vertical, 560).0 <= 420);
+            let scroll = find(root, &|_: &gtk::ScrolledWindow| true).unwrap();
+            wait_for(|| scroll.vadjustment().upper() > scroll.vadjustment().page_size());
+            let details = find(root, &|label: &gtk::Label| label.text() == description).unwrap();
+            assert!(details.is_selectable() && details.is_ancestor(&scroll));
+            let cancel = dialog
+                .widget_for_response(gtk::ResponseType::Cancel)
+                .unwrap();
+            assert!(cancel.is_focus());
+            for text in ["Cancel Batch", "Skip", "Keep Both", "Use New Name"] {
+                let button = find(root, &|button: &gtk::Button| {
+                    button.label().as_deref() == Some(text)
+                })
+                .unwrap();
+                assert!(button.is_mapped() && !button.is_ancestor(&scroll));
+            }
+            let entry = find(root, &|_: &gtk::Entry| true).unwrap();
+            assert!(entry.grab_focus());
+            wait_for(|| scroll.vadjustment().value() > 0.);
+            dialog.close();
+            let result = glib::MainContext::default().block_on(handle).unwrap();
+            assert!(matches!(result, (conflict::Choice::Cancel, None)));
+            check_large_conflict_actions(&parent);
+            parent.close();
+        },
+    );
+}
+
+// Exercise long translations without depending on the host locale or
+// installing catalogs in a test's disposable profile.
+fn check_large_conflict_actions(parent: &gtk::Window) {
+    let dialog = gtk::MessageDialog::builder()
+        .transient_for(parent)
+        .text("Ein Element mit diesem Namen existiert bereits")
+        .build();
+    let area = crate::style::dialog::body(&dialog, 560);
+    area.append(&crate::style::dialog::details(&"Text ".repeat(140)));
+    let labels = [
+        "Auftrag abbrechen",
+        "Überspringen",
+        "Beide behalten",
+        "Neuen Namen verwenden",
+    ];
+    let rename = conflict::actions(&dialog, labels, true).unwrap();
+    dialog.present();
+    wait_for(|| rename.width() > 0);
+    let cancel = dialog
+        .widget_for_response(gtk::ResponseType::Cancel)
+        .unwrap();
+    assert!(cancel.is_focus());
+    assert_eq!(dialog.default_widget().as_ref(), Some(&cancel));
+    assert_ne!(rename.parent(), cancel.parent());
+    for text in labels {
+        let button = find(dialog.upcast_ref(), &|button: &gtk::Button| {
+            button.label().as_deref() == Some(text)
+        })
+        .unwrap();
+        let label = button.first_child().and_downcast::<gtk::Label>().unwrap();
+        assert!(button.is_mapped() && button.is_sensitive());
+        assert!(label.layout().line_count() <= 2, "{text}");
+        let word = label.create_pango_layout(None);
+        for part in text.split_whitespace() {
+            word.set_text(part);
+            assert!(word.pixel_size().0 <= label.width(), "{part}");
+        }
+    }
+    let response = std::rc::Rc::new(std::cell::Cell::new(gtk::ResponseType::None));
+    let observed = response.clone();
+    dialog.connect_response(move |_, choice| observed.set(choice));
+    assert!(rename.grab_focus());
+    rename.emit_clicked();
+    assert_eq!(response.get(), gtk::ResponseType::Apply);
+    dialog.close();
 }
 
 #[test]
@@ -48,16 +151,17 @@ fn guarded_conflicts_revalidate_names_and_never_replace() {
             };
             let respond = |text: &str| {
                 let dialog = conflict_dialog();
-                let name = dialog
-                    .content_area()
-                    .last_child()
-                    .unwrap()
-                    .prev_sibling()
-                    .unwrap()
-                    .downcast::<gtk::Entry>()
-                    .unwrap();
+                let name = find(dialog.upcast_ref(), &|_: &gtk::Entry| true).unwrap();
+                assert_eq!(
+                    dialog.default_widget(),
+                    dialog.widget_for_response(gtk::ResponseType::Cancel)
+                );
+                assert!(crate::accessibility::has_direct_label(name.upcast_ref()));
+                name.set_text("../invalid");
+                name.emit_activate();
+                assert!(dialog.is_visible());
                 name.set_text(text);
-                dialog.response(gtk::ResponseType::Apply);
+                name.emit_activate();
                 wait_for(|| jobs.is_idle());
             };
             submit(Action::Copy);
@@ -103,11 +207,7 @@ fn guarded_conflicts_revalidate_names_and_never_replace() {
                 )
                 .unwrap();
             let dialog = conflict_dialog();
-            dialog
-                .content_area()
-                .last_child()
-                .unwrap()
-                .downcast::<gtk::CheckButton>()
+            find(dialog.upcast_ref(), &|_: &gtk::CheckButton| true)
                 .unwrap()
                 .set_active(true);
             dialog.response(gtk::ResponseType::Reject);
@@ -193,7 +293,11 @@ fn local_cut_lifetime_and_desktop_formats() {
             fs::write(&to, "collision").unwrap();
             paste();
             let dialog = conflict_dialog();
-            let message = dialog.secondary_text().unwrap();
+            let message = find(dialog.upcast_ref(), &|label: &gtk::Label| {
+                label.is_selectable()
+            })
+            .expect("selectable source and destination details")
+            .text();
             assert!(message.contains("6 bytes") && message.contains("9 bytes"));
             dialog.response(gtk::ResponseType::Reject);
             wait_for(|| {
@@ -363,4 +467,158 @@ fn desktop_formats(clipboard: &gdk::Clipboard, owner: &gdk::ContentProvider, sou
             clipboard.set_content(Some(owner)).unwrap();
         }
     });
+}
+
+#[test]
+#[ignore = "requires a private GTK display and D-Bus"]
+fn paste_into_a_single_folder_preserves_current_folder_shortcuts() {
+    crate::tests::in_private_trash_session(
+        "transfer_ui::tests::paste_into_a_single_folder_preserves_current_folder_shortcuts",
+        |home| {
+            gtk::init().unwrap();
+            let app = gtk::Application::builder()
+                .flags(gio::ApplicationFlags::NON_UNIQUE)
+                .build();
+            app.register(gio::Cancellable::NONE).unwrap();
+            let window = gtk::ApplicationWindow::new(&app);
+            let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            let files = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            let entry = gtk::Entry::new();
+            let factory = gtk::SignalListItemFactory::new();
+            factory.connect_setup(|_, item| item.set_child(Some(&gtk::Label::new(Some("File")))));
+            let list = gtk::ListView::new(None::<gtk::SelectionModel>, Some(factory));
+            files.append(&entry);
+            files.append(&list);
+            content.append(&files);
+            window.set_child(Some(&content));
+            let source = home.join("sample");
+            fs::write(&source, b"from clipboard").unwrap();
+            let target = home.join("target");
+            let child = target.join("child");
+            fs::create_dir_all(&child).unwrap();
+            std::os::unix::fs::symlink(&child, target.join("link")).unwrap();
+            let directory = Directory::for_folder(&gio::File::for_path(&target));
+            let selection = directory.selection_model();
+            let jobs = Jobs::default();
+            list.set_model(Some(&selection));
+            install(list.upcast_ref(), &directory, &jobs, |_| None);
+            shortcuts(&content, &list, &files);
+            let duplicate = gio::SimpleAction::new("duplicate", None);
+            let called = Rc::new(Cell::new(false));
+            duplicate.connect_activate(glib::clone!(
+                #[strong]
+                called,
+                move |_, _| called.set(true)
+            ));
+            let group = gio::SimpleActionGroup::new();
+            group.add_action(&duplicate);
+            files.insert_action_group("siblings", Some(&group));
+            window.present();
+            wait_for(|| directory.is_ready() && selection.n_items() == 2 && list.is_mapped());
+            let keys = content
+                .observe_controllers()
+                .iter::<glib::Object>()
+                .flatten()
+                .find_map(|c| c.downcast::<gtk::EventControllerKey>().ok())
+                .unwrap();
+            let ctrl = |key: gdk::Key| {
+                keys.emit_by_name::<bool>(
+                    "key-pressed",
+                    &[&key, &0u32, &gdk::ModifierType::CONTROL_MASK],
+                )
+            };
+            let uri = gio::File::for_path(&source).uri();
+            let offer = gdk::ContentProvider::for_bytes(
+                COPIED,
+                &glib::Bytes::from_owned(format!("copy\n{uri}")),
+            );
+            list.clipboard().set_content(Some(&offer)).unwrap();
+            let paste_into = || list.activate_action("transfer.paste-into", None).unwrap();
+            let position = |name: &str| {
+                directory
+                    .find_child(std::path::Path::new(name))
+                    .unwrap()
+                    .1
+                    .unwrap()
+            };
+            selection.select_all();
+            paste_into();
+            selection.select_item(position("link"), true);
+            paste_into();
+            selection.select_item(position("child"), true);
+            assert!(entry.grab_focus());
+            assert!(!ctrl(gdk::Key::d) && !ctrl(gdk::Key::v));
+            assert!(!called.get());
+            assert!(list.grab_focus());
+            selection.select_item(position("child"), true);
+            assert!(ctrl(gdk::Key::d) && called.get());
+            paste_into();
+            wait_for(|| jobs.is_idle() && child.join("sample").exists());
+            assert_eq!(jobs.snapshots().len(), 1);
+            assert!(!target.join("sample").exists());
+            assert!(ctrl(gdk::Key::v));
+            wait_for(|| jobs.is_idle() && target.join("sample").exists());
+            assert_eq!(jobs.snapshots().len(), 2);
+            assert_eq!(fs::read(child.join("sample")).unwrap(), b"from clipboard");
+            assert_eq!(fs::read(target.join("sample")).unwrap(), b"from clipboard");
+            assert!(
+                directory
+                    .file()
+                    .unwrap()
+                    .equal(&gio::File::for_path(target))
+            );
+            directory.stop();
+            window.close();
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires a private GTK display and D-Bus"]
+fn queued_moves_reject_replaced_destinations_and_sources() {
+    crate::tests::in_private_trash_session(
+        "transfer_ui::tests::queued_moves_reject_replaced_destinations_and_sources",
+        |home| {
+            gtk::init().unwrap();
+            let window = gtk::Window::new();
+            let jobs = Jobs::default();
+            let source = home.join("letter");
+            let target = home.join("target");
+            let unrelated = home.join("unrelated");
+            fs::write(&source, b"original").unwrap();
+            fs::create_dir(&target).unwrap();
+            fs::create_dir(&unrelated).unwrap();
+            let choose = || {
+                glib::MainContext::default()
+                    .block_on(chosen_folder(&window, &gio::File::for_path(&target)))
+            };
+            let guard = choose().unwrap();
+            fs::rename(&target, home.join("saved")).unwrap();
+            std::os::unix::fs::symlink(&unrelated, &target).unwrap();
+            assert!(choose().is_none());
+            jobs.enqueue_guarded_transfer([source.clone()], target.clone(), Action::Move, guard)
+                .unwrap();
+            wait_for(|| jobs.is_idle());
+            assert_eq!(jobs.snapshots()[0].failed, 1);
+            assert_eq!(fs::read(&source).unwrap(), b"original");
+            assert!(!unrelated.join("letter").exists());
+
+            fs::remove_file(&target).unwrap();
+            fs::create_dir(&target).unwrap();
+            let original =
+                crate::transfer::EntryIdentity::from_meta(&fs::symlink_metadata(&source).unwrap());
+            fs::rename(&source, home.join("old")).unwrap();
+            fs::write(&source, b"replacement").unwrap();
+            jobs.submit_moves(
+                target.clone().into(),
+                choose().unwrap(),
+                std::iter::once((source.clone(), Some(original))),
+            )
+            .unwrap();
+            wait_for(|| jobs.is_idle());
+            assert_eq!(jobs.snapshots()[1].failed, 1);
+            assert_eq!(fs::read(&source).unwrap(), b"replacement");
+            assert!(!target.join("letter").exists());
+        },
+    );
 }

@@ -122,6 +122,10 @@ glib::wrapper! {
 }
 
 impl FileSelection {
+    pub(super) fn has_selection(&self) -> bool {
+        !self.imp().positions.is_empty()
+    }
+
     pub fn new(directory: &Directory) -> Self {
         directory.selection_model()
     }

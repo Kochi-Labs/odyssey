@@ -157,18 +157,23 @@ impl Record {
         self.dir.sync_all()
     }
 
-    // Reopen under a fresh lock only for this decision. A review can be
-    // displayed concurrently, including in another Odyssey process.
+    // A review can be displayed in another Odyssey process. Hold a fresh
+    // lock for the check or decision, never while waiting for the user.
+    pub(super) fn claim_revision(&self, expected: &[u8]) -> io::Result<Self> {
+        let (claimed, data) = Self::open(self.dir.clone(), self.path.clone())?;
+        self.verify(&self.path)?;
+        if data != expected || claimed.outcome != self.outcome {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(claimed)
+    }
+
     pub(super) fn resolve(
         &self,
         expected: &[u8],
         check: impl FnOnce() -> io::Result<()>,
     ) -> io::Result<()> {
-        let (claimed, data) = Self::open(self.dir.clone(), self.path.clone())?;
-        self.verify(&self.path)?;
-        if data != expected {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
+        let claimed = self.claim_revision(expected)?;
         check()?;
         claimed.retire()
     }

@@ -1,6 +1,7 @@
 //! Select positions in the current listing without creating row objects.
 use std::{cell::RefCell, rc::Rc};
 
+use crate::i18n::{plural, tr};
 use gtk::{gio, glib, prelude::*};
 
 use crate::{Directory, selection::FileSelection};
@@ -62,17 +63,21 @@ const REPLACE: gtk::ResponseType = gtk::ResponseType::Accept;
 const ADD: gtk::ResponseType = gtk::ResponseType::Apply;
 const SUBTRACT: gtk::ResponseType = gtk::ResponseType::Other(1);
 
+fn match_count(n: u64) -> String {
+    plural("{count} match", "{count} matches", n as usize).replace("{count}", &n.to_string())
+}
+
 fn show(window: &gtk::ApplicationWindow, directory: &Directory) {
     let dialog = gtk::Dialog::builder()
-        .title("Select by Pattern")
+        .title(tr("Select by Pattern"))
         .transient_for(window)
         .destroy_with_parent(true)
         .modal(true)
         .build();
-    dialog.add_button("Cancel", gtk::ResponseType::Cancel);
-    dialog.add_button("_Subtract", SUBTRACT);
-    dialog.add_button("_Add", ADD);
-    dialog.add_button("_Replace", REPLACE);
+    dialog.add_button(&tr("Cancel"), gtk::ResponseType::Cancel);
+    dialog.add_button(&tr("_Subtract"), SUBTRACT);
+    dialog.add_button(&tr("_Add"), ADD);
+    dialog.add_button(&tr("_Replace"), REPLACE);
     dialog.set_default_response(REPLACE);
     let content = dialog.content_area();
     content.set_spacing(10);
@@ -83,16 +88,16 @@ fn show(window: &gtk::ApplicationWindow, directory: &Directory) {
         .activates_default(true)
         .placeholder_text("*.png")
         .build();
-    let label = gtk::Label::with_mnemonic("_Pattern");
+    let label = gtk::Label::with_mnemonic(&tr("_Pattern"));
     label.set_mnemonic_widget(Some(&entry));
     label.set_xalign(0.);
     let hint = gtk::Label::builder()
-        .label("Match the entire displayed name of each visible item. * matches any number of characters and ? matches one. All other characters are literal. Case is ignored unless you turn on Match case.")
+        .label(tr("Match the entire displayed name of each visible item. * matches any number of characters and ? matches one. All other characters are literal. Case is ignored unless you turn on Match case."))
         .xalign(0.)
         .wrap(true)
         .max_width_chars(44)
         .build();
-    let case = gtk::CheckButton::with_mnemonic("_Match case");
+    let case = gtk::CheckButton::with_mnemonic(&tr("_Match case"));
     let count = gtk::Label::builder()
         .xalign(0.)
         .accessible_role(gtk::AccessibleRole::Status)
@@ -120,11 +125,7 @@ fn show(window: &gtk::ApplicationWindow, directory: &Directory) {
         move || {
             let hits = matching(&directory, &entry.text(), case.is_active());
             let n = hits.size();
-            if n == 1 {
-                count.set_label("1 match");
-            } else {
-                count.set_label(&format!("{n} matches"));
-            }
+            count.set_label(&match_count(n));
             for response in [REPLACE, ADD, SUBTRACT] {
                 dialog.set_response_sensitive(response, n != 0);
             }
@@ -209,15 +210,15 @@ pub(super) fn menu(
     app.set_accels_for_action("win.select-pattern", &["<Control>s"]);
     app.set_accels_for_action("win.invert-selection", &["<Control>i"]);
     let button = gtk::MenuButton::builder()
-        .label("Select")
+        .label(tr("Select"))
         .margin_end(12)
         .valign(gtk::Align::Center)
         .css_classes(["flat"])
         .build();
     crate::menu_on_open(button, || {
         let menu = gio::Menu::new();
-        menu.append(Some("Select by Pattern…"), Some("win.select-pattern"));
-        menu.append(Some("Invert Selection"), Some("win.invert-selection"));
+        menu.append(Some(&tr("Select by Pattern…")), Some("win.select-pattern"));
+        menu.append(Some(&tr("Invert Selection")), Some("win.invert-selection"));
         menu
     })
 }

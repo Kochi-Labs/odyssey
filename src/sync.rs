@@ -1,6 +1,7 @@
 //! On-demand, three-way synchronization. Only equal, verified items become
 //! a baseline. An absent entry in an incomplete scan is never a deletion.
 mod apply;
+mod recent;
 mod scan;
 pub(crate) mod service;
 mod state;
@@ -45,8 +46,33 @@ pub(crate) struct Change {
     pub path: PathBuf,
     pub action: Action,
     pub present: [bool; 2],
+    // Captured before the preview changes the selected action. A skipped
+    // ordinary two-sided conflict already stays skipped on the next scan.
+    would_replay: bool,
+}
+pub(crate) fn cancellation(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<glib::Error>())
+        .is_some_and(|e| e.matches(gio::IOErrorEnum::Cancelled))
 }
 impl Change {
+    fn with_path(&self, error: io::Error) -> io::Error {
+        // Preserve the GIO error type so the UI can distinguish an expected
+        // cancellation from an unrelated failure racing with the Stop button.
+        if cancellation(&error) {
+            error
+        } else {
+            io::Error::other(format!("{:?}: {error}", self.path))
+        }
+    }
+    pub fn possible_backup(&self) -> bool {
+        self.action == Action::Blocked
+            && self.path.file_name().is_some_and(|name| {
+                let bytes = name.as_encoded_bytes();
+                bytes.starts_with(b".odyssey-backup-") || bytes.starts_with(b".odyssey-sync-")
+            })
+    }
     pub fn prefer(&self, side: usize) -> Action {
         if self.present[side] {
             Action::Copy(side)
@@ -63,6 +89,7 @@ pub(crate) struct Plan {
     history: History,
     _lock: File,
     pub interrupted: bool,
+    pub recent: recent::Recent,
 }
 fn hash(bytes: &[u8]) -> String {
     glib::compute_checksum_for_data(glib::ChecksumType::Sha256, bytes)
@@ -141,7 +168,10 @@ impl Plan {
             ));
         }
         let (history, lock) = History::load(dir, &uris)?;
-        if mode == Mode::Automatic && !history.exists {
+        // A worker retrying an interrupted pair should not walk or hash either
+        // folder, especially if one side is a disconnected network share.
+        let interrupted = history.interrupted()?;
+        if mode == Mode::Automatic && (!history.exists || interrupted) {
             return Err(io::Error::other(
                 "Review this pair again before automatic sync.",
             ));
@@ -150,10 +180,7 @@ impl Plan {
             scan::tree(&roots[0], &history, 0, cancel)?,
             scan::tree(&roots[1], &history, 1, cancel)?,
         ];
-        let interrupted = history.pending().try_exists()?;
-        if mode == Mode::Automatic
-            && (interrupted || trees.iter().any(|t| t[Path::new("")].id.is_empty()))
-        {
+        if mode == Mode::Automatic && trees.iter().any(|t| t[Path::new("")].id.is_empty()) {
             return Err(io::Error::other(
                 "Automatic sync requires a reviewed pair with stable folder identities.",
             ));
@@ -190,6 +217,11 @@ impl Plan {
                     path: path.clone(),
                     action,
                     present: values.map(|v| v.is_some()),
+                    would_replay: interrupted
+                        && matches!(
+                            decide(values, old, Mode::Automatic),
+                            Some(Action::Trash(_) | Action::Copy(_))
+                        ),
                 });
             }
         }
@@ -220,12 +252,20 @@ impl Plan {
             if item.path.ancestors().any(|p| protected.contains(p)) {
                 item.action = Action::Blocked
             } else if item.path.ancestors().any(|p| conflicts.contains(p))
-                || (interrupted && matches!(item.action, Action::Trash(_)))
+                || (interrupted
+                    && (matches!(item.action, Action::Trash(_))
+                        || (item.present == [true, true]
+                            && matches!(item.action, Action::Copy(_)))))
             {
                 item.action = Action::Conflict;
             }
         }
+        // Put protected staging paths on the first page during recovery.
+        if interrupted {
+            changes.sort_by_key(|change| !change.possible_backup());
+        }
         Ok(Self {
+            recent: history.recent(),
             roots,
             trees,
             changes,

@@ -714,7 +714,7 @@ fn resolve(rows: Vec<Rc<Row>>, preview: bool, widget: &gtk::Widget) {
                 if current.generation.get() != *generation || !current.visible(&view) {
                     return false;
                 }
-                let Some(handle) = thumbnails::request(info, file, &current.icon, *kind) else {
+                let Some(handle) = thumbnails::transient(info, file, &current.icon, *kind) else {
                     return true;
                 };
                 current.request.replace(Some(handle));

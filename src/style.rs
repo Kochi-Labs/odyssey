@@ -1,7 +1,9 @@
+use crate::i18n::mark;
 use std::cell::{Cell, OnceCell};
 
 use gtk::{gdk, glib, prelude::*};
 
+pub(crate) mod dialog;
 #[cfg(test)]
 mod tests;
 
@@ -19,8 +21,15 @@ pub(crate) const ACCENTS: [&str; 9] = [
     "#0867d5", "#00736f", "#26733c", "#916400", "#ad5000", "#bd3339", "#b02770", "#7445bf",
     "#555f70",
 ];
-pub(crate) const BACKGROUNDS: [&str; 7] =
-    ["Plain", "Tinted", "Fade", "Aurora", "Warm", "Cool", "Glass"];
+pub(crate) const BACKGROUNDS: [&str; 7] = [
+    mark("Plain"),
+    mark("Tinted"),
+    mark("Fade"),
+    mark("Aurora"),
+    mark("Warm"),
+    mark("Cool"),
+    mark("Glass"),
+];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Palette {
@@ -135,14 +144,15 @@ window.dialog, window.dialog headerbar, popover.background > contents, popover.b
     background: @od_panel;
     color: @od_ink;
 }
-popover.menu modelbutton.flat > * { color: inherit; }
+popover.menu modelbutton.flat > *, window.dialog list.od-picker row:selected label,
+window.dialog searchentry > text { color: inherit; }
 popover.menu modelbutton.flat:hover:not(:disabled),
 popover.menu modelbutton.flat:focus-visible:not(:disabled) {
     background: @od_selected;
     color: white;
 }
 gridview.view, listview.view, treeview.view, textview, textview > text,
-list:not(.odyssey-bookmarks), entry {
+list:not(.odyssey-bookmarks), entry, window.dialog searchentry {
     color: @od_ink;
     background-color: @od_surface;
 }
@@ -171,7 +181,7 @@ window.dialog button.text-button *, popover button.text-button * {
     color: inherit;
 }
 window.dialog button:disabled, popover button:disabled { opacity: 0.52; }
-dropdown popover listview > row:selected {
+dropdown popover listview > row:selected, window.dialog list.od-picker row:selected {
     color: white;
     background: @od_selected;
 }
@@ -200,7 +210,7 @@ pub(crate) fn set_palette(scheme: Scheme, palette: Palette) {
     }
 }
 
-fn refresh_palette(settings: &gtk::Settings) {
+pub(crate) fn desktop_scheme(settings: &gtk::Settings, requested: Scheme) -> (Scheme, bool) {
     // GTK 4.20 added the interface properties. Retain the older GTK fallback.
     let prefers = |property: &str, nick: &str| {
         settings.has_property(property)
@@ -212,8 +222,8 @@ fn refresh_palette(settings: &gtk::Settings) {
         || prefers("gtk-interface-contrast", "more");
     let effective = if high_contrast {
         Scheme::System
-    } else if scheme() != Scheme::System {
-        scheme()
+    } else if requested != Scheme::System {
+        requested
     } else if prefers("gtk-interface-color-scheme", "light") {
         Scheme::Light
     } else if prefers("gtk-interface-color-scheme", "dark")
@@ -225,6 +235,11 @@ fn refresh_palette(settings: &gtk::Settings) {
     } else {
         Scheme::System
     };
+    (effective, high_contrast)
+}
+
+fn refresh_palette(settings: &gtk::Settings) {
+    let (effective, high_contrast) = desktop_scheme(settings, scheme());
     let colors = if high_contrast {
         Palette::default()
     } else {
@@ -269,13 +284,24 @@ dropdown popover listview > row:selected {
     background: @od_selected;
     color: white;
 }
-popover.menu modelbutton accelerator { margin-left: 18px; color: inherit; opacity: 0.72; }
+popover.menu modelbutton accelerator { color: inherit; opacity: 0.82; }
+popover.menu modelbutton accelerator:dir(ltr) { margin-left: 18px; }
+popover.menu modelbutton accelerator:dir(rtl) { margin-right: 18px; }
 popover.menu separator { margin: 4px 7px; background: @od_line; min-height: 1px; }
 window.dialog, window.dialog headerbar {
     background: @od_panel;
     color: @od_ink;
 }
 window.dialog headerbar { border-bottom: 1px solid @od_line; box-shadow: none; }
+window.dialog list.od-picker { padding: 4px; border-radius: 9px; }
+window.dialog list.od-picker row { border-radius: 6px; }
+window.dialog list.od-picker row:selected .dim-label { opacity: 0.9; }
+window.dialog list.od-picker row:focus-visible,
+window.dialog button:focus-visible, window.dialog checkbutton:focus-visible,
+popover button:focus-visible, popover checkbutton:focus-visible {
+    outline: 2px solid currentColor;
+    outline-offset: -2px;
+}
 window.dialog entry, window.dialog dropdown > button, window.dialog button,
 popover:not(.menu) entry, popover:not(.menu) button { border-radius: 7px; }
 window.dialog .dialog-action-area > button {
@@ -285,6 +311,8 @@ window.dialog .dialog-action-area > button {
 }
 window.dialog .dialog-action-area { margin: 0 12px 12px; }
 window.dialog .dialog-action-area button + button { margin-left: 8px; }
+window.dialog.od-review .dialog-action-area > button { padding: 6px 8px; }
+window.dialog.od-review .dialog-action-area button + button:dir(rtl) { margin-left: 0; margin-right: 8px; }
 window.dialog .dialog-action-area button.suggested-action:not(:disabled) {
     background: @od_selected;
     color: white;
@@ -353,7 +381,8 @@ button.od-window-control {
     min-width: 14px;
     min-height: 14px;
     font-weight: bold;
-    font-size: 0.88em;
+    /* Keep the decorative symbol inside the circle at large text sizes. */
+    font-size: 11px;
     color: transparent;
     border-radius: 50%;
     box-shadow: inset 0 0 0 1px alpha(black, 0.11);
@@ -577,6 +606,7 @@ listview.odyssey-list > row:selected .odyssey-file-icon { color: white; }
 .odyssey-file-icon { color: alpha(@od_ink, 0.83); }
 .odyssey-folder-icon { color: @od_accent; }
 .od-reduce-motion * { transition: none; }
+.od-bold .odyssey-file-name, .od-bold .od-grid-name { font-weight: bold; }
 .od-large listview.odyssey-list, .od-large gridview { font-size: 115%; }
 .od-roomy listview.odyssey-list > row { padding: 4px 0; }
 .od-lines listview.odyssey-list > row { border-bottom: 1px solid alpha(@od_ink,0.24); }

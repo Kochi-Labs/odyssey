@@ -127,7 +127,9 @@ fn build(bar: &Rc<SearchBar>) -> Controls {
     hint.add_css_class("dim-label");
     content.append(&hint);
     let reset = gtk::Button::with_label(&tr("Reset options"));
-    reset.set_tooltip_text(Some("Keep the search text and restore default options"));
+    reset.set_tooltip_text(Some(&tr(
+        "Keep the search text and restore default options",
+    )));
     content.append(&reset);
     super::saved::install(bar, &content);
 

@@ -304,6 +304,9 @@ pub(super) fn install(
                     Some("Cancel"),
                 );
                 chooser.set_modal(true);
+                if extracting {
+                    crate::style::dialog::folders_only(&chooser);
+                }
                 let _ = chooser.set_current_folder(directory.file().as_ref());
                 if !extracting {
                     chooser.set_current_name("Archive.zip");

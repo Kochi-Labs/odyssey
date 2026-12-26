@@ -1,5 +1,6 @@
 //! Page-local history, activation and asynchronous file reveal.
 use super::{Controls, PageSetup, tool_button};
+use crate::i18n::tr;
 use crate::{Directory, context_menu::FileMenu, edit, history::FolderHistory, open_with, places};
 use gtk::{gio, glib, prelude::*};
 use std::{cell::RefCell, rc::Rc};
@@ -85,11 +86,11 @@ impl PageSetup<'_> {
         controls.append(&history_buttons);
         self.app.set_accels_for_action("win.up", &["<Alt>Up"]);
         for (label, icon, name, accel) in [
-            ("Back", "finder-back", "win.back", "<Alt>Left"),
-            ("Forward", "finder-forward", "win.forward", "<Alt>Right"),
+            (tr("Back"), "finder-back", "win.back", "<Alt>Left"),
+            (tr("Forward"), "finder-forward", "win.forward", "<Alt>Right"),
         ] {
             self.app.set_accels_for_action(name, &[accel]);
-            let button: gtk::Button = tool_button(label, icon);
+            let button: gtk::Button = tool_button(&label, icon);
             button.set_action_name(Some(name));
             history_buttons.append(&button);
         }
@@ -136,7 +137,7 @@ impl PageSetup<'_> {
                     if let Some(name) = library {
                         title.set_label(name);
                     } else if folder.has_uri_scheme("trash") {
-                        title.set_label("Trash");
+                        title.set_label(&tr("Trash"));
                     } else if !folder.is_native() {
                         let name = folder
                             .basename()
@@ -148,9 +149,9 @@ impl PageSetup<'_> {
                         title.set_label(&name);
                     } else if let Some(path) = folder.path() {
                         if path.parent().is_none() {
-                            title.set_label("File System");
+                            title.set_label(&tr("File System"));
                         } else if path == home {
-                            title.set_label("Home");
+                            title.set_label(&tr("Home"));
                         } else {
                             title.set_label(&glib::filename_display_basename(&path));
                         }

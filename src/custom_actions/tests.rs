@@ -210,8 +210,8 @@ fn packs_require_explicit_approval_and_recheck_on_change() {
     fs::write(&p, []).unwrap();
     let targets = [Target::read(p).unwrap()];
     let load = || catalog(root, &targets).unwrap();
-    manifest::import(root, &file).unwrap();
-    assert!(manifest::import(root, &file).is_err());
+    manifest::import(root, manifest::Incoming::read(&file).unwrap()).unwrap();
+    assert!(manifest::import(root, manifest::Incoming::read(&file).unwrap()).is_err());
     assert_eq!(load().len(), 1);
     let change = |ch| manifest::change(root, &manifest::list(root).unwrap()[0], ch).unwrap();
     change(manifest::Change::Enable);
@@ -242,11 +242,11 @@ fn pack_updates_are_disabled_reversible_and_conflict_checked() {
     let path = root.join("tool.action");
     fs::write(&path, PACK).unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
-    manifest::import(root, &path).unwrap();
+    manifest::import(root, manifest::Incoming::read(&path).unwrap()).unwrap();
     let current = || manifest::list(root).unwrap().remove(0);
     let old = current();
     fs::write(&path, PACK.replace("org.example", "org.other")).unwrap();
-    let update = || manifest::Change::Update(path.clone());
+    let update = || manifest::Change::Update(Box::new(manifest::Incoming::read(&path).unwrap()));
     assert!(manifest::change(root, &old, update()).is_err());
     fs::write(&path, PACK.replace("--new", "--updated")).unwrap();
     manifest::change(root, &old, update()).unwrap();
@@ -267,10 +267,15 @@ fn rollback_rechecks_saved_bytes_and_commands_skip_backup_reads() {
     let source = root.join("tool.action");
     fs::write(&source, PACK).unwrap();
     fs::set_permissions(&source, fs::Permissions::from_mode(0o600)).unwrap();
-    manifest::import(root, &source).unwrap();
+    manifest::import(root, manifest::Incoming::read(&source).unwrap()).unwrap();
     let current = || manifest::list(root).unwrap().remove(0);
     fs::write(&source, PACK.replace("--new", "--updated")).unwrap();
-    manifest::change(root, &current(), manifest::Change::Update(source.clone())).unwrap();
+    manifest::change(
+        root,
+        &current(),
+        manifest::Change::Update(Box::new(manifest::Incoming::read(&source).unwrap())),
+    )
+    .unwrap();
     let reviewed = current();
     assert!(reviewed.label().contains("org.example.open-text"));
     assert_eq!(reviewed.previous().unwrap().action.args, ["--new"]);
@@ -282,7 +287,7 @@ fn rollback_rechecks_saved_bytes_and_commands_skip_backup_reads() {
     for change in [
         manifest::Change::Restore,
         manifest::Change::Remove,
-        manifest::Change::Update(source),
+        manifest::Change::Update(Box::new(manifest::Incoming::read(&source).unwrap())),
     ] {
         assert!(manifest::change(root, &reviewed, change).is_err());
         assert_eq!(current().action.args, ["--updated"]);
@@ -316,15 +321,22 @@ fn occupied_pack_siblings_are_preserved() {
         let sentinel = PACK.replace("org.example", "org.other");
         fs::write(&sibling, &sentinel).unwrap();
         fs::set_permissions(&sibling, fs::Permissions::from_mode(0o600)).unwrap();
-        assert!(manifest::import(root, &source).is_err());
+        assert!(manifest::import(root, manifest::Incoming::read(&source).unwrap()).is_err());
         assert_eq!(fs::read_to_string(&sibling).unwrap(), sentinel);
         fs::remove_file(&sibling).unwrap();
-        manifest::import(root, &source).unwrap();
+        manifest::import(root, manifest::Incoming::read(&source).unwrap()).unwrap();
         fs::write(&sibling, &sentinel).unwrap();
         fs::set_permissions(&sibling, fs::Permissions::from_mode(0o600)).unwrap();
         let current = manifest::list(root).unwrap().remove(0);
         fs::write(&source, PACK.replace("--new", "--updated")).unwrap();
-        assert!(manifest::change(root, &current, manifest::Change::Update(source)).is_err());
+        assert!(
+            manifest::change(
+                root,
+                &current,
+                manifest::Change::Update(Box::new(manifest::Incoming::read(&source).unwrap()))
+            )
+            .is_err()
+        );
         assert!(manifest::change(root, &current, manifest::Change::Remove).is_err());
         assert_eq!(fs::read_to_string(&sibling).unwrap(), sentinel);
     }
@@ -387,7 +399,7 @@ fn pack_catalog_benchmark() {
         )
         .unwrap();
         fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
-        manifest::import(root, &file).unwrap();
+        manifest::import(root, manifest::Incoming::read(&file).unwrap()).unwrap();
         let pack = manifest::list(root).unwrap().pop().unwrap();
         manifest::change(root, &pack, manifest::Change::Enable).unwrap();
     }
@@ -425,7 +437,7 @@ fn manager_reviews_enables_disables_and_removes_without_executing() {
             )
             .unwrap();
             fs::set_permissions(&source, fs::Permissions::from_mode(0o600)).unwrap();
-            manifest::import(&root, &source).unwrap();
+            manifest::import(&root, manifest::Incoming::read(&source).unwrap()).unwrap();
             let parent = gtk::Window::new();
             parent.present();
             wait_for(|| parent.is_mapped());
@@ -471,4 +483,24 @@ fn manager_reviews_enables_disables_and_removes_without_executing() {
             parent.close();
         },
     );
+}
+
+#[test]
+fn reviewed_import_and_update_keep_the_displayed_bytes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fixture(root);
+    let path = root.join("example.action");
+    fs::write(&path, PACK).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    let original = manifest::Incoming::read(&path).unwrap();
+    fs::write(&path, PACK.replace("--new", "--reviewed")).unwrap();
+    manifest::import(root, original).unwrap();
+    let current = || manifest::list(root).unwrap().remove(0);
+    assert_eq!(current().action.args, ["--new"]);
+    let update = manifest::Incoming::read(&path).unwrap();
+    fs::write(&path, PACK.replace("--new", "--unseen")).unwrap();
+    manifest::change(root, &current(), manifest::Change::Update(Box::new(update))).unwrap();
+    assert_eq!(current().action.args, ["--reviewed"]);
+    assert!(!current().enabled);
 }

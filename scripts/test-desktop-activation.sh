@@ -13,8 +13,8 @@ fi
 export XAUTHORITY="${XAUTHORITY:-$HOME/.Xauthority}"
 export HOME="$profile/home with spaces" XDG_DATA_HOME="$profile/data" XDG_CONFIG_HOME="$profile/config"
 export XDG_CACHE_HOME="$profile/cache" XDG_STATE_HOME="$profile/state" XDG_RUNTIME_DIR="$profile/runtime"
-export GTK_A11Y=none GSETTINGS_BACKEND=memory GDK_DEBUG=no-portals GSK_RENDERER=cairo
-unset AT_SPI_BUS_ADDRESS
+unset AT_SPI_BUS_ADDRESS NO_AT_BRIDGE
+export ATSPI_DBUS_IMPLEMENTATION=dbus-daemon GSETTINGS_BACKEND=memory GDK_DEBUG=no-portals GSK_RENDERER=cairo
 mkdir -pm700 "$XDG_RUNTIME_DIR" "$HOME/First #1" "$HOME/Second"
 "$installer" install --binary "${1:-${CARGO_TARGET_DIR:-target}/debug/odyssey}"
 # Opt in only in this profile, before starting the bus that will read it.

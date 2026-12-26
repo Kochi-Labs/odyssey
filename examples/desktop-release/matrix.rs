@@ -20,6 +20,10 @@ fn required() -> impl Iterator<Item = (&'static str, &'static str)> {
     )
 }
 
+pub(super) fn supported(target: &str) -> bool {
+    required().any(|(package, _)| package == target)
+}
+
 fn hash(value: &Value) -> Result<&str> {
     value
         .as_str()
@@ -34,6 +38,52 @@ fn hash(value: &Value) -> Result<&str> {
 pub(super) struct Matrix(BTreeMap<String, Value>);
 
 impl Matrix {
+    // A report about an installed package cannot establish that the bytes
+    // prepared for distribution are still those tested. Check them directly.
+    pub(super) fn verify_packages(&self, directory: &Path) -> Result<()> {
+        if !directory.symlink_metadata()?.is_dir() {
+            return Err("Expected a package directory".into());
+        }
+        let mut expected = BTreeMap::new();
+        for claim in self.0.values() {
+            let target = claim["target"].as_str().ok_or("Missing target")?;
+            let suffix = match target {
+                "fedora-rpm" => "rpm",
+                "debian-deb" | "ubuntu-deb" | "linuxmint-deb" => "deb",
+                "arch" => "pkg.tar.zst",
+                "flatpak" => "flatpak",
+                "appimage" => "AppImage",
+                _ => return Err("Unknown package target".into()),
+            };
+            let name = format!("odyssey-{}-{target}.{suffix}", env!("CARGO_PKG_VERSION"));
+            let artifact = hash(&claim["artifact"])?;
+            if expected
+                .insert(name, artifact)
+                .is_some_and(|old| old != artifact)
+            {
+                return Err(format!("Different artifacts for {target}").into());
+            }
+        }
+        for item in fs::read_dir(directory)? {
+            let item = item?;
+            let name = item.file_name();
+            let name = name.to_str().ok_or("Invalid package name")?;
+            let wanted = expected
+                .remove(name)
+                .ok_or("Unexpected package or extra file")?;
+            if !item.file_type()?.is_file()
+                || item.metadata()?.len() == 0
+                || digest(&item.path())? != wanted
+            {
+                return Err(format!("Missing or altered package {name}").into());
+            }
+        }
+        if !expected.is_empty() {
+            return Err(format!("Missing packages: {:?}", expected.keys()).into());
+        }
+        Ok(())
+    }
+
     pub(super) fn read(path: &Path) -> Result<Self> {
         let bytes = read_regular(path)?;
         let digest = glib::compute_checksum_for_data(glib::ChecksumType::Sha256, &bytes)
@@ -94,10 +144,21 @@ impl Matrix {
 
     pub(super) fn verify(&self, folder: &Path) -> Result<()> {
         let mut expected = BTreeSet::new();
+        let mut payloads = BTreeMap::new();
         for (key, record) in &self.0 {
             let path = folder.join(format!("{key}.json"));
             let report = read_json(&path).map_err(|e| format!("Missing or invalid {key}: {e}"))?;
             let target = record["target"].as_str().unwrap();
+            let payload = hash(&report["payload"])
+                .map_err(|_| format!("Invalid installed payload digest for {key}"))?;
+            if payloads
+                .insert(record["artifact"].as_str().unwrap(), payload.to_owned())
+                .is_some_and(|prior| prior != payload)
+            {
+                return Err(
+                    format!("Different installed files for the same package at {key}").into(),
+                );
+            }
             if report["release"] != *record
                 || report["session"] != record["session"]
                 || report["peer"].as_str().is_none_or(|s| s.trim().is_empty())

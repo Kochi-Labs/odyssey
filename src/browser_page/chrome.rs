@@ -195,7 +195,7 @@ impl PageSetup<'_> {
         buttons.append(&crate::menu_on_open(share, || {
             let menu = gio::Menu::new();
             menu.append(Some("Copy Path"), Some("win.copy-location"));
-            menu.append(Some("Copy Files To…"), Some("win.copy-files-to"));
+            crate::transfer_ui::append_destinations(&menu, true);
             menu
         }));
         crate::places::library::tag_ui::install(&tags, self.window, directory, &self.actions);

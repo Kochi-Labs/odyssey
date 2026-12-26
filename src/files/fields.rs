@@ -1,4 +1,5 @@
 //! One configuration drives the chooser, header, recycled rows and GIO fields.
+use crate::i18n::tr;
 use gtk::{gio, glib, prelude::*};
 
 use super::{GUTTER, ROW_INSET, SortKey, View};
@@ -23,13 +24,18 @@ pub(super) const FIELDS: [Field; 5] = [
 
 impl Field {
     pub fn title(self) -> &'static str {
-        match self {
-            Self::Size => "Size",
-            Self::Modified => "Modified",
-            Self::Type => "Type",
-            Self::Deleted => "Date Deleted",
-            Self::Original => "Original Location",
-        }
+        // The locale is set at startup. Avoid a gettext lookup per recycled cell.
+        static TITLES: std::sync::LazyLock<[glib::GString; FIELDS.len()]> =
+            std::sync::LazyLock::new(|| {
+                [
+                    tr("Size"),
+                    tr("Modified"),
+                    tr("Type"),
+                    tr("Date Deleted"),
+                    tr("Original Location"),
+                ]
+            });
+        &TITLES[self as usize]
     }
 
     pub fn key(self) -> Option<SortKey> {
@@ -55,11 +61,14 @@ impl Field {
     }
 
     pub fn format(self, info: &gio::FileInfo) -> (Option<glib::GString>, String) {
-        let tooltip =
-            |text: Option<&str>| format!("{} {}", self.title(), text.unwrap_or("unavailable"));
+        static UNAVAILABLE: std::sync::LazyLock<glib::GString> =
+            std::sync::LazyLock::new(|| tr("unavailable"));
+        let tooltip = |text: Option<&str>| {
+            format!("{} {}", self.title(), text.unwrap_or_else(|| &UNAVAILABLE))
+        };
         let value = match self {
             Self::Size => super::file_size(info),
-            Self::Type if info.file_type() == gio::FileType::Directory => Some("Folder".into()),
+            Self::Type if info.file_type() == gio::FileType::Directory => Some(tr("Folder")),
             Self::Type => info
                 .attribute_string(gio::FILE_ATTRIBUTE_STANDARD_FAST_CONTENT_TYPE)
                 .map(|ty| gio::content_type_get_description(&ty)),
@@ -98,6 +107,19 @@ impl Widths {
                 0
             }
         }))
+    }
+
+    // Convert the available space to ordinary text units before fitting.
+    // Keep the user's widths unchanged when hiding a column for larger text.
+    pub fn fit_for_text(self, width: i32, icon: i32, digit: i32) -> Self {
+        const BASE: i32 = 10;
+        if width == 0 || digit <= BASE {
+            return self.fit(width, icon);
+        }
+        let fixed = 2 * ROW_INSET + icon + GUTTER;
+        let available = (width - fixed).max(0) * BASE / digit + fixed;
+        let fitted = self.fit(available, icon);
+        Self(fitted.0.map(|value| value * digit / BASE))
     }
 
     // Reserve room for a filename and extension. Keep details in display
@@ -159,13 +181,13 @@ impl Widths {
 
 pub(super) fn choose(view: &Rc<View>, parent: &gtk::Window, trash: bool, widths: Widths) {
     let dialog = gtk::Dialog::builder()
-        .title("Details Columns")
+        .title(tr("Details Columns"))
         .modal(true)
         .transient_for(parent)
         .destroy_with_parent(true)
         .build();
-    dialog.add_button("Cancel", gtk::ResponseType::Cancel);
-    dialog.add_button("Apply", gtk::ResponseType::Accept);
+    dialog.add_button(&tr("Cancel"), gtk::ResponseType::Cancel);
+    dialog.add_button(&tr("Apply"), gtk::ResponseType::Accept);
     dialog.set_default_response(gtk::ResponseType::Accept);
     let content = dialog.content_area();
     content.set_spacing(8);
@@ -173,7 +195,9 @@ pub(super) fn choose(view: &Rc<View>, parent: &gtk::Window, trash: bool, widths:
     content.set_margin_bottom(16);
     content.set_margin_start(16);
     content.set_margin_end(16);
-    let description = gtk::Label::new(Some("Name uses the remaining space. Widths are in pixels."));
+    let description = gtk::Label::new(Some(&tr(
+        "Name uses the remaining space. Widths are in pixels.",
+    )));
     description.set_wrap(true);
     content.append(&description);
     let mut choices = Vec::new();
@@ -189,9 +213,11 @@ pub(super) fn choose(view: &Rc<View>, parent: &gtk::Window, trash: bool, widths:
             field.default_width()
         };
         spin.set_value(f64::from(width));
-        let label = gtk::Label::with_mnemonic("_Width");
+        let label = gtk::Label::with_mnemonic(&tr("_Width"));
         label.set_mnemonic_widget(Some(&spin));
-        spin.set_tooltip_text(Some(&format!("{} width in pixels", field.title())));
+        spin.set_tooltip_text(Some(
+            &tr("{field} width in pixels").replace("{field}", field.title()),
+        ));
         check
             .bind_property("active", &spin, "sensitive")
             .sync_create()
@@ -229,7 +255,15 @@ mod tests {
         assert_eq!(normal.fit(260, 20), Widths::NONE);
         assert_eq!(normal.fit(432, 20), Widths([76, 0, 0, 0, 0]));
         assert_eq!(normal.fit(512, 20), normal);
+        assert_eq!(normal.fit_for_text(512, 20, 8), normal);
+        assert_eq!(normal.fit_for_text(680, 20, 20), Widths([152, 0, 0, 0, 0]));
+        assert_eq!(
+            normal.fit_for_text(1200, 20, 20),
+            Widths([152, 256, 0, 0, 0])
+        );
         let custom = Widths([0, 140, 100, 0, 0]);
+        let reviewed = Widths([0, 128, 100, 0, 0]).fit_for_text(545, 20, 11);
+        assert!(reviewed.visible(Field::Type) && reviewed.visible(Field::Modified));
         assert_eq!(custom.fit(432, 20), Widths([0, 140, 0, 0, 0]));
         assert_eq!(custom.fit(680, 20), custom);
     }
@@ -255,6 +289,17 @@ mod tests {
                 .attributes(true)
                 .contains("time::modified")
         );
+    }
+
+    #[test]
+    fn translated_column_titles_leave_original_folders_unchanged() {
+        crate::i18n::tests::with_catalog("de", || {
+            let info = gio::FileInfo::new();
+            info.set_attribute_byte_string("trash::orig-path", "/Home/Downloads/report");
+            let (value, tooltip) = Field::Original.format(&info);
+            assert_eq!(value.as_deref(), Some("/Home/Downloads"));
+            assert_eq!(tooltip, "Ursprünglicher Ort /Home/Downloads");
+        });
     }
 
     #[test]

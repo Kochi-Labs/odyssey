@@ -1,0 +1,45 @@
+name: Preview feedback
+description: Report a reproducible desktop or file workflow problem with test files.
+title: "[Preview] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For suspected vulnerabilities, [report privately](https://github.com/Kochi-Labs/odyssey/security/advisories/new).
+        Stop if files may be at risk. Never repeat a destructive step for this form.
+        Use invented names. Omit personal data, server URLs, credentials and unredacted logs.
+  - type: input
+    id: build
+    attributes:
+      label: Odyssey version and installation method
+      description: See About Odyssey or run odyssey --version.
+      placeholder: "1.0.0-rc.1, default RPM"
+    validations:
+      required: true
+  - type: input
+    id: desktop
+    attributes:
+      label: Distribution, desktop and session
+      placeholder: "Fedora 44, Plasma, Wayland"
+    validations:
+      required: true
+  - type: dropdown
+    id: impact
+    attributes:
+      label: Impact
+      options:
+        - Possible unintended change to a file
+        - Crash or blocked workflow
+        - Installation or upgrade
+        - Accessibility
+        - Performance
+        - Visual issue or other feedback
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: What happened and what did you expect?
+      description: Describe the task, safe steps, result and any workaround. For performance, include approximate folder size and view.
+    validations:
+      required: true

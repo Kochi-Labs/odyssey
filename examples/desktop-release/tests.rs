@@ -53,6 +53,7 @@ fn rejects_missing_or_reordered_steps_and_invalid_sessions() {
         ("passed", json!(skipped)),
         ("passed", json!(reordered)),
         ("completed", json!("")),
+        ("completed", json!("pending")),
         ("session", json!("tty")),
         ("binary", json!("other")),
     ] {
@@ -141,6 +142,57 @@ fn manifest() -> Value {
 }
 
 #[test]
+fn distribution_must_match_every_claim_and_contain_only_regular_packages() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("release.json");
+    let packages = tmp.path().join("packages");
+    fs::create_dir(&packages).unwrap();
+    let mut plan = manifest();
+    write_new(&path, &plan).unwrap();
+    let matrix = matrix::Matrix::read(&path).unwrap();
+    let files = [
+        ("fedora-rpm", "rpm"),
+        ("debian-deb", "deb"),
+        ("ubuntu-deb", "deb"),
+        ("linuxmint-deb", "deb"),
+        ("arch", "pkg.tar.zst"),
+        ("flatpak", "flatpak"),
+        ("appimage", "AppImage"),
+    ];
+    let mut last = packages.clone();
+    for (target, suffix) in files {
+        assert!(matrix.verify_packages(&packages).is_err());
+        last = packages.join(format!(
+            "odyssey-{}-{target}.{suffix}",
+            env!("CARGO_PKG_VERSION")
+        ));
+        fs::write(&last, target).unwrap();
+    }
+    matrix.verify_packages(&packages).unwrap();
+    let extra = packages.join(".old");
+    fs::write(&extra, "extra").unwrap();
+    assert!(matrix.verify_packages(&packages).is_err());
+    fs::remove_file(extra).unwrap();
+    fs::write(&last, "different bytes").unwrap();
+    assert!(matrix.verify_packages(&packages).is_err());
+    let other = tmp.path().join("other");
+    fs::write(&other, "appimage").unwrap();
+    fs::remove_file(&last).unwrap();
+    std::os::unix::fs::symlink(&other, &last).unwrap();
+    assert!(matrix.verify_packages(&packages).is_err());
+    fs::remove_file(&last).unwrap();
+    fs::rename(other, last).unwrap();
+    plan["claims"][19]["artifact"] = json!("9".repeat(64));
+    fs::write(&path, plan.to_string()).unwrap();
+    assert!(
+        matrix::Matrix::read(&path)
+            .unwrap()
+            .verify_packages(&packages)
+            .is_err()
+    );
+}
+
+#[test]
 fn manifest_must_cover_each_target_and_distinguish_sessions() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("release.json");
@@ -180,6 +232,7 @@ fn reports_are_bound_to_the_manifest_package_build_and_session() {
         let report = json!({
             "release":release,"desktop":desktop,"session":session,"binary":binary,
             "host":target.split('-').next().unwrap(),"peer":"nemo","previous":"",
+            "payload":"e".repeat(64),
             "completed":"2026-01-01T00:00:00Z", "passed":check_names(portable(target)),
         });
         write_new(&folder.join(format!("{key}.json")), &report).unwrap();
@@ -202,6 +255,9 @@ fn reports_are_bound_to_the_manifest_package_build_and_session() {
         ("release", Value::Null),
         ("previous", Value::Null),
         ("peer", json!("")),
+        ("payload", Value::Null),
+        ("payload", json!("not-a-digest")),
+        ("payload", json!("a".repeat(64))),
     ] {
         let mut altered = good.clone();
         altered[field] = bad;

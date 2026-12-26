@@ -308,6 +308,7 @@ impl PageSetup<'_> {
                 let visible = files.get_visible();
                 let access = directory.capabilities();
                 let local = visible && access.backend == Backend::Native;
+                let selected = visible && directory.selection_model().has_selection();
                 let trash = visible
                     && directory.is_trash()
                     && directory.file().is_some_and(|f| f.parent().is_none());
@@ -334,7 +335,11 @@ impl PageSetup<'_> {
                     ),
                     (
                         &["copy-files-to"][..],
-                        visible && access.allows(Action::Copy),
+                        selected && access.allows(Action::Copy),
+                    ),
+                    (
+                        &["move-files-to"][..],
+                        selected && access.allows(Action::Modify),
                     ),
                     (
                         &["browse-archive"][..],
@@ -375,6 +380,19 @@ impl PageSetup<'_> {
         directory.watch_folder(update_actions.clone());
         directory.connect_status_notify(update_actions.clone());
         directory.connect_read_only_notify(update_actions.clone());
+        let had_selection = std::cell::Cell::new(self.selection.has_selection());
+        self.selection.connect_selection_changed(glib::clone!(
+            #[weak]
+            directory,
+            #[strong]
+            update_actions,
+            move |selection, _, _| {
+                let selected = selection.has_selection();
+                if had_selection.replace(selected) != selected {
+                    update_actions(&directory);
+                }
+            }
+        ));
         glib::clone!(
             #[weak]
             files,

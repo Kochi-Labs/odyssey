@@ -24,7 +24,8 @@ if [[ -n ${WAYLAND_DISPLAY:-} && $WAYLAND_DISPLAY != /* ]]; then
     export WAYLAND_DISPLAY="$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"
 fi
 export XAUTHORITY="${XAUTHORITY:-$HOME/.Xauthority}"
-export GTK_A11Y=none GSETTINGS_BACKEND=memory GDK_DEBUG=no-portals LC_ALL=C.UTF-8
+unset AT_SPI_BUS_ADDRESS NO_AT_BRIDGE
+export ATSPI_DBUS_IMPLEMENTATION=dbus-daemon GSETTINGS_BACKEND=memory GDK_DEBUG=no-portals LC_ALL=C.UTF-8
 unset GIO_USE_VFS
 export HOME="$root" XDG_RUNTIME_DIR="$root/runtime" XDG_DATA_HOME="$root/data"
 export XDG_CONFIG_HOME="$root/config" XDG_CACHE_HOME="$root/cache" XDG_STATE_HOME="$root/state"

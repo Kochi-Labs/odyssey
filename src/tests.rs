@@ -1,3 +1,4 @@
+mod fixture_build;
 pub(crate) mod scroll;
 mod transfer_failures;
 
@@ -5,27 +6,34 @@ use std::path::Path;
 
 use super::*;
 
-// Compile only for the tests that need a real executable. The private
-// terminal benchmark changes HOME, so use Cargo's sibling compiler when
-// available instead of asking a toolchain proxy to read the new profile.
 pub(crate) fn compile_fixture(program: &Path) {
-    let compiler = Path::new(env!("CARGO")).with_file_name("rustc");
-    let rustc = if compiler.is_file() {
-        compiler.as_path()
-    } else {
-        Path::new("rustc")
-    };
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/tests/fixture_process.rs");
     assert!(
-        std::process::Command::new(rustc)
-            .arg("--edition=2024")
-            .arg(source)
-            .arg("-o")
-            .arg(program)
+        fixture_build::compiler(program, None)
             .status()
             .unwrap()
             .success()
     );
+}
+
+// Query the private bus without activating the service. A metadata writer
+// may still be flushing its files after dbus-run-session returns.
+fn metadata_writer() -> Option<u32> {
+    gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE)
+        .ok()?
+        .call_sync(
+            Some("org.freedesktop.DBus"),
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+            "GetConnectionUnixProcessID",
+            Some(&("org.gtk.vfs.Metadata",).to_variant()),
+            None,
+            gio::DBusCallFlags::NO_AUTO_START,
+            1000,
+            gio::Cancellable::NONE,
+        )
+        .ok()?
+        .get::<(u32,)>()
+        .map(|(pid,)| pid)
 }
 
 // GIO caches home/data paths and GVfs inherits the activating bus's environment.
@@ -43,6 +51,11 @@ pub(crate) fn in_private_trash_session(test_name: &str, check: impl FnOnce(&Path
             session.join("data")
         );
         check(&home);
+        if session.join("data/gvfs-metadata").is_dir()
+            && let Some(pid) = metadata_writer()
+        {
+            fs::write(session.join("metadata-writer"), pid.to_string()).unwrap();
+        }
         fs::write(session.join("passed"), []).unwrap();
         return;
     }
@@ -73,11 +86,13 @@ pub(crate) fn in_private_trash_session(test_name: &str, check: impl FnOnce(&Path
     {
         child.env("GSK_RENDERER", "cairo");
     }
-    // The menu assertions need a live accessibility context even on
+    // The menu and file row assertions need a live accessibility context even on
     // headless displays that disable AT-SPI or set GTK_A11Y=none.
-    if test_name
-        == "context_menu::tests::blank_click_clears_selection_and_context_menu_in_both_views"
-    {
+    if matches!(
+        test_name,
+        "context_menu::tests::blank_click_clears_selection_and_context_menu_in_both_views"
+            | "files::view::tests::file_rows_follow_keyboard_focus_and_selection"
+    ) {
         child.env("GTK_A11Y", "test");
     }
     let result = child
@@ -97,7 +112,19 @@ pub(crate) fn in_private_trash_session(test_name: &str, check: impl FnOnce(&Path
         .env_remove("AT_SPI_BUS_ADDRESS")
         .status();
     let passed = session.join("passed").is_file();
-    // A GVfs helper can finish a metadata write as the private bus shuts down.
+    // Do not unlink the private metadata tree while GVfs is still saving it.
+    if let Ok(pid) = fs::read_to_string(session.join("metadata-writer")) {
+        let pid = pid.parse::<u32>().unwrap();
+        let exe = PathBuf::from(format!("/proc/{pid}/exe"));
+        let limit = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while exe.exists() {
+            assert!(
+                std::time::Instant::now() < limit,
+                "private GVfs writer still active"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
     loop {
         match fs::remove_dir_all(&session) {
@@ -370,10 +397,14 @@ fn toolbar_menus_open_on_demand_and_follow_tab_actions() {
                 .unwrap()
                 .menu_model()
                 .unwrap();
-            assert_eq!(model.n_items(), 2);
-            for (i, action) in ["win.copy-location", "win.copy-files-to"]
-                .iter()
-                .enumerate()
+            assert_eq!(model.n_items(), 3);
+            for (i, action) in [
+                "win.copy-location",
+                "win.copy-files-to",
+                "win.move-files-to",
+            ]
+            .iter()
+            .enumerate()
             {
                 assert_eq!(
                     model

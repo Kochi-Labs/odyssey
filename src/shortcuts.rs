@@ -1,6 +1,13 @@
 //! Build the shortcut reference on demand, using GTK's current window bindings.
 mod commands;
 use gtk::{gdk, gio, glib, prelude::*};
+
+fn label_search(search: &gtk::SearchEntry) {
+    if let Some(label) = search.placeholder_text() {
+        crate::accessibility::set_label(search.upcast_ref(), &label);
+    }
+}
+
 // Keyboard selection keeps text focus in the entry, so GTK won't scroll the
 // list for us. Recheck the selected row when filtering changes its allocation.
 fn reveal(list: &gtk::ListBox, adjustment: &gtk::Adjustment) {
@@ -11,12 +18,30 @@ fn reveal(list: &gtk::ListBox, adjustment: &gtk::Adjustment) {
     }
 }
 
-pub(crate) fn wire_picker(
+pub(crate) fn empty_result(list: &gtk::ListBox, message: &str) {
+    let empty = gtk::Label::builder()
+        .label(message)
+        .accessible_role(gtk::AccessibleRole::Status)
+        .wrap(true)
+        .build();
+    crate::accessibility::set_label(empty.upcast_ref(), message);
+    list.set_placeholder(Some(&empty));
+}
+
+// The F1 guide shares result navigation and focus semantics with the
+// command and tab pickers, but must never run the highlighted command.
+fn wire_navigation(
     dialog: &gtk::Dialog,
     search: &gtk::SearchEntry,
     list: &gtk::ListBox,
     scroll: &gtk::ScrolledWindow,
 ) {
+    label_search(search);
+    list.add_css_class("od-picker");
+    crate::accessibility::picker_results(search, list);
+    if let Some(title) = dialog.title() {
+        crate::accessibility::set_label(list.upcast_ref(), &title);
+    }
     let adjustment = scroll.vadjustment();
     adjustment.connect_changed(glib::clone!(
         #[weak]
@@ -27,37 +52,70 @@ pub(crate) fn wire_picker(
     list.connect_row_selected(glib::clone!(
         #[weak]
         adjustment,
-        move |list, _| reveal(list, &adjustment)
+        #[weak]
+        search,
+        move |list, row| {
+            crate::accessibility::picker_selection(&search, row);
+            reveal(list, &adjustment);
+        }
     ));
     let keys = gtk::EventControllerKey::new();
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
     keys.connect_key_pressed(glib::clone!(
         #[weak]
         list,
+        #[weak]
+        adjustment,
         #[upgrade_or]
         glib::Propagation::Proceed,
-        move |_, key, _, _| {
-            let step = match key {
-                gdk::Key::Down | gdk::Key::KP_Down => 1,
-                gdk::Key::Up | gdk::Key::KP_Up => -1,
+        move |_, key, _, modifiers| {
+            if !(modifiers & gtk::accelerator_get_default_mod_mask()).is_empty() {
+                return glib::Propagation::Proceed;
+            }
+            let (step, page) = match key {
+                gdk::Key::Down | gdk::Key::KP_Down => (1, false),
+                gdk::Key::Up | gdk::Key::KP_Up => (-1, false),
+                gdk::Key::Page_Down | gdk::Key::KP_Page_Down => (1, true),
+                gdk::Key::Page_Up | gdk::Key::KP_Page_Up => (-1, true),
                 _ => return glib::Propagation::Proceed,
             };
             if let Some(selected) = list.selected_row() {
                 let mut index = selected.index() + step;
+                let mut target = None;
+                let mut remaining = adjustment.page_size() as i32 - selected.allocated_height();
                 while index >= 0
                     && let Some(row) = list.row_at_index(index)
                 {
                     if row.get_visible() {
-                        list.select_row(Some(&row));
-                        break;
+                        let height = row.allocated_height();
+                        if target.is_some() && height > remaining {
+                            break;
+                        }
+                        target = Some(row);
+                        if !page || height <= 0 {
+                            break;
+                        }
+                        remaining -= height;
                     }
                     index += step;
+                }
+                if let Some(target) = target {
+                    list.select_row(Some(&target));
                 }
             }
             glib::Propagation::Stop
         }
     ));
     search.add_controller(keys);
+}
+
+pub(crate) fn wire_picker(
+    dialog: &gtk::Dialog,
+    search: &gtk::SearchEntry,
+    list: &gtk::ListBox,
+    scroll: &gtk::ScrolledWindow,
+) {
+    wire_navigation(dialog, search, list, scroll);
     search.connect_activate(glib::clone!(
         #[weak]
         dialog,
@@ -139,6 +197,7 @@ fn guide_rows(window: &gtk::ApplicationWindow) -> Vec<(String, String)> {
         ("Copy selected files", "Ctrl+C"),
         ("Cut selected files", "Ctrl+X"),
         ("Paste files", "Ctrl+V"),
+        ("Duplicate selected files", "Ctrl+D"),
         ("Select all files", "Ctrl+A"),
         ("Clear filter or selection", "Escape"),
         ("Open file actions", "Shift+F10 / Menu"),
@@ -175,41 +234,50 @@ fn show(window: &gtk::ApplicationWindow) {
         .placeholder_text("Search commands or keys")
         .build();
     content.append(&search);
-    let list = gtk::ListBox::builder()
-        .selection_mode(gtk::SelectionMode::None)
+    let list = gtk::ListBox::new();
+    empty_result(&list, "No matching shortcuts");
+    let scroll = gtk::ScrolledWindow::builder()
+        .child(&list)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .vexpand(true)
         .build();
-    let empty = gtk::Label::new(Some("No matching shortcuts"));
-    list.set_placeholder(Some(&empty));
+    content.append(&scroll);
+    wire_navigation(&dialog, &search, &list, &scroll);
     let mut entries = Vec::new();
     for (name, keys) in guide_rows(window) {
-        let row = gtk::ListBoxRow::builder()
-            .activatable(false)
-            .selectable(false)
-            .build();
+        let row = gtk::ListBoxRow::builder().activatable(false).build();
         let labels = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         let command = gtk::Label::builder()
             .label(&name)
             .xalign(0.)
             .hexpand(true)
             .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
             .build();
         labels.append(&command);
-        labels.append(&gtk::Label::new(Some(&keys)));
+        let shortcuts = gtk::Label::new(Some(&keys));
+        shortcuts.set_wrap(true);
+        shortcuts.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+        shortcuts.set_xalign(1.);
+        labels.append(&shortcuts);
         row.set_child(Some(&labels));
+        let text = format!("{name} {keys}");
+        crate::accessibility::set_label(row.upcast_ref(), &text);
         list.append(&row);
-        entries.push((row, format!("{name} {keys}").to_lowercase()));
+        entries.push((row, glib::casefold(text)));
     }
-    content.append(
-        &gtk::ScrolledWindow::builder()
-            .child(&list)
-            .vexpand(true)
-            .build(),
-    );
+    list.select_row(list.row_at_index(0).as_ref());
     search.connect_changed(move |entry| {
-        let query = entry.text().trim().to_lowercase();
+        let query = glib::casefold(entry.text().trim());
+        let mut first = None;
         for (row, text) in &entries {
-            row.set_visible(text.contains(&query));
+            let visible = query.split_whitespace().all(|word| text.contains(word));
+            row.set_visible(visible);
+            if visible && first.is_none() {
+                first = Some(row);
+            }
         }
+        list.select_row(first);
     });
     search.connect_stop_search(glib::clone!(
         #[weak]

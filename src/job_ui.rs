@@ -59,89 +59,9 @@ pub(super) fn install(
     actions.add_action(&show);
     app.set_accels_for_action("win.operations", &["<Control>j"]);
 
-    let copy = gio::SimpleAction::new("copy-files-to", None);
     crate::trash_ui::install(window, actions, list, directory, jobs, holding.clone());
     crate::archive::install(window, actions, directory, jobs, holding.clone());
-    let jobs = jobs.clone();
-    copy.connect_activate(glib::clone!(
-        #[weak]
-        window,
-        #[weak]
-        app,
-        #[weak]
-        button,
-        #[weak]
-        directory,
-        move |_, _| {
-            let local = directory.selected_paths(&directory.selection_model().selection());
-            let remote = if local.is_none() && crate::network::remote(&directory) {
-                crate::network::selection(&directory)
-            } else {
-                None
-            };
-            if local.as_ref().is_none_or(|v| v.len() == 0) && remote.is_none() {
-                return;
-            }
-            let chooser = gtk::FileChooserNative::new(
-                Some("Copy files to a folder"),
-                Some(&window),
-                gtk::FileChooserAction::SelectFolder,
-                Some("Copy"),
-                Some("Cancel"),
-            );
-            chooser.set_modal(true);
-            let _ = chooser.set_current_folder(directory.file().as_ref());
-            let jobs = jobs.clone();
-            let holding = holding.clone();
-            glib::spawn_future_local(async move {
-                let answer = chooser.run_future().await;
-                let folder = chooser.file();
-                chooser.destroy();
-                if answer != gtk::ResponseType::Accept {
-                    return;
-                }
-                if let Some(dest) = &folder
-                    && (!dest.is_native() || remote.is_some())
-                {
-                    let files =
-                        remote.unwrap_or_else(|| local.unwrap().map(gio::File::for_path).collect());
-                    crate::network::submit(window.upcast_ref(), files, dest.clone(), false);
-                    return;
-                }
-                let Some(files) = local else { return };
-                let result = folder
-                    .and_then(|f| f.path())
-                    .ok_or_else(|| "Choose a folder on the local filesystem.".to_owned())
-                    .and_then(|destination| {
-                        jobs.enqueue_guarded_transfer(
-                            files,
-                            destination,
-                            crate::transfer::Action::Copy,
-                            crate::transfer::DestinationGuard::interactive(window.upcast_ref()),
-                        )
-                        .map_err(|e| e.to_string())
-                    });
-                match result {
-                    Ok(_) => {
-                        track(&app, &jobs, &holding);
-                        button.popup();
-                    }
-                    Err(message) => {
-                        let dialog = gtk::MessageDialog::builder()
-                            .transient_for(&window)
-                            .modal(true)
-                            .text("Could not start the copy")
-                            .secondary_text(message)
-                            .buttons(gtk::ButtonsType::Close)
-                            .build();
-                        dialog.connect_response(|dialog, _| dialog.close());
-                        dialog.present();
-                    }
-                }
-            });
-        }
-    ));
-    actions.add_action(&copy);
+    crate::transfer_ui::chooser::install(window, actions, directory, &button, jobs, holding);
 }
 
 fn panel(jobs: &Jobs, holding: &Rc<Cell<bool>>) -> gtk::Popover {
@@ -220,10 +140,9 @@ fn panel(jobs: &Jobs, holding: &Rc<Cell<bool>>) -> gtk::Popover {
                 }
                 // GTK initially sees an empty popover while the first snapshot
                 // arrives. Give its first available action keyboard focus once.
-                if focus_first
+                if std::mem::take(&mut focus_first)
                     && let Some((_, row)) = rows.iter().find(|(_, row)| row.action.is_sensitive())
                 {
-                    focus_first = false;
                     row.action.grab_focus();
                 }
             }
@@ -283,7 +202,11 @@ impl JobRow {
             .tooltip_text(&heading)
             .build();
         widget.append(&title);
-        let progress = gtk::Label::builder().xalign(0.).build();
+        let progress = gtk::Label::builder()
+            .xalign(0.)
+            .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
+            .build();
         widget.append(&progress);
         let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         let action = gtk::Button::with_label("Cancel");
@@ -354,6 +277,9 @@ impl JobRow {
             buttons.append(&retry);
             retry
         });
+        for button in [&action, &failures].into_iter().chain(retry.iter()) {
+            crate::accessibility::action_context(button, &title, &progress);
+        }
         widget.append(&buttons);
         Self {
             widget,

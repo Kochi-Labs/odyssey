@@ -279,6 +279,9 @@ fn options_follow_scope_hide_links_preserve_tabs_and_clear_on_reveal() {
             assert!(bar.fields.get().is_none());
             bar.toggle.emit_clicked();
             assert!(bar.fields().entry.is_mapped());
+            assert!(crate::accessibility::has_direct_label(
+                bar.fields().entry.upcast_ref()
+            ));
             assert!(bar.fields().options.popover().is_none());
             bar.fields().options.popup();
             let panel = bar.fields().options.popover().unwrap();
@@ -316,10 +319,13 @@ fn options_follow_scope_hide_links_preserve_tabs_and_clear_on_reveal() {
             mode.set_selected(7);
             bar.fields().entry.set_text("[");
             assert!(bar.fields().entry.has_css_class("error"));
+            assert!(bar.fields().error.is_visible());
+            assert_eq!(bar.fields().error.text(), INVALID_REGEX);
             assert!(directory.invalid_filter());
             assert_eq!(directory.n_items(), 0);
             bar.fields().entry.set_text(r"^report\.pdf$");
             assert!(!bar.fields().entry.has_css_class("error"));
+            assert!(!bar.fields().error.is_visible());
             assert_eq!(directory.n_items(), 1);
             let filter_button = |id: &str| {
                 find(panel.upcast_ref(), &|b: &gtk::Button| b.widget_name() == id).unwrap()

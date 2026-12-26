@@ -104,6 +104,15 @@ pub(crate) fn verify_panel(
     };
     wait_for(|| action("Cancel").is_some());
     let cancel = action("Cancel").unwrap();
+    let title = find(popup.upcast_ref(), &|l: &gtk::Label| {
+        l.text().starts_with("Copy to ")
+    })
+    .unwrap();
+    let progress = find(popup.upcast_ref(), &|l: &gtk::Label| {
+        l.text().contains("1 of 3 copied")
+    })
+    .unwrap();
+    crate::accessibility::assert_action_context(&cancel, &title, &progress);
     for _ in 0..5 {
         if cancel.has_focus() {
             break;
@@ -132,6 +141,9 @@ pub(crate) fn verify_panel(
         vec![(PathBuf::from("fails"), "controlled failure".into())]
     );
     let errors = action("View Errors").unwrap();
+    assert!(progress.text().contains("Cancelled"));
+    crate::accessibility::assert_action_context(&errors, &title, &progress);
+    crate::accessibility::assert_action_context(&action("Dismiss").unwrap(), &title, &progress);
     assert!(errors.activate());
     let error_dialog = || {
         gtk::Window::list_toplevels()
@@ -219,7 +231,15 @@ fn verify_chooser(window: &gtk::ApplicationWindow, jobs: &Jobs, directory: &Dire
         assert!(item.activate());
         wait_for(|| chooser().is_some());
         let dialog = chooser().unwrap();
+        // Insensitive regular files with raw Unix names should never reach
+        // the native folder picker's accessibility cache.
+        assert!(dialog.filter().is_some());
         wait_for(|| menu.parent().is_none());
+        wait_for(|| {
+            dialog
+                .current_folder()
+                .is_some_and(|f| f.equal(&gio::File::for_path(&folder)))
+        });
         if accept {
             let destination = gio::File::for_path(&target);
             dialog.set_file(&destination).unwrap();
@@ -282,6 +302,97 @@ fn verify_chooser(window: &gtk::ApplicationWindow, jobs: &Jobs, directory: &Dire
     fs::remove_file(target.join(raw)).unwrap();
     fs::remove_dir(target).unwrap();
     settings.set_gtk_recent_files_enabled(recent);
+}
+
+#[test]
+#[ignore = "requires GTK and a private D-Bus session"]
+fn move_folder_chooser_keeps_original_sources() {
+    crate::tests::in_private_trash_session(
+        "job_ui::tests::move_folder_chooser_keeps_original_sources",
+        |home| {
+            use std::fs;
+            glib::set_application_name("Odyssey");
+            gtk::init().unwrap();
+            gtk::Settings::default()
+                .unwrap()
+                .set_gtk_recent_files_enabled(false);
+            let app = gtk::Application::builder()
+                .flags(gio::ApplicationFlags::NON_UNIQUE)
+                .build();
+            app.register(gio::Cancellable::NONE).unwrap();
+            let source = home.join("source");
+            let destination = home.join("destination");
+            fs::create_dir(&source).unwrap();
+            fs::create_dir(&destination).unwrap();
+            fs::write(source.join("note"), b"original").unwrap();
+            let jobs = Jobs::default();
+            let directory = Directory::for_folder(&gio::File::for_path(home));
+            let tabs = crate::show_browser(&app, directory.clone(), &jobs);
+            let page = tabs.initial_page();
+            let selection = directory.selection_model();
+            wait_for(|| directory.is_ready() && page.list.is_mapped());
+            let position = |name: &str| {
+                directory
+                    .find_child(std::path::Path::new(name))
+                    .unwrap()
+                    .1
+                    .unwrap()
+            };
+            let chooser = || {
+                gtk::Window::list_toplevels()
+                    .into_iter()
+                    .filter_map(|w| w.downcast::<gtk::FileChooserDialog>().ok())
+                    .find(|d| {
+                        d.is_mapped() && d.title().as_deref() == Some("Move files to a folder")
+                    })
+            };
+            selection.select_item(position("source"), true);
+            directory.set_read_only(true);
+            assert!(!page.actions.is_action_enabled("move-files-to"));
+            assert!(page.actions.is_action_enabled("copy-files-to"));
+            directory.set_read_only(false);
+            for accept in [false, true] {
+                selection.select_item(position("source"), true);
+                assert!(page.actions.is_action_enabled("move-files-to"));
+                page.list
+                    .activate_action("win.move-files-to", None)
+                    .unwrap();
+                wait_for(|| chooser().is_some());
+                let dialog = chooser().unwrap();
+                // Mapping precedes the initial asynchronous folder load. Wait
+                // for it before cancel or set_file so it cannot reset the choice.
+                wait_for(|| {
+                    dialog
+                        .current_folder()
+                        .is_some_and(|f| f.equal(&gio::File::for_path(home)))
+                });
+                if accept {
+                    let folder = gio::File::for_path(&destination);
+                    dialog.set_file(&folder).unwrap();
+                    wait_for(|| dialog.file().is_some_and(|f| f.equal(&folder)));
+                    selection.select_item(position("destination"), true);
+                    dialog.response(gtk::ResponseType::Accept);
+                } else {
+                    dialog.response(gtk::ResponseType::Cancel);
+                }
+                wait_for(|| !dialog.is_mapped());
+                if !accept {
+                    assert!(source.is_dir());
+                    assert!(jobs.snapshots().is_empty());
+                }
+            }
+            wait_for(|| jobs.is_idle() && jobs.snapshots().len() == 1);
+            let job = jobs.snapshots().pop().unwrap();
+            assert!(matches!(job.operation, Operation::MoveTo(_)));
+            assert_eq!((job.completed, job.failed), (1, 0));
+            assert!(!source.exists());
+            assert_eq!(
+                fs::read(destination.join("source/note")).unwrap(),
+                b"original"
+            );
+            app.active_window().unwrap().close();
+        },
+    );
 }
 
 fn verify_paste(window: &gtk::ApplicationWindow, jobs: &Jobs, directory: &Directory) {
@@ -535,6 +646,26 @@ fn cross_drive_review_defers_then_keeps_both() {
                 } else {
                     action("Check locations").unwrap().emit_clicked();
                     wait_for(|| action("Keep Both").is_some_and(|b| b.is_visible()));
+                    let explanation = find(popup.upcast_ref(), &|l: &gtk::Label| {
+                        l.text()
+                            .starts_with("Publication may have been interrupted")
+                    })
+                    .unwrap();
+                    let status = find(popup.upcast_ref(), &|l: &gtk::Label| {
+                        l.text().starts_with("Both locations match")
+                    })
+                    .unwrap();
+                    assert_eq!(
+                        status.property::<gtk::AccessibleRole>("accessible-role"),
+                        gtk::AccessibleRole::Status
+                    );
+                    for name in ["Check locations", "Keep Both"] {
+                        crate::accessibility::assert_action_context(
+                            &action(name).unwrap(),
+                            &explanation,
+                            &status,
+                        );
+                    }
                     action("Keep Both").unwrap().emit_clicked();
                     wait_for(|| !available() && row().is_none());
                 }

@@ -93,9 +93,10 @@ fn show(window: &gtk::ApplicationWindow) {
         .build();
     area.append(&search);
     let list = gtk::ListBox::new();
-    list.set_placeholder(Some(&gtk::Label::new(Some(&tr("No matching commands")))));
+    super::empty_result(&list, &tr("No matching commands"));
     let scroll = gtk::ScrolledWindow::builder()
         .child(&list)
+        .hscrollbar_policy(gtk::PolicyType::Never)
         .vexpand(true)
         .build();
     area.append(&scroll);
@@ -117,14 +118,22 @@ fn show(window: &gtk::ApplicationWindow) {
         line.append(
             &gtk::Label::builder()
                 .label(title)
+                .wrap(true)
+                .wrap_mode(gtk::pango::WrapMode::WordChar)
                 .xalign(0.)
                 .hexpand(true)
                 .build(),
         );
         let key_label = gtk::Label::new(Some(&key));
+        key_label.set_wrap(true);
+        key_label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+        key_label.set_xalign(1.);
         key_label.add_css_class("dim-label");
         line.append(&key_label);
-        list.append(&line);
+        let row = gtk::ListBoxRow::builder().child(&line).build();
+        let name = format!("{title} {key}");
+        crate::accessibility::set_label(row.upcast_ref(), name.trim_end());
+        list.append(&row);
         commands.push(Entry {
             action,
             value,
