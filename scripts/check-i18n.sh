@@ -31,14 +31,16 @@ diff -u - "$tmp/unmarked" <<'EOF'
 .
 ..
 accessories-calculator-symbolic
-filesystem::free,filesystem::readonly
+filesystem::free,filesystem::size,filesystem::used,filesystem::readonly
 filesystem::readonly
 id::filesystem
 linux
 odyssey-status
+odyssey-storage
 odyssey-summary
 selection measurement worker panicked
 standard::name,standard::type,standard::size,standard::is-symlink,access::can-read,unix::is-mountpoint,id::filesystem
+storage
 unix::is-mountpoint
 {bytes}
 {count}
@@ -47,6 +49,7 @@ unix::is-mountpoint
 {selected}
 {size}
 {space}
+—
 EOF
 # Keep the template stable across machines and extraction dates.
 sed '/^"POT-Creation-Date:/d' "$tmp/messages" > "$tmp/template"

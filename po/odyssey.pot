@@ -62,7 +62,13 @@ msgstr ""
 msgid "Close"
 msgstr ""
 
+msgid "Folder Tree"
+msgstr ""
+
 msgid "Show Status Bar"
+msgstr ""
+
+msgid "Plugins…"
 msgstr ""
 
 msgid "Name (A–Z)"
@@ -178,6 +184,18 @@ msgid "Counting… {count} item"
 msgid_plural "Counting… {count} items"
 msgstr[0] ""
 msgstr[1] ""
+
+msgid "Drive Storage"
+msgstr ""
+
+msgid "Total"
+msgstr ""
+
+msgid "Used"
+msgstr ""
+
+msgid "Free"
+msgstr ""
 
 msgid "Open With…"
 msgstr ""

@@ -22,6 +22,8 @@ const COMMANDS: &[(&str, &str)] = &[
     ("search-tabs", mark("Search open tabs and panes")),
     ("show-hidden", mark("Toggle hidden files")),
     ("toggle-places", mark("Toggle Places sidebar")),
+    ("folder-tree", mark("Folder Tree")),
+    ("plugins", mark("Plugins…")),
     ("open-terminal", mark("Open in Terminal")),
     #[cfg(feature = "terminal-panel")]
     ("terminal-panel", mark("Terminal Panel")),

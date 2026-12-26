@@ -147,7 +147,7 @@ fn commands_filter_and_activate_enabled_actions_and_appearance_persists() {
             assert!(list.selected_row().is_none());
             input.emit_activate();
             assert!(picker.is_visible());
-            for key in ["Ctrl+R", "F5", "Ctrl+Tab"] {
+            for key in ["Ctrl+R", "F5", "Ctrl+Tab", "Folder Tree", "Plugins"] {
                 input.set_text(key);
                 assert!(list.selected_row().is_some(), "No command found for {key}");
             }

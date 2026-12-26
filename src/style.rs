@@ -413,6 +413,20 @@ button.odyssey-place.odyssey-unavailable { opacity: 0.52; }
 .od-tint-sidebar:not(.od-strong) .odyssey-sidebar {
     background: linear-gradient(to bottom, mix(@od_rail, @od_selected, 0.14), mix(@od_rail, @od_selected, 0.05));
 }
+.odyssey-storage {
+    padding: 10px 14px 12px;
+    border-top: 1px solid @od_line;
+    color: @od_ink;
+    font-size: 0.92em;
+}
+.odyssey-storage progressbar { margin-top: 5px; }
+.odyssey-storage trough, .odyssey-storage progress {
+    min-width: 0;
+    min-height: 5px;
+    border-radius: 4px;
+    background: @od_line;
+}
+.odyssey-storage progress { background: @od_accent; }
 .odyssey-bookmarks { background: transparent; }
 .odyssey-bookmarks > row { padding: 0; }
 .odyssey-section-label {
@@ -424,7 +438,7 @@ button.odyssey-place.odyssey-unavailable { opacity: 0.52; }
     font-weight: bold;
     color: alpha(@od_ink, 0.80);
 }
-button.odyssey-place, button.odyssey-tool, button.odyssey-tree-toggle,
+button.odyssey-place, button.odyssey-tool,
 .odyssey-toolbar menubutton > button, .odyssey-footer menubutton > button {
     background: transparent;
     color: @od_ink;
@@ -438,7 +452,7 @@ button.odyssey-place {
     font-size: 1em;
     min-height: 20px;
 }
-button.odyssey-place:hover, button.odyssey-tool:hover, button.odyssey-tree-toggle:hover,
+button.odyssey-place:hover, button.odyssey-tool:hover,
 .odyssey-toolbar menubutton > button:hover, .odyssey-footer menubutton > button:hover {
     background: @od_soft;
 }
@@ -447,7 +461,7 @@ button.odyssey-place.current {
     color: @od_ink;
     font-weight: bold;
 }
-button.odyssey-tool:checked, button.odyssey-tree-toggle:checked,
+button.odyssey-tool:checked,
 .odyssey-toolbar menubutton > button:checked, .odyssey-footer menubutton > button:checked {
     color: @od_ink;
     background: alpha(@od_accent, 0.17);
@@ -551,7 +565,7 @@ listview.odyssey-list > row:selected {
 .odyssey-main gridview > child:selected .od-grid-name { color: white; background: @od_selected; }
 listview.odyssey-list > row:focus-visible, .odyssey-main gridview > child:focus-visible,
 button.odyssey-tool:focus-visible, button.odyssey-place:focus-visible,
-button.odyssey-tree-toggle:focus-visible, .odyssey-file-headings > button:focus-visible,
+.odyssey-file-headings > button:focus-visible,
 .odyssey-toolbar menubutton > button:focus-visible, .odyssey-footer menubutton > button:focus-visible {
     outline: 2px solid currentColor;
     outline-offset: -2px;

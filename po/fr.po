@@ -622,6 +622,24 @@ msgid_plural "Counting… {count} items"
 msgstr[0] "Comptage… {count} élément"
 msgstr[1] "Comptage… {count} éléments"
 
+msgid "Folder Tree"
+msgstr "Arborescence des dossiers"
+
+msgid "Plugins…"
+msgstr "Extensions…"
+
+msgid "Drive Storage"
+msgstr "Espace disque"
+
+msgid "Total"
+msgstr "Total"
+
+msgid "Used"
+msgstr "Utilisé"
+
+msgid "Free"
+msgstr "Libre"
+
 msgid "Show Status Bar"
 msgstr "Afficher la barre d’état"
 

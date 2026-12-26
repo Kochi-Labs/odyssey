@@ -155,9 +155,11 @@ Only opening the New Document dialog reads the XDG Templates folder (by default 
 
 ### Free space and selection size
 
+The bottom of the sidebar shows **Total**, **Used** and **Free** space on the drive containing the current folder. The bar shows the fraction used. Reserved space can make Used plus Free less than Total. A dash means the figure is unavailable. The panel stays visible when you hide the status bar. It disappears in Recent, Starred, Trash and subfolder search results.
+
 The status bar below each folder shows the item count and available space on that drive, for example **24 items, 82 GB available**. Selecting files changes the count to **3 of 24 selected**. Recent, Starred, Trash and subfolder searches show only the item count. **View → Show Status Bar** starts enabled and remembers your choice across windows and restarts.
 
-Odyssey checks space in the background when you navigate, return to a window, finish a file operation or change the folder’s contents. Press **F5** to update the figure after another app uses space elsewhere on the drive. An unknown reading is distinct from zero.
+Both displays share one background check when you navigate, return to a window, finish a file operation or change the folder’s contents. Press **F5** to update the figure after another app uses space elsewhere on the drive. An unknown reading is distinct from zero.
 
 The path bar shows the size of selected regular files. Hover over the total for the exact byte count. A partial total excludes folders, links, special files or items Odyssey could not read. Use **Include folder contents** to count files inside selected folders, including hidden ones. Odyssey skips symbolic links. Toggle the button off or change the selection to cancel.
 
@@ -366,7 +368,7 @@ Right-click the toolbar or open **View → Customize Toolbar…** to show or hid
 
 In **Customize Toolbar**, focus an item and press **Alt+↑** or **Alt+↓** to move it. Focus stays with the item. Choose **Apply** to keep the layout or **Cancel** to discard the changes.
 
-Right-click the sidebar or open **View → Customize Sidebar…** to choose Narrow, Standard or Wide and show or hide individual places, Tags and Folder Tree. These choices leave your bookmarks and files intact. **Apply** saves changes across windows and launches. **Reset** followed by **Apply** restores the defaults for the current dialog.
+Right-click the sidebar or open **View → Customize Sidebar…** to choose Narrow, Standard or Wide and show or hide individual places, Tags and Drive Storage. These choices leave your bookmarks and files intact. **Apply** saves changes across windows and launches. **Reset** followed by **Apply** restores the defaults for the current dialog.
 
 Choose **View → Icon Layout…** or press **Ctrl+Shift+J** to set the base icon size (48–112 px), grid spacing and number of filename lines (1–3). **Apply** updates all open icon views and saves your choices. Each pane keeps its zoom offset. **Reset** followed by **Apply** restores 72 px icons, Standard spacing and two lines. Hover over a shortened name to read it in full.
 
@@ -452,7 +454,7 @@ Use **Tabs → New Window** (**Ctrl+N**) to open the current location in a new w
 
 ### Browse a folder tree
 
-Use **Folder Tree** at the bottom of the Places sidebar to switch between shortcuts and a tree. The tree starts with the current local folder, its parent, Home and the filesystem root, omitting duplicates. Press **Right** to expand one level and **Left** to collapse it. Use **Up** and **Down** to select a row, then **Enter** to visit that location. **Back** returns to your previous folder.
+Choose **View → Folder Tree** or right-click the sidebar and choose **Folder Tree** to switch between shortcuts and a tree. The tree starts with the current local folder, its parent, Home and the filesystem root, omitting duplicates. Press **Right** to expand one level and **Left** to collapse it. Use **Up** and **Down** to select a row, then **Enter** to visit that location. **Back** returns to your previous folder.
 
 Each expansion respects the current **Show hidden** setting and skips symbolic links. Collapse and reopen a branch to refresh it.
 

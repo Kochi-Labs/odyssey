@@ -154,7 +154,7 @@ impl PageSetup<'_> {
         );
         let address = places::Location::new(&self.directory, focus_files.clone());
         network::watch(&self.directory);
-        let (sidebar, mounts) = places::sidebar(&address, self.jobs);
+        let (sidebar, mounts) = places::sidebar(&address, self.jobs, &self.actions);
         crate::customize::sidebar(&sidebar);
         crate::customize::toolbar_menu(&toolbar);
         let places: gtk::ToggleButton = tool_button("Places", "finder-sidebar");
@@ -315,7 +315,7 @@ impl PageSetup<'_> {
             .transform_to(|_, value: glib::Variant| value.get::<bool>())
             .sync_create()
             .build();
-        let summary = footer::install(&tools, &self.directory, &self.selection);
+        let summary = footer::install(&tools, &self.directory, &self.selection, &controls.sidebar);
         let zoom = controls.view.zoom_controls();
         summary.set_hexpand(false);
         footer.set_center_widget(Some(&summary));

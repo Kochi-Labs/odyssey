@@ -517,12 +517,13 @@ impl View {
         let navigation = gio::Menu::new();
         navigation.append(Some("Refresh Folder"), Some("win.refresh"));
         navigation.append(Some("Toggle Places"), Some("win.toggle-places"));
+        navigation.append(Some(&tr("Folder Tree")), Some("win.folder-tree"));
         navigation.append(Some(&tr("Show Status Bar")), Some("app.show-status-bar"));
         navigation.append(Some("Appearance…"), Some("win.appearance"));
         navigation.append(Some("Customize This Folder…"), Some("win.customize-folder"));
         navigation.append(Some("Customize Toolbar…"), Some("win.customize-toolbar"));
         navigation.append(Some("Customize Sidebar…"), Some("win.customize-sidebar"));
-        navigation.append(Some("Plugins…"), Some("win.plugins"));
+        navigation.append(Some(&tr("Plugins…")), Some("win.plugins"));
         let tools = gio::Menu::new();
         tools.append(
             Some("Desktop Integration…"),
