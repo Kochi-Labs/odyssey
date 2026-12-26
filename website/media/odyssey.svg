@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="220 212 814 814">
+  <title>Odyssey</title>
+  <defs>
+    <linearGradient id="folder" x1="35%" y1="0%" x2="65%" y2="100%">
+      <stop stop-color="#62c6fa"/>
+      <stop offset=".54" stop-color="#2a8dd5"/>
+      <stop offset="1" stop-color="#0751a9"/>
+    </linearGradient>
+    <linearGradient id="edge" x2="0%" y2="100%">
+      <stop stop-color="#98e6ff"/>
+      <stop offset="1" stop-color="#70cfff"/>
+    </linearGradient>
+    <linearGradient id="bolt" x1="69%" y1="0%" x2="32%" y2="100%">
+      <stop stop-color="#f1fcff"/>
+      <stop offset=".58" stop-color="#bef4ff"/>
+      <stop offset="1" stop-color="#8ae8ff"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#folder)" stroke="url(#edge)" stroke-width="10"
+        d="M274 420Q274 362 333 362H544Q580 362 598 399L612 425Q617 436 634 436H927Q981 436 981 490V867Q981 924 924 924H331Q274 924 274 867Z"/>
+  <path fill="url(#bolt)" d="M982 314 815 599 920 596 550 924 724 688H604Z"/>
+</svg>
