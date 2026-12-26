@@ -1554,3 +1554,27 @@ msgstr "Éclair bordeaux"
 
 msgid "Burgundy"
 msgstr "Bordeaux"
+
+msgid "File Operations"
+msgstr "Opérations sur les fichiers"
+
+msgid "Operation settings"
+msgstr "Paramètres des opérations"
+
+msgid "No operations in progress"
+msgstr "Aucune opération en cours"
+
+msgid "In progress"
+msgstr "En cours"
+
+msgid "Needs attention"
+msgstr "À vérifier"
+
+msgid "Queued"
+msgstr "En attente"
+
+msgid "Completed"
+msgstr "Terminées"
+
+msgid "History…"
+msgstr "Historique…"

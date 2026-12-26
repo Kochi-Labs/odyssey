@@ -35,6 +35,52 @@ const BUTTONS: [(usize, PCWSTR, i32); 7] = [
     (SPLIT, w!("Split view"), 80),
 ];
 
+// The five navigation buttons need 272 logical pixels plus gaps and margins.
+pub const MIN_PANE_WIDTH: i32 = 300;
+
+fn toolbar_bounds(bounds: RECT, dpi: u32, primary: bool) -> ([RECT; BUTTONS.len()], RECT, i32) {
+    let px = |n: i32| n * dpi as i32 / 96;
+    let margin = px(6);
+    let gap = px(3);
+    let height = px(30);
+    let mut left = bounds.left + margin;
+    let mut right = bounds.right - margin;
+    let top = bounds.top + margin;
+    // Wrap the path and its commands together. Moving the existing windows
+    // keeps keyboard focus, the insertion point, and any unsubmitted edits.
+    let wrap = bounds.right - bounds.left < px(620);
+    let path_top = if wrap { top + height + gap } else { top };
+    let mut buttons = [RECT::default(); BUTTONS.len()];
+    for (rect, (id, _, size)) in buttons.iter_mut().zip(BUTTONS) {
+        if id == SPLIT && !primary {
+            continue;
+        }
+        let w = px(size);
+        let (x, y) = if matches!(id, SPLIT | GO) {
+            let x = right - w;
+            right = x - gap;
+            (x, path_top)
+        } else {
+            let x = left;
+            left += w + gap;
+            (x, top)
+        };
+        *rect = RECT {
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + height,
+        };
+    }
+    let address = RECT {
+        left: if wrap { bounds.left + margin } else { left } + px(2),
+        top: path_top + px(2),
+        right: right - px(2),
+        bottom: path_top + height - px(2),
+    };
+    (buttons, address, path_top + height + margin)
+}
+
 pub struct Pane {
     pub browser: Browser,
     host: HWND,
@@ -176,30 +222,13 @@ impl Pane {
     }
 
     pub fn layout(&self, bounds: RECT, dpi: u32, split: bool) -> Result<()> {
-        let px = |n: i32| n * dpi as i32 / 96;
         self.update_font(dpi);
         let width = bounds.right - bounds.left;
-        let margin = px(6);
-        let mut left = bounds.left + margin;
-        let mut right = bounds.right - margin;
-        let y = bounds.top + margin;
-        let height = px(30);
-        for (&button, (id, _, size)) in self.buttons.iter().zip(BUTTONS) {
-            let visible = width >= px(620) || !matches!(id, HOME | REFRESH);
-            let w = px(size);
-            unsafe {
-                let _ = ShowWindow(button, if visible { SW_SHOWNA } else { SW_HIDE });
-                if !visible {
-                    continue;
-                }
-                let x = if matches!(id, SPLIT | GO) {
-                    right -= w + px(3);
-                    right + px(3)
-                } else {
-                    let x = left;
-                    left += w + px(3);
-                    x
-                };
+        let (buttons, address, top) =
+            toolbar_bounds(bounds, dpi, self.buttons.len() == BUTTONS.len());
+        let h = (bounds.bottom - top).max(1);
+        unsafe {
+            for ((&button, (id, _, _)), rect) in self.buttons.iter().zip(BUTTONS).zip(buttons) {
                 if id == SPLIT {
                     SetWindowTextW(
                         button,
@@ -210,18 +239,21 @@ impl Pane {
                         },
                     )?;
                 }
-                MoveWindow(button, x, y, w, height, true)?;
+                MoveWindow(
+                    button,
+                    rect.left,
+                    rect.top,
+                    rect.right - rect.left,
+                    rect.bottom - rect.top,
+                    true,
+                )?;
             }
-        }
-        let top = y + height + margin;
-        let h = (bounds.bottom - top).max(1);
-        unsafe {
             MoveWindow(
                 self.address,
-                left + px(2),
-                y + px(2),
-                (right - left - px(4)).max(1),
-                height - px(4),
+                address.left,
+                address.top,
+                (address.right - address.left).max(1),
+                address.bottom - address.top,
                 true,
             )?;
             MoveWindow(self.host, bounds.left, top, width, h, true)?;
@@ -297,8 +329,12 @@ pub struct Window {
 
 fn split_bounds(mut area: RECT, dpi: u32) -> (RECT, RECT) {
     let mut second = area;
-    // Stack panes vertically when two side-by-side paths would not fit.
-    if area.right >= 900 * dpi as i32 / 96 {
+    // Short windows lose most of each Shell view to stacked toolbars.
+    // Prefer columns there if both wrapped toolbars still fit.
+    let px = |n: i32| n * dpi as i32 / 96;
+    if area.right >= px(900)
+        || (area.bottom < px(450) && area.right >= 2 * (px(MIN_PANE_WIDTH) + 2))
+    {
         area.right /= 2;
         second.left = area.right + 2;
     } else {
@@ -430,6 +466,64 @@ impl Window {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_control_fits_the_pane_at_each_wrap_boundary() {
+        for dpi in [96, 120, 144, 168, 192, 240, 288] {
+            let px = |n: i32| n * dpi as i32 / 96;
+            for width in [px(MIN_PANE_WIDTH), px(460), px(620) - 1, px(620), px(1100)] {
+                for primary in [true, false] {
+                    let area = RECT {
+                        left: 11,
+                        top: 7,
+                        right: 11 + width,
+                        bottom: px(340),
+                    };
+                    let (buttons, path, content_top) = toolbar_bounds(area, dpi, primary);
+                    let mut controls = buttons.to_vec();
+                    if !primary {
+                        controls.pop(); // Split view belongs to the primary pane only.
+                    }
+                    assert!(path.right - path.left >= px(156));
+                    assert_eq!(path.top > buttons[0].bottom, width < px(620));
+                    controls.push(path);
+                    for (i, a) in controls.iter().enumerate() {
+                        assert!(a.left >= area.left && a.right <= area.right && a.left < a.right);
+                        assert!(a.top >= area.top && a.bottom < content_top && a.top < a.bottom);
+                        for b in &controls[..i] {
+                            assert!(
+                                a.right <= b.left
+                                    || a.left >= b.right
+                                    || a.bottom <= b.top
+                                    || a.top >= b.bottom
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn short_windows_use_columns_only_when_both_wrapped_toolbars_fit() {
+        for dpi in [96, 120, 144, 192] {
+            let px = |n: i32| n * dpi as i32 / 96;
+            for width in [MIN_PANE_WIDTH, 600, 640, 800, 900] {
+                let area = RECT {
+                    right: px(width),
+                    bottom: px(340),
+                    ..Default::default()
+                };
+                let (a, b) = split_bounds(area, dpi);
+                assert_eq!(a.bottom == area.bottom, width >= 640);
+                for (pane, primary) in [(a, true), (b, false)] {
+                    assert!(pane.right - pane.left >= px(MIN_PANE_WIDTH));
+                    let (_, _, top) = toolbar_bounds(pane, dpi, primary);
+                    assert!(pane.bottom - top >= px(90));
+                }
+            }
+        }
+    }
 
     #[test]
     fn wide_split_preserves_a_gutter_without_losing_the_last_pixel() {

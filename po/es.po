@@ -1554,3 +1554,27 @@ msgstr "Rayo burdeos"
 
 msgid "Burgundy"
 msgstr "Burdeos"
+
+msgid "File Operations"
+msgstr "Operaciones de archivos"
+
+msgid "Operation settings"
+msgstr "Ajustes de las operaciones"
+
+msgid "No operations in progress"
+msgstr "No hay operaciones en curso"
+
+msgid "In progress"
+msgstr "En curso"
+
+msgid "Needs attention"
+msgstr "Requiere atención"
+
+msgid "Queued"
+msgstr "En cola"
+
+msgid "Completed"
+msgstr "Completadas"
+
+msgid "History…"
+msgstr "Historial…"

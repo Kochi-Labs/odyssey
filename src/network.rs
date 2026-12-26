@@ -390,7 +390,23 @@ impl Job {
             .build();
         self.labels.borrow_mut().push(label.downgrade());
         row.append(&label);
-        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        // A conflict can present five choices. Give each action its own
+        // keyboard stop without forcing the popover to fit a single long row.
+        let buttons = gtk::Grid::builder()
+            .row_spacing(4)
+            .column_spacing(4)
+            .column_homogeneous(true)
+            .build();
+        let position = Cell::new(0);
+        let append = |button: &gtk::Button| {
+            let i = position.get();
+            if let Some(label) = button.child().and_downcast::<gtk::Label>() {
+                label.set_wrap(true);
+                label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+            }
+            buttons.attach(button, i % 2, i / 2, 1, 1);
+            position.set(i + 1);
+        };
         let add = |title: &str, act: fn(&Job)| {
             let button = gtk::Button::with_label(title);
             let job = self.clone();
@@ -398,7 +414,7 @@ impl Job {
                 act(&job);
                 schedule();
             });
-            buttons.append(&button);
+            append(&button);
         };
         match self.state.get() {
             State::Waiting => add("Cancel", Self::discard),
@@ -443,7 +459,7 @@ impl Job {
                             }
                         });
                     });
-                    buttons.append(&review);
+                    append(&review);
                     if self
                         .items
                         .borrow()
@@ -716,7 +732,15 @@ fn redraw() {
             }
             if panel.is_mapped() {
                 JOBS.with_borrow(|jobs| {
-                    for job in jobs {
+                    // Keep active transfers and decisions ahead of old receipts.
+                    let mut ordered: Vec<_> = jobs.iter().collect();
+                    ordered.sort_by_key(|job| match job.state.get() {
+                        State::Running | State::Pausing | State::Cancelling => 0,
+                        State::Paused | State::Conflict | State::Failed => 1,
+                        State::Waiting => 2,
+                        State::Finished | State::Cancelled => 3,
+                    });
+                    for job in ordered {
                         job.labels.borrow_mut().retain(|l| l.upgrade().is_some());
                         panel.append(&job.row());
                     }

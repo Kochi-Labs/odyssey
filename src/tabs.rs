@@ -13,6 +13,7 @@ mod compare;
 mod synchronize;
 
 const CLOSED_LIMIT: usize = 10;
+const WIDE_WIDTH: i32 = 820;
 
 pub(super) struct Page {
     pub search: Rc<crate::search::SearchBar>,
@@ -176,7 +177,16 @@ pub(super) fn install(
         .show_tabs(false)
         .scrollable(true)
         .build();
-    window.set_child(Some(&book));
+    // GTK asks for the current minimum *before* a drag can reach the
+    // compact breakpoint. Keep the wide sidebar and tool groups from
+    // imposing their combined minimum on the window manager. A scrollbar
+    // remains available if enlarged text still exceeds the compact width.
+    let viewport = gtk::ScrolledWindow::builder()
+        .min_content_width(440)
+        .vscrollbar_policy(gtk::PolicyType::Never)
+        .child(&book)
+        .build();
+    window.set_child(Some(&viewport));
     let tabs = Rc::new(Tabs {
         book,
         pages: RefCell::default(),
@@ -292,16 +302,22 @@ pub(super) fn install(
         tabs,
         move |window| tabs.layout(window.default_width())
     ));
-    // GTK updates default-width for a normal resize. Maximizing is the
-    // exception: it preserves the last unmaximized size for restoration.
-    window.connect_maximized_notify(glib::clone!(
+    // Tiling and maximizing can preserve a different default width.
+    // Use the allocated viewport in that case. Defer reparenting the
+    // window buttons until GTK has finished allocating the notebook.
+    viewport.hadjustment().connect_changed(glib::clone!(
         #[weak]
         tabs,
-        move |window| {
-            if window.is_maximized() {
-                tabs.layout(window.width().max(820));
-            } else {
-                tabs.layout(window.default_width());
+        move |area| {
+            let width = area.page_size() as i32;
+            if width > 0 && tabs.wide.get() != Some(width >= WIDE_WIDTH) {
+                glib::idle_add_local_once(glib::clone!(
+                    #[weak]
+                    tabs,
+                    #[weak]
+                    area,
+                    move || tabs.layout(area.page_size() as i32)
+                ));
             }
         }
     ));
@@ -427,7 +443,7 @@ pub(super) fn install(
 
 impl Tabs {
     fn layout(&self, width: i32) {
-        let wide = width >= 820;
+        let wide = width >= WIDE_WIDTH;
         if width > 0 && self.wide.replace(Some(wide)) != Some(wide) {
             for page in self.pages.borrow().iter() {
                 page.layout(wide);

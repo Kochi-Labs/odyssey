@@ -57,6 +57,18 @@ impl Strip {
         }
     }
 
+    fn layout(&self, wide: bool) {
+        // Columns are a horizontally scrolling hierarchy. Split panes
+        // are peers, so give both the full width on narrow displays.
+        if self.mode == Mode::Split {
+            self.row.set_orientation(if wide {
+                gtk::Orientation::Horizontal
+            } else {
+                gtk::Orientation::Vertical
+            });
+        }
+    }
+
     fn index(&self, page: &Page) -> Option<usize> {
         self.pages
             .iter()
@@ -189,6 +201,7 @@ impl Tab {
     pub fn layout(&self, wide: bool) {
         self.wide.set(wide);
         if let Some(strip) = self.strip.borrow().as_ref() {
+            strip.layout(wide);
             for page in &strip.pages {
                 page.view_switch.set_visible(wide);
             }
@@ -263,6 +276,7 @@ impl Tab {
         if let Some(mode) = mode {
             page.content.add_css_class("focused-column");
             let mut strip = Strip::new(mode);
+            strip.layout(self.wide.get());
             strip.append(self, page.clone());
             if let Some(second) = second {
                 strip.append(self, second);

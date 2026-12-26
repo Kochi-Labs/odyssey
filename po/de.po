@@ -1552,3 +1552,27 @@ msgstr "Burgunderroter Blitz"
 
 msgid "Burgundy"
 msgstr "Burgunderrot"
+
+msgid "File Operations"
+msgstr "Dateivorgänge"
+
+msgid "Operation settings"
+msgstr "Einstellungen für Dateivorgänge"
+
+msgid "No operations in progress"
+msgstr "Keine laufenden Vorgänge"
+
+msgid "In progress"
+msgstr "In Bearbeitung"
+
+msgid "Needs attention"
+msgstr "Bitte überprüfen"
+
+msgid "Queued"
+msgstr "In der Warteschlange"
+
+msgid "Completed"
+msgstr "Abgeschlossen"
+
+msgid "History…"
+msgstr "Verlauf…"

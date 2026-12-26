@@ -20,7 +20,7 @@ use windows::{
             Ole::{OleInitialize, OleUninitialize},
         },
         UI::{
-            HiDpi::GetDpiForWindow,
+            HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow},
             Shell::{FOLDERID_Profile, IShellItem},
             WindowsAndMessaging::*,
         },
@@ -56,12 +56,26 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 let _ = PostMessageW(Some(hwnd), COMMAND, wp, LPARAM(0));
             }
             WM_GETMINMAXINFO => {
-                let dpi = GetDpiForWindow(hwnd).max(96) as i32;
+                let dpi = GetDpiForWindow(hwnd).max(96);
+                // Reserve space for the toolbar and Shell view *inside* the
+                // non-client frame, whose dimensions change across monitors.
+                let mut frame = RECT {
+                    right: ui::MIN_PANE_WIDTH * dpi as i32 / 96,
+                    bottom: 340 * dpi as i32 / 96,
+                    ..Default::default()
+                };
+                let _ = AdjustWindowRectExForDpi(
+                    &mut frame,
+                    WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+                    false,
+                    WINDOW_EX_STYLE::default(),
+                    dpi,
+                );
                 // The system supplies a writable MINMAXINFO for this message.
                 let limits = &mut *(lp.0 as *mut MINMAXINFO);
                 limits.ptMinTrackSize = POINT {
-                    x: 460 * dpi / 96,
-                    y: 400 * dpi / 96,
+                    x: frame.right - frame.left,
+                    y: frame.bottom - frame.top,
                 };
             }
             WM_DPICHANGED => {
@@ -112,8 +126,9 @@ fn create_window() -> Result<HWND> {
             WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
-            1120,
-            730,
+            // Use Windows' work-area sizing, including small and scaled displays.
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
             None,
             None,
             Some(instance),

@@ -3,12 +3,13 @@
 use gtk::{gio, glib, prelude::*};
 
 use crate::{
+    i18n::tr,
     jobs::{HistoryReview, Jobs},
     undo::{History, MAX_ITEMS},
 };
 
 pub(super) fn button(jobs: &Jobs) -> gtk::Button {
-    let button = gtk::Button::with_label("History…");
+    let button = gtk::Button::with_label(&tr("History…"));
     button.set_tooltip_text(Some("Review Undo and Redo history and change retention"));
     let queue = jobs.clone();
     button.connect_clicked(move |button| {
@@ -57,7 +58,7 @@ fn show(parent: &gtk::Window, jobs: &Jobs, mut review: HistoryReview) {
         .transient_for(parent)
         .destroy_with_parent(true)
         .modal(true)
-        .default_width(520)
+        .default_width(parent.width().clamp(300, 520))
         .build();
     let content = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
@@ -67,7 +68,13 @@ fn show(parent: &gtk::Window, jobs: &Jobs, mut review: HistoryReview) {
         .margin_top(12)
         .margin_bottom(12)
         .build();
-    dialog.content_area().append(&content);
+    let scroll = gtk::ScrolledWindow::builder()
+        .child(&content)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .max_content_height((parent.height() - 140).clamp(170, 460))
+        .propagate_natural_height(true)
+        .build();
+    dialog.content_area().append(&scroll);
     let note = gtk::Label::builder()
         .label(format!("Session snapshot, next operation first. Use Undo or Redo in Operations. Both lists share a limit of {MAX_ITEMS} items. Folder handles can reduce coverage."))
         .wrap(true)
@@ -84,13 +91,7 @@ fn show(parent: &gtk::Window, jobs: &Jobs, mut review: HistoryReview) {
         .wrap_mode(gtk::pango::WrapMode::WordChar)
         .max_width_chars(54)
         .build();
-    let scroll = gtk::ScrolledWindow::builder()
-        .hscrollbar_policy(gtk::PolicyType::Never)
-        .max_content_height(320)
-        .propagate_natural_height(true)
-        .child(&text)
-        .build();
-    content.append(&scroll);
+    content.append(&text);
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     let caption = gtk::Label::with_mnemonic("Maximum _operations across both lists");
     let spin = gtk::SpinButton::with_range(
@@ -102,6 +103,8 @@ fn show(parent: &gtk::Window, jobs: &Jobs, mut review: HistoryReview) {
     spin.set_value(review.limit as f64);
     spin.set_sensitive(!review.busy);
     caption.set_mnemonic_widget(Some(&spin));
+    caption.set_wrap(true);
+    caption.set_xalign(0.);
     row.append(&caption);
     row.append(&spin);
     content.append(&row);
