@@ -290,7 +290,7 @@ Gallery uses the same image formats, size limits and image controls as Preview. 
 
 To keep a source folder visible while browsing a subfolder, select the subfolder and press **Ctrl+Alt+Enter** or choose **Open Folder in Other Pane**. Odyssey creates a split if needed, then focuses the destination. In an existing split, use **Alt+Left** in the destination pane to return to its previous location.
 
-Press **F3** or choose **Tabs → Split View** to open a second pane at the current folder. Click a pane or press **F6** to switch. The highlighted heading and line above the active pane show where toolbar buttons and file shortcuts apply. Each pane keeps its own selection, filter and navigation history.
+Press **F3** or choose **Tabs → Split View** to open a second pane at the current folder. The panes stack in narrow windows and return side by side when you widen the window. Click a pane or press **F6** to switch. The highlighted heading and line above the active pane show where toolbar buttons and file shortcuts apply. Each pane keeps its own selection, filter and navigation history.
 
 Drag files to the other pane and choose **Copy Here** or **Move Here**. When names collide, local transfers open a review. For a network conflict, open **Operations → Review…**. Press **F3** again to keep the active pane, or **F4** to browse its folder in Column View. Transfers continue in **Operations** after you close a pane.
 
@@ -422,6 +422,12 @@ A new recorded edit clears ordinary Redo history. A pending **Retry Redo** can s
 
 ## Background file operations
 
+Press **Ctrl+J** to open **File Operations**. Running work appears first. Check **Needs attention** for incomplete jobs and **Queued** for work waiting to start. Expand **Completed** to see successful local jobs. The number next to **Completed** counts jobs, so copying a group of files in one operation counts once.
+
+For a batch, the progress bar counts selected items processed, including failures and skips. The text shows successful items separately. For a single item, the bar tracks the current file when its byte length is known.
+
+Choose an action beside the transfer it affects. Local jobs support cancellation. Network transfers can also offer pause and resume. **Undo** and **Redo** appear when available. Choose **History…** to review the session.
+
 For a finished local copy job, **Operations** shows its destination and failed count. After fixing the destination, choose **Retry Failed** to start a new job for those paths. If you cancel during a copy, **Retry Interrupted Item** restarts that item from the beginning. If earlier items also failed, **Retry Failed and Interrupted** includes them in the same attempt. The skipped count tells you how many unstarted items to select again. Each attempt keeps its own errors. Select the item again if its identity, size or timestamps changed or the original source was unavailable. For a folder, Retry checks the selected folder itself and copies its current children. Select the destination again if Odyssey could not open it on the first attempt or its identity changed.
 
 Select files or folders, press **Ctrl+C** to copy or **Ctrl+X** to cut, then open the destination and press **Ctrl+V** to paste. The same commands are in the context menu. You can also drag a selection onto a folder or drop it in the current folder, then choose **Copy Here** or **Move Here**. Odyssey accepts local and supported network file URIs and the GNOME copied-files clipboard format. See [Work on a share](#work-on-a-share) for move and conflict handling.
@@ -454,7 +460,7 @@ The Rust queue starts a single worker on demand and releases it when the queue d
 
 ## Review an interrupted local job
 
-Open **Operations** with **Ctrl+J** and enable **Keep interruption records** to save the active item and a limited preview of upcoming paths for a queued local copy, move, bulk rename or move to Trash. The setting is off by default. It takes effect when the next supported job starts. It adds writes for each item and saves local paths. The network transfer checkpoints described above work independently.
+Open **Operations** with **Ctrl+J**, select **Operation settings** (the gear) and enable **Keep interruption records** to save the active item and a limited preview of upcoming paths for a queued local copy, move, bulk rename or move to Trash. The setting is off by default. It takes effect when the next supported job starts. It adds writes for each item and saves local paths. The network transfer checkpoints described above work independently.
 
 The review saves up to 32 upcoming items within an 8 KiB limit, including proposed names for bulk renames. Long paths or identity records can reduce this number. The panel shows how much of the remaining selection was recorded. These paths are reminders for manual review and cannot authorize a replay. Ordinary records cover unexpected process exits and may be lost in a power failure.
 

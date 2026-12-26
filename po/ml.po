@@ -1554,3 +1554,27 @@ msgstr "ബർഗണ്ടി മിന്നൽ"
 
 msgid "Burgundy"
 msgstr "ബർഗണ്ടി"
+
+msgid "File Operations"
+msgstr "ഫയൽ പ്രവർത്തനങ്ങൾ"
+
+msgid "Operation settings"
+msgstr "പ്രവർത്തന ക്രമീകരണങ്ങൾ"
+
+msgid "No operations in progress"
+msgstr "നിലവിൽ പ്രവർത്തനങ്ങളൊന്നുമില്ല"
+
+msgid "In progress"
+msgstr "പുരോഗമിക്കുന്നു"
+
+msgid "Needs attention"
+msgstr "ശ്രദ്ധ ആവശ്യമാണ്"
+
+msgid "Queued"
+msgstr "കാത്തിരിക്കുന്നു"
+
+msgid "Completed"
+msgstr "പൂർത്തിയായി"
+
+msgid "History…"
+msgstr "ചരിത്രം…"

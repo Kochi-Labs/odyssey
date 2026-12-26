@@ -526,6 +526,15 @@ msgstr ""
 msgid "Volume"
 msgstr ""
 
+msgid "File Operations"
+msgstr ""
+
+msgid "Operation settings"
+msgstr ""
+
+msgid "History…"
+msgstr ""
+
 msgid "Could not resolve this record. Check both locations and try again."
 msgstr ""
 
@@ -554,6 +563,21 @@ msgid "Both locations match. Contents were not verified. Inspect both copies man
 msgstr ""
 
 msgid "A location changed or is unavailable. Nothing was removed."
+msgstr ""
+
+msgid "No operations in progress"
+msgstr ""
+
+msgid "In progress"
+msgstr ""
+
+msgid "Needs attention"
+msgstr ""
+
+msgid "Queued"
+msgstr ""
+
+msgid "Completed"
 msgstr ""
 
 msgid "Cross-drive move"

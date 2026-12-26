@@ -6,10 +6,10 @@
 A native file manager for Linux, with a Windows preview.</p>
 
 <p align="center">
-  <a href="https://github.com/Kochi-Labs/odyssey/releases/tag/v1.0.0-rc.1"><img src="https://img.shields.io/badge/release-1.0.0--rc.1-ad1847" alt="Release candidate 1.0.0-rc.1"></a>
+  <a href="https://github.com/Kochi-Labs/odyssey/releases/tag/v1.0.0-rc.2"><img src="https://img.shields.io/badge/release-1.0.0--rc.2-ad1847" alt="Release candidate 1.0.0-rc.2"></a>
   <a href="https://github.com/Kochi-Labs/odyssey/stargazers"><img src="https://img.shields.io/github/stars/Kochi-Labs/odyssey?style=flat&amp;label=stars&amp;color=ad1847" alt="GitHub stars"></a>
   <a href="#download"><img src="https://img.shields.io/badge/Linux-x86__64-ad1847" alt="Linux x86-64"></a>
-  <a href="https://github.com/Kochi-Labs/odyssey/blob/50383dfbfc80283c6084e92ad250737d1931178f/docs/platforms.md#windows"><img src="https://img.shields.io/badge/Windows-preview-ad1847" alt="Windows preview"></a>
+  <a href="docs/platforms.md#windows"><img src="https://img.shields.io/badge/Windows-preview-ad1847" alt="Windows preview"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--only-ad1847" alt="GPL-3.0-only"></a>
 </p>
 
@@ -32,22 +32,27 @@ A native file manager for Linux, with a Windows preview.</p>
 
 ## Download
 
-**[Odyssey 1.0.0-rc.1](https://github.com/Kochi-Labs/odyssey/releases/tag/v1.0.0-rc.1)** · [Release notes](docs/1.0.0.md) · [SHA-256 checksums](https://github.com/Kochi-Labs/odyssey/releases/download/v1.0.0-rc.1/SHA256SUMS) · [Build from source](#run-locally)
+**[Odyssey 1.0.0-rc.2](https://github.com/Kochi-Labs/odyssey/releases/tag/v1.0.0-rc.2)** · [Install and remove](docs/platforms.md) · [SHA-256 checksums](https://github.com/Kochi-Labs/odyssey/releases/download/v1.0.0-rc.2/SHA256SUMS) · [All releases](https://github.com/Kochi-Labs/odyssey/releases)
 
-| Platform | Download | Requirements |
-| :--- | :--- | :--- |
-| Fedora 44 | [RPM · 3.5 MiB](https://github.com/Kochi-Labs/odyssey/releases/download/v1.0.0-rc.1/odyssey-1.0.0-rc.1-fedora44-x86_64.rpm) | x86-64 |
-| Linux | [Flatpak beta · 3.3 MiB](https://github.com/Kochi-Labs/odyssey/releases/download/v1.0.0-rc.1/odyssey-1.0.0-rc.1-x86_64.flatpak) | x86-64, GNOME Platform 50 |
-| Source | [tar.gz · 1.3 MiB](https://github.com/Kochi-Labs/odyssey/releases/download/v1.0.0-rc.1/odyssey-1.0.0-rc.1.tar.gz) | [Linux build dependencies](docs/development.md#run-locally) |
+| Platform (x86-64) | Direct download | Size |
+| :--- | :--- | ---: |
+| Windows x64 | [Portable EXE](https://github.com/Kochi-Labs/odyssey/releases/download/v1.0.0-rc.2/odyssey-1.0.0-rc.2-windows-x86_64.exe) | 0.64 MiB |
+| Arch Linux | [pacman package](https://github.com/Kochi-Labs/odyssey/releases/download/v1.0.0-rc.2/odyssey-1.0.0rc2-1-x86_64.pkg.tar.zst) | 4.25 MiB |
+| Linux Mint 22 | [DEB](https://github.com/Kochi-Labs/odyssey/releases/download/v1.0.0-rc.2/odyssey-1.0.0-rc.2-linuxmint22-amd64.deb) | 3.22 MiB |
+| Ubuntu 24.04 | [DEB](https://github.com/Kochi-Labs/odyssey/releases/download/v1.0.0-rc.2/odyssey-1.0.0-rc.2-ubuntu2404-amd64.deb) | 3.48 MiB |
+| Debian 13 | [DEB](https://github.com/Kochi-Labs/odyssey/releases/download/v1.0.0-rc.2/odyssey-1.0.0-rc.2-debian13-amd64.deb) | 3.24 MiB |
+| Fedora 44 | [RPM](https://github.com/Kochi-Labs/odyssey/releases/download/v1.0.0-rc.2/odyssey-1.0.0-rc.2-fedora44-x86_64.rpm) | 3.53 MiB |
+| Linux with GNOME Platform 50 | [Flatpak beta](https://github.com/Kochi-Labs/odyssey/releases/download/v1.0.0-rc.2/odyssey-1.0.0-rc.2-x86_64.flatpak) | 3.26 MiB |
+| Source | [tar.gz](https://github.com/Kochi-Labs/odyssey/releases/download/v1.0.0-rc.2/odyssey-1.0.0-rc.2.tar.gz) | 12.37 MiB |
 
 </div>
 
 > [!IMPORTANT]
-> This release candidate is unsigned. Keep your current file manager and test with disposable copies. Checksums can detect a changed download but cannot authenticate the publisher.
+> This release candidate is unsigned. Test with disposable files and keep your current file manager. [Verify your download](https://github.com/Kochi-Labs/odyssey/releases/download/v1.0.0-rc.2/SHA256SUMS) before installing. Checksums detect changes but cannot authenticate the publisher.
 
-**Preview builds** · [Windows x64 portable EXE](https://github.com/Kochi-Labs/odyssey/blob/50383dfbfc80283c6084e92ad250737d1931178f/docs/platforms.md#windows) · [Arch Linux and Debian 13 packages](https://github.com/Kochi-Labs/odyssey/blob/50383dfbfc80283c6084e92ad250737d1931178f/docs/platforms.md#arch-linux-and-debian)
+Choose the package for your exact distribution. [Windows](docs/platforms.md#windows) uses native Shell views and supports split panes. The screenshots and feature descriptions below cover Linux.
 
-The preview guides cover local builds and [GitHub Actions downloads](https://github.com/Kochi-Labs/odyssey/actions). Artifacts require sign-in and expire after seven days. Odyssey uses Rust with GTK 4 on Linux and native Shell views on Windows. The screenshots and features below cover Linux.
+[Build details](https://github.com/Kochi-Labs/odyssey/releases/download/v1.0.0-rc.2/BUILD.txt) · [Dependencies](https://github.com/Kochi-Labs/odyssey/releases/download/v1.0.0-rc.2/DEPENDENCIES.tsv) · [Third-party notices](https://github.com/Kochi-Labs/odyssey/releases/download/v1.0.0-rc.2/THIRD-PARTY-NOTICES.txt) · [Build from source](#run-locally)
 
 ## Features
 
@@ -142,7 +147,7 @@ This opens a temporary folder with two files and an empty `Archive` folder. Your
 <details>
 <summary><b>How do I install or remove Odyssey?</b></summary>
 
-For the RPM or Flatpak, follow the [release instructions](https://github.com/Kochi-Labs/odyssey/releases/tag/v1.0.0-rc.1#install-or-try-from-source). For other builds, see the [per-user Linux installation guide](docs/development.md#install-odyssey-for-your-user) or the [Windows, Arch and Debian instructions](https://github.com/Kochi-Labs/odyssey/blob/50383dfbfc80283c6084e92ad250737d1931178f/docs/platforms.md). Finish transfers and restore your previous folder handler before removing Odyssey.
+For the RPM or Flatpak, follow the [release instructions](https://github.com/Kochi-Labs/odyssey/releases/tag/v1.0.0-rc.2#linux). For other builds, see the [per-user Linux installation guide](docs/development.md#install-odyssey-for-your-user) or the [Windows and Linux instructions](docs/platforms.md). Finish transfers and restore your previous folder handler before removing Odyssey.
 
 </details>
 

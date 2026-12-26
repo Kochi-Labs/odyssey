@@ -585,6 +585,9 @@ button.odyssey-tool:disabled, .odyssey-toolbar menubutton:disabled > button { co
     border-bottom: 1px solid @od_line;
     margin-bottom: 4px;
 }
+/* Repaint the entire cell when columns shift. Cairo can otherwise
+   leave the top edge of a glyph behind after a narrow resize. */
+.odyssey-file-headings > * { background-color: @od_surface; }
 .odyssey-file-headings > button {
     padding: 0;
     min-height: 30px;

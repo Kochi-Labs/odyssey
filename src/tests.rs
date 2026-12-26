@@ -1464,6 +1464,13 @@ fn browser_navigates_filters_and_preserves_filename_bytes() {
     assert_eq!((snapshots[0].completed, snapshots[0].failed), (1, 0));
     assert_eq!(fs::read(raw.join("item-0")).unwrap(), b"source");
     gtk::prelude::WidgetExt::activate_action(&other, "win.operations", None).unwrap();
+    let completed = || {
+        find(other.upcast_ref(), &|section: &gtk::Expander| {
+            section.is_mapped() && section.label().as_deref() == Some("Completed (1)")
+        })
+    };
+    wait_for(|| completed().is_some());
+    completed().unwrap().set_expanded(true);
     wait_for(|| {
         find(other.upcast_ref(), &|label: &gtk::Label| {
             label.is_mapped() && label.text().contains("1 of 1 copied")
@@ -1501,4 +1508,49 @@ fn launch_targets_preserve_native_bytes_and_validate_addresses() {
         assert!(!parse(bad).unwrap_err().contains("secret"));
     }
     assert!(launch_folder(OsStr::from_bytes(b"sftp://a:secret@host/\xff")).is_err());
+}
+
+#[test]
+#[ignore = "requires a private GTK display and D-Bus"]
+fn responsive_layout_tracks_the_viewport() {
+    in_private_trash_session("tests::responsive_layout_tracks_the_viewport", |home| {
+        gtk::init().unwrap();
+        let app = gtk::Application::builder()
+            .application_id("io.github.kochi_labs.Odyssey.ResizeTest")
+            .flags(gio::ApplicationFlags::NON_UNIQUE)
+            .build();
+        app.register(gio::Cancellable::NONE).unwrap();
+        let directory = Directory::for_folder(&gio::File::for_path(home));
+        let tabs = show_browser(&app, directory, &jobs::Jobs::default());
+        let window = app.active_window().unwrap();
+        let widget = window.upcast_ref::<gtk::Widget>();
+        let activate = |name| widget.activate_action(name, None).unwrap();
+        let first = tabs.initial_page();
+        wait_for(|| first.toolbar.is_mapped() && window.width() > 900);
+        // Check the width *before* resizing. Window managers honor that
+        // minimum, whereas set_default_size alone can bypass it.
+        assert!(window.measure(gtk::Orientation::Horizontal, -1).0 <= 480);
+        widget
+            .activate_action("win.view", Some(&"icons".to_variant()))
+            .unwrap();
+        window.set_default_size(480, 520);
+        wait_for(|| window.width() <= 480 && !first.places.is_active());
+        activate("win.split-view");
+        let row = find(widget, &|b: &gtk::Box| b.has_css_class("odyssey-split")).unwrap();
+        wait_for(|| row.orientation() == gtk::Orientation::Vertical && first.content.width() > 400);
+        activate("win.switch-pane");
+        let second = tabs.initial_page();
+        assert_ne!(first.content, second.content);
+        wait_for(|| second.content.width() > 400 && second.toolbar.is_mapped());
+        window.set_default_size(1040, 620);
+        wait_for(|| row.orientation() == gtk::Orientation::Horizontal && window.width() > 900);
+        assert!(second.toolbar.is_mapped());
+        window.set_default_size(640, 530);
+        wait_for(|| {
+            row.orientation() == gtk::Orientation::Vertical && second.content.width() > 550
+        });
+        activate("win.split-view");
+        assert_eq!(tabs.initial_page().content, second.content);
+        window.close();
+    });
 }

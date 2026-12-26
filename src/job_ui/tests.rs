@@ -87,6 +87,13 @@ pub(crate) fn verify_panel(
         .is_some()
     };
     wait_for(|| matches_label("1 of 3 copied") && matches_label("Current file"));
+    let meter = find(popup.upcast_ref(), &|bar: &gtk::ProgressBar| {
+        bar.is_mapped()
+    })
+    .unwrap();
+    // Two paths were processed (one failed), the third is half copied.
+    assert_eq!(meter.fraction(), 2.0 / 3.0);
+    assert!(matches_label("In progress"));
     assert!(matches_label(&format!(
         "Copy to {}",
         glib::filename_display_name(&destination)
@@ -142,6 +149,8 @@ pub(crate) fn verify_panel(
     );
     let errors = action("View Errors").unwrap();
     assert!(progress.text().contains("Cancelled"));
+    assert!(matches_label("Needs attention"));
+    assert!(action("View Errors").unwrap().is_mapped());
     crate::accessibility::assert_action_context(&errors, &title, &progress);
     crate::accessibility::assert_action_context(&action("Dismiss").unwrap(), &title, &progress);
     assert!(errors.activate());
@@ -165,7 +174,48 @@ pub(crate) fn verify_panel(
     }
     wait_for(|| action("Dismiss").is_some());
     action("Dismiss").unwrap().emit_clicked();
-    wait_for(|| jobs.snapshots().is_empty());
+    wait_for(|| jobs.snapshots().is_empty() && action("Dismiss").is_none());
+
+    let (finish, wait) = mpsc::channel();
+    jobs.enqueue_operation(
+        Operation::Duplicate,
+        [PathBuf::from("success")],
+        move |_, _, progress| {
+            progress(3, 4);
+            wait.recv().map_err(io::Error::other)
+        },
+    )
+    .unwrap();
+    wait_for(|| action("Cancel").is_some() && matches_label("Current file"));
+    let meter = find(popup.upcast_ref(), &|bar: &gtk::ProgressBar| {
+        bar.is_mapped()
+    })
+    .unwrap();
+    assert_eq!(meter.fraction(), 0.75);
+    assert!(action("Cancel").unwrap().grab_focus());
+    finish.send(()).unwrap();
+    let completed = || {
+        find(popup.upcast_ref(), &|e: &gtk::Expander| {
+            e.label().as_deref() == Some("Completed (1)") && e.is_mapped()
+        })
+    };
+    wait_for(|| completed().is_some());
+    let completed = completed().unwrap();
+    assert!(!completed.is_expanded());
+    assert!(!meter.is_visible());
+    assert!(
+        completed.has_focus()
+            || completed
+                .root()
+                .unwrap()
+                .focus()
+                .is_some_and(|f| f.is_ancestor(&completed))
+    );
+    completed.set_expanded(true);
+    wait_for(|| action("Dismiss").is_some_and(|b| b.is_mapped()));
+    assert!(matches_label("1 of 1 duplicated"));
+    action("Dismiss").unwrap().emit_clicked();
+    wait_for(|| jobs.snapshots().is_empty() && !completed.is_mapped());
     button.popdown();
     wait_for(|| !popup.is_mapped());
     verify_chooser(window, jobs, directory);
@@ -486,6 +536,12 @@ fn interrupted_local_record_is_reviewed_without_touching_either_path() {
                     .is_some_and(|s| s.contains("Review interrupted operations"))
             });
             button.popup();
+            let settings = find(popover.upcast_ref(), &|button: &gtk::ToggleButton| {
+                button.tooltip_text().as_deref() == Some("Operation settings")
+            })
+            .unwrap();
+            assert!(!settings.is_active());
+            settings.set_active(true);
             let toggle = find(popover.upcast_ref(), &|button: &gtk::CheckButton| {
                 button.label().as_deref() == Some("Keep interruption records")
             })
@@ -494,12 +550,17 @@ fn interrupted_local_record_is_reviewed_without_touching_either_path() {
             assert!(!toggle.is_active());
             toggle.set_active(true);
             wait_for(|| toggle.is_sensitive() && crate::local_recovery::enabled());
-            let row = || find(popover.upcast_ref(), &|_: &gtk::Expander| true);
+            let row = || {
+                find(popover.upcast_ref(), &|e: &gtk::Expander| {
+                    e.label_widget().is_some() && e.is_visible()
+                })
+            };
             wait_for(|| row().is_some());
             assert!(!available());
             button.popdown();
             wait_for(available);
             button.popup();
+            settings.set_active(true);
             wait_for(|| row().is_some());
             let entry = row().unwrap();
             entry.set_expanded(true);
@@ -563,7 +624,11 @@ fn restart_button_queues_one_copy_only_on_explicit_click() {
                 .build();
             window.present();
             button.popup();
-            let row = || find(popover.upcast_ref(), &|_: &gtk::Expander| true);
+            let row = || {
+                find(popover.upcast_ref(), &|e: &gtk::Expander| {
+                    e.label_widget().is_some() && e.is_visible()
+                })
+            };
             wait_for(|| row().is_some());
             let entry = row().unwrap();
             entry.set_expanded(true);
@@ -632,7 +697,11 @@ fn cross_drive_review_defers_then_keeps_both() {
                     b.label().as_deref() == Some(name)
                 })
             };
-            let row = || find(popup.upcast_ref(), &|_: &gtk::Expander| true);
+            let row = || {
+                find(popup.upcast_ref(), &|e: &gtk::Expander| {
+                    e.label_widget().is_some() && e.is_visible()
+                })
+            };
             for later in [true, false] {
                 button.popup();
                 wait_for(|| row().is_some());
@@ -741,4 +810,46 @@ fn history_lists_operations_and_only_persists_the_limit() {
             window.close();
         },
     );
+}
+
+#[test]
+fn operation_sections_keep_partial_work_visible() {
+    let mut job = JobSnapshot {
+        id: 1,
+        operation: Operation::Trash,
+        phase: Phase::Queued,
+        cancelled: false,
+        total: 2,
+        completed: 0,
+        failed: 0,
+        skipped: 0,
+        interrupted_copy: false,
+        undo_omitted: 0,
+        recovery_unavailable: false,
+        current_bytes: None,
+        archive_progress: None,
+        retry_archive: false,
+    };
+    assert_eq!(Group::of(&job), Group::Waiting);
+    assert_eq!(meter_fraction(&job), None);
+    job.phase = Phase::Running;
+    job.completed = 1;
+    assert_eq!(Group::of(&job), Group::Active);
+    assert_eq!(meter_fraction(&job), Some(0.5));
+    job.current_bytes = Some((12, 16));
+    assert_eq!(meter_fraction(&job), Some(0.5));
+    job.current_bytes = Some((16, 16));
+    assert_eq!(meter_fraction(&job), Some(0.5));
+    job.current_bytes = Some((12, 0));
+    assert_eq!(meter_fraction(&job), Some(0.5));
+    job.phase = Phase::Finished;
+    assert_eq!(meter_fraction(&job), None);
+    assert_eq!(Group::of(&job), Group::Attention);
+    job.completed = 2;
+    assert_eq!(Group::of(&job), Group::Completed);
+    job.undo_omitted = 1;
+    assert_eq!(Group::of(&job), Group::Attention);
+    job.undo_omitted = 0;
+    job.recovery_unavailable = true;
+    assert_eq!(Group::of(&job), Group::Attention);
 }
