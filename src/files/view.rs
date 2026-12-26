@@ -18,7 +18,11 @@ use super::{
     fields::{self, Widths},
     show_sort_order,
 };
-use crate::{Directory, context_menu::FileMenu, i18n::tr};
+use crate::{
+    Directory,
+    context_menu::FileMenu,
+    i18n::{mark, tr},
+};
 
 const ICON_SIZES: [i32; 7] = [12, 16, 20, 24, 32, 48, 64];
 const MIN: i8 = -1;
@@ -43,10 +47,10 @@ impl Mode {
     // The stable v1 preference key is also the menu's action target.
     const fn definition(self) -> (&'static str, &'static str) {
         match self {
-            Self::Details => ("details", "Details"),
-            Self::Compact => ("compact", "Compact"),
-            Self::Icons => ("icons", "Icons"),
-            Self::Gallery => ("gallery", "Gallery"),
+            Self::Details => ("details", mark("Details")),
+            Self::Compact => ("compact", mark("Compact")),
+            Self::Icons => ("icons", mark("Icons")),
+            Self::Gallery => ("gallery", mark("Gallery")),
         }
     }
 
@@ -62,7 +66,7 @@ impl Mode {
         let menu = gio::Menu::new();
         for mode in Self::ALL {
             let (key, label) = mode.definition();
-            let item = gio::MenuItem::new(Some(label), None);
+            let item = gio::MenuItem::new(Some(&tr(label)), None);
             item.set_action_and_target_value(Some("win.view"), Some(&key.to_variant()));
             menu.append_item(&item);
         }
@@ -150,6 +154,38 @@ pub(crate) struct View {
     viewport: Cell<i32>,
 }
 
+fn navigation_menu() -> gio::Menu {
+    let navigation = gio::Menu::new();
+    navigation.append(Some(&tr("Refresh Folder")), Some("win.refresh"));
+    navigation.append(Some(&tr("Toggle Places")), Some("win.toggle-places"));
+    navigation.append(Some(&tr("Folder Tree")), Some("win.folder-tree"));
+    navigation.append(Some(&tr("Show Status Bar")), Some("app.show-status-bar"));
+    navigation.append(Some(&tr("Appearance…")), Some("win.appearance"));
+    navigation.append(
+        Some(&tr("Customize This Folder…")),
+        Some("win.customize-folder"),
+    );
+    navigation.append(
+        Some(&tr("Customize Toolbar…")),
+        Some("win.customize-toolbar"),
+    );
+    navigation.append(
+        Some(&tr("Customize Sidebar…")),
+        Some("win.customize-sidebar"),
+    );
+    navigation.append(Some(&tr("Plugins…")), Some("win.plugins"));
+    let tools = gio::Menu::new();
+    tools.append(
+        Some(&tr("Desktop Integration…")),
+        Some("win.desktop-integration"),
+    );
+    tools.append(Some(&tr("Find a Command…")), Some("win.commands"));
+    tools.append(Some(&tr("Keyboard Shortcuts")), Some("win.shortcut-guide"));
+    tools.append(Some(&tr("About Odyssey")), Some("win.support"));
+    navigation.append_submenu(Some("Odyssey"), &tools);
+    navigation
+}
+
 impl View {
     pub(crate) fn jobs(&self) -> &crate::jobs::Jobs {
         &self.grid.jobs
@@ -183,14 +219,14 @@ impl View {
         let (headings, name) = column_headings(directory);
         let menu = gio::Menu::new();
         menu.append_section(None, &Mode::menu());
-        menu.append(Some("Icon Layout…"), Some("win.icon-layout"));
-        menu.append(Some("File Thumbnails"), Some("win.thumbnails"));
+        menu.append(Some(&tr("Icon Layout…")), Some("win.icon-layout"));
+        menu.append(Some(&tr("File Thumbnails")), Some("win.thumbnails"));
         menu.append(
-            Some("Clear Thumbnail Cache…"),
+            Some(&tr("Clear Thumbnail Cache…")),
             Some("win.clear-thumbnail-cache"),
         );
         menu.append(
-            Some("Remote Thumbnails (1 MiB each)"),
+            Some(&tr("Remote Thumbnails (1 MiB each)")),
             Some("win.remote-thumbnails"),
         );
         let view = Rc::new(Self {
@@ -248,9 +284,11 @@ impl View {
         let widths = if layout.mode != Mode::Details {
             Widths::NONE
         } else {
+            // Measure once per layout change, never during scrolling or binding.
+            let digit = self.headings.create_pango_layout(Some("0")).pixel_size().0;
             self.preferences[directory.is_trash() as usize]
                 .get()
-                .fit(self.viewport.get(), layout.icon_size())
+                .fit_for_text(self.viewport.get(), layout.icon_size(), digit)
         };
         let previous_widths = self.visible.replace(widths);
         let previous = self.layout.replace(layout);
@@ -286,14 +324,15 @@ impl View {
         list: &gtk::ListView,
         rows: &Rc<FileMenu>,
     ) {
+        crate::accessibility::set_label(list.upcast_ref(), &tr("Files"));
         let clear = gio::SimpleAction::new("clear-thumbnail-cache", None);
         clear.connect_activate(glib::clone!(#[weak] list,move |_,_|{
             let Some(parent)=list.root().and_downcast::<gtk::Window>() else{return};
             glib::spawn_future_local(async move {
                 let dialog=gtk::MessageDialog::builder().transient_for(&parent).modal(true).destroy_with_parent(true)
                     .text("Clear Odyssey’s saved thumbnails?").secondary_text("Only Odyssey’s disk cache will be removed. Original files are unchanged.").build();
-                dialog.add_button("Cancel",gtk::ResponseType::Cancel);
-                dialog.add_button("Clear",gtk::ResponseType::Accept);
+                dialog.add_button(&tr("Cancel"),gtk::ResponseType::Cancel);
+                dialog.add_button(&tr("Clear"),gtk::ResponseType::Accept);
                 let response=dialog.run_future().await;dialog.close();
                 if response==gtk::ResponseType::Accept && let Err(e)=crate::inspect::clear_thumbnail_cache().await{
                     crate::places::library::tag_ui::alert(&parent,&format!("Could not clear thumbnails: {e}"));
@@ -391,6 +430,7 @@ impl View {
             move |layout: Layout, restoring: bool| {
                 // A late restore must not pull focus from the filter or another pane.
                 let widget = view.file_widget(&list);
+                let from_grid = view.layout.get().mode.uses_grid();
                 let take_focus = !restoring
                     || list
                         .root()
@@ -419,7 +459,19 @@ impl View {
                 if !layout.mode.uses_grid()
                     && let Some(pos) = focused
                 {
-                    keep_visible(&list, pos);
+                    // Restore the grid cursor immediately when possible.
+                    // Focusing the list itself reuses its old cursor, which
+                    // can differ from both the grid cursor and selection.
+                    if from_grid
+                        && take_focus
+                        && !rows
+                            .bound_row(pos)
+                            .is_some_and(|row| row.is_mapped() && row.grab_focus())
+                    {
+                        rows.focus_position(&list, pos);
+                    } else {
+                        keep_visible(&list, pos);
+                    }
                 }
             }
         );
@@ -456,19 +508,19 @@ impl View {
         for (action, label, step, shortcuts) in [
             (
                 &larger,
-                "Zoom In",
+                tr("Zoom In"),
                 1,
                 &["<Control>plus", "<Control>equal", "<Control>KP_Add"][..],
             ),
             (
                 &smaller,
-                "Zoom Out",
+                tr("Zoom Out"),
                 -1,
                 &["<Control>minus", "<Control>KP_Subtract"][..],
             ),
             (
                 &reset,
-                "Reset Zoom",
+                tr("Reset Zoom"),
                 0,
                 &["<Control>0", "<Control>KP_0"][..],
             ),
@@ -482,10 +534,10 @@ impl View {
             ));
             actions.add_action(action);
             let name = format!("win.{}", action.name());
-            zoom.append(Some(label), Some(&name));
+            zoom.append(Some(&label), Some(&name));
             app.set_accels_for_action(&name, shortcuts);
         }
-        self.menu.append_submenu(Some("Zoom"), &zoom);
+        self.menu.append_submenu(Some(&tr("Zoom")), &zoom);
         preferences::install(self, app, actions, body, move |layout| {
             restore(layout, true)
         });
@@ -513,32 +565,19 @@ impl View {
         ));
         actions.add_action(&columns);
         self.menu
-            .append(Some("Details Columns…"), Some("win.columns"));
-        let navigation = gio::Menu::new();
-        navigation.append(Some("Refresh Folder"), Some("win.refresh"));
-        navigation.append(Some("Toggle Places"), Some("win.toggle-places"));
-        navigation.append(Some(&tr("Folder Tree")), Some("win.folder-tree"));
-        navigation.append(Some(&tr("Show Status Bar")), Some("app.show-status-bar"));
-        navigation.append(Some("Appearance…"), Some("win.appearance"));
-        navigation.append(Some("Customize This Folder…"), Some("win.customize-folder"));
-        navigation.append(Some("Customize Toolbar…"), Some("win.customize-toolbar"));
-        navigation.append(Some("Customize Sidebar…"), Some("win.customize-sidebar"));
-        navigation.append(Some(&tr("Plugins…")), Some("win.plugins"));
-        let tools = gio::Menu::new();
-        tools.append(
-            Some("Desktop Integration…"),
-            Some("win.desktop-integration"),
-        );
-        tools.append(Some("Find a Command…"), Some("win.commands"));
-        tools.append(Some("Keyboard Shortcuts"), Some("win.shortcut-guide"));
-        tools.append(Some("About Odyssey"), Some("win.support"));
-        navigation.append_submenu(Some("Odyssey"), &tools);
-        self.menu.append_section(None, &navigation);
-        let button = crate::icon_menu("View", "finder-group", "view-sort-ascending-symbolic");
+            .append(Some(&tr("Details Columns…")), Some("win.columns"));
+        let button = crate::icon_menu(&tr("View"), "finder-group", "view-sort-ascending-symbolic");
         // The app-wide status toggle also belongs in count-only views.
         // Keep folder-specific actions out of their menu.
         let menu = self.menu.clone();
+        // Both signal closures must reuse the same section after first open.
+        let section = Rc::new(std::cell::OnceCell::new());
         let active_menu = move |body: &gtk::Box| {
+            let navigation = section.get_or_init(|| {
+                let navigation = navigation_menu();
+                menu.append_section(None, &navigation);
+                navigation
+            });
             if body.get_visible() {
                 menu.clone()
             } else {
@@ -618,6 +657,23 @@ impl View {
         }
         body.connect_visible_notify(update);
 
+        for property in ["gtk-font-name", "gtk-xft-dpi"] {
+            list.settings().connect_closure(
+                &format!("notify::{property}"),
+                false,
+                glib::closure_local!(
+                    #[watch]
+                    list,
+                    #[weak(rename_to = view)]
+                    self,
+                    move |_: gtk::Settings, _: glib::ParamSpec| {
+                        if list.width() > 0 {
+                            glib::idle_add_local_once(move || view.apply(view.layout.get()));
+                        }
+                    }
+                ),
+            );
+        }
         // Use the actual viewport width, excluding the vertical scrollbar.
         // Defer width changes until GTK finishes allocating its children.
         list.hadjustment()
@@ -1093,6 +1149,85 @@ pub(crate) fn verify_display(app: &gtk::Application, directory: &Directory) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires a private GTK display and D-Bus"]
+    fn file_rows_follow_keyboard_focus_and_selection() {
+        use crate::tests::{find, in_private_trash_session, wait_for};
+        in_private_trash_session(
+            "files::view::tests::file_rows_follow_keyboard_focus_and_selection",
+            |home| {
+                gtk::init().unwrap();
+                let app = gtk::Application::builder()
+                    .application_id("io.github.kochi_labs.Odyssey.FileRowTest")
+                    .flags(gio::ApplicationFlags::NON_UNIQUE)
+                    .build();
+                app.register(gio::Cancellable::NONE).unwrap();
+                for name in ["a.txt", "b.txt", "c.txt"] {
+                    std::fs::write(home.join(name), []).unwrap();
+                }
+                let directory = Directory::for_folder(&gio::File::for_path(home));
+                let model = directory.selection_model();
+                let tabs = crate::show_browser(&app, directory.clone(), &Default::default());
+                let page = tabs.initial_page();
+                glib::MainContext::default().block_on(View::wait_for_preferences());
+                wait_for(|| model.n_items() == 3 && page.list.is_mapped());
+                let rows = || page.view.file_rows(&page.rows);
+                let switch = |mode: &str| {
+                    page.actions
+                        .activate_action("view", Some(&mode.to_variant()));
+                };
+                let check = |pos, expected: &str, selected| {
+                    wait_for(|| {
+                        rows()
+                            .bound_row(pos)
+                            .is_some_and(|row| row.is_mapped() && row.width() > 0)
+                    });
+                    let row = rows().bound_row(pos).unwrap();
+                    let label = find(&row, &|l: &gtk::Label| l.text() == expected).unwrap();
+                    assert_eq!(
+                        model.is_selected(pos),
+                        selected,
+                        "model selection for {expected}"
+                    );
+                    assert_eq!(
+                        row.state_flags().contains(gtk::StateFlags::SELECTED),
+                        selected,
+                        "visible selection for {expected}"
+                    );
+                    crate::accessibility::assert_file_row(&row, &label, selected);
+                };
+                check(0, "a.txt", false);
+                model.select_item(0, true);
+                check(0, "a.txt", true);
+                assert!(rows().bound_row(0).unwrap().grab_focus());
+                switch("icons");
+                wait_for(|| rows().focused_position(page.file_widget()) == Some(0));
+                check(0, "a.txt", true);
+                // Move only the cursor, as with Ctrl+Arrow. Returning to
+                // Details should restore the cursor without selecting it.
+                assert!(rows().bound_row(1).unwrap().grab_focus());
+                check(1, "b.txt", false);
+                switch("details");
+                wait_for(|| rows().focused_position(page.file_widget()) == Some(1));
+                check(1, "b.txt", false);
+                check(0, "a.txt", true);
+                model.select_item(1, true);
+                check(1, "b.txt", true);
+                check(0, "a.txt", false);
+                directory.set_filter_text("b.txt");
+                wait_for(|| model.n_items() == 1);
+                check(0, "b.txt", true);
+                switch("icons");
+                check(0, "b.txt", true);
+                directory.set_filter_text("");
+                wait_for(|| model.n_items() == 3);
+                check(0, "a.txt", false);
+                check(1, "b.txt", true);
+                app.active_window().unwrap().close();
+            },
+        );
+    }
 
     #[test]
     fn view_menu_targets_select_the_expected_modes() {

@@ -17,7 +17,19 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=INTEGER; plural=EXPRESSION;\n"
 
+msgid "Back"
+msgstr ""
+
+msgid "Forward"
+msgstr ""
+
 msgid "Tags and Rating…"
+msgstr ""
+
+msgid "Paste"
+msgstr ""
+
+msgid "Paste Into Folder"
 msgstr ""
 
 msgid "Review the command carefully. External programs run with your permissions. Odyssey cannot undo their changes."
@@ -33,6 +45,18 @@ msgid "Import"
 msgstr ""
 
 msgid "Cancel"
+msgstr ""
+
+msgid "Review action pack"
+msgstr ""
+
+msgid "This pack will stay disabled until you enable it."
+msgstr ""
+
+msgid "Choose a pack with the same ID to update it."
+msgstr ""
+
+msgid "Installed version"
 msgstr ""
 
 msgid "Action packs"
@@ -62,13 +86,138 @@ msgstr ""
 msgid "Close"
 msgstr ""
 
+msgid "descending"
+msgstr ""
+
+msgid "ascending"
+msgstr ""
+
+msgid "Name"
+msgstr ""
+
+#, rust-format
+msgid "Name, sorted by {title}, {direction}"
+msgstr ""
+
+msgid "Size"
+msgstr ""
+
+msgid "Modified"
+msgstr ""
+
+msgid "Type"
+msgstr ""
+
+msgid "Date Deleted"
+msgstr ""
+
+msgid "Original Location"
+msgstr ""
+
+msgid "unavailable"
+msgstr ""
+
+msgid "Folder"
+msgstr ""
+
+msgid "Details Columns"
+msgstr ""
+
+msgid "Apply"
+msgstr ""
+
+msgid "Name uses the remaining space. Widths are in pixels."
+msgstr ""
+
+msgid "_Width"
+msgstr ""
+
+#, rust-format
+msgid "{field} width in pixels"
+msgstr ""
+
+msgid "Details"
+msgstr ""
+
+msgid "Compact"
+msgstr ""
+
+msgid "Icons"
+msgstr ""
+
+msgid "Gallery"
+msgstr ""
+
+msgid "Refresh Folder"
+msgstr ""
+
+msgid "Toggle Places"
+msgstr ""
+
 msgid "Folder Tree"
 msgstr ""
 
 msgid "Show Status Bar"
 msgstr ""
 
+msgid "Appearance…"
+msgstr ""
+
+msgid "Customize This Folder…"
+msgstr ""
+
+msgid "Customize Toolbar…"
+msgstr ""
+
+msgid "Customize Sidebar…"
+msgstr ""
+
 msgid "Plugins…"
+msgstr ""
+
+msgid "Desktop Integration…"
+msgstr ""
+
+msgid "Find a Command…"
+msgstr ""
+
+msgid "Keyboard Shortcuts"
+msgstr ""
+
+msgid "About Odyssey"
+msgstr ""
+
+msgid "Icon Layout…"
+msgstr ""
+
+msgid "File Thumbnails"
+msgstr ""
+
+msgid "Clear Thumbnail Cache…"
+msgstr ""
+
+msgid "Remote Thumbnails (1 MiB each)"
+msgstr ""
+
+msgid "Files"
+msgstr ""
+
+msgid "Zoom In"
+msgstr ""
+
+msgid "Zoom Out"
+msgstr ""
+
+msgid "Reset Zoom"
+msgstr ""
+
+msgid "Zoom"
+msgstr ""
+
+msgid "Details Columns…"
+msgstr ""
+
+msgid "View"
 msgstr ""
 
 msgid "Name (A–Z)"
@@ -98,9 +247,6 @@ msgstr ""
 msgid "All items"
 msgstr ""
 
-msgid "Files"
-msgstr ""
-
 msgid "Folders"
 msgstr ""
 
@@ -126,6 +272,117 @@ msgid "Sort & Filter"
 msgstr ""
 
 msgid "Manage Action Packs…"
+msgstr ""
+
+msgid "Larger file names and details"
+msgstr ""
+
+msgid "Extra space between rows"
+msgstr ""
+
+msgid "Dividers between rows"
+msgstr ""
+
+msgid "Stronger contrast and selection outlines"
+msgstr ""
+
+msgid "Use plain rows instead of stripes"
+msgstr ""
+
+msgid "Tint the sidebar with the accent color"
+msgstr ""
+
+msgid "Bold file names"
+msgstr ""
+
+msgid "Reduce interface transitions"
+msgstr ""
+
+msgid "Appearance"
+msgstr ""
+
+msgid "Reset"
+msgstr ""
+
+msgid "Could not save the appearance. Check your configuration folder and try again."
+msgstr ""
+
+msgid "Classic"
+msgstr ""
+
+msgid "Lagoon"
+msgstr ""
+
+msgid "Grove"
+msgstr ""
+
+msgid "Plum"
+msgstr ""
+
+msgid "Dusk"
+msgstr ""
+
+msgid "Glass"
+msgstr ""
+
+msgid "Projects"
+msgstr ""
+
+msgid "Documents"
+msgstr ""
+
+msgid "Presets"
+msgstr ""
+
+msgid "System"
+msgstr ""
+
+msgid "Light"
+msgstr ""
+
+msgid "Dark"
+msgstr ""
+
+msgid "_Color scheme"
+msgstr ""
+
+msgid "_Background"
+msgstr ""
+
+msgid "Accent"
+msgstr ""
+
+msgid "Default folder"
+msgstr ""
+
+msgid "File browser"
+msgstr ""
+
+msgid "Blue"
+msgstr ""
+
+msgid "Teal"
+msgstr ""
+
+msgid "Green"
+msgstr ""
+
+msgid "Yellow"
+msgstr ""
+
+msgid "Orange"
+msgstr ""
+
+msgid "Red"
+msgstr ""
+
+msgid "Pink"
+msgstr ""
+
+msgid "Purple"
+msgstr ""
+
+msgid "Graphite"
 msgstr ""
 
 #, rust-format
@@ -185,9 +442,6 @@ msgid_plural "Counting… {count} items"
 msgstr[0] ""
 msgstr[1] ""
 
-msgid "Drive Storage"
-msgstr ""
-
 msgid "Total"
 msgstr ""
 
@@ -195,6 +449,15 @@ msgid "Used"
 msgstr ""
 
 msgid "Free"
+msgstr ""
+
+msgid "System Drive"
+msgstr ""
+
+msgid "Drive Storage"
+msgstr ""
+
+msgid "Scaled preview"
 msgstr ""
 
 msgid "Open With…"
@@ -293,6 +556,231 @@ msgstr ""
 msgid "Cannot save a cross-drive move record. The original was kept."
 msgstr ""
 
+#, rust-format
+msgid "{count} match"
+msgid_plural "{count} matches"
+msgstr[0] ""
+msgstr[1] ""
+
+msgid "Select by Pattern"
+msgstr ""
+
+msgid "_Subtract"
+msgstr ""
+
+msgid "_Add"
+msgstr ""
+
+msgid "_Replace"
+msgstr ""
+
+msgid "_Pattern"
+msgstr ""
+
+msgid "Match the entire displayed name of each visible item. * matches any number of characters and ? matches one. All other characters are literal. Case is ignored unless you turn on Match case."
+msgstr ""
+
+msgid "_Match case"
+msgstr ""
+
+msgid "Select"
+msgstr ""
+
+msgid "Select by Pattern…"
+msgstr ""
+
+msgid "Invert Selection"
+msgstr ""
+
+msgid "Shared"
+msgstr ""
+
+msgid "No public folder is configured"
+msgstr ""
+
+msgid "Favorites"
+msgstr ""
+
+msgid "Applications"
+msgstr ""
+
+msgid "System applications folder unavailable"
+msgstr ""
+
+msgid "Desktop"
+msgstr ""
+
+msgid "Downloads"
+msgstr ""
+
+msgid "Music"
+msgstr ""
+
+msgid "Pictures"
+msgstr ""
+
+msgid "Movies"
+msgstr ""
+
+msgid "Locations"
+msgstr ""
+
+msgid "Home"
+msgstr ""
+
+msgid "File System"
+msgstr ""
+
+msgid "Trash"
+msgstr ""
+
+msgid "Tags"
+msgstr ""
+
+#, rust-format
+msgid "Show items tagged {tag}"
+msgstr ""
+
+msgid "All Tags…"
+msgstr ""
+
+msgid "Show all tagged items"
+msgstr ""
+
+msgid "Pin Folder"
+msgstr ""
+
+#, rust-format
+msgid "Bookmarks unavailable. {message}"
+msgstr ""
+
+msgid "Rename, reorder or remove bookmark"
+msgstr ""
+
+#, rust-format
+msgid "Rename, reorder or remove {name}"
+msgstr ""
+
+msgid "Edit Bookmark"
+msgstr ""
+
+msgid "Move Up"
+msgstr ""
+
+msgid "Move Down"
+msgstr ""
+
+msgid "Rename"
+msgstr ""
+
+msgid "Bookmark name"
+msgstr ""
+
+msgid "Parent Folders"
+msgstr ""
+
+msgid "Edit location (Ctrl+L)"
+msgstr ""
+
+msgid "Connect to Server"
+msgstr ""
+
+msgid "Select WebDAV (HTTPS) for an HTTPS server address."
+msgstr ""
+
+msgid "Enter a server name, IP address or full URI."
+msgstr ""
+
+msgid "Enter a port from 1 to 65535."
+msgstr ""
+
+msgid "Connect"
+msgstr ""
+
+msgid "Server address"
+msgstr ""
+
+msgid "_Host or URI"
+msgstr ""
+
+msgid "_Protocol"
+msgstr ""
+
+msgid "P_ort (optional)"
+msgstr ""
+
+msgid "_Share or directory"
+msgstr ""
+
+msgid "_Account (optional)"
+msgstr ""
+
+msgid "Manage Saved Passwords"
+msgstr ""
+
+msgid "Open your desktop keyring to remove passwords"
+msgstr ""
+
+msgid "Network discovery unavailable. Enter a server address above."
+msgstr ""
+
+msgid "_Discover Servers"
+msgstr ""
+
+msgid "Stop"
+msgstr ""
+
+msgid "Discovery stopped."
+msgstr ""
+
+msgid "_Refresh Servers"
+msgstr ""
+
+msgid "Looking for servers…"
+msgstr ""
+
+msgid "Showing the first 128 destinations."
+msgstr ""
+
+msgid "No new servers found."
+msgstr ""
+
+msgid "Choose a destination, then Connect."
+msgstr ""
+
+msgid "Recents"
+msgstr ""
+
+msgid "Starred"
+msgstr ""
+
+msgid "Recent file history is disabled in desktop settings."
+msgstr ""
+
+msgid "No recent files"
+msgstr ""
+
+msgid "No starred files match these filters"
+msgstr ""
+
+msgid "No starred files"
+msgstr ""
+
+msgid "Open"
+msgstr ""
+
+msgid "Show in Folder"
+msgstr ""
+
+msgid "Clear Recent History…"
+msgstr ""
+
+msgid "Unstar"
+msgstr ""
+
+msgid "Copy Location (URI)"
+msgstr ""
+
 msgid "Could not load the selected notes."
 msgstr ""
 
@@ -326,9 +814,6 @@ msgstr ""
 msgid "Could not load saved filters."
 msgstr ""
 
-msgid "Apply"
-msgstr ""
-
 msgid "Filter name"
 msgstr ""
 
@@ -342,6 +827,24 @@ msgid "Use a unique filter name and one tag of up to 64 characters each."
 msgstr ""
 
 msgid "Could not update saved filters. Reopen and try again."
+msgstr ""
+
+msgid "Add to Starred"
+msgstr ""
+
+msgid "Add a tag"
+msgstr ""
+
+msgid "Select an item to tag"
+msgstr ""
+
+msgid "Manage Tags…"
+msgstr ""
+
+msgid "Enter a folder path or an sftp://, smb://, dav:// or davs:// address with a host."
+msgstr ""
+
+msgid "Omit passwords, queries and fragments. Sign in when prompted."
 msgstr ""
 
 msgid "Invalid or too complex regular expression"
@@ -396,22 +899,19 @@ msgstr[1] ""
 msgid "Search failed"
 msgstr ""
 
+msgid "Search results"
+msgstr ""
+
 msgid "_Containing text"
 msgstr ""
 
 msgid "Any rating"
 msgstr ""
 
-msgid "_Tag"
-msgstr ""
-
 msgid "Minimum rating"
 msgstr ""
 
-msgid "Copy Location (URI)"
-msgstr ""
-
-msgid "Show in Folder"
+msgid "_Tag"
 msgstr ""
 
 msgid "Search (Ctrl+F)"
@@ -533,6 +1033,9 @@ msgid "Match case"
 msgstr ""
 
 msgid "Reset options"
+msgstr ""
+
+msgid "Keep the search text and restore default options"
 msgstr ""
 
 msgid "Match the full name. Use * for any number of characters or ? for one."
@@ -664,21 +1167,6 @@ msgstr ""
 msgid "Reset zoom"
 msgstr ""
 
-msgid "Appearance…"
-msgstr ""
-
-msgid "Icon Layout…"
-msgstr ""
-
-msgid "Customize Toolbar…"
-msgstr ""
-
-msgid "Customize Sidebar…"
-msgstr ""
-
-msgid "Desktop Integration…"
-msgstr ""
-
 msgid "Keyboard shortcuts"
 msgstr ""
 
@@ -696,6 +1184,24 @@ msgid "Search commands and shortcuts"
 msgstr ""
 
 msgid "No matching commands"
+msgstr ""
+
+msgid "Plain"
+msgstr ""
+
+msgid "Tinted"
+msgstr ""
+
+msgid "Fade"
+msgstr ""
+
+msgid "Aurora"
+msgstr ""
+
+msgid "Warm"
+msgstr ""
+
+msgid "Cool"
 msgstr ""
 
 msgid "Up to date"
@@ -784,9 +1290,6 @@ msgstr ""
 msgid "Background sync"
 msgstr ""
 
-msgid "Stop"
-msgstr ""
-
 msgid "Safe · Review both directions"
 msgstr ""
 
@@ -823,7 +1326,7 @@ msgstr ""
 msgid "Comparing files and checking previous sync…"
 msgstr ""
 
-msgid "A previous sync stopped early. Check both folders and any hidden backups. Deletions start skipped."
+msgid "A previous sync stopped early. Check both folders and any hidden backups. Replacements and deletions start skipped."
 msgstr ""
 
 msgid "These folders lack stable identities. Choose Safe mode."
@@ -866,6 +1369,12 @@ msgstr ""
 msgid "Skip"
 msgstr ""
 
+msgid "Recent sync activity"
+msgstr ""
+
+msgid "Up to 40 completed changes. A crash can leave gaps. Check Trash for earlier versions."
+msgstr ""
+
 msgid "Continue"
 msgstr ""
 
@@ -874,6 +1383,9 @@ msgid "{count} differences · Page {page} of {pages}"
 msgstr ""
 
 msgid "Both folders match. Continue to remember this comparison."
+msgstr ""
+
+msgid "Possible backup or partial copy · Press Ctrl+H to inspect"
 msgstr ""
 
 msgid "Conflict"
@@ -907,9 +1419,6 @@ msgstr ""
 msgid "Choose a Terminal Executable"
 msgstr ""
 
-msgid "Open"
-msgstr ""
-
 msgid "Open in Terminal requires a local folder."
 msgstr ""
 
@@ -935,9 +1444,6 @@ msgid "Paste cancelled. Use up to 64 KiB of text."
 msgstr ""
 
 msgid "Paste multiple lines into the terminal?"
-msgstr ""
-
-msgid "Paste"
 msgstr ""
 
 msgid "Pasted lines may run commands immediately."
@@ -983,6 +1489,33 @@ msgid "Running commands may be interrupted."
 msgstr ""
 
 msgid "End Sessions"
+msgstr ""
+
+msgid "Copy Files To…"
+msgstr ""
+
+msgid "Move Files To…"
+msgstr ""
+
+msgid "Could not transfer files"
+msgstr ""
+
+msgid "Choose a writable folder."
+msgstr ""
+
+msgid "Check the selected files and destination and try again."
+msgstr ""
+
+msgid "Copy files to a folder"
+msgstr ""
+
+msgid "Copy"
+msgstr ""
+
+msgid "Move files to a folder"
+msgstr ""
+
+msgid "Move"
 msgstr ""
 
 msgid "Skipped existing item."

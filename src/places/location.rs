@@ -11,6 +11,7 @@ use futures_util::{
 };
 use gtk::{gdk, gio, glib, prelude::*};
 
+use crate::i18n::mark;
 use crate::{
     Directory,
     scan::{RemoteListing, SortKey},
@@ -32,7 +33,7 @@ pub(crate) fn remote_folder(text: &str) -> Result<gio::File, &'static str> {
 // Parsing a saved address must not involve the desktop VFS or a mount.
 pub(super) fn remote_uri(text: &str) -> Result<glib::Uri, &'static str> {
     const INVALID: &str =
-        "Enter a folder path or an sftp://, smb://, dav:// or davs:// address with a host.";
+        mark("Enter a folder path or an sftp://, smb://, dav:// or davs:// address with a host.");
     if text.chars().any(char::is_control) {
         return Err(INVALID);
     }
@@ -59,7 +60,9 @@ pub(super) fn remote_uri(text: &str) -> Result<glib::Uri, &'static str> {
         || uri.query().is_some()
         || uri.fragment().is_some()
     {
-        return Err("Omit passwords, queries and fragments. Sign in when prompted.");
+        return Err(mark(
+            "Omit passwords, queries and fragments. Sign in when prompted.",
+        ));
     }
     Ok(uri)
 }

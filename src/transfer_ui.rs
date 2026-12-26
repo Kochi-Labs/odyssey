@@ -1,23 +1,40 @@
 //! Exchange validated file URIs. Keep native batches on the local queue.
+pub(crate) mod chooser;
 pub(crate) mod conflict;
 use std::{cell::Cell, rc::Rc};
 
 use gtk::{gdk, gio, glib, prelude::*};
-use odyssey_core::backend::{Action as Capability, Backend};
+use odyssey_core::backend::Action as Capability;
 
-use crate::{Directory, job_ui, jobs::Jobs, transfer::Action};
+use crate::{
+    Directory,
+    i18n::tr,
+    job_ui,
+    jobs::Jobs,
+    transfer::{Action, DestinationGuard},
+};
 
 pub(crate) const COPIED: &str = "x-special/gnome-copied-files";
 pub(crate) const URIS: &str = "text/uri-list";
 const KDE_CUT: &str = "application/x-kde-cutselection";
 const MAX_BYTES: usize = 32 * 1024 * 1024;
 
-fn provider(directory: &Directory, action: Action) -> Option<gdk::ContentProvider> {
-    let access = directory.capabilities();
-    if !access.allows(match action {
+pub(crate) fn append_destinations(menu: &gio::Menu, show_move: bool) {
+    menu.append(Some(&tr("Copy Files To…")), Some("win.copy-files-to"));
+    if show_move {
+        menu.append(Some(&tr("Move Files To…")), Some("win.move-files-to"));
+    }
+}
+
+fn allowed(directory: &Directory, action: Action) -> bool {
+    directory.capabilities().allows(match action {
         Action::Copy => Capability::Copy,
         Action::Move => Capability::Modify,
-    }) {
+    })
+}
+
+fn provider(directory: &Directory, action: Action) -> Option<gdk::ContentProvider> {
+    if !allowed(directory, action) {
         return None;
     }
     let mut files = String::new();
@@ -33,7 +50,7 @@ fn provider(directory: &Directory, action: Action) -> Option<gdk::ContentProvide
         files.push_str(&uri);
         files.push_str("\r\n");
     };
-    if access.backend == Backend::Native {
+    if directory.is_local() {
         for path in directory.selected_paths(&directory.selection_model().selection())? {
             add(gio::File::for_path(path));
         }
@@ -163,6 +180,52 @@ async fn read_clipboard(
     Ok(files)
 }
 
+fn transfer_error(window: &gtk::Window, message: &str) {
+    let dialog = gtk::MessageDialog::builder()
+        .transient_for(window)
+        .modal(true)
+        .destroy_with_parent(true)
+        .text(tr("Could not transfer files"))
+        .secondary_text(message)
+        .buttons(gtk::ButtonsType::Close)
+        .build();
+    dialog.connect_response(|dialog, _| dialog.close());
+    dialog.present();
+}
+
+// Recheck an explicitly selected folder after the clipboard or chooser returns.
+// The worker still owns the final permission and identity checks.
+async fn chosen_folder(window: &gtk::Window, folder: &gio::File) -> Option<DestinationGuard> {
+    if !crate::places::backend(folder)
+        .capabilities()
+        .allows(Capability::Modify)
+    {
+        return None;
+    }
+    let guard = DestinationGuard::interactive(window);
+    if folder.is_native() {
+        let path = folder.path()?;
+        return gio::spawn_blocking(move || guard.select(&path).ok().map(|()| guard))
+            .await
+            .ok()
+            .flatten();
+    }
+    folder
+        .query_info_future(
+            "standard::type,standard::is-symlink,access::can-write",
+            gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS,
+            glib::Priority::DEFAULT,
+        )
+        .await
+        .is_ok_and(|info| {
+            info.file_type() == gio::FileType::Directory
+                && !info.boolean(gio::FILE_ATTRIBUTE_STANDARD_IS_SYMLINK)
+                && (!info.has_attribute(gio::FILE_ATTRIBUTE_ACCESS_CAN_WRITE)
+                    || info.boolean(gio::FILE_ATTRIBUTE_ACCESS_CAN_WRITE))
+        })
+        .then_some(guard)
+}
+
 struct Transfers {
     list: glib::WeakRef<gtk::Widget>,
     directory: glib::WeakRef<Directory>,
@@ -183,7 +246,6 @@ impl Transfers {
         }
         match child {
             None => directory.file(),
-            Some(position) if access.backend == Backend::Native => directory.file_at(position),
             Some(position) => directory.child_folder(position),
         }
         .is_some_and(|current| current.equal(destination))
@@ -196,16 +258,7 @@ impl Transfers {
             .and_then(|list| list.root())
             .and_downcast::<gtk::Window>()
         {
-            let dialog = gtk::MessageDialog::builder()
-                .transient_for(&window)
-                .modal(true)
-                .destroy_with_parent(true)
-                .text("Could not transfer files")
-                .secondary_text(message)
-                .buttons(gtk::ButtonsType::Close)
-                .build();
-            dialog.connect_response(|dialog, _| dialog.close());
-            dialog.present();
+            transfer_error(&window, message);
         }
     }
 
@@ -268,10 +321,19 @@ impl Transfers {
                 gtk::ResponseType::Apply => Action::Move,
                 _ => return,
             };
-            if !self.accepts(&destination, child) {
+        }
+        let guard = if child.is_some() {
+            let Some(guard) = chosen_folder(&window, &destination).await else {
                 self.error(CHANGED);
                 return;
-            }
+            };
+            guard
+        } else {
+            DestinationGuard::interactive(&window)
+        };
+        if !self.accepts(&destination, child) {
+            self.error(CHANGED);
+            return;
         }
         let Some(app) = window.application() else {
             return;
@@ -288,12 +350,10 @@ impl Transfers {
             return;
         }
         let paths = paths.into_iter().map(|f| f.path().unwrap());
-        match self.jobs.enqueue_guarded_transfer(
-            paths,
-            destination.path().unwrap(),
-            action,
-            crate::transfer::DestinationGuard::interactive(&window),
-        ) {
+        match self
+            .jobs
+            .enqueue_guarded_transfer(paths, destination.path().unwrap(), action, guard)
+        {
             Ok(id) => {
                 job_ui::track(&app, &self.jobs, &self.holding);
                 let _ = list.activate_action("win.operations", None);
@@ -342,11 +402,14 @@ pub(super) fn shortcuts(content: &gtk::Box, list: &gtk::ListView, files: &gtk::B
                 gdk::Key::c => "transfer.copy",
                 gdk::Key::x => "transfer.cut",
                 gdk::Key::v => "transfer.paste",
+                gdk::Key::d => "siblings.duplicate",
                 _ => return glib::Propagation::Proceed,
             };
             if let Some(focus) = list.root().and_then(|root| root.focus())
                 && (focus.is::<gtk::Editable>()
-                    || focus.ancestor(gtk::Popover::static_type()).is_some())
+                    || focus.is::<gtk::TextView>()
+                    || focus.ancestor(gtk::Popover::static_type()).is_some()
+                    || (key.to_lower() == gdk::Key::d && !focus.is_ancestor(&files)))
             {
                 return glib::Propagation::Proceed;
             }
@@ -471,51 +534,63 @@ pub(super) fn install(
         ));
         group.add_action(&command);
     }
-    let paste = gio::SimpleAction::new("paste", None);
-    paste.connect_activate(glib::clone!(
-        #[weak]
-        directory,
-        #[weak]
-        list,
-        #[strong]
-        transfers,
-        move |_, _| {
-            let Some(destination) = directory
-                .file()
-                .filter(|_| directory.capabilities().allows(Capability::Modify))
-            else {
-                return;
-            };
-            let transfers = transfers.clone();
-            let clipboard = list.clipboard();
-            let owner = clipboard.content();
-            // External owners all report None. Watch changes from activation
-            // through the last read to avoid mixing two different offers.
-            let changed = Rc::new(Cell::new(false));
-            let handler = clipboard.connect_changed({
-                let changed = changed.clone();
-                move |_| changed.set(true)
-            });
-            glib::spawn_future_local(async move {
-                let files = read_clipboard(&clipboard).await;
-                clipboard.disconnect(handler);
-                if changed.get() {
+    for (name, into) in [("paste", false), ("paste-into", true)] {
+        let paste = gio::SimpleAction::new(name, None);
+        paste.connect_activate(glib::clone!(
+            #[weak]
+            directory,
+            #[weak]
+            list,
+            #[strong]
+            transfers,
+            move |_, _| {
+                if !directory.capabilities().allows(Capability::Modify) {
                     return;
                 }
-                let cut = matches!(files, Ok((Action::Move, _)));
-                transfers
-                    .submit(
-                        files,
-                        destination,
-                        None,
-                        cut && owner.is_none(),
-                        owner.as_ref().filter(|_| cut),
-                    )
-                    .await;
-            });
-        }
-    ));
-    group.add_action(&paste);
+                let (destination, child) = if into {
+                    let selected = directory.selection_model().selection();
+                    if selected.size() != 1 {
+                        return;
+                    }
+                    let position = selected.minimum();
+                    (directory.child_folder(position), Some(position))
+                } else {
+                    (directory.file(), None)
+                };
+                let Some(destination) = destination else {
+                    return;
+                };
+                let transfers = transfers.clone();
+                let clipboard = list.clipboard();
+                let owner = clipboard.content();
+                // External owners all report None. Watch changes from activation
+                // through the last read to avoid mixing two different offers.
+                let changed = Rc::new(Cell::new(false));
+                let handler = clipboard.connect_changed({
+                    let changed = changed.clone();
+                    move |_| changed.set(true)
+                });
+                glib::spawn_future_local(async move {
+                    let files = read_clipboard(&clipboard).await;
+                    clipboard.disconnect(handler);
+                    if changed.get() {
+                        return;
+                    }
+                    let cut = matches!(files, Ok((Action::Move, _)));
+                    transfers
+                        .submit(
+                            files,
+                            destination,
+                            child,
+                            cut && owner.is_none(),
+                            owner.as_ref().filter(|_| cut),
+                        )
+                        .await;
+                });
+            }
+        ));
+        group.add_action(&paste);
+    }
     crate::network::bind(directory, &group);
     list.insert_action_group("transfer", Some(&group));
 
@@ -625,12 +700,14 @@ fn delayed_transfer_rechecks_share_and_child_drop_targets() {
             let remote = gio::Vfs::local().file_for_uri("sftp://sam@example.invalid/reports");
             let directory = Directory::for_folder(&local);
             let actions = gio::SimpleActionGroup::new();
-            for name in ["copy", "cut", "paste"] {
+            for name in ["copy", "cut", "paste", "paste-into"] {
                 actions.add_action(&gio::SimpleAction::new(name, None));
             }
             crate::network::bind(&directory, &actions);
-            let enabled = || ["copy", "cut", "paste"].map(|name| actions.is_action_enabled(name));
-            assert_eq!(enabled(), [true; 3]);
+            let enabled = || {
+                ["copy", "cut", "paste", "paste-into"].map(|name| actions.is_action_enabled(name))
+            };
+            assert_eq!(enabled(), [true; 4]);
             directory.open_with_listing(&remote, Some(listing));
             wait_for(|| directory.is_ready());
             let selection = directory.selection_model();
@@ -643,23 +720,30 @@ fn delayed_transfer_rechecks_share_and_child_drop_targets() {
                 holding: Rc::default(),
             };
             let child = directory.child_folder(0).unwrap();
+            let rows = selection.selection();
+            let captured = chooser::Sources::capture(&directory, &rows, Action::Move).unwrap();
+            assert!(captured.current(&directory, &rows, Action::Move));
             assert!(transfers.accepts(&remote, None));
             assert!(transfers.accepts(&child, Some(0)));
             assert!(!transfers.accepts(&remote.child("other"), Some(0)));
             directory.set_read_only(true);
-            assert_eq!(enabled(), [true, false, false]);
+            assert!(!captured.current(&directory, &rows, Action::Move));
+            assert!(captured.current(&directory, &rows, Action::Copy));
+            assert!(chooser::Sources::capture(&directory, &rows, Action::Move).is_none());
+            assert_eq!(enabled(), [true, false, false, false]);
             assert!(provider(&directory, Action::Copy).is_some());
             assert!(provider(&directory, Action::Move).is_none());
             assert!(!transfers.accepts(&remote, None));
             assert!(!transfers.accepts(&child, Some(0)));
             directory.set_read_only(false);
             directory.mark_stale();
-            assert_eq!(enabled(), [false; 3]);
+            assert!(!captured.current(&directory, &rows, Action::Copy));
+            assert_eq!(enabled(), [false; 4]);
             assert!(provider(&directory, Action::Copy).is_none());
             assert!(!transfers.accepts(&remote, None));
             assert!(!transfers.accepts(&child, Some(0)));
             directory.open(&local);
-            assert_eq!(enabled(), [true; 3]);
+            assert_eq!(enabled(), [true; 4]);
             assert!(!transfers.accepts(&remote, None));
             assert!(!transfers.accepts(&child, Some(0)));
             directory.stop();

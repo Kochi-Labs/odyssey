@@ -10,6 +10,8 @@ use std::{
 
 #[path = "desktop-release/matrix.rs"]
 mod matrix;
+#[path = "desktop-release/payload.rs"]
+mod payload;
 
 #[cfg(test)]
 #[path = "desktop-release/tests.rs"]
@@ -18,6 +20,8 @@ mod tests;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 type Desktop = (&'static str, &'static str, &'static str);
 const USAGE: &str = "Usage: desktop-release start|check REPORTS BINARY [MANIFEST TARGET ARTIFACT]
+       desktop-release verify-payload TARGET BINARY
+       desktop-release verify-packages DIRECTORY MANIFEST
        desktop-release verify|verify-six REPORTS BINARY
        desktop-release verify-matrix REPORTS MANIFEST";
 const APP: &str = "io.github.kochi_labs.Odyssey";
@@ -160,7 +164,7 @@ fn complete(data: &Value, name: &str, build: &str, host_selected: bool) -> bool 
             .is_some_and(|s| valid_session(name, s))
         && data["completed"]
             .as_str()
-            .is_some_and(|s| !s.trim().is_empty())
+            .is_some_and(|s| glib::DateTime::from_iso8601(s, None).is_ok())
 }
 
 fn verify(folder: &Path, build: &str, desktops: &[Desktop]) -> Result<()> {
@@ -324,7 +328,9 @@ fn check_activation(
     Ok(())
 }
 
-fn collect(step: &str, folder: &Path, build: &str, args: &[std::ffi::OsString]) -> Result<()> {
+fn collect(step: &str, folder: &Path, binary: &Path, args: &[std::ffi::OsString]) -> Result<()> {
+    let build = digest(binary)?;
+    let build = build.as_str();
     let (name, shell, peer) = desktop(&env::var("XDG_CURRENT_DESKTOP").unwrap_or_default())?;
     let configured = env::var("ODYSSEY_RELEASE_PEER").ok();
     let peer = configured.as_deref().unwrap_or(peer);
@@ -350,6 +356,11 @@ fn collect(step: &str, folder: &Path, build: &str, args: &[std::ffi::OsString]) 
         }
         _ => return Err(USAGE.into()),
     };
+    let payload = if target.is_empty() {
+        Value::Null
+    } else {
+        Value::String(payload::verify(target, binary)?)
+    };
     let uid = gio::Credentials::new().unix_user()?.to_string();
     let pid = run("pgrep", &["-u", &uid, "-xo", shell])?;
     let bus = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE)?;
@@ -370,6 +381,7 @@ fn collect(step: &str, folder: &Path, build: &str, args: &[std::ffi::OsString]) 
             &pending,
             &json!({
                 "binary": build, "previous": previous, "shell": pid, "bus": id,
+                "payload": payload,
                 "release": release, "session": protocol, "peer": peer, "host": host.as_str()
             }),
         )?;
@@ -385,11 +397,12 @@ fn collect(step: &str, folder: &Path, build: &str, args: &[std::ffi::OsString]) 
     }
     let state = read_json(&pending)?;
     if state["release"] != release
+        || state["payload"] != payload
         || state.get("session").is_some_and(|s| s != &protocol)
         || state.get("peer").is_some_and(|s| s != peer)
         || state.get("host").is_some_and(|s| s != host.as_str())
     {
-        return Err("Release, session type, peer or host changed after setup.".into());
+        return Err("Release, payload, session type, peer or host changed after setup.".into());
     }
     let previous = prior_handler(&state, build, &pid, &id)?;
     if default_handler()? != HANDLER {
@@ -404,6 +417,7 @@ fn collect(step: &str, folder: &Path, build: &str, args: &[std::ffi::OsString]) 
         &report,
         &json!({
             "binary": build, "desktop": name, "session": protocol,
+            "payload": payload,
             "release":release, "previous":previous, "peer":peer, "host":host.as_str(),
             "passed": check_names(portable(target)), "completed": completed.as_str(),
         }),
@@ -423,6 +437,17 @@ fn cli() -> Result<()> {
     };
     let folder = Path::new(folder);
     match step.to_str() {
+        Some("verify-payload") if extra.is_empty() => {
+            let target = folder.to_str().ok_or(USAGE)?;
+            let hash = payload::verify(target, Path::new(binary))?;
+            println!("Verified {target} desktop payload SHA-256 {hash}");
+            Ok(())
+        }
+        Some("verify-packages") if extra.is_empty() => {
+            matrix::Matrix::read(Path::new(binary))?.verify_packages(folder)?;
+            println!("All package bytes match the declared release claims.");
+            Ok(())
+        }
         Some("verify-matrix") if extra.is_empty() => {
             matrix::Matrix::read(Path::new(binary))?.verify(folder)?;
             println!("All declared package and session reports match the release manifest.");
@@ -434,9 +459,7 @@ fn cli() -> Result<()> {
             println!("Partial native check. {count} desktop reports match this binary.");
             Ok(())
         }
-        Some(action @ ("start" | "check")) => {
-            collect(action, folder, &digest(Path::new(binary))?, extra)
-        }
+        Some(action @ ("start" | "check")) => collect(action, folder, Path::new(binary), extra),
         _ => Err(USAGE.into()),
     }
 }

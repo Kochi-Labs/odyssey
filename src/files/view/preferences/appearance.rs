@@ -3,19 +3,29 @@
 use super::{config, enqueue, read_setting, write_setting};
 use crate::{
     folder_style,
+    i18n::{mark, tr},
     style::{self, Palette, Scheme},
 };
 use gtk::{gio, glib, prelude::*};
 
 mod editor;
 
-const OPTIONS: [(&str, &str); 6] = [
-    ("od-large", "Larger file names and details"),
-    ("od-roomy", "Extra space between rows"),
-    ("od-lines", "Dividers between rows"),
-    ("od-contrast", "Stronger contrast and selection outlines"),
-    ("od-plain-rows", "Use plain rows instead of stripes"),
-    ("od-tint-sidebar", "Tint the sidebar with the accent color"),
+// Bit positions are persisted. v1/v2 use four bits and v3 uses six.
+const OPTIONS: [(&str, &str); 8] = [
+    ("od-large", mark("Larger file names and details")),
+    ("od-roomy", mark("Extra space between rows")),
+    ("od-lines", mark("Dividers between rows")),
+    (
+        "od-contrast",
+        mark("Stronger contrast and selection outlines"),
+    ),
+    ("od-plain-rows", mark("Use plain rows instead of stripes")),
+    (
+        "od-tint-sidebar",
+        mark("Tint the sidebar with the accent color"),
+    ),
+    ("od-bold", mark("Bold file names")),
+    ("od-limit-motion", mark("Reduce interface transitions")),
 ];
 
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
@@ -32,9 +42,9 @@ impl Appearance {
         let flags = parts.next()?.parse::<u8>().ok()?;
         let scheme = match (version, parts.next()) {
             ("v1", None) => Scheme::System,
-            ("v3", Some("system")) => Scheme::System,
-            ("v2" | "v3", Some("light")) => Scheme::Light,
-            ("v2" | "v3", Some("dark")) => Scheme::Dark,
+            ("v3" | "v4", Some("system")) => Scheme::System,
+            ("v2" | "v3" | "v4", Some("light")) => Scheme::Light,
+            ("v2" | "v3" | "v4", Some("dark")) => Scheme::Dark,
             _ => return None,
         };
         let mut settings = Self {
@@ -42,7 +52,7 @@ impl Appearance {
             scheme,
             ..Self::default()
         };
-        if version == "v3" {
+        if matches!(version, "v3" | "v4") {
             let mut index = |count: usize| {
                 let value: u8 = parts.next()?.parse().ok()?;
                 (usize::from(value) < count).then_some(value)
@@ -51,8 +61,12 @@ impl Appearance {
             settings.palette.background = index(style::BACKGROUNDS.len())?;
             settings.folder = index(folder_style::COLORS.len())?;
         }
-        let bits = if version == "v3" { OPTIONS.len() } else { 4 };
-        (flags < 1 << bits && parts.next().is_none()).then_some(settings)
+        let bits = match version {
+            "v4" => OPTIONS.len(),
+            "v3" => 6,
+            _ => 4,
+        };
+        (u16::from(flags) < 1u16 << bits && parts.next().is_none()).then_some(settings)
     }
 
     fn encode(self) -> String {
@@ -63,8 +77,9 @@ impl Appearance {
                 Scheme::Light => "light",
                 Scheme::Dark => "dark",
             };
+            let version = if self.flags >= 64 { "v4" } else { "v3" };
             return format!(
-                "v3 {} {} {} {} {}",
+                "{version} {} {} {} {} {}",
                 self.flags, scheme, self.palette.accent, self.palette.background, self.folder
             );
         }
@@ -111,15 +126,13 @@ fn update_desktop_style(window: &gtk::ApplicationWindow) {
             && glib::EnumValue::from_value(&settings.property_value(property))
                 .is_some_and(|(_, value)| value.nick() == nick)
     };
-    if prefers("gtk-interface-reduced-motion", "reduce") {
+    if window.has_css_class("od-limit-motion") || prefers("gtk-interface-reduced-motion", "reduce")
+    {
         window.add_css_class("od-reduce-motion");
     } else {
         window.remove_css_class("od-reduce-motion");
     }
-    let desktop = matches!(
-        settings.gtk_theme_name().as_deref(),
-        Some("HighContrast" | "HighContrastInverse")
-    ) || prefers("gtk-interface-contrast", "more");
+    let (_, desktop) = style::desktop_scheme(&settings, Scheme::System);
     // Keep the effective style separate from the flag saved by Appearance.
     if desktop || window.has_css_class("od-contrast") {
         window.add_css_class("od-strong");
@@ -194,19 +207,19 @@ fn show(window: &gtk::ApplicationWindow) {
         return;
     };
     let dialog = gtk::Dialog::builder()
-        .title("Appearance")
+        .title(tr("Appearance"))
         .transient_for(window)
         .modal(true)
         .destroy_with_parent(true)
-        .default_width(492)
+        .default_width(504)
         .build();
-    dialog.add_button("Reset", gtk::ResponseType::Other(1));
-    dialog.add_button("Cancel", gtk::ResponseType::Cancel);
+    dialog.add_button(&tr("Reset"), gtk::ResponseType::Other(1));
+    dialog.add_button(&tr("Cancel"), gtk::ResponseType::Cancel);
     dialog
-        .add_button("Apply", gtk::ResponseType::Accept)
+        .add_button(&tr("Apply"), gtk::ResponseType::Accept)
         .add_css_class("suggested-action");
     let area = dialog.content_area();
-    let editor = editor::Editor::build(&area);
+    let editor = editor::Editor::build(&area, window.height());
     // The first editor can be opened before restoration has completed.
     dialog.set_sensitive(false);
     let weak = dialog.downgrade();
@@ -262,9 +275,9 @@ fn show(window: &gtk::ApplicationWindow) {
                     dialog.close();
                 }
             } else if let (Some(dialog), Some(error)) = (dialog.upgrade(), error.upgrade()) {
-                error.set_label(
+                error.set_label(&tr(
                     "Could not save the appearance. Check your configuration folder and try again.",
-                );
+                ));
                 error.set_visible(true);
                 dialog.set_sensitive(true);
             }
@@ -302,6 +315,9 @@ fn invalid_and_future_appearance_settings_fall_back() {
         "v1 -1",
         "v1 3 extra",
         "v3 64 system 0 0 0",
+        "v4 256 light 0 0 0",
+        "v4 64 system 9 0 0",
+        "v4 128 system 0 0 0 extra",
         "v3 0 night 0 0 0",
         "v3 0 system 9 0 0",
         "v3 0 light 0 7 0",
@@ -315,6 +331,13 @@ fn invalid_and_future_appearance_settings_fall_back() {
 
 #[test]
 fn palette_and_new_flags_round_trip_independently() {
+    for flags in 0..=u8::MAX {
+        let value = Appearance {
+            flags,
+            ..Appearance::default()
+        };
+        assert_eq!(Appearance::parse(&value.encode()), Some(value));
+    }
     assert_eq!(style::ACCENTS.len(), folder_style::COLORS.len());
     for (index, _) in style::ACCENTS.iter().enumerate() {
         for (background, _) in style::BACKGROUNDS.iter().enumerate() {
@@ -386,16 +409,32 @@ fn presets_only_change_saved_colors_after_apply() {
                 })
                 .unwrap();
                 toggle.set_active(true);
+                let sample = find(editor.upcast_ref(), &|l: &gtk::Label| {
+                    l.has_css_class("od-preview-name")
+                })
+                .unwrap();
+                let weight = || sample.pango_context().font_description().unwrap().weight();
+                assert_ne!(weight(), gtk::pango::Weight::Bold);
+                for name in ["Bold file names", "Reduce interface transitions"] {
+                    find(editor.upcast_ref(), &|c: &gtk::CheckButton| {
+                        c.label().as_deref() == Some(name)
+                    })
+                    .unwrap()
+                    .set_active(true);
+                }
+                wait_for(|| weight() == gtk::pango::Weight::Bold);
                 assert_eq!(Appearance::current(&first), Appearance::default());
                 assert!(!path.exists());
                 editor.response(response);
                 wait_for(|| !editor.is_visible());
             }
             let saved = read_setting(&path).unwrap();
-            assert_eq!(saved.trim(), "v3 32 system 1 3 1");
+            assert_eq!(saved.trim(), "v4 224 system 1 3 1");
             let second = open_window();
             for window in [&first, &second] {
                 assert_eq!(Appearance::current(window).encode(), saved.trim());
+                assert!(window.has_css_class("od-reduce-motion"));
+                assert!(window.has_css_class("od-bold"));
             }
             let reset = open_editor();
             reset.response(gtk::ResponseType::Other(1));

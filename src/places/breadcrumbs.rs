@@ -2,15 +2,16 @@
 //! Each link carries the GFile URI, never a path reconstructed from display text.
 use std::{fmt::Write, rc::Rc};
 
+use crate::i18n::tr;
 use gtk::{gio, glib, prelude::*};
 
 use super::Location;
 
 fn name(file: &gio::File, home: &gio::File) -> glib::GString {
     if file.equal(home) {
-        "Home".into()
+        tr("Home")
     } else if file.has_uri_scheme("trash") {
-        "Trash".into()
+        tr("Trash")
     } else if let Some(base) = file.basename().filter(|p| p.file_name().is_some()) {
         glib::filename_display_name(base)
     } else if file.is_native() {
@@ -76,7 +77,7 @@ pub(super) fn install(bar: &gtk::Box, location: &Rc<Location>) {
     ));
     let parents = gtk::MenuButton::builder()
         .icon_name("go-down-symbolic")
-        .tooltip_text("Parent Folders")
+        .tooltip_text(tr("Parent Folders"))
         .has_frame(false)
         .build();
     let home = gio::File::for_path(glib::home_dir());
@@ -121,9 +122,9 @@ pub(super) fn install(bar: &gtk::Box, location: &Rc<Location>) {
                 let title = name(&file, &home);
                 let text = gtk::Label::builder()
                     .label(if title == "/" {
-                        "File System"
+                        tr("File System")
                     } else {
-                        title.as_str()
+                        title
                     })
                     .single_line_mode(true)
                     .xalign(0.0)
@@ -156,7 +157,8 @@ pub(super) fn install(bar: &gtk::Box, location: &Rc<Location>) {
             button.set_popover(Some(&gtk::Popover::builder().child(&scroll).build()));
         }
     ));
-    let edit: gtk::Button = crate::tool_button("Edit location (Ctrl+L)", "document-edit-symbolic");
+    let edit: gtk::Button =
+        crate::tool_button(&tr("Edit location (Ctrl+L)"), "document-edit-symbolic");
     // Assistive activation can target an unfocused split pane.
     edit.connect_clicked(glib::clone!(
         #[weak]

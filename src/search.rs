@@ -318,6 +318,7 @@ impl Panel {
         let selection = gtk::SingleSelection::new(Some(results.clone()));
         let list = gtk::ListView::new(Some(selection.clone()), Some(result_rows()));
         list.set_widget_name("odyssey-search-results");
+        crate::accessibility::set_label(list.upcast_ref(), &tr("Search results"));
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 8);
         widget.set_vexpand(true);
         let mut notes = None;
@@ -344,6 +345,7 @@ impl Panel {
                 "5 ★",
             ]);
             rating.set_widget_name("odyssey-search-rating");
+            crate::accessibility::set_label(rating.upcast_ref(), &tr("Minimum rating"));
             let label = gtk::Label::with_mnemonic(&tr("_Tag"));
             label.set_mnemonic_widget(Some(&tag));
             rating.set_tooltip_text(Some(&tr("Minimum rating")));
@@ -522,6 +524,7 @@ fn result_rows() -> gtk::SignalListItemFactory {
 
 pub(super) struct Fields {
     pub entry: gtk::SearchEntry,
+    error: gtk::Label,
     pub scope: gtk::ToggleButton,
     pub options: gtk::MenuButton,
 }
@@ -649,11 +652,15 @@ impl SearchBar {
         if self.fields().entry.has_css_class("error") == invalid {
             return;
         }
+        self.fields().error.set_visible(invalid);
         if invalid {
             self.fields().entry.add_css_class("error");
             let message = tr(INVALID_REGEX);
             self.fields().entry.set_tooltip_text(Some(&message));
-            crate::accessibility::set_label(self.fields().entry.upcast_ref(), &message);
+            crate::accessibility::set_label(
+                self.fields().entry.upcast_ref(),
+                &format!("{} · {message}", tr("Search by name")),
+            );
         } else {
             self.fields().entry.remove_css_class("error");
             crate::accessibility::set_label(
@@ -776,6 +783,7 @@ impl SearchBar {
             .width_chars(5)
             .hexpand(true)
             .build();
+        crate::accessibility::set_label(entry.upcast_ref(), &tr("Search by name"));
         let scope = gtk::ToggleButton::builder()
             .label(tr("Subfolders"))
             .tooltip_text(tr("Include subfolders (Ctrl+Shift+F)"))
@@ -790,18 +798,30 @@ impl SearchBar {
         scope.set_sensitive(directory.capabilities().allows(Action::SearchSubfolders));
         let fields = self.fields.get_or_init(|| Fields {
             entry,
+            error: gtk::Label::builder()
+                .label(tr(INVALID_REGEX))
+                .wrap(true)
+                .xalign(0.)
+                .visible(false)
+                .css_classes(["error"])
+                .accessible_role(gtk::AccessibleRole::Alert)
+                .build(),
             scope,
             options: options::button(),
         });
         let filters = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
             .spacing(6)
             .margin_start(8)
             .margin_end(8)
             .margin_bottom(10)
             .build();
-        filters.append(&fields.entry);
-        filters.append(&fields.options);
-        filters.append(&fields.scope);
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        row.append(&fields.entry);
+        row.append(&fields.options);
+        row.append(&fields.scope);
+        filters.append(&row);
+        filters.append(&fields.error);
         self.toggle
             .bind_property("active", &filters, "visible")
             .sync_create()

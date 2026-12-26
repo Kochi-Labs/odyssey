@@ -47,6 +47,7 @@ fn indicate_review(button: &gtk::MenuButton, available: bool) {
         (NORMAL_ICON, NORMAL_TITLE)
     };
     button.set_tooltip_text(Some(title));
+    crate::accessibility::set_label(button.upcast_ref(), title);
     if button.has_property("child") {
         button.set_property("child", crate::finder_icons::image(icon, 19));
     } else {
@@ -179,13 +180,21 @@ fn refresh(dismiss: Option<Decision>) {
     });
 }
 
-fn label(text: &str) -> gtk::Label {
+fn message() -> gtk::builders::LabelBuilder {
     gtk::Label::builder()
-        .label(text)
         .xalign(0.)
         .wrap(true)
         .wrap_mode(gtk::pango::WrapMode::WordChar)
         .max_width_chars(32)
+}
+
+fn label(text: &str) -> gtk::Label {
+    message().label(text).build()
+}
+
+fn result_status() -> gtk::Label {
+    message()
+        .accessible_role(gtk::AccessibleRole::Status)
         .build()
 }
 
@@ -233,6 +242,7 @@ fn render(panel: &gtk::Box, queue: &Queue, error: Option<&str>) {
             add_move_review(&body, record);
             add_queue_review(&body, record);
             let dismiss = gtk::Button::with_label("Dismiss record");
+            crate::accessibility::action_context(&dismiss, &title, &text);
             let record = Arc::downgrade(record);
             dismiss.connect_clicked(move |_| {
                 if let Some(record) = record.upgrade() {
@@ -308,10 +318,13 @@ fn add_move_review(body: &gtk::Box, record: &Arc<Review>) {
             "Publication may have been interrupted. Inspect both locations and the staging folder. Recovery leaves your files unchanged.",
         )
     };
-    body.append(&label(&explanation));
+    let explanation = label(&explanation);
+    body.append(&explanation);
     let check = gtk::Button::with_label(&tr("Check locations"));
-    let status = label("");
+    let status = result_status();
     let keep = gtk::Button::with_label(&tr("Keep Both"));
+    crate::accessibility::action_context(&check, &explanation, &status);
+    crate::accessibility::action_context(&keep, &explanation, &status);
     keep.set_visible(false);
     body.append(&check);
     body.append(&status);
@@ -338,31 +351,34 @@ fn add_move_review(body: &gtk::Box, record: &Arc<Review>) {
         let Some(record) = weak.upgrade() else { return };
         button.set_sensitive(false);
         keep.set_visible(false);
+        status.set_text("");
         let (button, status, keep) = (button.clone(), status.clone(), keep.clone());
         glib::spawn_future_local(async move {
             let matched = matches!(
                 gio::spawn_blocking(move || record.check_move()).await,
                 Ok(Ok(()))
             );
-            button.set_sensitive(true);
-            keep.set_visible(matched && !cleaning);
             let message = if matched {
                 tr("Both locations match. Contents were not verified. Inspect both copies manually.")
             } else {
                 tr("A location changed or is unavailable. Nothing was removed.")
             };
             status.set_text(&message);
+            keep.set_visible(matched && !cleaning);
+            button.set_sensitive(true);
         });
     });
 }
 
 fn add_restart(body: &gtk::Box, queue: &Queue, record: &Arc<Review>) {
-    body.append(&label(
+    let explanation = label(
         "Start a new copy of this item from the beginning. Existing files won't be overwritten. This record stays until you dismiss it.",
-    ));
+    );
+    body.append(&explanation);
     let restart = gtk::Button::with_label("Restart copy from beginning");
     body.append(&restart);
-    let status = label("");
+    let status = result_status();
+    crate::accessibility::action_context(&restart, &explanation, &status);
     status.set_visible(false);
     body.append(&status);
     let queue = queue.clone();

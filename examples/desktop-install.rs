@@ -283,22 +283,42 @@ impl Layout {
             }
         }
         if let Some(mut record) = record.take() {
-            if remove {
-                // Execute the exact binary whose digest we verified above.
-                let verified = restore.ok_or("reinstall Odyssey before restoring preferences")?;
-                if !Command::new(format!("/proc/self/fd/{}", verified.as_raw_fd()))
-                    .arg("--restore-desktop")
-                    .status()?
-                    .success()
-                {
-                    return Err("could not restore desktop preferences before uninstall".into());
-                }
-            } else {
+            if remove && restore.is_none() {
+                return Err("reinstall Odyssey before restoring preferences".into());
+            }
+            if !remove {
                 record.write(serde_json::to_vec(&hashes)?.as_slice(), 0o600)?;
             }
             pending.push(record);
         }
         publish(&mut pending)?;
+        // Keep displaced originals until the desktop has accepted the new
+        // launchers. A failed helper can have already replaced its cache.
+        let finish = || -> Result<()> {
+            self.refresh()?;
+            // Restore opt-ins last. The open descriptor still refers to the
+            // verified executable even after moving it out of the way.
+            if let Some(verified) = restore
+                && !Command::new(format!("/proc/self/fd/{}", verified.as_raw_fd()))
+                    .arg("--restore-desktop")
+                    .status()?
+                    .success()
+            {
+                return Err("could not restore desktop preferences during uninstall".into());
+            }
+            Ok(())
+        };
+        if let Err(error) = finish() {
+            rollback(&mut pending);
+            if let Err(retry) = self.refresh() {
+                eprintln!("could not rebuild desktop cache after rollback: {retry}");
+            }
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    fn refresh(&self) -> Result<()> {
         let apps = self.data.join("applications");
         if self.local && apps.is_dir() {
             match Command::new("update-desktop-database").arg(apps).status() {
@@ -397,6 +417,8 @@ impl Change {
         let file = self.staged.as_file_mut();
         let hash = copy_hash(input, &mut *file)?;
         file.set_permissions(Permissions::from_mode(mode))?;
+        // Surface delayed write errors before replacing an installed file.
+        file.sync_all()?;
         self.after = Some(stamp(file.metadata()?));
         Ok(hash)
     }
@@ -448,19 +470,23 @@ impl Change {
 fn publish(changes: &mut [Change]) -> Result<()> {
     for i in 0..changes.len() {
         if let Err(error) = changes[i].swap() {
-            for previous in changes[..i].iter_mut().rev() {
-                if let Err(reason) = previous.swap() {
-                    previous.staged.disable_cleanup(true);
-                    eprintln!(
-                        "rollback failed ({reason}), check {}",
-                        previous.staged.path().display()
-                    );
-                }
-            }
+            rollback(&mut changes[..i]);
             return Err(error);
         }
     }
     Ok(())
+}
+
+fn rollback(changes: &mut [Change]) {
+    for previous in changes.iter_mut().rev() {
+        if let Err(reason) = previous.swap() {
+            previous.staged.disable_cleanup(true);
+            eprintln!(
+                "rollback failed ({reason}), check {}",
+                previous.staged.path().display()
+            );
+        }
+    }
 }
 
 #[cfg(test)]

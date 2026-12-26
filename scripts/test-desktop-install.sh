@@ -2,8 +2,9 @@
 # Work entirely in an isolated user profile, including the MIME registry.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cargo build --locked --example desktop-install
+cargo build --locked --example desktop-install --example desktop-release
 installer=$(realpath "${CARGO_TARGET_DIR:-target}/debug/examples/desktop-install")
+verifier=$(realpath "${CARGO_TARGET_DIR:-target}/debug/examples/desktop-release")
 binary=$(realpath "${1:-${CARGO_TARGET_DIR:-target}/debug/odyssey}")
 profile=$(mktemp -d)
 trap 'rm -rf -- "$profile"' EXIT
@@ -28,6 +29,28 @@ if "$installer" install --binary "$binary" 2>"$profile/error"; then exit 1; fi
 test ! -e "$XDG_DATA_HOME/applications/$id.desktop"
 test ! -e "$HOME/.local/bin/odyssey"
 mv "$XDG_DATA_HOME/icons" "$profile/blocked"
+# A late database failure must leave the prior installation usable, even
+# when the helper already wrote a cache before returning an error.
+mkdir "$profile/tools"
+cat > "$profile/tools/update-desktop-database" <<'HELPER'
+#!/bin/sh
+if [ ! -e "$HOME/refresh-failed" ]; then
+    touch "$HOME/refresh-failed"
+    exit 1
+fi
+touch "$HOME/refresh-retried"
+HELPER
+chmod +x "$profile/tools/update-desktop-database"
+failed_refresh() {
+    rm -f "$HOME/refresh-failed" "$HOME/refresh-retried"
+    if PATH="$profile/tools:$PATH" "$installer" "$@" 2>"$profile/error"; then exit 1; fi
+    grep -q 'desktop database refresh failed' "$profile/error"
+    test -f "$HOME/refresh-retried"
+}
+failed_refresh install --binary "$binary"
+test ! -e "$HOME/.local/bin/odyssey"
+test ! -e "$XDG_DATA_HOME/applications/$id.desktop"
+test ! -e "$HOME/.local/share/odyssey/desktop-install.json"
 for pass in install upgrade; do
     "$installer" install --binary "$binary"
     desktop-file-validate "$XDG_DATA_HOME/applications/$id.desktop"
@@ -43,6 +66,9 @@ for pass in install upgrade; do
     test -s "$XDG_DATA_HOME/icons/hicolor/scalable/apps/$id.svg"
     cmp "$XDG_CONFIG_HOME/mimeapps.list" "$profile/original"
 done
+failed_refresh install --binary "$profile/unrelated"
+cmp "$binary" "$HOME/.local/bin/odyssey"
+"$installer" verify
 # A locally edited translation must abort the whole upgrade before publication.
 catalog="$HOME/.local/share/locale/de/LC_MESSAGES/odyssey.mo"
 cp "$catalog" "$profile/original.mo"
@@ -68,6 +94,14 @@ cat > "$provider" <<SERVICE
 Name=org.freedesktop.FileManager1
 Exec="$HOME/.local/bin/odyssey" --file-manager1-service
 SERVICE
+cp "$provider" "$profile/provider"
+cp "$XDG_CONFIG_HOME/mimeapps.list" "$profile/managed"
+failed_refresh uninstall
+"$installer" verify
+cmp "$binary" "$HOME/.local/bin/odyssey"
+cmp "$profile/provider" "$provider"
+cmp "$profile/managed" "$XDG_CONFIG_HOME/mimeapps.list"
+test -f "$XDG_CONFIG_HOME/odyssey/previous-folder-default"
 "$installer" uninstall
 "$installer" uninstall
 test ! -e "$provider"
@@ -84,6 +118,8 @@ cmp "$XDG_CONFIG_HOME/mimeapps.list" "$profile/original"
 grep -Fq 'Exec="/usr/bin/odyssey" --desktop %U' "$profile/system/usr/share/applications/$id.desktop"
 test ! -e "$profile/system/usr/share/dbus-1/services/org.freedesktop.FileManager1.service"
 "$installer" stage --flatpak --binary "$binary" --destdir "$profile/app"
+"$verifier" verify-payload fedora-rpm "$profile/system/usr/bin/odyssey"
+"$verifier" verify-payload flatpak "$profile/app/bin/odyssey"
 grep -Fxq 'Exec=odyssey --gapplication-service' "$profile/app/share/dbus-1/services/$id.service"
 grep -Fxq 'Exec=odyssey --desktop %U' "$profile/app/share/applications/$id.desktop"
 test ! -e "$profile/app/share/xfce4"

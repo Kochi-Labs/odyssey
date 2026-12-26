@@ -173,3 +173,26 @@ fn worksheets_balance_all_tasks_without_claiming_evidence() {
     assert!(worksheet(&plan, "kde", "C").is_err());
     assert!(worksheet(&template(), "kde", "A").is_err());
 }
+
+#[test]
+fn named_comparisons_bind_every_report_and_worksheet_to_one_peer() {
+    let (original, report) = study();
+    assert_eq!(peer_template("dolphin").unwrap(), template());
+    assert!(peer_template("unknown").is_err());
+    for (slug, name) in [
+        ("explorer", "Windows File Explorer"),
+        ("finder", "macOS Finder"),
+        ("nautilus", "GNOME Files"),
+    ] {
+        let mut plan = original.clone();
+        plan[0] = peer_template(slug).unwrap()[0].clone();
+        let sheet = worksheet(&plan, "kde", "A").unwrap();
+        assert_eq!(sheet["comparator"], name);
+        assert_eq!(sheet["tasks"].as_array().unwrap().len(), 80);
+        assert!(comparisons(&plan, &report).is_err());
+        let mut own = report.clone();
+        own[0] = plan.clone();
+        assert!(comparisons(&plan, &own).is_ok());
+        assert!(comparisons(&plan, &blank(&plan).unwrap()).is_err());
+    }
+}

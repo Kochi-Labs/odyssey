@@ -987,8 +987,8 @@ msgstr "വലത്തുള്ളത് ചവറ്റുകുട്ടയ�
 msgid "Protected · Skipped"
 msgstr "സംരക്ഷിതം · ഒഴിവാക്കി"
 
-msgid "A previous sync stopped early. Check both folders and any hidden backups. Deletions start skipped."
-msgstr "മുൻ സമന്വയം ഇടയ്ക്ക് നിർത്തി. രണ്ട് ഫോൾഡറുകളും മറഞ്ഞിരിക്കുന്ന പകർപ്പുകളും പരിശോധിക്കുക. നീക്കം ചെയ്യൽ ആദ്യം ഒഴിവാക്കും."
+msgid "A previous sync stopped early. Check both folders and any hidden backups. Replacements and deletions start skipped."
+msgstr "മുൻ സമന്വയം ഇടയ്ക്ക് നിർത്തി. രണ്ട് ഫോൾഡറുകളും മറഞ്ഞിരിക്കുന്ന പകർപ്പുകളും പരിശോധിക്കുക. മാറ്റിയെഴുതലും നീക്കം ചെയ്യലും ആദ്യം ഒഴിവാക്കും."
 
 msgid "Continue"
 msgstr "തുടരുക"
@@ -1015,3 +1015,536 @@ msgstr "പശ്ചാത്തലത്തിൽ തുടരുക. ഇനി
 
 msgid "Apply sync changes?"
 msgstr "സമന്വയ മാറ്റങ്ങൾ പ്രയോഗിക്കണോ?"
+
+msgid "Choose a destination, then Connect."
+msgstr "ലക്ഷ്യസ്ഥാനം തിരഞ്ഞെടുത്ത ശേഷം ബന്ധിപ്പിക്കുക അമർത്തുക."
+
+msgid "Choose a pack with the same ID to update it."
+msgstr "പുതുക്കാൻ ഒരേ ഐഡിയുള്ള പാക്ക് തിരഞ്ഞെടുക്കുക."
+
+msgid "Connect to Server"
+msgstr "സെർവറുമായി ബന്ധിപ്പിക്കുക"
+
+msgid "Connect"
+msgstr "ബന്ധിപ്പിക്കുക"
+
+msgid "Discovery stopped."
+msgstr "തിരയൽ നിർത്തി."
+
+msgid "Enter a folder path or an sftp://, smb://, dav:// or davs:// address with a host."
+msgstr "ഫോൾഡറിന്റെ പാതയോ ഹോസ്റ്റ് ഉൾപ്പെടുന്ന sftp://, smb://, dav:// അല്ലെങ്കിൽ davs:// വിലാസമോ നൽകുക."
+
+msgid "Enter a port from 1 to 65535."
+msgstr "1 മുതൽ 65535 വരെയുള്ള പോർട്ട് നൽകുക."
+
+msgid "Enter a server name, IP address or full URI."
+msgstr "സെർവറിന്റെ പേരോ ഐപി വിലാസമോ പൂർണ്ണമായ URI യോ നൽകുക."
+
+msgid "Installed version"
+msgstr "ഇൻസ്റ്റാൾ ചെയ്ത പതിപ്പ്"
+
+msgid "Looking for servers…"
+msgstr "സെർവറുകൾ തിരയുന്നു…"
+
+msgid "Manage Saved Passwords"
+msgstr "സൂക്ഷിച്ച പാസ്‌വേഡുകൾ കൈകാര്യം ചെയ്യുക"
+
+msgid "Network discovery unavailable. Enter a server address above."
+msgstr "നെറ്റ്‌വർക്കിൽ തിരയാനാവില്ല. മുകളിൽ സെർവർ വിലാസം നൽകുക."
+
+msgid "No new servers found."
+msgstr "പുതിയ സെർവറുകളൊന്നും കണ്ടെത്തിയില്ല."
+
+msgid "Omit passwords, queries and fragments. Sign in when prompted."
+msgstr "പാസ്‌വേഡുകളും ക്വറികളും ഫ്രാഗ്‌മെന്റുകളും ഒഴിവാക്കുക. ആവശ്യപ്പെടുമ്പോൾ പ്രവേശിക്കുക."
+
+msgid "Open your desktop keyring to remove passwords"
+msgstr "പാസ്‌വേഡുകൾ നീക്കാൻ ഡെസ്‌ക്‌ടോപ്പിലെ കീറിങ് തുറക്കുക"
+
+msgid "P_ort (optional)"
+msgstr "പോർട്ട് (_O, നിർബന്ധമില്ല)"
+
+msgid "Possible backup or partial copy · Press Ctrl+H to inspect"
+msgstr "ബാക്കപ്പോ ഭാഗിക പകർപ്പോ ആകാം · പരിശോധിക്കാൻ Ctrl+H അമർത്തുക"
+
+msgid "Recent sync activity"
+msgstr "സമീപകാല സമന്വയ പ്രവർത്തനങ്ങൾ"
+
+msgid "Review action pack"
+msgstr "ആക്ഷൻ പാക്ക് പരിശോധിക്കുക"
+
+msgid "Scaled preview"
+msgstr "വലുപ്പം ക്രമീകരിച്ച തിരനോട്ടം"
+
+msgid "Select WebDAV (HTTPS) for an HTTPS server address."
+msgstr "HTTPS സെർവർ വിലാസത്തിന് WebDAV (HTTPS) തിരഞ്ഞെടുക്കുക."
+
+msgid "Server address"
+msgstr "സെർവർ വിലാസം"
+
+msgid "Showing the first 128 destinations."
+msgstr "ആദ്യത്തെ 128 ലക്ഷ്യസ്ഥാനങ്ങൾ കാണിക്കുന്നു."
+
+msgid "This pack will stay disabled until you enable it."
+msgstr "നിങ്ങൾ പ്രവർത്തനക്ഷമമാക്കുന്നതുവരെ ഈ പാക്ക് പ്രവർത്തനരഹിതമായിരിക്കും."
+
+msgid "Up to 40 completed changes. A crash can leave gaps. Check Trash for earlier versions."
+msgstr "പൂർത്തിയായ 40 മാറ്റങ്ങൾ വരെ. തകരാറുണ്ടായാൽ ചില വിവരങ്ങൾ നഷ്ടപ്പെടാം. പഴയ പതിപ്പുകൾക്കായി ചവറ്റുകുട്ട പരിശോധിക്കുക."
+
+msgid "_Account (optional)"
+msgstr "അക്കൗണ്ട് (_A, നിർബന്ധമില്ല)"
+
+msgid "_Discover Servers"
+msgstr "സെർവറുകൾ തിരയുക (_D)"
+
+msgid "_Host or URI"
+msgstr "ഹോസ്റ്റ് അല്ലെങ്കിൽ URI (_H)"
+
+msgid "_Protocol"
+msgstr "പ്രോട്ടോക്കോൾ (_P)"
+
+msgid "_Refresh Servers"
+msgstr "സെർവറുകളുടെ പട്ടിക പുതുക്കുക (_R)"
+
+msgid "_Share or directory"
+msgstr "പങ്കിട്ട ഇടം അല്ലെങ്കിൽ ഡയറക്ടറി (_S)"
+
+msgid "Search results"
+msgstr "തിരയൽ ഫലങ്ങൾ"
+
+msgid "Keep the search text and restore default options"
+msgstr "തിരയൽ വാചകം നിലനിർത്തി ഡിഫോൾട്ട് ഓപ്ഷനുകൾ പുനഃസ്ഥാപിക്കുക"
+
+msgid "Add to Starred"
+msgstr "നക്ഷത്രമിട്ടവയിലേക്ക് ചേർക്കുക"
+
+msgid "Add a tag"
+msgstr "ടാഗ് ചേർക്കുക"
+
+msgid "Select an item to tag"
+msgstr "ടാഗ് ചെയ്യാൻ ഒരു ഇനം തിരഞ്ഞെടുക്കുക"
+
+msgid "Manage Tags…"
+msgstr "ടാഗുകൾ കൈകാര്യം ചെയ്യുക…"
+
+msgid "Back"
+msgstr "പിന്നോട്ട്"
+
+msgid "Forward"
+msgstr "മുന്നോട്ട്"
+
+msgid "descending"
+msgstr "അവരോഹണക്രമം"
+
+msgid "ascending"
+msgstr "ആരോഹണക്രമം"
+
+msgid "Name"
+msgstr "പേര്"
+
+#, rust-format
+msgid "Name, sorted by {title}, {direction}"
+msgstr "പേര്, {title} അനുസരിച്ച് ക്രമീകരിച്ചു, {direction}"
+
+msgid "Size"
+msgstr "വലുപ്പം"
+
+msgid "Modified"
+msgstr "മാറ്റിയത്"
+
+msgid "Type"
+msgstr "തരം"
+
+msgid "Date Deleted"
+msgstr "ഇല്ലാതാക്കിയ തീയതി"
+
+msgid "Original Location"
+msgstr "യഥാർഥ സ്ഥാനം"
+
+msgid "unavailable"
+msgstr "ലഭ്യമല്ല"
+
+msgid "Folder"
+msgstr "ഫോൾഡർ"
+
+msgid "Details Columns"
+msgstr "വിശദാംശങ്ങളുടെ നിരകൾ"
+
+msgid "Name uses the remaining space. Widths are in pixels."
+msgstr "ശേഷിക്കുന്ന സ്ഥലം പേരിനായി ഉപയോഗിക്കും. വീതി പിക്സലിലാണ്."
+
+msgid "_Width"
+msgstr "_വീതി"
+
+#, rust-format
+msgid "{field} width in pixels"
+msgstr "{field} എന്ന നിരയുടെ വീതി പിക്സലിൽ"
+
+msgid "Details"
+msgstr "വിശദാംശങ്ങൾ"
+
+msgid "Compact"
+msgstr "ഒതുക്കമുള്ള കാഴ്ച"
+
+msgid "Icons"
+msgstr "ഐക്കണുകൾ"
+
+msgid "Gallery"
+msgstr "ഗാലറി"
+
+msgid "Refresh Folder"
+msgstr "ഫോൾഡർ പുതുക്കുക"
+
+msgid "Toggle Places"
+msgstr "സ്ഥാനങ്ങൾ കാണിക്കുക അല്ലെങ്കിൽ മറയ്ക്കുക"
+
+msgid "Customize This Folder…"
+msgstr "ഈ ഫോൾഡർ ഇഷ്ടാനുസൃതമാക്കുക…"
+
+msgid "Find a Command…"
+msgstr "ഒരു കമാൻഡ് കണ്ടെത്തുക…"
+
+msgid "Keyboard Shortcuts"
+msgstr "കീബോർഡ് കുറുക്കുവഴികൾ"
+
+msgid "About Odyssey"
+msgstr "Odyssey സംബന്ധിച്ച്"
+
+msgid "File Thumbnails"
+msgstr "ഫയലുകളുടെ ലഘുചിത്രങ്ങൾ"
+
+msgid "Clear Thumbnail Cache…"
+msgstr "ലഘുചിത്രങ്ങളുടെ കാഷെ മായ്ക്കുക…"
+
+msgid "Remote Thumbnails (1 MiB each)"
+msgstr "വിദൂര ലഘുചിത്രങ്ങൾ (ഓരോന്നും 1 MiB)"
+
+msgid "Zoom In"
+msgstr "വലുതാക്കുക"
+
+msgid "Zoom Out"
+msgstr "ചെറുതാക്കുക"
+
+msgid "Reset Zoom"
+msgstr "സൂം പുനഃസജ്ജമാക്കുക"
+
+msgid "Zoom"
+msgstr "സൂം"
+
+msgid "Details Columns…"
+msgstr "വിശദാംശങ്ങളുടെ നിരകൾ…"
+
+msgid "View"
+msgstr "കാഴ്ച"
+
+#, rust-format
+msgid "{count} match"
+msgid_plural "{count} matches"
+msgstr[0] "{count} പൊരുത്തം"
+msgstr[1] "{count} പൊരുത്തങ്ങൾ"
+
+msgid "Select by Pattern"
+msgstr "പാറ്റേൺ അനുസരിച്ച് തിരഞ്ഞെടുക്കുക"
+
+msgid "_Subtract"
+msgstr "_ഒഴിവാക്കുക"
+
+msgid "_Add"
+msgstr "_ചേർക്കുക"
+
+msgid "_Replace"
+msgstr "_മാറ്റിസ്ഥാപിക്കുക"
+
+msgid "_Pattern"
+msgstr "_പാറ്റേൺ"
+
+msgid "Match the entire displayed name of each visible item. * matches any number of characters and ? matches one. All other characters are literal. Case is ignored unless you turn on Match case."
+msgstr "ദൃശ്യമായ ഓരോ ഇനത്തിന്റെയും പ്രദർശിപ്പിച്ച പേര് മുഴുവനായി പൊരുത്തപ്പെടണം. * എത്ര അക്ഷരങ്ങളുമായും ? ഒരു അക്ഷരവുമായും പൊരുത്തപ്പെടും. മറ്റു ചിഹ്നങ്ങൾ അതേപടി കണക്കാക്കും. ഓപ്ഷൻ പ്രവർത്തനക്ഷമമാക്കിയാൽ മാത്രം വലിയക്ഷരവും ചെറിയക്ഷരവും വേർതിരിക്കും."
+
+msgid "_Match case"
+msgstr "_വലിയക്ഷരവും ചെറിയക്ഷരവും വേർതിരിക്കുക"
+
+msgid "Select"
+msgstr "തിരഞ്ഞെടുക്കുക"
+
+msgid "Select by Pattern…"
+msgstr "പാറ്റേൺ അനുസരിച്ച് തിരഞ്ഞെടുക്കുക…"
+
+msgid "Invert Selection"
+msgstr "തിരഞ്ഞെടുപ്പ് വിപരീതമാക്കുക"
+
+msgid "Shared"
+msgstr "പങ്കിട്ടവ"
+
+msgid "No public folder is configured"
+msgstr "പൊതു ഫോൾഡർ സജ്ജമാക്കിയിട്ടില്ല"
+
+msgid "Favorites"
+msgstr "പ്രിയപ്പെട്ടവ"
+
+msgid "Applications"
+msgstr "ആപ്ലിക്കേഷനുകൾ"
+
+msgid "System applications folder unavailable"
+msgstr "സിസ്റ്റം ആപ്ലിക്കേഷനുകളുടെ ഫോൾഡർ ലഭ്യമല്ല"
+
+msgid "Desktop"
+msgstr "ഡെസ്ക്ടോപ്പ്"
+
+msgid "Documents"
+msgstr "രേഖകൾ"
+
+msgid "Downloads"
+msgstr "ഡൗൺലോഡുകൾ"
+
+msgid "Music"
+msgstr "സംഗീതം"
+
+msgid "Pictures"
+msgstr "ചിത്രങ്ങൾ"
+
+msgid "Movies"
+msgstr "സിനിമകൾ"
+
+msgid "Locations"
+msgstr "സ്ഥാനങ്ങൾ"
+
+msgid "Home"
+msgstr "ഹോം"
+
+msgid "File System"
+msgstr "ഫയൽ സിസ്റ്റം"
+
+msgid "Trash"
+msgstr "ചവറ്റുകുട്ട"
+
+msgid "Tags"
+msgstr "ടാഗുകൾ"
+
+#, rust-format
+msgid "Show items tagged {tag}"
+msgstr "{tag} ടാഗുള്ള ഇനങ്ങൾ കാണിക്കുക"
+
+msgid "All Tags…"
+msgstr "എല്ലാ ടാഗുകളും…"
+
+msgid "Show all tagged items"
+msgstr "ടാഗുള്ള എല്ലാ ഇനങ്ങളും കാണിക്കുക"
+
+msgid "Pin Folder"
+msgstr "ഫോൾഡർ പിൻ ചെയ്യുക"
+
+#, rust-format
+msgid "Bookmarks unavailable. {message}"
+msgstr "ബുക്ക്മാർക്കുകൾ ലഭ്യമല്ല. {message}"
+
+msgid "Rename, reorder or remove bookmark"
+msgstr "ബുക്ക്മാർക്കിന്റെ പേരോ ക്രമമോ മാറ്റുക അല്ലെങ്കിൽ നീക്കം ചെയ്യുക"
+
+#, rust-format
+msgid "Rename, reorder or remove {name}"
+msgstr "{name} എന്നതിന്റെ പേരോ ക്രമമോ മാറ്റുക അല്ലെങ്കിൽ നീക്കം ചെയ്യുക"
+
+msgid "Edit Bookmark"
+msgstr "ബുക്ക്മാർക്ക് തിരുത്തുക"
+
+msgid "Move Up"
+msgstr "മുകളിലേക്ക് നീക്കുക"
+
+msgid "Move Down"
+msgstr "താഴേക്ക് നീക്കുക"
+
+msgid "Rename"
+msgstr "പേര് മാറ്റുക"
+
+msgid "Bookmark name"
+msgstr "ബുക്ക്മാർക്കിന്റെ പേര്"
+
+msgid "Parent Folders"
+msgstr "മാതൃ ഫോൾഡറുകൾ"
+
+msgid "Edit location (Ctrl+L)"
+msgstr "സ്ഥാനം തിരുത്തുക (Ctrl+L)"
+
+msgid "Recents"
+msgstr "സമീപകാല ഇനങ്ങൾ"
+
+msgid "Starred"
+msgstr "നക്ഷത്രമിട്ടവ"
+
+msgid "Recent file history is disabled in desktop settings."
+msgstr "ഡെസ്ക്ടോപ്പ് ക്രമീകരണങ്ങളിൽ സമീപകാല ഫയലുകളുടെ ചരിത്രം പ്രവർത്തനരഹിതമാണ്."
+
+msgid "No recent files"
+msgstr "സമീപകാല ഫയലുകളില്ല"
+
+msgid "No starred files match these filters"
+msgstr "ഈ ഫിൽട്ടറുകളുമായി പൊരുത്തപ്പെടുന്ന നക്ഷത്രമിട്ട ഫയലുകളില്ല"
+
+msgid "No starred files"
+msgstr "നക്ഷത്രമിട്ട ഫയലുകളില്ല"
+
+msgid "Clear Recent History…"
+msgstr "സമീപകാല ചരിത്രം മായ്ക്കുക…"
+
+msgid "Unstar"
+msgstr "നക്ഷത്രം നീക്കുക"
+
+msgid "Accent"
+msgstr "ഹൈലൈറ്റ് നിറം"
+
+msgid "Appearance"
+msgstr "രൂപഭാവം"
+
+msgid "Aurora"
+msgstr "ധ്രുവദീപ്തി"
+
+msgid "Blue"
+msgstr "നീല"
+
+msgid "Bold file names"
+msgstr "ഫയൽ പേരുകൾ കട്ടിയിൽ കാണിക്കുക"
+
+msgid "Check the selected files and destination and try again."
+msgstr "തിരഞ്ഞെടുത്ത ഫയലുകളും ലക്ഷ്യസ്ഥാനവും പരിശോധിച്ച് വീണ്ടും ശ്രമിക്കുക."
+
+msgid "Choose a writable folder."
+msgstr "എഴുതാൻ അനുമതിയുള്ള ഒരു ഫോൾഡർ തിരഞ്ഞെടുക്കുക."
+
+msgid "Classic"
+msgstr "ക്ലാസിക്"
+
+msgid "Cool"
+msgstr "തണുത്ത നിറം"
+
+msgid "Copy Files To…"
+msgstr "ഫയലുകൾ പകർത്തുക…"
+
+msgid "Copy files to a folder"
+msgstr "ഫയലുകൾ ഒരു ഫോൾഡറിലേക്ക് പകർത്തുക"
+
+msgid "Copy"
+msgstr "പകർത്തുക"
+
+msgid "Could not save the appearance. Check your configuration folder and try again."
+msgstr "രൂപഭാവം സംരക്ഷിക്കാനായില്ല. ക്രമീകരണ ഫോൾഡർ പരിശോധിച്ച് വീണ്ടും ശ്രമിക്കുക."
+
+msgid "Could not transfer files"
+msgstr "ഫയലുകൾ കൈമാറാനായില്ല"
+
+msgid "Dark"
+msgstr "ഇരുണ്ടത്"
+
+msgid "Default folder"
+msgstr "സ്വതേയുള്ള ഫോൾഡർ"
+
+msgid "Dividers between rows"
+msgstr "വരികൾക്കിടയിൽ വിഭജനരേഖകൾ"
+
+msgid "Dusk"
+msgstr "സന്ധ്യ"
+
+msgid "Extra space between rows"
+msgstr "വരികൾക്കിടയിൽ കൂടുതൽ ഇടം"
+
+msgid "Fade"
+msgstr "നിറവ്യത്യാസം"
+
+msgid "File browser"
+msgstr "ഫയൽ ബ്രൗസർ"
+
+msgid "Glass"
+msgstr "ഗ്ലാസ്"
+
+msgid "Graphite"
+msgstr "ഗ്രാഫൈറ്റ്"
+
+msgid "Green"
+msgstr "പച്ച"
+
+msgid "Grove"
+msgstr "തോപ്പ്"
+
+msgid "Lagoon"
+msgstr "കായൽ"
+
+msgid "Larger file names and details"
+msgstr "ഫയൽ പേരുകളും വിവരങ്ങളും വലുതാക്കുക"
+
+msgid "Light"
+msgstr "ഇളം നിറം"
+
+msgid "Move Files To…"
+msgstr "ഫയലുകൾ മാറ്റുക…"
+
+msgid "Move files to a folder"
+msgstr "ഫയലുകൾ ഒരു ഫോൾഡറിലേക്ക് മാറ്റുക"
+
+msgid "Move"
+msgstr "മാറ്റുക"
+
+msgid "Orange"
+msgstr "ഓറഞ്ച്"
+
+msgid "Paste Into Folder"
+msgstr "ഫോൾഡറിൽ ഒട്ടിക്കുക"
+
+msgid "Pink"
+msgstr "പിങ്ക്"
+
+msgid "Plain"
+msgstr "ഏകനിറം"
+
+msgid "Plum"
+msgstr "പ്ലം"
+
+msgid "Presets"
+msgstr "മുൻക്രമീകരണങ്ങൾ"
+
+msgid "Projects"
+msgstr "പദ്ധതികൾ"
+
+msgid "Purple"
+msgstr "പർപ്പിൾ"
+
+msgid "Red"
+msgstr "ചുവപ്പ്"
+
+msgid "Reduce interface transitions"
+msgstr "ഇന്റർഫേസിലെ ചലനങ്ങൾ കുറയ്ക്കുക"
+
+msgid "Reset"
+msgstr "പുനഃക്രമീകരിക്കുക"
+
+msgid "Stronger contrast and selection outlines"
+msgstr "കോൺട്രാസ്റ്റും തിരഞ്ഞെടുപ്പിന്റെ അതിരുകളും കൂടുതൽ വ്യക്തമാക്കുക"
+
+msgid "System Drive"
+msgstr "സിസ്റ്റം ഡ്രൈവ്"
+
+msgid "System"
+msgstr "സിസ്റ്റം"
+
+msgid "Teal"
+msgstr "നീലകലർന്ന പച്ച"
+
+msgid "Tint the sidebar with the accent color"
+msgstr "സൈഡ്‌ബാറിൽ ഹൈലൈറ്റ് നിറം ചേർക്കുക"
+
+msgid "Tinted"
+msgstr "നിറം ചേർത്തത്"
+
+msgid "Use plain rows instead of stripes"
+msgstr "വരികൾക്ക് ഒരേ നിറം ഉപയോഗിക്കുക"
+
+msgid "Warm"
+msgstr "ചൂടുള്ള നിറം"
+
+msgid "Yellow"
+msgstr "മഞ്ഞ"
+
+msgid "_Background"
+msgstr "_പശ്ചാത്തലം"
+
+msgid "_Color scheme"
+msgstr "_വർണപദ്ധതി"

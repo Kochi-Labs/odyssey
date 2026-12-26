@@ -985,8 +985,8 @@ msgstr "Rechts in den Papierkorb"
 msgid "Protected · Skipped"
 msgstr "Geschützt · Übersprungen"
 
-msgid "A previous sync stopped early. Check both folders and any hidden backups. Deletions start skipped."
-msgstr "Eine frühere Synchronisierung wurde unterbrochen. Beide Ordner und versteckte Sicherungen prüfen. Löschungen werden zunächst übersprungen."
+msgid "A previous sync stopped early. Check both folders and any hidden backups. Replacements and deletions start skipped."
+msgstr "Eine frühere Synchronisierung wurde unterbrochen. Beide Ordner und versteckte Sicherungen prüfen. Ersetzungen und Löschungen werden zunächst übersprungen."
 
 msgid "Continue"
 msgstr "Weiter"
@@ -1013,3 +1013,536 @@ msgstr "Im Hintergrund fortfahren und künftige Löschungen in den Papierkorb ve
 
 msgid "Apply sync changes?"
 msgstr "Änderungen anwenden?"
+
+msgid "Choose a destination, then Connect."
+msgstr "Ziel auswählen und auf „Verbinden“ klicken."
+
+msgid "Choose a pack with the same ID to update it."
+msgstr "Zum Aktualisieren ein Paket mit derselben ID auswählen."
+
+msgid "Connect to Server"
+msgstr "Mit Server verbinden"
+
+msgid "Connect"
+msgstr "Verbinden"
+
+msgid "Discovery stopped."
+msgstr "Suche angehalten."
+
+msgid "Enter a folder path or an sftp://, smb://, dav:// or davs:// address with a host."
+msgstr "Ordnerpfad oder Adresse mit Rechnernamen und sftp://, smb://, dav:// oder davs:// eingeben."
+
+msgid "Enter a port from 1 to 65535."
+msgstr "Port zwischen 1 und 65535 eingeben."
+
+msgid "Enter a server name, IP address or full URI."
+msgstr "Servernamen, IP-Adresse oder vollständige URI eingeben."
+
+msgid "Installed version"
+msgstr "Installierte Version"
+
+msgid "Looking for servers…"
+msgstr "Server werden gesucht…"
+
+msgid "Manage Saved Passwords"
+msgstr "Gespeicherte Passwörter verwalten"
+
+msgid "Network discovery unavailable. Enter a server address above."
+msgstr "Netzwerksuche nicht verfügbar. Oben eine Serveradresse eingeben."
+
+msgid "No new servers found."
+msgstr "Keine neuen Server gefunden."
+
+msgid "Omit passwords, queries and fragments. Sign in when prompted."
+msgstr "Passwörter, Abfragen und Fragmente weglassen. Bei Aufforderung anmelden."
+
+msgid "Open your desktop keyring to remove passwords"
+msgstr "Zum Entfernen von Passwörtern den Schlüsselbund der Arbeitsumgebung öffnen"
+
+msgid "P_ort (optional)"
+msgstr "P_ort (optional)"
+
+msgid "Possible backup or partial copy · Press Ctrl+H to inspect"
+msgstr "Mögliche Sicherung oder Teilkopie · Mit Strg+H prüfen"
+
+msgid "Recent sync activity"
+msgstr "Letzte Synchronisierungen"
+
+msgid "Review action pack"
+msgstr "Aktionspaket prüfen"
+
+msgid "Scaled preview"
+msgstr "Skalierte Vorschau"
+
+msgid "Select WebDAV (HTTPS) for an HTTPS server address."
+msgstr "Für eine HTTPS-Serveradresse WebDAV (HTTPS) auswählen."
+
+msgid "Server address"
+msgstr "Serveradresse"
+
+msgid "Showing the first 128 destinations."
+msgstr "Die ersten 128 Ziele werden angezeigt."
+
+msgid "This pack will stay disabled until you enable it."
+msgstr "Dieses Paket bleibt deaktiviert, bis Sie es aktivieren."
+
+msgid "Up to 40 completed changes. A crash can leave gaps. Check Trash for earlier versions."
+msgstr "Bis zu 40 abgeschlossene Änderungen. Nach einem Absturz können Einträge fehlen. Frühere Versionen finden Sie eventuell im Papierkorb."
+
+msgid "_Account (optional)"
+msgstr "_Konto (optional)"
+
+msgid "_Discover Servers"
+msgstr "Server _suchen"
+
+msgid "_Host or URI"
+msgstr "_Rechner oder URI"
+
+msgid "_Protocol"
+msgstr "_Protokoll"
+
+msgid "_Refresh Servers"
+msgstr "Server _aktualisieren"
+
+msgid "_Share or directory"
+msgstr "_Freigabe oder Ordner"
+
+msgid "Search results"
+msgstr "Suchergebnisse"
+
+msgid "Keep the search text and restore default options"
+msgstr "Suchtext behalten und Standardoptionen wiederherstellen"
+
+msgid "Add to Starred"
+msgstr "Zu Favoriten hinzufügen"
+
+msgid "Add a tag"
+msgstr "Schlagwort hinzufügen"
+
+msgid "Select an item to tag"
+msgstr "Ein Objekt zum Verschlagworten auswählen"
+
+msgid "Manage Tags…"
+msgstr "Schlagwörter verwalten…"
+
+msgid "Back"
+msgstr "Zurück"
+
+msgid "Forward"
+msgstr "Vorwärts"
+
+msgid "descending"
+msgstr "absteigend"
+
+msgid "ascending"
+msgstr "aufsteigend"
+
+msgid "Name"
+msgstr "Name"
+
+#, rust-format
+msgid "Name, sorted by {title}, {direction}"
+msgstr "Name, sortiert nach {title}, {direction}"
+
+msgid "Size"
+msgstr "Größe"
+
+msgid "Modified"
+msgstr "Geändert"
+
+msgid "Type"
+msgstr "Typ"
+
+msgid "Date Deleted"
+msgstr "Löschdatum"
+
+msgid "Original Location"
+msgstr "Ursprünglicher Ort"
+
+msgid "unavailable"
+msgstr "nicht verfügbar"
+
+msgid "Folder"
+msgstr "Ordner"
+
+msgid "Details Columns"
+msgstr "Detailspalten"
+
+msgid "Name uses the remaining space. Widths are in pixels."
+msgstr "Der Name nutzt den übrigen Platz. Breiten sind in Pixeln angegeben."
+
+msgid "_Width"
+msgstr "_Breite"
+
+#, rust-format
+msgid "{field} width in pixels"
+msgstr "Breite von „{field}“ in Pixeln"
+
+msgid "Details"
+msgstr "Details"
+
+msgid "Compact"
+msgstr "Kompakt"
+
+msgid "Icons"
+msgstr "Symbole"
+
+msgid "Gallery"
+msgstr "Galerie"
+
+msgid "Refresh Folder"
+msgstr "Ordner aktualisieren"
+
+msgid "Toggle Places"
+msgstr "Orte ein- oder ausblenden"
+
+msgid "Customize This Folder…"
+msgstr "Diesen Ordner anpassen…"
+
+msgid "Find a Command…"
+msgstr "Befehl suchen…"
+
+msgid "Keyboard Shortcuts"
+msgstr "Tastenkürzel"
+
+msgid "About Odyssey"
+msgstr "Info zu Odyssey"
+
+msgid "File Thumbnails"
+msgstr "Dateivorschaubilder"
+
+msgid "Clear Thumbnail Cache…"
+msgstr "Vorschaubildspeicher leeren…"
+
+msgid "Remote Thumbnails (1 MiB each)"
+msgstr "Entfernte Vorschaubilder (je 1 MiB)"
+
+msgid "Zoom In"
+msgstr "Vergrößern"
+
+msgid "Zoom Out"
+msgstr "Verkleinern"
+
+msgid "Reset Zoom"
+msgstr "Zoom zurücksetzen"
+
+msgid "Zoom"
+msgstr "Zoom"
+
+msgid "Details Columns…"
+msgstr "Detailspalten…"
+
+msgid "View"
+msgstr "Ansicht"
+
+#, rust-format
+msgid "{count} match"
+msgid_plural "{count} matches"
+msgstr[0] "{count} Treffer"
+msgstr[1] "{count} Treffer"
+
+msgid "Select by Pattern"
+msgstr "Nach Muster auswählen"
+
+msgid "_Subtract"
+msgstr "_Abziehen"
+
+msgid "_Add"
+msgstr "_Hinzufügen"
+
+msgid "_Replace"
+msgstr "_Ersetzen"
+
+msgid "_Pattern"
+msgstr "_Muster"
+
+msgid "Match the entire displayed name of each visible item. * matches any number of characters and ? matches one. All other characters are literal. Case is ignored unless you turn on Match case."
+msgstr "Das Muster muss zum gesamten angezeigten Namen jedes sichtbaren Eintrags passen. * steht für beliebig viele Zeichen und ? für genau eines. Alle anderen Zeichen gelten wörtlich. Groß- und Kleinschreibung wird nur auf Wunsch beachtet."
+
+msgid "_Match case"
+msgstr "_Groß- und Kleinschreibung beachten"
+
+msgid "Select"
+msgstr "Auswählen"
+
+msgid "Select by Pattern…"
+msgstr "Nach Muster auswählen…"
+
+msgid "Invert Selection"
+msgstr "Auswahl umkehren"
+
+msgid "Shared"
+msgstr "Freigegeben"
+
+msgid "No public folder is configured"
+msgstr "Kein öffentlicher Ordner eingerichtet"
+
+msgid "Favorites"
+msgstr "Favoriten"
+
+msgid "Applications"
+msgstr "Anwendungen"
+
+msgid "System applications folder unavailable"
+msgstr "Systemordner für Anwendungen nicht verfügbar"
+
+msgid "Desktop"
+msgstr "Schreibtisch"
+
+msgid "Documents"
+msgstr "Dokumente"
+
+msgid "Downloads"
+msgstr "Downloads"
+
+msgid "Music"
+msgstr "Musik"
+
+msgid "Pictures"
+msgstr "Bilder"
+
+msgid "Movies"
+msgstr "Filme"
+
+msgid "Locations"
+msgstr "Orte"
+
+msgid "Home"
+msgstr "Persönlicher Ordner"
+
+msgid "File System"
+msgstr "Dateisystem"
+
+msgid "Trash"
+msgstr "Papierkorb"
+
+msgid "Tags"
+msgstr "Schlagwörter"
+
+#, rust-format
+msgid "Show items tagged {tag}"
+msgstr "Einträge mit dem Schlagwort „{tag}“ anzeigen"
+
+msgid "All Tags…"
+msgstr "Alle Schlagwörter…"
+
+msgid "Show all tagged items"
+msgstr "Alle Einträge mit Schlagwörtern anzeigen"
+
+msgid "Pin Folder"
+msgstr "Ordner anheften"
+
+#, rust-format
+msgid "Bookmarks unavailable. {message}"
+msgstr "Lesezeichen nicht verfügbar. {message}"
+
+msgid "Rename, reorder or remove bookmark"
+msgstr "Lesezeichen umbenennen, verschieben oder entfernen"
+
+#, rust-format
+msgid "Rename, reorder or remove {name}"
+msgstr "„{name}“ umbenennen, verschieben oder entfernen"
+
+msgid "Edit Bookmark"
+msgstr "Lesezeichen bearbeiten"
+
+msgid "Move Up"
+msgstr "Nach oben"
+
+msgid "Move Down"
+msgstr "Nach unten"
+
+msgid "Rename"
+msgstr "Umbenennen"
+
+msgid "Bookmark name"
+msgstr "Name des Lesezeichens"
+
+msgid "Parent Folders"
+msgstr "Übergeordnete Ordner"
+
+msgid "Edit location (Ctrl+L)"
+msgstr "Ort bearbeiten (Strg+L)"
+
+msgid "Recents"
+msgstr "Zuletzt verwendet"
+
+msgid "Starred"
+msgstr "Markiert"
+
+msgid "Recent file history is disabled in desktop settings."
+msgstr "Der Dateiverlauf ist in den Desktop-Einstellungen deaktiviert."
+
+msgid "No recent files"
+msgstr "Keine zuletzt verwendeten Dateien"
+
+msgid "No starred files match these filters"
+msgstr "Keine markierten Dateien entsprechen diesen Filtern"
+
+msgid "No starred files"
+msgstr "Keine markierten Dateien"
+
+msgid "Clear Recent History…"
+msgstr "Verlauf leeren…"
+
+msgid "Unstar"
+msgstr "Markierung entfernen"
+
+msgid "Accent"
+msgstr "Akzentfarbe"
+
+msgid "Appearance"
+msgstr "Erscheinungsbild"
+
+msgid "Aurora"
+msgstr "Polarlicht"
+
+msgid "Blue"
+msgstr "Blau"
+
+msgid "Bold file names"
+msgstr "Dateinamen fett anzeigen"
+
+msgid "Check the selected files and destination and try again."
+msgstr "Überprüfen Sie die ausgewählten Dateien und das Ziel und versuchen Sie es erneut."
+
+msgid "Choose a writable folder."
+msgstr "Wählen Sie einen beschreibbaren Ordner."
+
+msgid "Classic"
+msgstr "Klassisch"
+
+msgid "Cool"
+msgstr "Kühl"
+
+msgid "Copy Files To…"
+msgstr "Dateien kopieren nach…"
+
+msgid "Copy files to a folder"
+msgstr "Dateien in einen Ordner kopieren"
+
+msgid "Copy"
+msgstr "Kopieren"
+
+msgid "Could not save the appearance. Check your configuration folder and try again."
+msgstr "Das Erscheinungsbild konnte nicht gespeichert werden. Überprüfen Sie den Konfigurationsordner und versuchen Sie es erneut."
+
+msgid "Could not transfer files"
+msgstr "Dateien konnten nicht übertragen werden"
+
+msgid "Dark"
+msgstr "Dunkel"
+
+msgid "Default folder"
+msgstr "Standardordner"
+
+msgid "Dividers between rows"
+msgstr "Trennlinien zwischen Zeilen"
+
+msgid "Dusk"
+msgstr "Abendrot"
+
+msgid "Extra space between rows"
+msgstr "Mehr Zeilenabstand"
+
+msgid "Fade"
+msgstr "Verlauf"
+
+msgid "File browser"
+msgstr "Dateiansicht"
+
+msgid "Glass"
+msgstr "Glas"
+
+msgid "Graphite"
+msgstr "Graphit"
+
+msgid "Green"
+msgstr "Grün"
+
+msgid "Grove"
+msgstr "Hain"
+
+msgid "Lagoon"
+msgstr "Lagune"
+
+msgid "Larger file names and details"
+msgstr "Größere Dateinamen und Details"
+
+msgid "Light"
+msgstr "Hell"
+
+msgid "Move Files To…"
+msgstr "Dateien verschieben nach…"
+
+msgid "Move files to a folder"
+msgstr "Dateien in einen Ordner verschieben"
+
+msgid "Move"
+msgstr "Verschieben"
+
+msgid "Orange"
+msgstr "Orange"
+
+msgid "Paste Into Folder"
+msgstr "In Ordner einfügen"
+
+msgid "Pink"
+msgstr "Rosa"
+
+msgid "Plain"
+msgstr "Einfarbig"
+
+msgid "Plum"
+msgstr "Pflaume"
+
+msgid "Presets"
+msgstr "Vorlagen"
+
+msgid "Projects"
+msgstr "Projekte"
+
+msgid "Purple"
+msgstr "Violett"
+
+msgid "Red"
+msgstr "Rot"
+
+msgid "Reduce interface transitions"
+msgstr "Übergangseffekte reduzieren"
+
+msgid "Reset"
+msgstr "Zurücksetzen"
+
+msgid "Stronger contrast and selection outlines"
+msgstr "Höherer Kontrast und Auswahlrahmen"
+
+msgid "System Drive"
+msgstr "Systemlaufwerk"
+
+msgid "System"
+msgstr "System"
+
+msgid "Teal"
+msgstr "Blaugrün"
+
+msgid "Tint the sidebar with the accent color"
+msgstr "Seitenleiste mit der Akzentfarbe tönen"
+
+msgid "Tinted"
+msgstr "Getönt"
+
+msgid "Use plain rows instead of stripes"
+msgstr "Einfarbige Zeilen ohne Streifen"
+
+msgid "Warm"
+msgstr "Warm"
+
+msgid "Yellow"
+msgstr "Gelb"
+
+msgid "_Background"
+msgstr "_Hintergrund"
+
+msgid "_Color scheme"
+msgstr "_Farbschema"

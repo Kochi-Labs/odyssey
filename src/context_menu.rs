@@ -340,35 +340,31 @@ impl FileMenu {
                 ),
             );
         }
-        if remote {
-            if target.is_some()
-                && gtk::BitsetIter::init_first(&selected).is_some_and(|(iter, first)| {
-                    std::iter::once(first)
-                        .chain(iter)
-                        .all(|pos| directory.may_open(pos) && !directory.is_symlink_at(pos))
-                })
-            {
-                clipboard.append(Some("Copy"), Some("transfer.copy"));
-                clipboard.append(Some("Copy Files To…"), Some("win.copy-files-to"));
-                if writable {
-                    clipboard.append(Some("Cut"), Some("transfer.cut"));
-                    add_action(
-                        &actions,
-                        &edit,
-                        "remove-remote",
-                        "Remove from Share…",
-                        glib::clone!(
-                            #[weak]
-                            list,
-                            #[weak]
-                            directory,
-                            move || crate::network::edit::remove(&list, &directory)
-                        ),
-                    );
-                }
-            }
+        if remote
+            && target.is_some()
+            && gtk::BitsetIter::init_first(&selected).is_some_and(|(iter, first)| {
+                std::iter::once(first)
+                    .chain(iter)
+                    .all(|pos| directory.may_open(pos) && !directory.is_symlink_at(pos))
+            })
+        {
+            clipboard.append(Some("Copy"), Some("transfer.copy"));
+            crate::transfer_ui::append_destinations(&clipboard, writable);
             if writable {
-                clipboard.append(Some("Paste"), Some("transfer.paste"));
+                clipboard.append(Some("Cut"), Some("transfer.cut"));
+                add_action(
+                    &actions,
+                    &edit,
+                    "remove-remote",
+                    "Remove from Share…",
+                    glib::clone!(
+                        #[weak]
+                        list,
+                        #[weak]
+                        directory,
+                        move || crate::network::edit::remove(&list, &directory)
+                    ),
+                );
             }
         }
         if (local || remote) && target.is_some() && selected.size() > 1 {
@@ -390,23 +386,30 @@ impl FileMenu {
                 ),
             );
         }
-        if local {
-            if target.is_some() {
-                if selected.size() > 1 {
-                    edit.append(Some("Bulk Rename…"), Some("win.rename"));
-                }
-                clipboard.append(Some("Copy"), Some("transfer.copy"));
-                clipboard.append(Some("Cut"), Some("transfer.cut"));
-                if directory.can_duplicate(&selected) {
-                    edit.append(Some("Duplicate"), Some("siblings.duplicate"));
-                    edit.append(Some("Create Symbolic Link"), Some("siblings.link"));
-                }
-                if selected.size() == 1 && directory.is_symlink_at(selected.minimum()) {
-                    open.append(Some("Show Target"), Some("siblings.show-target"));
-                }
+        if local && target.is_some() {
+            if selected.size() > 1 {
+                edit.append(Some("Bulk Rename…"), Some("win.rename"));
             }
-            clipboard.append(Some("Paste"), Some("transfer.paste"));
-            if target.is_none()
+            clipboard.append(Some("Copy"), Some("transfer.copy"));
+            if writable {
+                clipboard.append(Some("Cut"), Some("transfer.cut"));
+            }
+            if directory.can_duplicate(&selected) {
+                crate::transfer_ui::append_destinations(&clipboard, writable);
+                edit.append(Some("Duplicate"), Some("siblings.duplicate"));
+                edit.append(Some("Create Symbolic Link"), Some("siblings.link"));
+            }
+            if selected.size() == 1 && directory.is_symlink_at(selected.minimum()) {
+                open.append(Some("Show Target"), Some("siblings.show-target"));
+            }
+        }
+        if writable {
+            clipboard.append(Some(&tr("Paste")), Some("transfer.paste"));
+            if selected.size() == 1 && directory.child_folder(selected.minimum()).is_some() {
+                clipboard.append(Some(&tr("Paste Into Folder")), Some("transfer.paste-into"));
+            }
+            if local
+                && target.is_none()
                 && let Some(folder) = directory.file().and_then(|file| file.path())
             {
                 crate::clipboard_file::offer(&actions, &clipboard, list, folder);
@@ -430,9 +433,6 @@ impl FileMenu {
                         edit.append(Some("Delete Permanently…"), Some("win.discard-trash"));
                     }
                 } else if local {
-                    if selected.size() > 1 || directory.is_regular_file_at(selected.minimum()) {
-                        clipboard.append(Some("Copy Files To…"), Some("win.copy-files-to"));
-                    }
                     quick.append(Some("Compress Selection…"), Some("win.compress"));
                     if selected.size() > 0
                         && crate::archive::can_browse(directory, selected.minimum())
@@ -584,7 +584,6 @@ impl FileMenu {
         popup.insert_action_group("files", Some(&actions));
         self.popup.replace(Some((popup.downgrade(), targets)));
         present_context_menu(list, &popup, anchor);
-        label_menu_items(popup.upcast_ref());
     }
 }
 
@@ -596,6 +595,7 @@ fn configure_flyouts(widget: &gtk::Widget) {
         && let Some(row) = popup.parent()
     {
         popup.set_autohide(false);
+        crate::accessibility::submenu(&row, popup);
         // GTK 4.22 can clear the active item on pointer leave, then try to
         // focus that missing item on Left. Focus the owning row directly.
         let keys = gtk::EventControllerKey::new();
@@ -607,18 +607,22 @@ fn configure_flyouts(widget: &gtk::Widget) {
                 && let Some(flyout) = flyout.upgrade()
                 && let Some(row) = keys.widget()
             {
-                match key {
-                    gdk::Key::Left | gdk::Key::KP_Left if flyout.is_visible() => {
-                        flyout.popdown();
-                        row.grab_focus();
-                        return glib::Propagation::Stop;
-                    }
-                    gdk::Key::Right | gdk::Key::KP_Right if !flyout.is_visible() => {
-                        row.activate();
-                        flyout.child_focus(gtk::DirectionType::TabForward);
-                        return glib::Propagation::Stop;
-                    }
-                    _ => {}
+                let rtl = row.direction() == gtk::TextDirection::Rtl;
+                let forward = match key {
+                    gdk::Key::Left | gdk::Key::KP_Left => rtl,
+                    gdk::Key::Right | gdk::Key::KP_Right => !rtl,
+                    gdk::Key::Escape => false,
+                    _ => return glib::Propagation::Proceed,
+                };
+                if !forward && flyout.is_visible() {
+                    flyout.popdown();
+                    row.grab_focus();
+                    return glib::Propagation::Stop;
+                }
+                if forward && !flyout.is_visible() {
+                    row.activate();
+                    flyout.child_focus(gtk::DirectionType::TabForward);
+                    return glib::Propagation::Stop;
                 }
             }
             glib::Propagation::Proceed
@@ -792,6 +796,9 @@ pub(crate) fn present_context_menu(
             });
         }
     ));
+    // Both directory and library menus are static snapshots. Set their names
+    // before the first focus event, including rows in unopened flyouts.
+    label_menu_items(popup.upcast_ref());
     popup.popup();
     popup.child_focus(gtk::DirectionType::TabForward);
 }
@@ -1105,14 +1112,24 @@ mod tests {
                         item
                     };
                     menu_item("Customize Folder…");
+                    for name in [
+                        "Copy Files To…",
+                        "Move Files To…",
+                        "Paste",
+                        "Paste Into Folder",
+                    ] {
+                        assert!(menu_item(name).is_sensitive(), "{name} in {mode}");
+                    }
                     let outside = gesture(main.upcast_ref(), 0);
                     for name in ["Open In", "Quick Actions"] {
                         let item = menu_item(name);
                         let flyout = find(&item, &|_: &gtk::PopoverMenu| true)
                             .expect("submenu must open beside the parent");
                         assert!(!flyout.is_autohide(), "avoid a second pointer grab");
+                        crate::accessibility::assert_submenu(&item, false);
                         assert!(item.activate());
                         wait_for(|| flyout.is_mapped());
+                        crate::accessibility::assert_submenu(&item, true);
                         let keys = item
                             .observe_controllers()
                             .iter::<glib::Object>()
@@ -1131,10 +1148,18 @@ mod tests {
                         };
                         arrow(gdk::Key::Left);
                         wait_for(|| !flyout.is_mapped() && item.has_focus());
+                        crate::accessibility::assert_submenu(&item, false);
                         arrow(gdk::Key::Right);
                         wait_for(|| flyout.is_mapped());
                         arrow(gdk::Key::Left);
                         wait_for(|| !flyout.is_mapped());
+                        item.set_direction(gtk::TextDirection::Rtl);
+                        arrow(gdk::Key::Left);
+                        wait_for(|| flyout.is_mapped());
+                        arrow(gdk::Key::Escape);
+                        wait_for(|| !flyout.is_mapped() && item.has_focus());
+                        crate::accessibility::assert_submenu(&item, false);
+                        item.set_direction(gtk::TextDirection::Ltr);
                         assert!(menu.is_visible());
                     }
                     press(a, b);

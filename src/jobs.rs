@@ -274,13 +274,28 @@ impl Jobs {
                 items.into_iter().map(|path| (path, CopyAttempt::Initial)),
             );
         }
+        self.submit_moves(
+            destination,
+            guard,
+            items.into_iter().map(|path| (path, None)),
+        )
+    }
+
+    pub(crate) fn submit_moves(
+        &self,
+        destination: Arc<Path>,
+        guard: DestinationGuard,
+        items: impl ExactSizeIterator<Item = (PathBuf, Option<crate::transfer::EntryIdentity>)>
+        + Send
+        + 'static,
+    ) -> io::Result<JobId> {
         let batch = crate::transfer::Batch::guarded(guard);
-        let mut items = Upcoming::new(items.into_iter());
+        let mut items = Upcoming::new(items);
         self.submit(
             Operation::MoveTo(destination.clone()),
             items.len(),
             Box::new(move |cancel, progress, undo, journal| {
-                let path = items.next(journal, |path| (path, None))?;
+                let (path, expected) = items.next(journal, |(path, _)| (path, None))?;
                 if cancel.load(Ordering::Relaxed) {
                     return None;
                 }
@@ -292,7 +307,7 @@ impl Jobs {
                             (&destination, name),
                             cancel,
                             progress,
-                            crate::transfer::Request::Move(undo, journal),
+                            crate::transfer::Request::Move(expected, undo, journal),
                         )
                     }
                     None => Err(io::ErrorKind::InvalidInput.into()),

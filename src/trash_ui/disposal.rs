@@ -88,16 +88,11 @@ async fn confirm(
         })
         .secondary_text(message)
         .build();
-    dialog.add_button(
-        if count == 0 { "Close" } else { "Cancel" },
-        gtk::ResponseType::Cancel,
-    );
+    review::cancel(&dialog, if count == 0 { "Close" } else { "Cancel" });
     if count > 0 {
-        dialog
-            .add_button("Delete Permanently", gtk::ResponseType::Accept)
+        review::button(&dialog, "Delete Permanently", gtk::ResponseType::Accept)
             .add_css_class("destructive-action");
     }
-    dialog.set_default_response(gtk::ResponseType::Cancel);
     let answer = dialog.run_future().await;
     dialog.close();
     if count > 0 && answer == gtk::ResponseType::Accept {

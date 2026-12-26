@@ -5,9 +5,10 @@ use std::{cell::RefCell, collections::HashSet, rc::Rc};
 use gtk::{gio, glib, prelude::*};
 
 use super::{Location, location::remote_uri, remote_folder};
+use crate::i18n::{mark, tr};
 
 pub(super) fn button(location: &Rc<Location>) -> gtk::Button {
-    let button = super::place_button("Connect to Server", "network-server-symbolic");
+    let button = super::place_button(&tr("Connect to Server"), "network-server-symbolic");
     button.connect_clicked(glib::clone!(
         #[weak]
         location,
@@ -35,6 +36,15 @@ fn destination(
     user: &str,
 ) -> Result<glib::Uri, &'static str> {
     let host = host.trim();
+    // Only reinterpret a browser URL after explicit WebDAV selection.
+    // Preserve escaping and pass the result through the same credential and
+    // query checks as typed DAV addresses. Never downgrade HTTPS.
+    if let Some(endpoint) = host.strip_prefix("https://") {
+        if scheme != "davs" {
+            return Err(mark("Select WebDAV (HTTPS) for an HTTPS server address."));
+        }
+        return remote_uri(&format!("davs://{endpoint}"));
+    }
     if host.contains("://") {
         return remote_uri(host);
     }
@@ -47,7 +57,7 @@ fn destination(
         || host.chars().any(char::is_whitespace)
         || (host.contains(':') && host.parse::<std::net::Ipv6Addr>().is_err())
     {
-        return Err("Enter a server name, IP address or full URI.");
+        return Err(mark("Enter a server name, IP address or full URI."));
     }
     let port = match port.trim() {
         "" => -1,
@@ -55,7 +65,7 @@ fn destination(
             .parse::<u16>()
             .ok()
             .filter(|p| *p > 0)
-            .ok_or("Enter a port from 1 to 65535.")? as i32,
+            .ok_or(mark("Enter a port from 1 to 65535."))? as i32,
     };
     let uri = glib::Uri::join_with_user(
         glib::UriFlags::NONE,
@@ -96,7 +106,8 @@ impl Form {
 
     fn update(&self) {
         let manual = !self.host.text().contains("://");
-        self.protocol.set_sensitive(manual);
+        self.protocol
+            .set_sensitive(manual || self.host.text().trim().starts_with("https://"));
         for field in [&self.port, &self.path, &self.account] {
             field.set_sensitive(manual);
         }
@@ -105,20 +116,20 @@ impl Form {
         self.connect.set_sensitive(uri.is_ok());
         match uri {
             Ok(uri) => self.preview.set_text(&uri.to_str()),
-            Err(message) => self.preview.set_text(message),
+            Err(message) => self.preview.set_text(&tr(message)),
         }
     }
 }
 
 async fn choose(parent: &gtk::Window) -> Option<gio::File> {
     let dialog = gtk::Dialog::builder()
-        .title("Connect to Server")
+        .title(tr("Connect to Server"))
         .modal(true)
         .transient_for(parent)
         .destroy_with_parent(true)
         .default_width(440)
         .build();
-    dialog.add_button("Cancel", gtk::ResponseType::Cancel);
+    dialog.add_button(&tr("Cancel"), gtk::ResponseType::Cancel);
     let form = Rc::new(Form {
         protocol: gtk::DropDown::from_strings(&[
             "SFTP",
@@ -137,8 +148,11 @@ async fn choose(parent: &gtk::Window) -> Option<gio::File> {
             .xalign(0.)
             .max_width_chars(45)
             .build(),
-        connect: dialog.add_button("Connect", gtk::ResponseType::Accept),
+        connect: dialog.add_button(&tr("Connect"), gtk::ResponseType::Accept),
     });
+    form.host.set_placeholder_text(Some("server.example.org"));
+    form.port.set_input_purpose(gtk::InputPurpose::Digits);
+    crate::accessibility::set_label(form.preview.upcast_ref(), &tr("Server address"));
     form.connect.add_css_class("suggested-action");
     dialog.set_default_response(gtk::ResponseType::Accept);
     let grid = gtk::Grid::builder()
@@ -150,16 +164,18 @@ async fn choose(parent: &gtk::Window) -> Option<gio::File> {
         .margin_end(12)
         .build();
     for (i, (name, field)) in [
-        ("_Host or URI", form.host.upcast_ref::<gtk::Widget>()),
-        ("_Protocol", form.protocol.upcast_ref()),
-        ("P_ort (optional)", form.port.upcast_ref()),
-        ("_Share or directory", form.path.upcast_ref()),
-        ("_Account (optional)", form.account.upcast_ref()),
+        (tr("_Host or URI"), form.host.upcast_ref::<gtk::Widget>()),
+        (tr("_Protocol"), form.protocol.upcast_ref()),
+        (tr("P_ort (optional)"), form.port.upcast_ref()),
+        (tr("_Share or directory"), form.path.upcast_ref()),
+        (tr("_Account (optional)"), form.account.upcast_ref()),
     ]
     .iter()
     .enumerate()
     {
         let label = gtk::Label::with_mnemonic(name);
+        label.set_wrap(true);
+        label.set_max_width_chars(18);
         label.set_xalign(0.);
         label.set_mnemonic_widget(Some(*field));
         field.set_hexpand(true);
@@ -188,7 +204,7 @@ async fn choose(parent: &gtk::Window) -> Option<gio::File> {
         2,
         1,
     );
-    let passwords = gtk::Button::with_label("Manage Saved Passwords");
+    let passwords = gtk::Button::with_label(&tr("Manage Saved Passwords"));
     passwords.connect_clicked(|button| {
         button.set_sensitive(false);
         let button = button.downgrade();
@@ -210,7 +226,7 @@ async fn choose(parent: &gtk::Window) -> Option<gio::File> {
             if let Some(button) = button.upgrade() {
                 button.set_sensitive(true);
                 if !opened {
-                    button.set_label("Open your desktop keyring to remove passwords");
+                    button.set_label(&tr("Open your desktop keyring to remove passwords"));
                 }
             }
         });
@@ -236,11 +252,13 @@ async fn choose(parent: &gtk::Window) -> Option<gio::File> {
         .map(|uri| gio::File::for_uri(&uri.to_str()))
 }
 
+const DISCOVERY_ERROR: &str = mark("Network discovery unavailable. Enter a server address above.");
+
 fn discovery(host: &gtk::Entry, root: impl Fn() -> gio::File + Clone + 'static) -> gtk::Box {
     let area = gtk::Box::new(gtk::Orientation::Vertical, 6);
     let controls = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    let start = gtk::Button::with_mnemonic("_Discover Servers");
-    let cancel = gtk::Button::with_label("Stop");
+    let start = gtk::Button::with_mnemonic(&tr("_Discover Servers"));
+    let cancel = gtk::Button::with_label(&tr("Stop"));
     cancel.set_visible(false);
     let status = gtk::Label::builder()
         .accessible_role(gtk::AccessibleRole::Status)
@@ -256,6 +274,10 @@ fn discovery(host: &gtk::Entry, root: impl Fn() -> gio::File + Clone + 'static) 
     area.append(&status);
     area.append(&rows);
 
+    // Keep literals outside glib::clone! so gettext can extract them.
+    let stopped = tr("Discovery stopped.");
+    let refresh = tr("_Refresh Servers");
+    let looking = tr("Looking for servers…");
     let pending = Rc::new(RefCell::new(None::<glib::JoinHandle<()>>));
     let stop = move |task: &RefCell<Option<glib::JoinHandle<()>>>| {
         if let Some(task) = task.take() {
@@ -275,7 +297,7 @@ fn discovery(host: &gtk::Entry, root: impl Fn() -> gio::File + Clone + 'static) 
         move |button| {
             stop(&pending);
             button.hide();
-            status.set_text("Discovery stopped.");
+            status.set_text(&stopped);
         }
     ));
     start.connect_clicked(glib::clone!(
@@ -286,9 +308,9 @@ fn discovery(host: &gtk::Entry, root: impl Fn() -> gio::File + Clone + 'static) 
             while let Some(child) = rows.first_child() {
                 rows.remove(&child);
             }
-            button.set_label("_Refresh Servers");
+            button.set_label(&refresh);
             cancel.set_visible(true);
-            status.set_text("Looking for servers…");
+            status.set_text(&looking);
             status.set_visible(true);
             let rows = rows.clone();
             let status = status.clone();
@@ -297,8 +319,8 @@ fn discovery(host: &gtk::Entry, root: impl Fn() -> gio::File + Clone + 'static) 
             pending.replace(Some(glib::spawn_future_local(async move {
                 let message = discover(&rows, &host, root())
                     .await
-                    .unwrap_or("Network discovery unavailable. Enter a server address above.");
-                status.set_text(message);
+                    .unwrap_or(DISCOVERY_ERROR);
+                status.set_text(&tr(message));
                 cancel.hide();
             })));
         }
@@ -393,15 +415,15 @@ async fn discover(
             count += 1;
             if count == 128 {
                 entries.close_future(priority).await?;
-                return Ok("Showing the first 128 destinations.");
+                return Ok(mark("Showing the first 128 destinations."));
             }
         }
     }
     entries.close_future(priority).await?;
     Ok(if count == 0 {
-        "No new servers found."
+        mark("No new servers found.")
     } else {
-        "Choose a destination, then Connect."
+        mark("Choose a destination, then Connect.")
     })
 }
 
@@ -506,6 +528,26 @@ mod tests {
         assert!(destination("server", "0", "").is_err());
         assert!(destination("server", "65536", "").is_err());
         assert!(destination("server", "", "a:secret").is_err());
+    }
+
+    #[test]
+    fn https_requires_explicit_encrypted_webdav_and_preserves_the_encoded_path() {
+        let url = "https://cloud.example:8443/dav/One%20Two/%23";
+        for other in ["dav", "sftp", "smb"] {
+            assert!(destination(other, url, "", "", "").is_err());
+        }
+        assert_eq!(
+            destination("davs", url, "", "", "").unwrap().to_str(),
+            "davs://cloud.example:8443/dav/One%20Two/%23"
+        );
+        for unsafe_url in [
+            "https://user:secret@cloud.example/",
+            "https://cloud.example/?token=x",
+            "https://cloud.example/#private",
+            "http://cloud.example/",
+        ] {
+            assert!(destination("davs", unsafe_url, "", "", "").is_err());
+        }
     }
 
     #[test]

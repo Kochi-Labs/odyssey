@@ -57,10 +57,13 @@ fn read_at(
     cancel: &gio::Cancellable,
 ) -> io::Result<gdk::Texture> {
     cancel.set_error_if_cancelled().map_err(io::Error::other)?;
-    let (source, meta) = regular(path)?;
     let uri = glib::filename_to_uri(path, None).map_err(io::Error::other)?;
     let cache = cache_path(root, &uri)?;
     let (file, thumb) = regular(&cache)?;
+    // Most newly visited folders have no desktop thumbnails. Avoid a
+    // duplicate source open and stat on those misses. Hits still require
+    // a readable source with a matching revision before decoding.
+    let (source, meta) = regular(path)?;
     // Protect against a same-second rewrite that Thumb::MTime cannot express.
     let written = (thumb.mtime(), thumb.mtime_nsec());
     // SAFETY: geteuid takes no arguments.
@@ -218,6 +221,28 @@ fn write_color(cache: &Path, uri: &str, mtime: i64, width: u32, color: png::Colo
 mod tests {
     use super::*;
     use std::{fs, os::unix::fs::symlink};
+
+    #[test]
+    fn absent_desktop_thumbnail_does_not_reopen_the_source() {
+        use rustix::fs::inotify;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let path = root.join("photo.jpg");
+        fs::write(&path, b"image").unwrap();
+        let selected = path.metadata().unwrap();
+        let events = inotify::init(inotify::CreateFlags::NONBLOCK).unwrap();
+        inotify::add_watch(&events, &path, inotify::WatchFlags::OPEN).unwrap();
+        let cancel = gio::Cancellable::new();
+        assert!(read_at(&path, &selected, root, &cancel).is_err());
+        let mut buf = [0; 128];
+        assert_eq!(
+            rustix::io::read(&events, &mut buf),
+            Err(rustix::io::Errno::WOULDBLOCK)
+        );
+        fixture(&path, root);
+        assert!(read_at(&path, &selected, root, &cancel).is_ok());
+        assert!(rustix::io::read(&events, &mut buf).unwrap() > 0);
+    }
 
     #[test]
     fn replacement_thumbnail_belongs_only_to_the_new_selection() {

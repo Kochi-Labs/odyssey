@@ -39,6 +39,12 @@ fn invalid() -> io::Error {
     io::Error::other("Invalid sync history. Review the saved pair.")
 }
 impl History {
+    pub fn recent(&self) -> recent::Recent {
+        recent::Recent::load(&self.path, self.reverse).unwrap_or_default()
+    }
+    pub fn save_recent(&self, log: &recent::Recent) -> Result<()> {
+        log.save(&self.path, self.reverse)
+    }
     pub fn load(dir: &Path, uris: &[String; 2]) -> Result<(Self, File)> {
         let name = key(uris);
         let lock = File::options()
@@ -103,6 +109,15 @@ impl History {
 
     pub fn pending(&self) -> PathBuf {
         self.path.with_extension("pending")
+    }
+    pub fn interrupted(&self) -> Result<bool> {
+        // A dangling symlink must never look like an absent stop marker.
+        match fs::symlink_metadata(self.pending()) {
+            Ok(meta) if meta.is_file() && meta.len() == 0 => Ok(true),
+            Ok(_) => Err(invalid()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e),
+        }
     }
     pub fn begin(&self) -> Result<()> {
         let dir = self.path.parent().unwrap();

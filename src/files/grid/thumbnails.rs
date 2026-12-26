@@ -49,7 +49,37 @@ impl Drop for Handle {
     }
 }
 
+// FileInfo identity is only reusable inside one listing. Keep the global LRU
+// limit across panes, but retire the listing's entries as soon as it goes
+// away. A late worker carries only a weak token and cannot refill that cache.
+#[derive(Default)]
+pub(super) struct Listing(RefCell<Option<Rc<()>>>);
+
+impl Listing {
+    fn token(&self) -> Weak<()> {
+        Rc::downgrade(self.0.borrow_mut().get_or_insert_with(Rc::default))
+    }
+
+    pub(super) fn clear(&self) {
+        let Some(old) = self.0.take() else { return };
+        let token = Rc::downgrade(&old);
+        let _ = POOL.try_with(|pool| {
+            pool.cache
+                .borrow_mut()
+                .0
+                .retain(|entry| !entry.owner.ptr_eq(&token));
+        });
+    }
+}
+
+impl Drop for Listing {
+    fn drop(&mut self) {
+        self.clear();
+    }
+}
+
 struct Request {
+    listing: Weak<()>,
     epoch: u64,
     kind: Option<crate::inspect::ThumbnailKind>,
     queued: Instant,
@@ -90,19 +120,33 @@ struct WaitingGrid {
 // deterministic rejections expire on eviction, refresh or monitor replacement.
 // 96 RGBA textures of at most 128 × 128 pixels hold at most 6 MiB of pixels.
 #[derive(Default)]
-struct Cache(VecDeque<(gio::FileInfo, Option<gdk::Texture>)>);
+struct Cache(VecDeque<CachedPreview>);
+
+struct CachedPreview {
+    info: gio::FileInfo,
+    texture: Option<gdk::Texture>,
+    owner: Weak<()>,
+}
 
 impl Cache {
     fn get(&mut self, info: &gio::FileInfo) -> Option<Option<gdk::Texture>> {
-        let index = self.0.iter().rposition(|(key, _)| key == info)?;
+        let index = self.0.iter().rposition(|entry| entry.info == *info)?;
         if index + 1 != self.0.len() {
             let hit = self.0.remove(index).unwrap();
             self.0.push_back(hit);
         }
-        Some(self.0.back().unwrap().1.clone())
+        Some(self.0.back().unwrap().texture.clone())
     }
 
-    fn remember(&mut self, info: &gio::FileInfo, result: &io::Result<gdk::Texture>) {
+    fn remember(
+        &mut self,
+        listing: &Weak<()>,
+        info: &gio::FileInfo,
+        result: &io::Result<gdk::Texture>,
+    ) {
+        if listing.strong_count() == 0 {
+            return;
+        }
         let texture = match result {
             Ok(texture) => Some(texture.clone()),
             Err(error)
@@ -120,7 +164,11 @@ impl Cache {
         if self.0.len() == CACHE_LIMIT {
             self.0.pop_front();
         }
-        self.0.push_back((info.clone(), texture));
+        self.0.push_back(CachedPreview {
+            info: info.clone(),
+            texture,
+            owner: listing.clone(),
+        });
     }
 }
 
@@ -145,7 +193,29 @@ struct Pool {
 
 thread_local! { static POOL: Pool = Pool::default(); }
 
-pub(crate) fn request(
+// Library rows synthesize a fresh FileInfo on each bind. They can never
+// hit the listing cache, so retain their pixels only on the visible icon.
+pub(crate) fn transient(
+    info: &gio::FileInfo,
+    file: &gio::File,
+    icon: &gtk::Image,
+    kind: Option<crate::inspect::ThumbnailKind>,
+) -> Option<Handle> {
+    enqueue(None, info, file, icon, kind)
+}
+
+pub(super) fn request(
+    listing: &Listing,
+    info: &gio::FileInfo,
+    file: &gio::File,
+    icon: &gtk::Image,
+    kind: Option<crate::inspect::ThumbnailKind>,
+) -> Option<Handle> {
+    enqueue(Some(listing), info, file, icon, kind)
+}
+
+fn enqueue(
+    listing: Option<&Listing>,
     info: &gio::FileInfo,
     file: &gio::File,
     icon: &gtk::Image,
@@ -153,7 +223,7 @@ pub(crate) fn request(
 ) -> Option<Handle> {
     POOL.with(|pool| {
         let local = file.is_native();
-        if local {
+        if local && listing.is_some() {
             let cached = pool.cache.borrow_mut().get(info);
             if let Some(texture) = cached {
                 if let Some(texture) = texture {
@@ -176,6 +246,7 @@ pub(crate) fn request(
             return Some(work.subscribe(icon));
         }
         let work = Rc::new(Request {
+            listing: listing.map(Listing::token).unwrap_or_default(),
             epoch: crate::inspect::thumbnail_epoch(),
             kind,
             queued: Instant::now(),
@@ -232,7 +303,9 @@ impl Pool {
         if work.file.is_native()
             && let Some(result) = &result
         {
-            self.cache.borrow_mut().remember(&work.info, result);
+            self.cache
+                .borrow_mut()
+                .remember(&work.listing, &work.info, result);
         }
         if let Some(Ok(texture)) = result {
             for ticket in tickets {
@@ -336,6 +409,7 @@ fn document_queue_keeps_images_moving_and_prioritizes_fast_previews() {
     let pool = Pool::default();
     for kind in [Some(Word("/input.doc")), Some(Pdf), None] {
         pool.queue.borrow_mut().push_back(Rc::new(Request {
+            listing: Weak::new(),
             epoch: crate::inspect::thumbnail_epoch(),
             kind,
             queued: Instant::now() - Duration::from_secs(1),
@@ -356,13 +430,16 @@ fn document_queue_keeps_images_moving_and_prioritizes_fast_previews() {
 
 #[test]
 fn rejection_cache_promotes_hits_and_skips_transient_failures() {
+    let token = Rc::new(());
+    let owner = Rc::downgrade(&token);
     let mut cache = Cache::default();
     let infos: Vec<_> = (0..=CACHE_LIMIT).map(|_| gio::FileInfo::new()).collect();
     for info in &infos[..CACHE_LIMIT] {
-        cache.remember(info, &Err(io::ErrorKind::InvalidData.into()));
+        cache.remember(&owner, info, &Err(io::ErrorKind::InvalidData.into()));
     }
     assert!(matches!(cache.get(&infos[0]), Some(None)));
     cache.remember(
+        &owner,
         &infos[CACHE_LIMIT],
         &Err(io::ErrorKind::FileTooLarge.into()),
     );
@@ -374,10 +451,10 @@ fn rejection_cache_promotes_hits_and_skips_transient_failures() {
         io::ErrorKind::PermissionDenied,
         io::ErrorKind::Other,
     ] {
-        cache.remember(&infos[1], &Err(kind.into()));
+        cache.remember(&owner, &infos[1], &Err(kind.into()));
         assert!(cache.get(&infos[1]).is_none());
     }
-    cache.remember(&infos[1], &Err(io::ErrorKind::Unsupported.into()));
+    cache.remember(&owner, &infos[1], &Err(io::ErrorKind::Unsupported.into()));
     assert!(matches!(cache.get(&infos[1]), Some(None)));
     assert_eq!(cache.0.len(), CACHE_LIMIT);
 }
@@ -390,6 +467,7 @@ fn local_decode_subscriptions_cancel_independently() {
         |home| {
             use gtk::gdk_pixbuf::{Colorspace, Pixbuf};
             gtk::init().unwrap();
+            let listing = Listing::default();
             let path = home.join("local.png");
             let pixels = Pixbuf::new(Colorspace::Rgb, false, 8, 11, 11).unwrap();
             pixels.fill(0x00ff00ff);
@@ -398,18 +476,72 @@ fn local_decode_subscriptions_cancel_independently() {
             let info = gio::FileInfo::new();
             let recycled = gtk::Image::new();
             let visible = gtk::Image::new();
-            let first = request(&info, &file, &recycled, None).unwrap();
-            let _second = request(&info, &file, &visible, None).unwrap();
+            let first = request(&listing, &info, &file, &recycled, None).unwrap();
+            let _second = request(&listing, &info, &file, &visible, None).unwrap();
             POOL.with(|pool| assert_eq!(pool.active.get(), 1));
             drop(first);
             crate::tests::wait_for(|| POOL.with(|pool| pool.active.get() == 0));
             assert!(recycled.paintable().is_none());
             assert!(visible.paintable().is_some());
             assert!(matches!(
-                request(&info, &file, &recycled, None),
+                request(&listing, &info, &file, &recycled, None),
                 Some(Handle::Cached)
             ));
             assert_eq!(visible.paintable(), recycled.paintable());
+
+            let other = Listing::default();
+            let another = gio::FileInfo::new();
+            let transient_info = gio::FileInfo::new();
+            let _neighbor = request(&other, &another, &file, &gtk::Image::new(), None).unwrap();
+            let _library = transient(&transient_info, &file, &gtk::Image::new(), None).unwrap();
+            crate::tests::wait_for(|| POOL.with(|pool| pool.active.get() == 0));
+            let retired = listing.token();
+            listing.clear();
+            POOL.with(|pool| {
+                let mut cache = pool.cache.borrow_mut();
+                assert!(cache.get(&transient_info).is_none());
+                assert!(cache.get(&another).unwrap().is_some());
+                cache.remember(&retired, &info, &Err(io::ErrorKind::InvalidData.into()));
+                assert!(cache.get(&info).is_none());
+            });
+            drop(other);
+            POOL.with(|pool| assert!(pool.cache.borrow().0.is_empty()));
+
+            // Turning previews off keeps the directory open. Old callbacks
+            // must not be able to repopulate its cache after that transition.
+            let tiles = super::Tiles::default();
+            tiles.apply(64, true, super::IconLayout::default());
+            let generation = tiles.listing.token();
+            tiles.apply(80, true, super::IconLayout::default());
+            assert!(generation.upgrade().is_some(), "zoom must reuse previews");
+            tiles.apply(80, false, super::IconLayout::default());
+            assert!(generation.upgrade().is_none(), "disabled previews retained");
+
+            // A full cache used to pin a closed listing's 6 MiB of RGBA
+            // buffers even when no tile retained a paintable. Observe actual
+            // object lifetimes independently of the process allocator.
+            let full = Listing::default();
+            let mut textures = Vec::new();
+            POOL.with(|pool| {
+                let owner = full.token();
+                let mut cache = pool.cache.borrow_mut();
+                for _ in 0..CACHE_LIMIT {
+                    let bytes = glib::Bytes::from_owned(vec![255u8; 128 * 128 * 4]);
+                    let image: gdk::Texture = gdk::MemoryTexture::new(
+                        128,
+                        128,
+                        gdk::MemoryFormat::R8g8b8a8,
+                        &bytes,
+                        128 * 4,
+                    )
+                    .upcast();
+                    textures.push(image.downgrade());
+                    cache.remember(&owner, &gio::FileInfo::new(), &Ok(image));
+                }
+            });
+            assert!(textures.iter().all(|image| image.upgrade().is_some()));
+            drop(full);
+            assert!(textures.iter().all(|image| image.upgrade().is_none()));
 
             // Keep remote content on each visible tile only. Simulate the
             // backend response without connecting to a server.
@@ -418,8 +550,9 @@ fn local_decode_subscriptions_cancel_independently() {
                 let remote = gio::File::for_uri("sftp://example.invalid/remote.png");
                 let remote_info = gio::FileInfo::new();
                 let icon = gtk::Image::new();
-                let _one = request(&remote_info, &remote, &icon, None).unwrap();
-                let _two = request(&remote_info, &remote, &gtk::Image::new(), None).unwrap();
+                let _one = request(&listing, &remote_info, &remote, &icon, None).unwrap();
+                let _two =
+                    request(&listing, &remote_info, &remote, &gtk::Image::new(), None).unwrap();
                 assert_eq!(pool.queue.borrow().len(), 2);
                 let work = pool.queue.borrow_mut().pop_front().unwrap();
                 let texture = visible.paintable().and_downcast::<gdk::Texture>().unwrap();
@@ -436,10 +569,10 @@ fn local_decode_subscriptions_cancel_independently() {
             std::fs::write(path, b"invalid image").unwrap();
             let changed = gio::FileInfo::new();
             let icon = gtk::Image::new();
-            let _bad = request(&changed, &file, &icon, None).unwrap();
+            let _bad = request(&listing, &changed, &file, &icon, None).unwrap();
             crate::tests::wait_for(|| POOL.with(|pool| pool.active.get() == 0));
             assert!(matches!(
-                request(&changed, &file, &icon, None),
+                request(&listing, &changed, &file, &icon, None),
                 Some(Handle::Cached)
             ));
             assert!(icon.paintable().is_none());
@@ -454,6 +587,7 @@ fn cancelled_queue_wakes_waiting_grid_once() {
         "files::grid::thumbnails::cancelled_queue_wakes_waiting_grid_once",
         |home| {
             gtk::init().unwrap();
+            let listing = Listing::default();
             let grid = gtk::GridView::builder().build();
             let tiles = Rc::new(super::Tiles::default());
             let icon = gtk::Image::new();
@@ -463,12 +597,12 @@ fn cancelled_queue_wakes_waiting_grid_once() {
                 // Occupy both slots without launching decoders or reading files.
                 pool.active.set(WORKERS);
                 let queued: Vec<_> = (0..QUEUE_LIMIT)
-                    .map(|_| request(&info, &file, &icon, None).unwrap())
+                    .map(|_| request(&listing, &info, &file, &icon, None).unwrap())
                     .collect();
                 assert_eq!(pool.queue.borrow().len(), 1);
                 assert_eq!(pool.registry.pending.get(), QUEUE_LIMIT);
                 for _ in 0..2 {
-                    assert!(request(&info, &file, &icon, None).is_none());
+                    assert!(request(&listing, &info, &file, &icon, None).is_none());
                     when_available(&tiles, &grid);
                 }
                 assert_eq!(pool.waiting.borrow().len(), 1);

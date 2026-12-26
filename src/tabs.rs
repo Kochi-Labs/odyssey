@@ -417,6 +417,11 @@ pub(super) fn install(
         app.set_accels_for_action(&format!("win.{name}"), shortcuts);
     }
     tabs.add(directory);
+    // Start keyboard navigation in the files, before GTK defaults to Close.
+    // Set focus once without moving the cursor or selecting the first item.
+    if let Some(tab) = tabs.pages.borrow().first() {
+        gtk::prelude::GtkWindowExt::set_focus(window, Some(tab.active().file_widget()));
+    }
     tabs
 }
 
@@ -633,6 +638,12 @@ pub(super) fn verify_tabs(
             .clone()
     };
     wait_for(|| first.n_items() == 2);
+    let page = tabs.pages.borrow()[0].active();
+    assert!(gtk::prelude::RootExt::focus(&window).is_some_and(|focus| {
+        focus == *page.file_widget() || focus.is_ancestor(page.file_widget())
+    }));
+    assert!(first.selection_model().selection().is_empty());
+    drop(page);
     assert!(first.selection_model().select_item(0, true));
     activate("win.open-folder-tab");
     let second = active();

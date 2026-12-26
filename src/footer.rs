@@ -283,7 +283,7 @@ impl Indicators {
 
     fn reset_space(self: &Rc<Self>) {
         self.capacity.cancel();
-        self.storage.update(None);
+        self.storage.update(None, false);
         let show = self.tools.upgrade().is_some_and(|t| t.is_mapped())
             && self
                 .directory
@@ -318,9 +318,10 @@ impl Indicators {
             let Some(state) = weak.upgrade() else { return };
             // A panel may have opened or closed during the debounce interval.
             // Always check read-only status, even if both space displays are hidden.
-            let visible = state.summary.is_mapped() || state.storage.grid.is_mapped();
+            let sidebar = state.storage.grid.is_mapped();
+            let visible = state.summary.is_mapped() || sidebar;
             let attributes = if visible {
-                "filesystem::free,filesystem::size,filesystem::used,filesystem::readonly"
+                "filesystem::free,filesystem::size,filesystem::used,filesystem::readonly,filesystem::type"
             } else {
                 "filesystem::readonly"
             };
@@ -338,6 +339,18 @@ impl Indicators {
             } else {
                 None
             };
+            // Query the root only for a visible panel on a local RAM mount.
+            // Keep the active folder's read-only flag and available bytes separate.
+            let system = sidebar && folder.is_native() && info.as_ref().is_some_and(storage::memory_backed);
+            let drive = if system {
+                gio::File::for_path(std::path::MAIN_SEPARATOR_STR)
+                    .query_filesystem_info_future(attributes, glib::Priority::LOW)
+                    .await
+                    .ok()
+                    .filter(|info| !storage::memory_backed(info))
+            } else {
+                None
+            };
             let Some(state) = weak.upgrade() else { return };
             let Some(dir) = state.directory.upgrade() else {
                 return;
@@ -350,13 +363,15 @@ impl Indicators {
                 && info.has_attribute(gio::FILE_ATTRIBUTE_FILESYSTEM_READONLY)
             {
                 let read_only = info.boolean(gio::FILE_ATTRIBUTE_FILESYSTEM_READONLY);
-                if remote && dir.read_only() != read_only {
+                if dir.read_only() != read_only {
                     dir.set_read_only(read_only);
                 }
                 state.read_only.set_visible(read_only);
             }
             if visible {
-                state.storage.update(info.as_ref());
+                if sidebar {
+                    state.storage.update(if system { drive.as_ref() } else { info.as_ref() }, system);
+                }
                 state.space.replace(free_space(info.as_ref()));
                 state.render();
             }
@@ -482,9 +497,8 @@ pub(super) fn install(
         #[weak]
         state,
         move |_| {
-            if !state.summary.is_mapped() {
-                state.refresh_space();
-            }
+            // A status-only read may have skipped the system drive.
+            state.refresh_space();
         }
     ));
     state.summary.connect_map(glib::clone!(
@@ -608,7 +622,7 @@ mod tests {
                 })
                 .unwrap();
                 let value = |row| {
-                    grid.child_at(1, row)
+                    grid.child_at(1, row + 1)
                         .and_downcast::<gtk::Label>()
                         .unwrap()
                         .text()
@@ -617,9 +631,37 @@ mod tests {
                 for row in 0..3 {
                     assert_ne!(value(row), "—");
                 }
-                assert!(summary(pane).contains(value(2).as_str()));
+                let check_drive = |location: &gio::File| {
+                    let snapshot = |file: &gio::File| {
+                        file.query_filesystem_info(
+                            "filesystem::type,filesystem::size",
+                            gio::Cancellable::NONE,
+                        )
+                        .unwrap()
+                    };
+                    let current = snapshot(location);
+                    let (expected, name) = if storage::memory_backed(&current) {
+                        (snapshot(&gio::File::for_path("/")), "System Drive")
+                    } else {
+                        (current, "Drive Storage")
+                    };
+                    assert_eq!(
+                        grid.child_at(0, 0)
+                            .and_downcast::<gtk::Label>()
+                            .unwrap()
+                            .text(),
+                        name
+                    );
+                    assert_eq!(
+                        value(0),
+                        glib::format_size(
+                            expected.attribute_uint64(gio::FILE_ATTRIBUTE_FILESYSTEM_SIZE)
+                        )
+                    );
+                };
+                check_drive(&gio::File::for_path(&folder));
                 let bar = grid
-                    .child_at(0, 3)
+                    .child_at(0, 4)
                     .and_downcast::<gtk::ProgressBar>()
                     .unwrap();
                 assert!(bar.is_mapped());
@@ -700,11 +742,7 @@ mod tests {
                     summary(pane),
                     format!("0 items, {}", free_space(Some(&space)))
                 );
-                assert_eq!(
-                    value(0),
-                    glib::format_size(space.attribute_uint64(gio::FILE_ATTRIBUTE_FILESYSTEM_SIZE))
-                );
-                assert!(summary(pane).contains(value(2).as_str()));
+                check_drive(&drive);
                 let before = SPACE_QUERIES.get();
                 pane.activate_action("win.refresh", None).unwrap();
                 wait_for(|| SPACE_QUERIES.get() > before);

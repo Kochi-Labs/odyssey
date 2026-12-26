@@ -1,6 +1,6 @@
 # Odyssey release qualification, second pass
 
-**Hold general release.** See [the previous measurements](implementation-status.md), [acceptance plan](superpowers/plans/2026-12-22-odyssey.md) and [remaining checks](release-checklist.md). The reference is an earlier build of Odyssey. No result in this report ranks another file manager.
+**Hold general release.** The [packaged commit](#packaged-commit-and-release-decision) passed the relative launch checks and failed mixed responsiveness. See [the previous measurements](implementation-status.md), [acceptance plan](superpowers/plans/2026-12-22-odyssey.md) and [remaining checks](release-checklist.md). The reference is an earlier build of Odyssey. No result in this report ranks another file manager.
 
 ## Reproducibility
 
@@ -145,3 +145,52 @@ The implementation now applies the allocator setting to video helpers as well as
 - [First paint measurements](benchmarks/2026-12-23-previews.csv) use one initial request and 30 new paths per format in an isolated profile. Each 2 MiB PDF contains ten pages drawing a shared RGB image. The video fixture is a two-second 720p MPEG-4 test pattern. The clock stops on the first GTK paint with an allocated, mapped picture. The earlier optimized build recorded p95 of 46.12 ms for the PDF thumbnail and 110.54 ms for the poster. On battery after the fix, p95 was 62.82 ms and 176.66 ms. These are different power and load conditions. They do not measure full-document browsing or an assortment of real-world codecs.
 - [Two one-minute retests with controls](benchmarks/2026-12-23-decoder-retest.csv) both passed. Standalone video presented 898 of 900 frames with p95 scrolling at 19.34 ms. The combined run presented 898 of 900 frames and completed 33 index rebuilds, 9,924 ZIPs and 6,003 terminal lines. Mixed p95 was 19.41 ms and the longest heartbeat gap was 62.06 ms. The scope consumed 111.49 CPU-seconds, reached 338.63 MiB and left zero processes behind.
 - Reproduce the media check in an isolated GTK session using the release all-feature test executable and `ODYSSEY_TEST_BWRAP=1 ODYSSEY_TEST_WORD=1 ODYSSEY_PREVIEW_BENCH=1 "$TEST_BINARY" inspect::rich:: --include-ignored --test-threads=1 --nocapture`. The latest terminal fixture uses the local Rust compiler. R7 used Python.
+
+## Packaged commit and release decision
+
+On December 23, an isolated archive of `b9b2311af8aaca7f681e531ebc8f964607ecd165` (tree `95a39786652514f4ca2d33e6a482ba67aa461d5e`) fixed the inputs while work continued in the shared checkout. The compiler, lockfile digest, host and original reference executable are listed under [Reproducibility](#reproducibility). The results below apply only to that archive.
+
+Formatting and strict workspace Clippy passed for the candidate, with Clippy run on both default and full profiles. Gettext validated 220 messages each in German, Spanish, French and Malayalam. The private KWin and D-Bus sessions ran `cargo test --offline --locked --workspace -- --include-ignored --test-threads=1` and the same command with `--all-features` before the separator. The harness reported 644 default and 663 full passes with the Bubblewrap, Word, terminal stress and preview benchmark switches enabled. Some tests guard other fixtures at runtime, so these counts alone cannot establish coverage on an installed desktop.
+
+The full profile includes the content index and terminal panel. Fedora 44 produced the following development artifacts. Staging checks covered diagnostics, desktop and AppStream validation, catalogs, matching executable code sections and declared VTE and SQLite dependencies. VTE remained unloaded at startup. The DEB executable matched the unstripped binary byte for byte. The DEB is a cross-build preview awaiting native validation.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Full executable, 8,683,776 bytes | `5ef4c2c786c0bd37d56d3e6f46f0283b651c45789986dc7ba2db88005dc1c171` |
+| `odyssey-0.1.0-1.fc44.x86_64.rpm` | `04903cf46914f6fc47f20d6b3382108c62a07b0cfd9c78a987c860609c04ae89` |
+| `odyssey_0.1.0-1_amd64.deb` | `537eaf375d0325f6f68b78cc663d2f16efbdf513df05e626dc7a5ed78d308373` |
+
+### Launch and navigation
+
+The [launch samples](benchmarks/2026-12-23-integrated-launch.csv) retain 35 incomplete observations from a series interrupted by a power-state change. Only the 40 rows marked `complete` enter these medians. Each size had ten alternating pairs on AC at the charge limit with the balanced profile and `balance_performance`. Both arms returned the expected file counts and recorded zero idle CPU ticks.
+
+| Files | Build | First populated paint, ms | Count, ms | Back, ms | CPU to count, ms | Settled CPU, ms | Peak and settled RSS, MiB |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,000 | Reference | 159.95 | 222.60 | 378.70 | 195 | 195 | 62.345 |
+| 1,000 | Full | 135.50 | 183.65 | 356.10 | 160 | 170 | 61.555 |
+| 100,000 | Reference | 103.40 | 136.20 | 347.15 | 155 | 160 | 63.70 |
+| 100,000 | Full | 96.80 | 134.95 | 327.65 | 145 | 155 | 63.41 |
+
+The original relative launch gates passed. The earlier 7.3% slowdown did not recur in this sample. Median time to count at 100k fell 0.92% and CPU to count fell 6.45%. These small differences on a shared machine do not establish a universal speedup. The separate 50 MiB RSS and 150 ms settled CPU goals remain unmet. The [shorter screens](benchmarks/2026-12-23-screening.md) used different builds and a different reference.
+
+### Mixed workloads failed the responsiveness gate
+
+The optimized test executable had SHA-256 `e821b2f7583b0825c7ce0cc9e0e825c7a2f5aaad595a230125761320e60c4f86`. Each 60-second run paced 200 page jumps across 100,000 entries. Mixed runs also rebuilt the index, decoded 720p video, produced terminal output and processed archives. Resource accounting includes fixture setup and descendants in the test scope.
+
+The [combined series](benchmarks/2026-12-23-integrated-mixed.csv) retains the first three pairs of an attempt that stopped on an incomplete workload in pair four. The collector lost that partial row, so the cause remains unknown. After a reporting change to retain incomplete workloads, the identical test executable completed ten pairs. The collector exited with status 1. Nine pairs passed. **Pair nine failed three limits.**
+
+| Pair nine measurement | Observed | Limit |
+| --- | ---: | ---: |
+| Mixed p95 input to paint | 60.525 ms | 50 ms |
+| Increase over idle p95 of 15.213 ms | 45.312 ms | 20 ms |
+| Longest GTK heartbeat gap | 104.464 ms | 100 ms |
+
+The [400 events from pair nine](benchmarks/2026-12-23-stall-events.csv) show 14 mixed latencies over 40 ms between 29.72 and 33.91 seconds. Event 107 took 101.306 ms. Median per-run p95 was 17.91 ms mixed and 18.15 ms idle. Those medians conceal the failed pair. The earlier R7 pass cannot clear this failure.
+
+Across completed mixed runs, peak charged memory reached 355.17 MiB against 512 MiB and CPU reached 112.95 CPU-seconds against 120. Peak main-process RSS was 83,508 KiB. Up to 20 proportional-memory reads per mixed run were missed. Cancellation took at most 10.687 ms and the last cooldown sample used at most 0.115 ms of CPU. The video workload missed 22 of 9,000 frames. No processes remained in the scopes.
+
+After this run, the test harness added per-event GTK thread CPU timing and preserved the original event number of the slowest paint. Eight collector tests and a short private desktop check of 400 events passed on a later checkout. This instrumentation leaves the production path and thresholds unchanged. The original events lack thread CPU samples, so the source of the stalls remains unresolved.
+
+### Outstanding qualification
+
+Reproduce the incomplete workload and the stall with the new timing data, isolate the contributing jobs and repeat all ten pairs after any fix. Repeat battery, stress, million-file, independent feature and Flatpak checks on the same final revision. R7 results give earlier coverage only. Complete the [desktop matrix](release-matrix.md), clean native installation, upgrade and rollback checks, accessibility and translation review, physical audio and sync tests, broader codec coverage and cross-device annotation conflict recovery. The [release checklist](release-checklist.md) remains open.

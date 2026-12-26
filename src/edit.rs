@@ -13,6 +13,7 @@ use futures_channel::mpsc;
 use futures_util::StreamExt;
 use gtk::{gio, glib, prelude::*};
 
+use crate::style::dialog as review;
 use crate::{Directory, context_menu::FileMenu, job_copy::CopyBatch, jobs::Jobs, undo::Batch};
 
 pub(super) fn valid_name(name: &str) -> bool {
@@ -146,10 +147,12 @@ async fn edit_name(
         .destroy_with_parent(true)
         .modal(true)
         .build();
-    dialog.add_button("Cancel", gtk::ResponseType::Cancel);
-    let copy = dialog.add_button("Save a copy", gtk::ResponseType::Apply);
+    let content = review::body(&dialog, 448);
+    review::button(&dialog, "Cancel", gtk::ResponseType::Cancel);
+    let copy = review::button(&dialog, "Save a copy", gtk::ResponseType::Apply);
     copy.set_visible(regular);
-    let accept = dialog.add_button(
+    let accept = review::button(
+        &dialog,
         if creating {
             "Create"
         } else if regular {
@@ -160,8 +163,6 @@ async fn edit_name(
         gtk::ResponseType::Accept,
     );
     dialog.set_default_response(gtk::ResponseType::Accept);
-    let content = dialog.content_area();
-    content.set_spacing(10);
     accept.add_css_class("suggested-action");
     let heading = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     let icon = gtk::Image::builder()
@@ -185,15 +186,14 @@ async fn edit_name(
     title.add_css_class("title-3");
     heading.append(&title);
     content.append(&heading);
-    for margin in ["margin-top", "margin-start", "margin-end", "margin-bottom"] {
-        content.set_property(margin, 16);
-    }
+    let prompt = if creating { "Folder name" } else { "New name" };
     let entry = gtk::Entry::builder()
-        .width_chars(38)
         .activates_default(true)
-        .placeholder_text(if creating { "Folder name" } else { "New name" })
+        .placeholder_text(prompt)
         .build();
+    crate::accessibility::set_label(entry.upcast_ref(), prompt);
     let suffix = gtk::CheckButton::with_mnemonic("Change only the _extension");
+    review::wrap_check(&suffix);
     suffix.set_visible(regular);
     let preview = gtk::Label::builder()
         .xalign(0.)
@@ -321,6 +321,7 @@ async fn edit_name(
         } else {
             format!("Could not save the name: {error}")
         });
+        crate::accessibility::describe(entry.upcast_ref(), &preview);
         entry.grab_focus();
     }
 }

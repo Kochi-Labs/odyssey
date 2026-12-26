@@ -33,7 +33,11 @@ pub(super) fn run(binary: &OsString, battery: bool) -> Result<ExitCode> {
     fs::File::create_new(folder.join(".hidden"))?;
 
     let launch = |stress: bool| -> Result<Value> {
+        // TMPDIR selects a volume with a million free inodes for the
+        // fixture above. The private Wayland socket needs a short runtime
+        // directory even when the evidence volume is deeply nested.
         let output = Command::new(&smoke)
+            .env_remove("TMPDIR")
             .args([
                 "--ready-desktop",
                 "--files",

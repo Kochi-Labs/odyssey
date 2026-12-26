@@ -99,10 +99,14 @@ impl Review {
     }
 
     pub(crate) fn check_move(&self) -> io::Result<()> {
-        self.cross_drive
+        let item = self
+            .cross_drive
             .as_ref()
-            .ok_or(io::ErrorKind::InvalidInput)?
-            .check(self)
+            .ok_or(io::ErrorKind::InvalidInput)?;
+        // A stale READY review must not offer Keep Both once cleanup has
+        // started, even when both root inodes still match.
+        let _claim = self.handle.claim_revision(&item.revision)?;
+        item.check(self)
     }
 }
 
@@ -221,6 +225,7 @@ mod tests {
         pending.cleaning()?;
         pending.record.release()?;
         drop(pending);
+        assert!(previous.check_move().is_err());
         assert!(previous.keep_both().is_err());
         assert!(!journal.finish());
         let first = load_at(&state)?.pop().unwrap();
@@ -230,11 +235,16 @@ mod tests {
         fs::rename(&target, base.join("parked"))?;
         fs::write(&target, b"replacement")?;
         assert!(second.check_move().is_err());
+        fs::rename(&target, base.join("replacement"))?;
+        fs::rename(base.join("parked"), &target)?;
+        second.check_move()?;
         first.discard()?;
+        assert!(second.check_move().is_err());
         assert!(second.discard().is_err());
         assert!(load_at(&state)?.is_empty());
         assert_eq!(fs::read(source)?, b"original");
-        assert_eq!(fs::read(target)?, b"replacement");
+        assert_eq!(fs::read(target)?, b"copy");
+        assert_eq!(fs::read(base.join("replacement"))?, b"replacement");
         Ok(())
     }
 
@@ -268,7 +278,7 @@ mod tests {
             (out.path(), source.file_name().unwrap()),
             &std::sync::atomic::AtomicBool::new(false),
             &mut |_, _| panic!("unexpected copy progress"),
-            Request::Move(&mut undo::Batch::default(), &mut journal),
+            Request::Move(None, &mut undo::Batch::default(), &mut journal),
         );
         assert!(result.is_err());
         assert_eq!(fs::read(&source).unwrap(), b"original");

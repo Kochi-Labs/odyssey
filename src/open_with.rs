@@ -127,6 +127,7 @@ async fn download(
         Some("Cancel"),
     );
     chooser.set_modal(true);
+    crate::style::dialog::folders_only(&chooser);
     let answer = chooser.run_future().await;
     let destination = chooser.file().filter(|f| f.is_native());
     chooser.destroy();

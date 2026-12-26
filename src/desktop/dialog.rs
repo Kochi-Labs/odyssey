@@ -113,8 +113,20 @@ fn label(text: &str) -> gtk::Label {
         .label(text)
         .xalign(0.)
         .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
         .max_width_chars(55)
         .build()
+}
+
+// Keep the default button labels (and their accessibility relations) while
+// allowing them to reflow at larger font sizes on narrow displays.
+fn wrap_caption(button: &impl IsA<gtk::Widget>) {
+    if let Some(label) = std::iter::successors(button.first_child(), |w| w.next_sibling())
+        .find_map(|child| child.downcast::<gtk::Label>().ok())
+    {
+        label.set_wrap(true);
+        label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+    }
 }
 
 fn row(
@@ -126,6 +138,7 @@ fn row(
     let info = label("Checking desktop settings…");
     area.append(&info);
     let button = gtk::Button::with_label(enable);
+    wrap_caption(&button);
     button.set_halign(gtk::Align::Start);
     area.append(&button);
     area.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
@@ -150,6 +163,7 @@ fn row(
                     } else {
                         enable
                     });
+                    wrap_caption(&button);
                     button.set_sensitive(target.is_some());
                 }
                 Err(error) => {
@@ -171,12 +185,21 @@ pub(crate) fn show(parent: &gtk::Window) {
         .modal(true)
         .default_width(460)
         .build();
-    let area = dialog.content_area();
+    // Service details and errors arrive asynchronously. Allow the content
+    // to scroll while the dialog's Close action stays visible.
+    let area = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    let scroll = gtk::ScrolledWindow::builder()
+        .child(&area)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_height(true)
+        .max_content_height(410)
+        .vexpand(true)
+        .build();
+    dialog.content_area().append(&scroll);
     area.set_margin_start(18);
     area.set_margin_end(18);
     area.set_margin_top(18);
     area.set_margin_bottom(18);
-    area.set_spacing(10);
     if Path::new("/.flatpak-info").exists() {
         area.append(&label(FLATPAK_NOTE));
     } else {
@@ -202,6 +225,7 @@ pub(crate) fn show(parent: &gtk::Window) {
     }
 
     let notify = gtk::CheckButton::with_label("Notify me about background file operations");
+    wrap_caption(&notify);
     notify.set_active(notifications_enabled());
     area.append(&notify);
     let message = label("Your desktop’s notification settings still apply.");

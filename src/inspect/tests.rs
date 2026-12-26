@@ -41,7 +41,7 @@ fn properties_describe_the_link_and_preview_never_follows_it() {
 }
 
 #[test]
-fn preview_rejects_invalid_text_large_images_and_cancelled_reads() {
+fn preview_scales_large_local_pngs_and_rejects_invalid_text_and_cancelled_reads() {
     let root = glib::mkdtemp(std::env::temp_dir().join("odyssey-preview-XXXXXX")).unwrap();
     let path = root.join("preview");
     let request = gio::Cancellable::new();
@@ -71,7 +71,10 @@ fn preview_rejects_invalid_text_large_images_and_cancelled_reads() {
     image(3000, 3000, "png");
     let thumb = thumbnail().unwrap();
     assert_eq!((thumb.width(), thumb.height()), (128, 128));
-    assert!(matches!(read(), Err(e) if e.to_string().contains("pixels")));
+    assert!(
+        matches!(read(), Ok(Content::ScaledImage(t)) if (t.width(), t.height()) == (1280, 1280))
+    );
+    assert!(preview::remote(&gio::File::for_path(&path), &request, false).is_err());
     fs::File::create(&path)
         .unwrap()
         .set_len(8 * 1024 * 1024 + 1)
@@ -221,7 +224,7 @@ fn local_document_cache_is_used_in_icons_and_identified_as_a_thumbnail() {
 }
 
 #[test]
-fn phone_photo_thumbnail_preserves_full_and_remote_preview_limits() {
+fn phone_photo_has_an_oriented_scaled_preview_and_preserves_remote_limits() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("phone.jpg");
     let pixels = Pixbuf::new(Colorspace::Rgb, false, 8, 4032, 3024).unwrap();
@@ -232,7 +235,13 @@ fn phone_photo_thumbnail_preserves_full_and_remote_preview_limits() {
     data.splice(2..2, exif.iter().copied());
     fs::write(&path, data).unwrap();
     let request = gio::Cancellable::new();
-    assert!(preview::read(&path, &request).is_err());
+    let scaled = || {
+        assert!(
+            matches!(preview::read(&path, &request), Ok(Content::ScaledImage(t)) if (t.width(), t.height()) == (960, 1280))
+        );
+        assert!(preview::remote(&gio::File::for_path(&path), &request, false).is_err());
+    };
+    scaled();
     let image = preview::thumbnail(&path, &request).unwrap();
     assert_eq!((image.width(), image.height()), (96, 128));
     let info = gio::FileInfo::new();
@@ -245,6 +254,16 @@ fn phone_photo_thumbnail_preserves_full_and_remote_preview_limits() {
         .unwrap()
         .set_len(9 << 20)
         .unwrap();
-    assert!(preview::read(&path, &request).is_err());
+    scaled();
     assert_eq!(preview::thumbnail(&path, &request).unwrap().width(), 96);
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_len((32 << 20) + 1)
+        .unwrap();
+    assert!(
+        matches!(preview::read(&path, &request), Err(e) if e.kind() == std::io::ErrorKind::FileTooLarge)
+    );
+    assert!(preview::thumbnail(&path, &request).is_err());
 }
