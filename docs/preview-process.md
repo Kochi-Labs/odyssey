@@ -34,3 +34,9 @@ Use the [desktop worksheet](release-matrix.md) to collect both logins. The full 
 ## Respond to problems
 
 At launch, redownload and verify the published bytes from a clean machine. Check reports after 24 hours, 72 hours and one week. Triage possible data loss or unexpected execution immediately. Pause distribution, mark affected builds, ask users to stop writes and preserve backups and metadata. Follow the [private reporting policy](../SECURITY.md) for sensitive cases. Restore the previous verified package and a compatible snapshot in a test account before recommending recovery. For the first preview, return to the existing system file manager. Ship a corrected version under a new tag. Never silently replace published files.
+
+## Review sustained load
+
+Run the optimized bench-workflows example and the all-feature test binary from the same commit. Use an isolated desktop with working AT-SPI, record the power source and keep the existing CPU, memory and latency limits. Preserve standard output and errors alongside the new JSONL file. With `ODYSSEY_BENCH_SCOPE=1`, the terminal and mixed workloads report the Rust compiler cost separately as `producer compiler scope`. Each session still runs its own copy of the producer. The measured group includes the app, the producer, the decoder, other helpers and charged file pages.
+
+Before alpha.2 the compiler ran inside every loaded terminal arm. Comparisons across that change must distinguish compiler preparation from the workload. Retain failed runs, check each runner exit status, and investigate any resource limit breach even when the next run passes. A direct invocation of the ignored test without the example still builds its own fixture.

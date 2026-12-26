@@ -1,11 +1,14 @@
 //! Alternate private GTK test processes. Keep each raw event series so a
 //! missing frame, skipped fixture or incomplete child cannot pass as a win.
+#[path = "../src/tests/fixture_build.rs"]
+mod fixture_build;
+
 use serde_json::{Value, json};
 use std::{
     env, fs,
     io::{self, Write},
-    path::PathBuf,
-    process::{Command, ExitCode},
+    path::{Path, PathBuf},
+    process::ExitCode,
 };
 
 const TEST: &str = "search::index::tests::browse_during_index_build";
@@ -159,6 +162,22 @@ fn scope_report(stderr: &str) -> Result<Value> {
     Ok(report)
 }
 
+// Keep compilation out of every arm. The directory lives for the entire
+// run, while each private session gets its own copy of the executable.
+fn prepare_producer(wrapper: Option<&Path>) -> Result<tempfile::TempDir> {
+    let dir = tempfile::tempdir()?;
+    let output = fixture_build::compiler(&dir.path().join("producer"), wrapper).output()?;
+    if !output.status.success() {
+        io::stderr().write_all(&output.stderr)?;
+        return Err(format!("producer compilation failed with {}", output.status).into());
+    }
+    if wrapper.is_some() {
+        let metrics = scope_report(std::str::from_utf8(&output.stderr)?)?;
+        println!("producer compiler scope {metrics}");
+    }
+    Ok(dir)
+}
+
 fn main() -> Result<ExitCode> {
     let mut args = env::args_os().skip(1);
     let bin = PathBuf::from(
@@ -193,6 +212,11 @@ fn main() -> Result<ExitCode> {
         gtk::glib::compute_checksum_for_data(gtk::glib::ChecksumType::Sha256, &fs::read(&bin)?)
             .ok_or("missing binary digest")?;
     let mut log = fs::File::create_new(destination)?;
+    let wrapper =
+        scope.then(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/measure-scope.sh"));
+    let producer = matches!(workload.as_deref(), Some("mixed" | "terminal"))
+        .then(|| prepare_producer(wrapper.as_deref()))
+        .transpose()?;
     let mut failed = false;
     for pair in 1..=pairs {
         let mut p95 = [0; 2];
@@ -204,15 +228,14 @@ fn main() -> Result<ExitCode> {
                 "idle"
             };
             let profile = tempfile::tempdir()?;
-            let mut command = if scope {
-                let mut c = Command::new(
-                    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scripts/measure-scope.sh"),
+            let mut command = fixture_build::command(&bin, wrapper.as_deref());
+            command.env_remove("ODYSSEY_BENCH_PRODUCER");
+            if index && let Some(dir) = &producer {
+                command.env(
+                    "ODYSSEY_BENCH_PRODUCER",
+                    dir.path().join("producer").canonicalize()?,
                 );
-                c.arg(&bin);
-                c
-            } else {
-                Command::new(&bin)
-            };
+            }
             command.env_remove("ODYSSEY_MIXED_SECONDS");
             if workload.is_some() {
                 command.env("ODYSSEY_MIXED_SECONDS", seconds.to_string());

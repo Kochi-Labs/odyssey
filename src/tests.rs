@@ -1,3 +1,4 @@
+mod fixture_build;
 pub(crate) mod scroll;
 mod transfer_failures;
 
@@ -5,23 +6,9 @@ use std::path::Path;
 
 use super::*;
 
-// Compile only for the tests that need a real executable. The private
-// terminal benchmark changes HOME, so use Cargo's sibling compiler when
-// available instead of asking a toolchain proxy to read the new profile.
 pub(crate) fn compile_fixture(program: &Path) {
-    let compiler = Path::new(env!("CARGO")).with_file_name("rustc");
-    let rustc = if compiler.is_file() {
-        compiler.as_path()
-    } else {
-        Path::new("rustc")
-    };
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/tests/fixture_process.rs");
     assert!(
-        std::process::Command::new(rustc)
-            .arg("--edition=2024")
-            .arg(source)
-            .arg("-o")
-            .arg(program)
+        fixture_build::compiler(program, None)
             .status()
             .unwrap()
             .success()

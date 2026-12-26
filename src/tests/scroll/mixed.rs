@@ -38,13 +38,40 @@ pub(crate) fn run(mode: &str, seconds: u64, build: Build) {
             fixture(home, &folder, seconds, enabled("video"));
             #[cfg(feature = "terminal-panel")]
             if enabled("terminal") {
-                crate::tests::compile_fixture(&home.join("producer"));
+                let prepared = std::env::var_os("ODYSSEY_BENCH_PRODUCER");
+                install_producer(home, prepared.as_deref().map(Path::new));
             }
             browse_for(&folder, true, 200, Duration::from_secs(seconds), || {
                 start(home, mode, seconds, build)
             });
         },
     );
+}
+
+#[cfg(feature = "terminal-panel")]
+fn install_producer(home: &Path, prepared: Option<&Path>) {
+    let program = home.join("producer");
+    if let Some(source) = prepared {
+        fs::copy(source, program).expect("install prepared terminal producer");
+    } else {
+        // The ignored GTK test can also run without bench-workflows.
+        crate::tests::compile_fixture(&program);
+    }
+}
+
+#[cfg(feature = "terminal-panel")]
+#[test]
+fn prepared_producer_is_private_to_each_arm() {
+    let fixture = tempfile::tempdir().unwrap();
+    let source = fixture.path().join("prepared");
+    fs::write(&source, b"prepared fixture").unwrap();
+    for _ in 0..2 {
+        let home = tempfile::tempdir().unwrap();
+        install_producer(home.path(), Some(&source));
+        let program = home.path().join("producer");
+        assert_eq!(fs::read(&program).unwrap(), b"prepared fixture");
+        fs::write(program, b"changed by arm").unwrap();
+    }
 }
 
 fn fixture(home: &Path, folder: &Path, seconds: u64, video: bool) {

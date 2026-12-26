@@ -59,7 +59,7 @@ pub(super) fn stream(
         "-frames:v",
         &FRAMES.to_string(),
         "-vf",
-        "fps=15:start_time=0,scale=640:360:force_original_aspect_ratio=decrease,pad=640:360:(ow-iw)/2:(oh-ih)/2",
+        "fps=15:start_time=0,scale=640:360:force_original_aspect_ratio=decrease:flags=area,pad=640:360:(ow-iw)/2:(oh-ih)/2",
         "-threads",
         "1",
         "-pix_fmt",
@@ -275,6 +275,7 @@ impl Player {
                     changed,
                     async move {
                         let picture = gtk::Picture::new();
+                        let mut displayed = None;
                         while let Some((tick, frame, audible)) = rx.next().await {
                             if stop.is_cancelled()
                                 || player.selection.is_cancelled()
@@ -286,11 +287,19 @@ impl Player {
                             if picture.parent().is_none() {
                                 player.display.set_child(Some(&picture));
                             }
-                            let label = if audible { &playing } else { &muted };
-                            picture.set_alternative_text(Some(label));
                             picture.set_paintable(Some(&texture(frame)));
                             resume.set(tick);
                             let seconds = tick / FPS;
+                            // Deliver every frame, but avoid formatting and notifying GTK
+                            // for the same timestamp and playback state 15 times a second.
+                            if displayed == Some((seconds, audible)) {
+                                continue;
+                            }
+                            let label = if audible { &playing } else { &muted };
+                            if displayed.is_none_or(|(_, sound)| sound != audible) {
+                                picture.set_alternative_text(Some(label));
+                            }
+                            displayed = Some((seconds, audible));
                             player.position.set(seconds);
                             player.status.set_label(&format!(
                                 "{label} {}:{:02}",

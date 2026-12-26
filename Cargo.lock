@@ -890,7 +890,7 @@ dependencies = [
 
 [[package]]
 name = "odyssey"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "crc32fast",
  "flate2",

@@ -1,4 +1,4 @@
-# Odyssey 0.1.0-alpha.1
+# Odyssey 0.1.0-alpha.2
 
 **Local review build · Hold public distribution.** Intended test environment is Fedora 44 x86-64 with KDE Plasma on Wayland. Use a disposable account and copies of test files. Keep your regular file manager and folder defaults. This build has no stable support commitment.
 
@@ -22,7 +22,7 @@ The sidebar shows drive usage. Selection totals and navigation controls load whe
 
 ## Installation and removal rehearsal
 
-Use a clean disposable Fedora virtual machine. Snapshot it before installing. Verify the reviewed RPM digest through a trusted channel and inspect the dependency transaction before approving it. Install only the reviewed local RPM with Fedora's package manager. Confirm `odyssey --version` returns `Odyssey 0.1.0-alpha.1`. Check `odyssey --diagnostics`, then launch the app from the desktop. Repeat after signing out and back in.
+Use a clean disposable Fedora virtual machine. Snapshot it before installing. Verify the reviewed RPM digest through a trusted channel and inspect the dependency transaction before approving it. Install only the reviewed local RPM with Fedora's package manager. Confirm `odyssey --version` returns `Odyssey 0.1.0-alpha.2`. Check `odyssey --diagnostics`, then launch the app from the desktop. Repeat after signing out and back in.
 
 Before removal, finish all transfers and close the app. If you opted in to folder handling, choose **Restore Previous Default** under Desktop Integration and verify your previous file manager opens folders. Preserve any edits and recovery records outside the test profile. Review the removal transaction for `sudo dnf remove odyssey`. Restore the VM snapshot to revert the entire rehearsal. Never downgrade over newer application data. There is no previous public version.
 
