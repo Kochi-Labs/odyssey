@@ -36,11 +36,11 @@ Use only disposable writable filesystem roots. The test creates temporary subdir
 
 ```sh
 mkdir -p target/tmp
-TMPDIR="$PWD/target/tmp" ODYSSEY_TEST_MOVE_VOLUME=/dev/shm ODYSSEY_TEST_MOVE_LARGE=1 \
+TMPDIR="$PWD/target/tmp" ODYSSEY_TEST_MOVE_VOLUME=/dev/shm ODYSSEY_TEST_MOVE_TRIALS=20 ODYSSEY_TEST_MOVE_LARGE=1 \
 cargo test --locked --bin odyssey transfer::tests::interruption::exdev_partial_cleanup_is_review_only -- --exact --ignored --test-threads=1
 ```
 
-The two roots must be on distinct filesystems. The normal cross-filesystem fixture interrupts after 1 and 3 removals out of 4, in both directions. The opt-in large run adds an interruption halfway through 10,004 entries in each direction. Set the second root to another disposable test volume to check other filesystem pairs. Run the separate nested-mount test with `ODYSSEY_TEST_BWRAP=1` where unprivileged Bubblewrap is available. Track VM power loss, spare hardware, network interruptions, restored backups and the 72-hour soak separately.
+The two roots must be on distinct filesystems. Each seed tests staging, publication, 1 and 3 removals out of 4, and a replaced destination before removal. With 20 seeds and both directions this gives 200 stops. The large run adds two more halfway through 10,004 entries. Set the second root to a disposable ext4 volume for Btrfs/ext4 coverage. Run the separate nested-mount test with `ODYSSEY_TEST_BWRAP=1` where unprivileged Bubblewrap is available. Track VM power loss, spare hardware, network interruptions, restored backups and the 72-hour soak separately.
 
 For human review use the [desktop and Orca pilot](quality-gate.md#desktop-and-orca-pilot) before collecting signed results.
 

@@ -21,6 +21,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 type Desktop = (&'static str, &'static str, &'static str);
 const USAGE: &str = "Usage: desktop-release start|check REPORTS BINARY [MANIFEST TARGET ARTIFACT]
        desktop-release verify-payload TARGET BINARY
+       desktop-release verify-packages DIRECTORY MANIFEST
        desktop-release verify|verify-six REPORTS BINARY
        desktop-release verify-matrix REPORTS MANIFEST";
 const APP: &str = "io.github.kochi_labs.Odyssey";
@@ -440,6 +441,11 @@ fn cli() -> Result<()> {
             let target = folder.to_str().ok_or(USAGE)?;
             let hash = payload::verify(target, Path::new(binary))?;
             println!("Verified {target} desktop payload SHA-256 {hash}");
+            Ok(())
+        }
+        Some("verify-packages") if extra.is_empty() => {
+            matrix::Matrix::read(Path::new(binary))?.verify_packages(folder)?;
+            println!("All package bytes match the declared release claims.");
             Ok(())
         }
         Some("verify-matrix") if extra.is_empty() => {

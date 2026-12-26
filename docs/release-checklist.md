@@ -1,6 +1,6 @@
 # Release decision
 
-Follow the [stable 1.0 implementation plan](stable-1.0.md) and record the evidence in the [work tracker](stable-1.0.csv).
+Follow the [stable 1.0 implementation plan](stable-1.0.md), record results in the [work tracker](stable-1.0.csv) and use the [private kit procedure](stable-build.md) before promotion.
 
 **Hold general release.** The [earlier qualification report](qualification-2026-12-22.md) records development results. Check each item against a single release revision before publishing. Use disposable accounts and test files.
 

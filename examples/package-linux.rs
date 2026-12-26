@@ -1,4 +1,6 @@
 //! Build locally on the distribution and architecture intended for release.
+#[path = "package-linux/extra.rs"]
+mod extra;
 use gtk::glib;
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 use std::{
@@ -11,7 +13,7 @@ use std::{
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const APP: &str = "io.github.kochi_labs.Odyssey";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-const USAGE: &str = "Usage: package-linux deb|rpm|flatpak [output-directory]";
+const USAGE: &str = "Usage: package-linux deb|rpm|flatpak|arch|appimage [output-directory]";
 
 fn run(command: &mut Command) -> Result<()> {
     let status = command.status()?;
@@ -170,7 +172,7 @@ impl Build<'_> {
             .arg(binary)
             .arg("--destdir")
             .arg(dest);
-        let installed = if target == "flatpak" {
+        let installed = if matches!(target, "flatpak" | "appimage") {
             installer.arg("--flatpak");
             dest.join("bin/odyssey")
         } else {
@@ -360,10 +362,11 @@ fn package(format: &str, output: PathBuf, full: bool) -> Result<()> {
         epoch,
         full,
     };
-    if format == "flatpak" {
-        build.flatpak()?;
-    } else {
-        build_native(&build, format)?;
+    match format {
+        "flatpak" => build.flatpak()?,
+        "arch" => build.arch()?,
+        "appimage" => build.appimage()?,
+        _ => build_native(&build, format)?,
     }
     publish(staged.path(), &output)
 }
@@ -378,6 +381,15 @@ fn build_native(build: &Build<'_>, format: &str) -> Result<()> {
             "debian-deb"
         },
     )?;
+    add_license(&root)?;
+    if format == "rpm" {
+        build.rpm(&root)
+    } else {
+        build.deb(&root)
+    }
+}
+
+fn add_license(root: &Path) -> Result<()> {
     let docs = root.join("usr/share/doc/odyssey");
     fs::create_dir_all(&docs)?;
     let license = docs.join("copyright");
@@ -386,11 +398,7 @@ fn build_native(build: &Build<'_>, format: &str) -> Result<()> {
         &license,
     )?;
     fs::set_permissions(license, fs::Permissions::from_mode(0o644))?;
-    if format == "rpm" {
-        build.rpm(&root)
-    } else {
-        build.deb(&root)
-    }
+    Ok(())
 }
 
 fn main() -> ExitCode {
@@ -401,7 +409,7 @@ fn main() -> ExitCode {
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("target/packages"));
-    let Some(format @ ("rpm" | "deb" | "flatpak")) = format
+    let Some(format @ ("rpm" | "deb" | "flatpak" | "arch" | "appimage")) = format
         .as_deref()
         .and_then(|v| v.to_str())
         .filter(|_| args.next().is_none())
@@ -411,8 +419,8 @@ fn main() -> ExitCode {
     };
     let full = match env::var("ODYSSEY_PACKAGE_PROFILE").as_deref() {
         Ok("default" | "") | Err(env::VarError::NotPresent) => false,
-        Ok("full") if format == "flatpak" => {
-            eprintln!("The full native profile needs a separately qualified Flatpak runtime.");
+        Ok("full") if matches!(format, "flatpak" | "appimage") => {
+            eprintln!("The full native profile needs a separately qualified {format} runtime.");
             return ExitCode::from(2);
         }
         Ok("full") => true,
@@ -444,7 +452,13 @@ mod tests {
 
     #[test]
     fn packages_never_overwrite_existing_outputs() -> Result<()> {
-        for name in ["odyssey.deb", "x86_64/odyssey.rpm", "odyssey.flatpak"] {
+        for name in [
+            "odyssey.deb",
+            "x86_64/odyssey.rpm",
+            "odyssey.flatpak",
+            "odyssey.pkg.tar.zst",
+            "odyssey.AppImage",
+        ] {
             let output = tempfile::tempdir()?;
             let staged = tempfile::tempdir_in(output.path())?;
             let source = staged.path().join(name);

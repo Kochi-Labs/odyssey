@@ -45,6 +45,8 @@ For a system package, run `odyssey --restore-desktop` as each user who enabled i
 
 ## Build Linux packages
 
+See [Arch and AppImage packaging](packaging.md) and [private stable release verification](stable-build.md). Keep artifacts private until the [release decision](release-checklist.md).
+
 Native package builds use the default feature set unless you set `ODYSSEY_PACKAGE_PROFILE=full`. For example, `ODYSSEY_PACKAGE_PROFILE=full scripts/package-linux.sh rpm` enables SQLite and the GTK4 VTE terminal. Install the matching runtime libraries on the target. Check `odyssey --diagnostics` to see what was compiled. The Flatpak script supports the default profile only. See the [qualification report](qualification-2026-12-22.md) for measured workloads and remaining release gates.
 
 Native prerelease versions use a tilde before the preview identifier. Preview Flatpaks use the beta branch. Both packaging entry points refuse to replace existing artifacts. Give each profile a fresh output directory. See the [Fedora preview rehearsal](preview-process.md) for preparing and checking a local review kit.
@@ -71,6 +73,10 @@ cargo run --locked --example desktop-release -- check ~/desktop-results ~/.local
 The check validates the effective folder handler and the executables handling D-Bus requests. It also requires a tester to confirm real browser downloads, transfers with the desktop’s file manager, notifications, removable storage, accessibility and restoration. Use test files only. Collect the four completed JSON reports together and run `cargo run --locked --example desktop-release -- verify ~/desktop-results ~/.local/bin/odyssey`. Missing checks or a different executable fail verification.
 
 ## Development checks
+
+Run `scripts/test-profile.sh` once per profile with `default`, `content-index`, `terminal-panel` and `full`. Each invocation runs the workspace, explicit examples and strict Clippy. The GUI tests need Xvfb, xauth and dbus-run-session. On a provisioned test host, set `ODYSSEY_TEST_SQUASHFS=1` for the SquashFS round trip and use the native preview settings below. Environment-dependent tests can return early. Check the fixtures separately before qualifying a build.
+
+For a private candidate, run `scripts/test-candidate.sh OLD_INSTALLER OLD_BINARY` with frozen copies from the previous build on a provisioned host. It checks headless diagnostics, installer rollback and eight named mount and preview fixtures. Keep native namespaces enabled. A skipped or missing fixture fails this step. Run the network, desktop, performance and package checks separately. Do not rebuild a profile while its GTK tests are running. They launch private child processes from the same test executable.
 
 Run the directory tests without a graphical desktop or GTK development packages.
 
