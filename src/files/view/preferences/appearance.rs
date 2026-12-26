@@ -45,6 +45,7 @@ impl Appearance {
             ("v3" | "v4", Some("system")) => Scheme::System,
             ("v2" | "v3" | "v4", Some("light")) => Scheme::Light,
             ("v2" | "v3" | "v4", Some("dark")) => Scheme::Dark,
+            ("v3" | "v4", Some("burgundy")) => Scheme::Burgundy,
             _ => return None,
         };
         let mut settings = Self {
@@ -71,23 +72,24 @@ impl Appearance {
 
     fn encode(self) -> String {
         // Preserve the old format whenever its fields are sufficient.
-        if self.flags >= 16 || self.palette != Palette::default() || self.folder != 0 {
-            let scheme = match self.scheme {
-                Scheme::System => "system",
-                Scheme::Light => "light",
-                Scheme::Dark => "dark",
-            };
-            let version = if self.flags >= 64 { "v4" } else { "v3" };
-            return format!(
-                "{version} {} {} {} {} {}",
-                self.flags, scheme, self.palette.accent, self.palette.background, self.folder
-            );
+        let scheme = match self.scheme {
+            Scheme::System => "system",
+            Scheme::Light => "light",
+            Scheme::Dark => "dark",
+            Scheme::Burgundy => "burgundy",
+        };
+        if self.flags < 16 && self.palette == Palette::default() && self.folder == 0 {
+            match self.scheme {
+                Scheme::System => return format!("v1 {}", self.flags),
+                Scheme::Light | Scheme::Dark => return format!("v2 {} {scheme}", self.flags),
+                Scheme::Burgundy => (),
+            }
         }
-        match self.scheme {
-            Scheme::System => format!("v1 {}", self.flags),
-            Scheme::Light => format!("v2 {} light", self.flags),
-            Scheme::Dark => format!("v2 {} dark", self.flags),
-        }
+        let version = if self.flags >= 64 { "v4" } else { "v3" };
+        format!(
+            "{version} {} {} {} {} {}",
+            self.flags, scheme, self.palette.accent, self.palette.background, self.folder
+        )
     }
 
     fn apply(self, window: &gtk::ApplicationWindow) {
@@ -296,7 +298,12 @@ fn invalid_and_future_appearance_settings_fall_back() {
                 ..Appearance::default()
             })
         );
-        for scheme in [Scheme::System, Scheme::Light, Scheme::Dark] {
+        for scheme in [
+            Scheme::System,
+            Scheme::Light,
+            Scheme::Dark,
+            Scheme::Burgundy,
+        ] {
             let settings = Appearance {
                 flags,
                 scheme,
@@ -309,6 +316,7 @@ fn invalid_and_future_appearance_settings_fall_back() {
         "",
         "v2 1",
         "v2 1 other",
+        "v2 1 burgundy",
         "v2 1 dark extra",
         "v2 16 dark",
         "v1 16",
@@ -316,12 +324,12 @@ fn invalid_and_future_appearance_settings_fall_back() {
         "v1 3 extra",
         "v3 64 system 0 0 0",
         "v4 256 light 0 0 0",
-        "v4 64 system 9 0 0",
+        "v4 64 system 10 0 0",
         "v4 128 system 0 0 0 extra",
         "v3 0 night 0 0 0",
-        "v3 0 system 9 0 0",
+        "v3 0 system 10 0 0",
         "v3 0 light 0 7 0",
-        "v3 0 dark 0 0 9",
+        "v3 0 dark 0 0 10",
         "v3 0 dark 0 0",
         "v3 0 dark 0 0 0 extra",
     ] {
@@ -338,6 +346,8 @@ fn palette_and_new_flags_round_trip_independently() {
         };
         assert_eq!(Appearance::parse(&value.encode()), Some(value));
     }
+    let burgundy = Appearance::parse("v4 224 burgundy 9 6 9").unwrap();
+    assert_eq!(burgundy.encode(), "v4 224 burgundy 9 6 9");
     assert_eq!(style::ACCENTS.len(), folder_style::COLORS.len());
     for (index, _) in style::ACCENTS.iter().enumerate() {
         for (background, _) in style::BACKGROUNDS.iter().enumerate() {
@@ -393,6 +403,15 @@ fn presets_only_change_saved_colors_after_apply() {
                 dialog
             };
             let path = config().join("appearance");
+            let scheme = |dialog: &gtk::Dialog| {
+                find(dialog.upcast_ref(), &|picker: &gtk::DropDown| {
+                    picker
+                        .selected_item()
+                        .and_downcast::<gtk::StringObject>()
+                        .is_some_and(|v| v.string() == "System")
+                })
+                .unwrap()
+            };
             for response in [gtk::ResponseType::Cancel, gtk::ResponseType::Accept] {
                 let editor = open_editor();
                 let preset = find(editor.upcast_ref(), &|label: &gtk::Label| {
@@ -409,6 +428,10 @@ fn presets_only_change_saved_colors_after_apply() {
                 })
                 .unwrap();
                 toggle.set_active(true);
+                // Scheme changes should preserve the custom Lagoon colors.
+                let picker = scheme(&editor);
+                picker.set_selected(3);
+                picker.set_selected(0);
                 let sample = find(editor.upcast_ref(), &|l: &gtk::Label| {
                     l.has_css_class("od-preview-name")
                 })
@@ -435,6 +458,17 @@ fn presets_only_change_saved_colors_after_apply() {
                 assert_eq!(Appearance::current(window).encode(), saved.trim());
                 assert!(window.has_css_class("od-reduce-motion"));
                 assert!(window.has_css_class("od-bold"));
+            }
+            let theme = open_editor();
+            theme.response(gtk::ResponseType::Other(1));
+            scheme(&theme).set_selected(3);
+            assert_eq!(Appearance::current(&second).encode(), saved.trim());
+            theme.response(gtk::ResponseType::Accept);
+            wait_for(|| !theme.is_visible());
+            let saved = read_setting(&path).unwrap();
+            assert_eq!(saved.trim(), "v3 0 burgundy 9 0 9");
+            for window in [&first, &second] {
+                assert_eq!(Appearance::current(window).encode(), saved.trim());
             }
             let reset = open_editor();
             reset.response(gtk::ResponseType::Other(1));

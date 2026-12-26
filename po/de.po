@@ -1546,3 +1546,9 @@ msgstr "_Hintergrund"
 
 msgid "_Color scheme"
 msgstr "_Farbschema"
+
+msgid "Burgundy Lightning"
+msgstr "Burgunderroter Blitz"
+
+msgid "Burgundy"
+msgstr "Burgunderrot"

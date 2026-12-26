@@ -100,7 +100,7 @@ impl Editor {
                 cr.set_line_width(1.);
                 let _ = cr.stroke();
             });
-            palette.append(&button(&mut colors, name, &chip));
+            palette.append(&button(&mut colors, &crate::i18n::tr(name), &chip));
         }
         area.append(&palette);
 
@@ -208,11 +208,12 @@ impl Editor {
             .checked_sub(1)
             .unwrap_or_else(|| crate::style::palette().background);
         super::set_background(&self.preview, Some(backdrop));
-        self.color_name.set_label(match choice.color {
-            None => "Mixed · unchanged",
-            Some(0) => "Default",
-            Some(_) => COLORS[color as usize].0,
-        });
+        self.color_name
+            .set_label(&crate::i18n::tr(match choice.color {
+                None => "Mixed · unchanged",
+                Some(0) => "Default",
+                Some(_) => COLORS[color as usize].0,
+            }));
         self.symbol_name.set_label(
             choice
                 .symbol

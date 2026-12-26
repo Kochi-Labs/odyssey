@@ -13,14 +13,16 @@ pub(crate) enum Scheme {
     System,
     Light,
     Dark,
+    Burgundy,
 }
 
 // The indices are shared with folder_style::COLORS and persisted in v3.
 // Darken bright hues such as yellow for selected rows with white labels.
-pub(crate) const ACCENTS: [&str; 9] = [
+pub(crate) const ACCENTS: [&str; 10] = [
     "#0867d5", "#00736f", "#26733c", "#916400", "#ad5000", "#bd3339", "#b02770", "#7445bf",
-    "#555f70",
+    "#555f70", "#ad1847",
 ];
+pub(crate) const BURGUNDY_INDEX: u8 = 9;
 pub(crate) const BACKGROUNDS: [&str; 7] = [
     mark("Plain"),
     mark("Tinted"),
@@ -43,8 +45,14 @@ impl Palette {
             Scheme::System => String::new(),
             Scheme::Dark => [DARK, SURFACES].concat(),
             Scheme::Light => [LIGHT, SURFACES].concat(),
+            Scheme::Burgundy => [BURGUNDY, SURFACES].concat(),
         };
-        if self.accent != 0 {
+        if scheme == Scheme::Burgundy && self.accent == BURGUNDY_INDEX {
+            css.push_str(&format!(
+                "@define-color od_selected {};\n@define-color od_accent #ff92ae;\n",
+                ACCENTS[usize::from(self.accent)]
+            ));
+        } else if self.accent != 0 {
             let color = ACCENTS[self.accent as usize];
             css.push_str(&format!(
                 "@define-color od_selected {color};\n\
@@ -114,6 +122,31 @@ const DARK: &str = r#"
 @define-color theme_bg_color #2a2b2f;
 @define-color theme_fg_color #f0f1f4;
 @define-color accent_color #83bcff;
+"#;
+const BURGUNDY: &str = r#"
+@define-color theme_base_color #201a1f;
+@define-color theme_bg_color #32242d;
+@define-color theme_fg_color #fff7f8;
+@define-color accent_color @od_accent;
+@define-color accent_bg_color @od_selected;
+@define-color accent_fg_color white;
+.odyssey-window scrollbar, .odyssey-window scrollbar trough,
+.odyssey-window paned > separator { background: @od_rail; }
+.odyssey-window scrollbar slider { background: alpha(@od_ink, 0.42); border-color: transparent; }
+.odyssey-window scrollbar slider:hover { background: @od_accent; }
+.odyssey-window button.toggle.text-button:not(.flat) {
+    color: @od_ink;
+    background: @od_soft;
+    border-color: @od_line;
+    text-shadow: none;
+    box-shadow: none;
+}
+.odyssey-window button.toggle.text-button:not(.flat):hover { background: alpha(@od_accent, 0.2); }
+.odyssey-window button.toggle.text-button:not(.flat):checked {
+    background: @od_selected;
+    color: white;
+}
+.odyssey-window entry:focus-within { outline-color: @od_accent; }
 "#;
 const LIGHT: &str = r#"
 @define-color theme_base_color #ffffff;

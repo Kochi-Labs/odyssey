@@ -64,7 +64,7 @@ fn batch_changes_preserve_mixed_fields_and_never_overwrite_invalid_settings() {
             keys[0],
             crate::style::BACKGROUNDS.len() + 1
         ),
-        format!("v1\n{} 10 1\n", keys[0]),
+        format!("v1\n{} {} 1\n", keys[0], COLORS.len() + 1),
         format!("v1\n{} 0 10\n", keys[0]),
         "v1\nunhashed-path 2 1\n".to_owned(),
         "v1\n".to_owned() + &"x".repeat(2 * 1024 * 1024),

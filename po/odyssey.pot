@@ -343,6 +343,9 @@ msgstr ""
 msgid "Dark"
 msgstr ""
 
+msgid "Burgundy Lightning"
+msgstr ""
+
 msgid "_Color scheme"
 msgstr ""
 
@@ -383,6 +386,9 @@ msgid "Purple"
 msgstr ""
 
 msgid "Graphite"
+msgstr ""
+
+msgid "Burgundy"
 msgstr ""
 
 #, rust-format

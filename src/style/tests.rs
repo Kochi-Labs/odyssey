@@ -44,6 +44,7 @@ fn menus_and_dialogs_share_the_file_view_palette() {
             for (scheme, dark) in [
                 (super::Scheme::System, true),
                 (super::Scheme::Light, false),
+                (super::Scheme::Burgundy, true),
                 (super::Scheme::Dark, true),
             ] {
                 super::set_palette(scheme, super::Palette::default());
@@ -64,6 +65,21 @@ fn menus_and_dialogs_share_the_file_view_palette() {
             };
             let selected = || window.style_context().lookup_color("od_selected").unwrap();
             let default_blue = selected();
+            super::set_palette(
+                super::Scheme::Burgundy,
+                super::Palette {
+                    accent: super::BURGUNDY_INDEX,
+                    background: 0,
+                },
+            );
+            let color = |hex: &str| gtk::gdk::RGBA::parse(hex).unwrap();
+            assert_eq!(selected(), color("#ad1847"));
+            let accent = || window.style_context().lookup_color("od_accent").unwrap();
+            assert_eq!(accent(), color("#ff92ae"));
+            settings.set_gtk_theme_name(Some("HighContrast"));
+            assert_eq!(selected(), default_blue);
+            settings.set_gtk_theme_name(Some("Default"));
+            assert_eq!(selected(), color("#ad1847"));
             super::set_palette(super::Scheme::Dark, custom);
             assert_ne!(selected(), default_blue);
             settings.set_gtk_theme_name(Some("HighContrast"));

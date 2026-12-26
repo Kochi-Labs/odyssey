@@ -107,7 +107,15 @@ fn install_upgrade_restore_and_stage() -> io::Result<()> {
         check_binary(&binary)?;
         assert!(fs::read_to_string(&service)?.contains(binary.to_str().unwrap()));
         assert!(fs::read_to_string(&helper)?.contains("X-XFCE-Category=FileManager"));
-        assert!(icon.metadata()?.len() > 0);
+        assert_eq!(
+            fs::read_to_string(&icon)?,
+            include_str!("../data/io.github.kochi_labs.Odyssey.svg")
+        );
+        assert!(
+            fs::read_to_string(&launcher)?
+                .lines()
+                .any(|s| s == format!("Icon={APP}"))
+        );
         assert_eq!(fs::read_to_string(&mime)?, DEFAULT);
     }
 

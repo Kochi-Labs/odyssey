@@ -1,0 +1,5 @@
+<gresources>
+  <gresource prefix="/io/github/kochi_labs/Odyssey/icons/scalable/apps">
+    <file>io.github.kochi_labs.Odyssey.svg</file>
+  </gresource>
+</gresources>
