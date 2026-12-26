@@ -42,42 +42,58 @@ pub struct Pane {
     buttons: Vec<HWND>,
     font: Cell<HFONT>,
     dpi: Cell<u32>,
+    // Declared after Browser so the COM view is released before its HWND.
+    _children: Children,
 }
 
-fn child(
-    parent: HWND,
-    class: PCWSTR,
-    label: PCWSTR,
-    flags: WINDOW_STYLE,
-    id: usize,
-) -> Result<HWND> {
-    let ex = if class == w!("EDIT") {
-        WS_EX_CLIENTEDGE
-    } else {
-        WINDOW_EX_STYLE::default()
-    };
-    unsafe {
-        CreateWindowExW(
-            ex,
-            class,
-            label,
-            flags | WS_CHILD | WS_VISIBLE,
-            0,
-            0,
-            0,
-            0,
-            Some(parent),
-            Some(HMENU(id as *mut _)),
-            None,
-            None,
-        )
+#[derive(Default)]
+struct Children(Vec<HWND>);
+
+impl Drop for Children {
+    fn drop(&mut self) {
+        for &hwnd in self.0.iter().rev() {
+            unsafe {
+                let _ = DestroyWindow(hwnd);
+            }
+        }
+    }
+}
+
+impl Children {
+    fn add(
+        &mut self,
+        parent: HWND,
+        class: PCWSTR,
+        label: PCWSTR,
+        flags: WINDOW_STYLE,
+        id: usize,
+    ) -> Result<HWND> {
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                class,
+                label,
+                flags | WS_CHILD | WS_VISIBLE,
+                0,
+                0,
+                0,
+                0,
+                Some(parent),
+                Some(HMENU(id as *mut _)),
+                None,
+                None,
+            )?
+        };
+        self.0.push(hwnd);
+        Ok(hwnd)
     }
 }
 
 impl Pane {
     pub fn new(parent: HWND, secondary: bool) -> Result<Self> {
         let offset = if secondary { 100 } else { 0 };
-        let address = child(
+        let mut children = Children::default();
+        let address = children.add(
             parent,
             w!("EDIT"),
             w!(""),
@@ -96,9 +112,9 @@ impl Pane {
         let buttons = BUTTONS
             .iter()
             .filter(|(id, _, _)| !secondary || *id != SPLIT)
-            .map(|(id, text, _)| child(parent, w!("BUTTON"), *text, WS_TABSTOP, offset + id))
+            .map(|(id, text, _)| children.add(parent, w!("BUTTON"), *text, WS_TABSTOP, offset + id))
             .collect::<Result<_>>()?;
-        let host = child(parent, w!("STATIC"), w!(""), WS_CLIPCHILDREN, offset + 10)?;
+        let host = children.add(parent, w!("STATIC"), w!(""), WS_CLIPCHILDREN, offset + 10)?;
         let browser = Browser::new(host, address)?;
         Ok(Self {
             host,
@@ -107,6 +123,7 @@ impl Pane {
             buttons,
             font: Cell::default(),
             dpi: Cell::default(),
+            _children: children,
         })
     }
 
@@ -114,15 +131,6 @@ impl Pane {
         focus == self.address
             || self.buttons.contains(&focus)
             || unsafe { IsChild(self.host, focus).as_bool() }
-    }
-
-    pub fn show(&self, visible: bool) {
-        let command = if visible { SW_SHOWNA } else { SW_HIDE };
-        for control in self.controls().chain([self.host]) {
-            unsafe {
-                let _ = ShowWindow(control, command);
-            }
-        }
     }
 
     fn controls(&self) -> impl Iterator<Item = HWND> + '_ {
@@ -285,7 +293,19 @@ pub struct Window {
     pub handle: HWND,
     pub primary: Pane,
     secondary: Option<Pane>,
-    split: bool,
+}
+
+fn split_bounds(mut area: RECT, dpi: u32) -> (RECT, RECT) {
+    let mut second = area;
+    // Stack panes vertically when two side-by-side paths would not fit.
+    if area.right >= 900 * dpi as i32 / 96 {
+        area.right /= 2;
+        second.left = area.right + 2;
+    } else {
+        area.bottom /= 2;
+        second.top = area.bottom + 2;
+    }
+    (area, second)
 }
 
 impl Window {
@@ -295,12 +315,11 @@ impl Window {
             handle,
             primary,
             secondary: None,
-            split: false,
         })
     }
 
     fn other(&self) -> Option<&Pane> {
-        self.secondary.as_ref().filter(|_| self.split)
+        self.secondary.as_ref()
     }
 
     pub fn layout(&self) -> Result<()> {
@@ -313,18 +332,28 @@ impl Window {
             return Ok(());
         }
         if let Some(other) = self.other() {
-            let mut second = area;
-            // Keep path editing usable when a split window becomes narrow.
-            if area.right >= 900 * dpi as i32 / 96 {
-                area.right /= 2;
-                second.left = area.right + 2;
-            } else {
-                area.bottom /= 2;
-                second.top = area.bottom + 2;
-            }
+            let (first, second) = split_bounds(area, dpi);
             other.layout(second, dpi, true)?;
+            area = first;
         }
-        self.primary.layout(area, dpi, self.split)
+        self.primary.layout(area, dpi, self.secondary.is_some())
+    }
+
+    // Shell navigation completes asynchronously. Wait for each visible pane
+    // to reach the requested directory, then exercise the ordinary close path.
+    pub fn check_panes(&mut self, folder: &IShellItem) -> Result<bool> {
+        if !self.primary.browser.is_showing(folder) {
+            return Ok(false);
+        }
+        if let Some(other) = self.other() {
+            if !other.browser.is_showing(folder) {
+                return Ok(false);
+            }
+            self.toggle_split()?;
+            return Ok(true);
+        }
+        self.toggle_split()?;
+        Ok(false)
     }
 
     fn toggle_split(&mut self) -> Result<()> {
@@ -333,10 +362,8 @@ impl Window {
             let other = Pane::new(self.handle, true)?;
             other.browser.open(&here)?;
             self.secondary = Some(other);
-        }
-        self.split = !self.split;
-        if let Some(other) = &self.secondary {
-            other.show(self.split);
+        } else {
+            self.secondary = None;
         }
         self.layout()?;
         let _ = self.other().unwrap_or(&self.primary).browser.focus();
@@ -389,13 +416,46 @@ impl Window {
             pane.navigate(GO)?;
         } else if focus == pane.address && key == VK_ESCAPE {
             pane.escape()?;
-        } else if unsafe { IsChild(pane.host, focus).as_bool() } && pane.browser.accelerator(msg) {
-            return Ok(true);
+        } else if unsafe { IsChild(pane.host, focus).as_bool() } {
+            return Ok(pane.browser.accelerator(msg));
         } else if matches!(key, VK_TAB | VK_RETURN) {
             return Ok(unsafe { IsDialogMessageW(self.handle, msg).as_bool() });
         } else {
             return Ok(false);
         }
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wide_split_preserves_a_gutter_without_losing_the_last_pixel() {
+        let area = RECT {
+            left: 0,
+            top: 0,
+            right: 1101,
+            bottom: 705,
+        };
+        let (first, second) = split_bounds(area, 96);
+        assert_eq!((first.right, second.left, second.right), (550, 552, 1101));
+        assert_eq!((first.bottom, second.bottom), (705, 705));
+    }
+
+    #[test]
+    fn high_dpi_or_narrow_windows_stack_panes() {
+        for (width, dpi) in [(1101, 144), (860, 96)] {
+            let area = RECT {
+                left: 0,
+                top: 0,
+                right: width,
+                bottom: 705,
+            };
+            let (first, second) = split_bounds(area, dpi);
+            assert_eq!((first.bottom, second.top, second.bottom), (352, 354, 705));
+            assert_eq!((first.right, second.right), (width, width));
+        }
     }
 }

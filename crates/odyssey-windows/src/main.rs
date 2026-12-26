@@ -141,10 +141,9 @@ fn pump(hwnd: HWND, expected: Option<&IShellItem>) -> Result<()> {
             && msg.message == WM_TIMER
             && msg.wParam.0 == 1
         {
-            if WINDOW.with_borrow(|app| {
-                app.as_ref()
-                    .is_some_and(|w| w.primary.browser.is_showing(folder))
-            }) {
+            if WINDOW
+                .with_borrow_mut(|app| app.as_mut().map_or(Ok(false), |w| w.check_panes(folder)))?
+            {
                 return Ok(());
             }
             if start.elapsed() >= Duration::from_secs(15) {
