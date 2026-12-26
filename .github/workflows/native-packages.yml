@@ -1,0 +1,103 @@
+name: Native Linux packages
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/native-packages.yml'
+      - 'scripts/test-installed-linux.sh'
+      - 'scripts/package-linux.sh'
+      - 'examples/desktop-release/payload.rs'
+      - 'examples/package-linux*'
+      - 'examples/package-linux/**'
+  pull_request:
+    paths:
+      - '.github/workflows/native-packages.yml'
+      - 'scripts/test-installed-linux.sh'
+      - 'scripts/package-linux.sh'
+      - 'examples/desktop-release/payload.rs'
+      - 'examples/package-linux*'
+      - 'examples/package-linux/**'
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - format: deb
+            image: rust:1-slim-trixie
+            target: debian13
+          - format: deb
+            image: ubuntu:24.04
+            target: ubuntu2404
+          - format: deb
+            image: linuxmintd/mint22-amd64:latest
+            target: linuxmint22
+          - format: arch
+            image: archlinux:base
+            target: arch
+    runs-on: ubuntu-24.04
+    container: ${{ matrix.image }}
+    timeout-minutes: 35
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_BUILD_JOBS: '3'
+      FORMAT: ${{ matrix.format }}
+      DISTRO: ${{ matrix.target }}
+      LANG: C.UTF-8
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install native build and test dependencies
+        run: |
+          if [[ $FORMAT == deb ]]; then
+            apt-get update
+            DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates curl git build-essential pkg-config libgtk-4-dev dpkg-dev gettext desktop-file-utils xvfb xauth dbus-daemon dbus-x11 libgl1-mesa-dri at-spi2-core fonts-dejavu-core
+          else
+            pacman -Syu --noconfirm --needed git base-devel rust gtk4 glib2-devel libarchive xorg-server-xvfb xorg-xauth desktop-file-utils dbus ttf-dejavu
+          fi
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build as an unprivileged user
+        run: |
+          export SOURCE_DATE_EPOCH=$(git -c safe.directory="$PWD" log -1 --format=%ct)
+          useradd --create-home builder
+          mkdir target
+          chown builder target
+          if [[ $DISTRO == ubuntu2404 || $DISTRO == linuxmint22 ]]; then
+            # Build against Noble's libraries with an edition 2024 toolchain.
+            runuser -u builder -- curl --proto '=https' --tlsv1.2 -fsS https://sh.rustup.rs \
+              | runuser -u builder -- sh -s -- -y --profile minimal --default-toolchain stable --no-modify-path
+            export PATH="/home/builder/.cargo/bin:$PATH"
+          fi
+          runuser -u builder -- env PATH="$PATH" CARGO_HOME=/home/builder/.cargo \
+            scripts/package-linux.sh "$FORMAT" target/packages
+          runuser -u builder -- env PATH="$PATH" CARGO_HOME=/home/builder/.cargo \
+            cargo test --locked --example desktop-release --example package-linux
+      - name: Install, launch three folders and remove in this container
+        run: |
+          if [[ $FORMAT == deb ]]; then
+            dpkg -i target/packages/*.deb
+          else
+            pacman -U --noconfirm target/packages/*.pkg.tar.zst
+          fi
+          runuser -u builder -- scripts/test-installed-linux.sh
+          if [[ $FORMAT == deb ]]; then
+            dpkg -P odyssey
+          else
+            pacman -R --noconfirm odyssey
+          fi
+          test ! -e /usr/bin/odyssey
+          test ! -e /usr/share/applications/io.github.kochi_labs.Odyssey.desktop
+      - uses: actions/upload-artifact@v4
+        with:
+          name: odyssey-${{ matrix.target }}-x86_64
+          path: target/packages/
+          if-no-files-found: error
+          retention-days: 7
