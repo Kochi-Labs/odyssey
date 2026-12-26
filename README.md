@@ -34,16 +34,16 @@ A native file manager for Linux, with a Windows preview.</p>
 
 **[Odyssey 1.0.0-rc.3](https://github.com/Kochi-Labs/odyssey/releases/tag/v1.0.0-rc.3)** · [Install and remove](docs/platforms.md) · [SHA-256 checksums](https://github.com/Kochi-Labs/odyssey/releases/download/v1.0.0-rc.3/SHA256SUMS) · [All releases](https://github.com/Kochi-Labs/odyssey/releases)
 
-| Platform (x86-64) | Direct download |
-| :--- | :--- |
-| Windows x64 | [Portable EXE](https://github.com/Kochi-Labs/odyssey/releases/download/v1.0.0-rc.3/odyssey-1.0.0-rc.3-windows-x86_64.exe) |
-| Arch Linux | [pacman package](https://github.com/Kochi-Labs/odyssey/releases/download/v1.0.0-rc.3/odyssey-1.0.0rc3-1-x86_64.pkg.tar.zst) |
-| Linux Mint 22 | [DEB](https://github.com/Kochi-Labs/odyssey/releases/download/v1.0.0-rc.3/odyssey-1.0.0-rc.3-linuxmint22-amd64.deb) |
-| Ubuntu 24.04 | [DEB](https://github.com/Kochi-Labs/odyssey/releases/download/v1.0.0-rc.3/odyssey-1.0.0-rc.3-ubuntu2404-amd64.deb) |
-| Debian 13 | [DEB](https://github.com/Kochi-Labs/odyssey/releases/download/v1.0.0-rc.3/odyssey-1.0.0-rc.3-debian13-amd64.deb) |
-| Fedora 44 | [RPM](https://github.com/Kochi-Labs/odyssey/releases/download/v1.0.0-rc.3/odyssey-1.0.0-rc.3-fedora44-x86_64.rpm) |
-| Linux with GNOME Platform 50 | [Flatpak beta](https://github.com/Kochi-Labs/odyssey/releases/download/v1.0.0-rc.3/odyssey-1.0.0-rc.3-x86_64.flatpak) |
-| Source | [tar.gz](https://github.com/Kochi-Labs/odyssey/releases/download/v1.0.0-rc.3/odyssey-1.0.0-rc.3.tar.gz) |
+| Platform (x86-64) | Direct download | Size |
+| :--- | :--- | ---: |
+| Windows x64 | [Portable EXE](https://github.com/Kochi-Labs/odyssey/releases/download/v1.0.0-rc.3/odyssey-1.0.0-rc.3-windows-x86_64.exe) | 0.64 MiB |
+| Arch Linux | [pacman package](https://github.com/Kochi-Labs/odyssey/releases/download/v1.0.0-rc.3/odyssey-1.0.0rc3-1-x86_64.pkg.tar.zst) | 4.27 MiB |
+| Linux Mint 22 | [DEB](https://github.com/Kochi-Labs/odyssey/releases/download/v1.0.0-rc.3/odyssey-1.0.0-rc.3-linuxmint22-amd64.deb) | 3.23 MiB |
+| Ubuntu 24.04 | [DEB](https://github.com/Kochi-Labs/odyssey/releases/download/v1.0.0-rc.3/odyssey-1.0.0-rc.3-ubuntu2404-amd64.deb) | 3.48 MiB |
+| Debian 13 | [DEB](https://github.com/Kochi-Labs/odyssey/releases/download/v1.0.0-rc.3/odyssey-1.0.0-rc.3-debian13-amd64.deb) | 3.25 MiB |
+| Fedora 44 | [RPM](https://github.com/Kochi-Labs/odyssey/releases/download/v1.0.0-rc.3/odyssey-1.0.0-rc.3-fedora44-x86_64.rpm) | 3.53 MiB |
+| Linux with GNOME Platform 50 | [Flatpak beta](https://github.com/Kochi-Labs/odyssey/releases/download/v1.0.0-rc.3/odyssey-1.0.0-rc.3-x86_64.flatpak) | 3.26 MiB |
+| Source | [tar.gz](https://github.com/Kochi-Labs/odyssey/releases/download/v1.0.0-rc.3/odyssey-1.0.0-rc.3.tar.gz) | 22.80 MiB |
 
 </div>
 
