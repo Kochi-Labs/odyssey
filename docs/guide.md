@@ -424,6 +424,8 @@ A new recorded edit clears ordinary Redo history. A pending **Retry Redo** can s
 
 Press **Ctrl+J** to open **File Operations**. Running work appears first. Check **Needs attention** for incomplete jobs and **Queued** for work waiting to start. Expand **Completed** to see successful local jobs. The number next to **Completed** counts jobs, so copying a group of files in one operation counts once.
 
+For a batch, the progress bar counts selected items processed, including failures and skips. The text shows successful items separately. For a single item, the bar tracks the current file when its byte length is known.
+
 Choose an action beside the transfer it affects. Local jobs support cancellation. Network transfers can also offer pause and resume. **Undo** and **Redo** appear when available. Choose **History…** to review the session.
 
 For a finished local copy job, **Operations** shows its destination and failed count. After fixing the destination, choose **Retry Failed** to start a new job for those paths. If you cancel during a copy, **Retry Interrupted Item** restarts that item from the beginning. If earlier items also failed, **Retry Failed and Interrupted** includes them in the same attempt. The skipped count tells you how many unstarted items to select again. Each attempt keeps its own errors. Select the item again if its identity, size or timestamps changed or the original source was unavailable. For a folder, Retry checks the selected folder itself and copies its current children. Select the destination again if Odyssey could not open it on the first attempt or its identity changed.

@@ -91,7 +91,8 @@ pub(crate) fn verify_panel(
         bar.is_mapped()
     })
     .unwrap();
-    assert_eq!(meter.fraction(), 0.5);
+    // Two paths were processed (one failed), the third is half copied.
+    assert_eq!(meter.fraction(), 2.0 / 3.0);
     assert!(matches_label("In progress"));
     assert!(matches_label(&format!(
         "Copy to {}",
@@ -836,7 +837,9 @@ fn operation_sections_keep_partial_work_visible() {
     assert_eq!(Group::of(&job), Group::Active);
     assert_eq!(meter_fraction(&job), Some(0.5));
     job.current_bytes = Some((12, 16));
-    assert_eq!(meter_fraction(&job), Some(0.75));
+    assert_eq!(meter_fraction(&job), Some(0.5));
+    job.current_bytes = Some((16, 16));
+    assert_eq!(meter_fraction(&job), Some(0.5));
     job.current_bytes = Some((12, 0));
     assert_eq!(meter_fraction(&job), Some(0.5));
     job.phase = Phase::Finished;

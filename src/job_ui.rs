@@ -485,19 +485,18 @@ impl JobRow {
     }
 }
 
-// The meter measures the current file when a byte total is known, or
-// processed items otherwise. An unknown length is never a percentage.
+// A byte counter can reset for each nested file. In a batch, only the
+// number of processed top-level items measures progress across the job.
 fn meter_fraction(job: &JobSnapshot) -> Option<f64> {
     if job.phase != Phase::Running {
         return None;
     }
-    if let Some((done, size)) = job.current_bytes.filter(|&(_, size)| size != 0) {
-        return Some(done.min(size) as f64 / size as f64);
-    }
-    (job.total > 1).then(|| {
+    if job.total > 1 {
         let processed = job.completed + job.failed + job.skipped;
-        processed.min(job.total) as f64 / job.total as f64
-    })
+        return Some(processed.min(job.total) as f64 / job.total as f64);
+    }
+    let (done, size) = job.current_bytes?;
+    (size > 0).then(|| done.min(size) as f64 / size as f64)
 }
 
 fn show_errors(parent: &gtk::Window, jobs: &Jobs, id: JobId, count: usize) {
