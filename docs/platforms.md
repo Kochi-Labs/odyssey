@@ -28,7 +28,7 @@ The script checks the package version, runs tests, builds the executable and ver
 
 ## Arch Linux and Debian
 
-The [native Linux workflow](https://github.com/Kochi-Labs/odyssey/actions/workflows/native-packages.yml) builds the GTK application in separate Arch Linux and Debian 13 containers. It installs each resulting package, opens two folders in a private graphical session and removes the package. These checks cover X11 startup. Real desktop, Wayland and upgrade testing remain separate.
+The [native Linux workflow](https://github.com/Kochi-Labs/odyssey/actions/workflows/native-packages.yml) builds the GTK application in separate Arch Linux and Debian 13 containers. It installs each resulting package, opens three folders in a private graphical session and removes the package. These checks cover X11 startup. Real desktop, Wayland and upgrade testing remain separate.
 
 On Arch Linux, run this command from the folder containing the extracted package.
 

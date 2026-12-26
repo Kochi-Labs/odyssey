@@ -61,7 +61,7 @@ jobs:
           chown builder target
           runuser -u builder -- env PATH="$PATH" CARGO_HOME=/home/builder/.cargo \
             scripts/package-linux.sh "$FORMAT" target/packages
-      - name: Install, launch two folders and remove in this container
+      - name: Install, launch three folders and remove in this container
         run: |
           if [[ $FORMAT == deb ]]; then
             dpkg -i target/packages/*.deb
