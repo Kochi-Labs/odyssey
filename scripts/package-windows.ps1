@@ -30,7 +30,15 @@ if ($version -ne ($linux.packages | Where-Object name -eq odyssey).version) {
 $destination = Join-Path $OutputDirectory "odyssey-$version-windows-x86_64.exe"
 if (Test-Path -LiteralPath $destination) { throw "File already exists at $destination" }
 Invoke-CargoChecked test --locked --target $target --manifest-path $manifest
-Invoke-CargoChecked build --release --locked --target $target --manifest-path $manifest
+# Link the MSVC runtime into this executable so a clean machine can start it
+# without installing the Visual C++ redistributable.
+$previousFlags = $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS
+try {
+    $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = "$previousFlags -C target-feature=+crt-static".Trim()
+    Invoke-CargoChecked build --release --locked --target $target --manifest-path $manifest
+} finally {
+    $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = $previousFlags
+}
 $exe = Join-Path $metadata.target_directory "$target/release/odyssey.exe"
 if ((Get-Item -LiteralPath $exe).VersionInfo.ProductVersion -ne $version) {
     throw 'Missing or outdated Windows version resource.'

@@ -1,16 +1,18 @@
 # Odyssey
 
-A native Linux file manager built with Rust and GTK 4. Compare folders side by side, preview files as you browse, and give each project its own folder color and symbol.
+A Rust file manager with a GTK 4 desktop on Linux and a native Windows preview. Compare folders side by side and preview files as you browse. On Linux, give each project its own folder color and symbol.
 
 **1.0.0-rc.1 · Source preview** · [User guide](docs/guide.md) · [Build and install](docs/development.md) · [Release notes](docs/1.0.0.md)
 
 ![Odyssey in dark mode showing the Studio folder with custom folder colors and symbols, tags, and drive usage](docs/odyssey.png)
 
+[Windows, Arch Linux and Debian builds](docs/platforms.md)
+
 ## Run locally
 
 Keep your current file manager while testing Odyssey. Use disposable copies of your files.
 
-You’ll need Git, the latest stable Rust toolchain with Cargo, a C compiler, `pkg-config`, and GTK 4 development headers (`gtk4-devel` on Fedora or `libgtk-4-dev` on Ubuntu). Install `gvfs` for Trash and restore.
+On Linux, you’ll need Git, the latest stable Rust toolchain with Cargo, a C compiler, `pkg-config`, and GTK 4 development headers (`gtk4-devel` on Fedora or `libgtk-4-dev` on Ubuntu). Install `gvfs` for Trash and restore.
 
 ```sh
 git clone --depth 1 https://github.com/Kochi-Labs/odyssey.git
