@@ -26,17 +26,15 @@ windows() {
     echo "Expected $1 windows, got $result" >&2
     exit 1
 }
-# Wait for the cold service request to finish before checking asynchronous
-# desktop launches. The disposable session has no host document portal.
-gdbus call --session --dest "$app" --object-path /io/github/kochi_labs/Odyssey \
-    --method org.freedesktop.Application.Open "['file://$HOME/Cold']" '{}'
+gio launch "$launcher" "$HOME/First #1"
 windows 1
 owner=$(gdbus call --session --dest org.freedesktop.DBus \
     --object-path /org/freedesktop/DBus --method org.freedesktop.DBus.GetConnectionUnixProcessID "$app")
 [[ $owner =~ uint32\ ([0-9]+) ]]
 pid=${BASH_REMATCH[1]}
 test "$(readlink "/proc/$pid/exe")" = "$binary"
-gio launch "$launcher" "$HOME/First #1"
+gdbus call --session --dest "$app" --object-path /io/github/kochi_labs/Odyssey \
+    --method org.freedesktop.Application.Open "['file://$HOME/Cold']" '{}'
 windows 2
 "$binary" "$HOME/Second Ω"
 windows 3

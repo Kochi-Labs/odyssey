@@ -7,6 +7,7 @@ on:
       - '.github/workflows/native-packages.yml'
       - 'scripts/test-installed-linux.sh'
       - 'scripts/package-linux.sh'
+      - 'examples/desktop-release/payload.rs'
       - 'examples/package-linux*'
       - 'examples/package-linux/**'
   pull_request:
@@ -14,6 +15,7 @@ on:
       - '.github/workflows/native-packages.yml'
       - 'scripts/test-installed-linux.sh'
       - 'scripts/package-linux.sh'
+      - 'examples/desktop-release/payload.rs'
       - 'examples/package-linux*'
       - 'examples/package-linux/**'
 
@@ -61,6 +63,8 @@ jobs:
           chown builder target
           runuser -u builder -- env PATH="$PATH" CARGO_HOME=/home/builder/.cargo \
             scripts/package-linux.sh "$FORMAT" target/packages
+          runuser -u builder -- env PATH="$PATH" CARGO_HOME=/home/builder/.cargo \
+            cargo test --locked --example desktop-release --example package-linux
       - name: Install, launch three folders and remove in this container
         run: |
           if [[ $FORMAT == deb ]]; then
