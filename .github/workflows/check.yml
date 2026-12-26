@@ -49,7 +49,7 @@ jobs:
       - name: Install GTK and headless test dependencies
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends libgtk-4-dev gvfs gvfs-daemons xvfb xauth dbus-daemon desktop-file-utils appstream gettext libsqlite3-dev libvte-2.91-gtk4-dev
+          sudo apt-get install -y --no-install-recommends libgtk-4-dev gvfs gvfs-daemons xvfb xauth dbus-daemon desktop-file-utils appstream gettext libsqlite3-dev libvte-2.91-gtk4-dev squashfs-tools
       - name: Validate launcher and software catalog metadata
         run: |
           desktop-file-validate data/*.desktop
@@ -76,12 +76,11 @@ jobs:
           RUSTUP_TOOLCHAIN: stable
           ODYSSEY_TEST_SQUASHFS: '1'
         run: |
-          sudo apt-get install -y --no-install-recommends squashfs-tools
-          failed=0
+          # Share compiled dependencies and stop on the first failed profile.
+          set -e
           for profile in default content-index terminal-panel full; do
-            scripts/test-profile.sh "$profile" || failed=1
+            scripts/test-profile.sh "$profile"
           done
-          exit "$failed"
       - name: Check translation catalogs
         run: |
           while read -r lang; do

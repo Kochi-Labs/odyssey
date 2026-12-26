@@ -16,18 +16,15 @@ runtime=$(mktemp -d)
 trap 'rm -rf -- "$runtime"' EXIT
 export XDG_RUNTIME_DIR=$runtime
 
-failed=0
-check() {
-    printf '\n[%s] %s\n' "$1" "$2"
-    shift 2
-    "$@" || failed=1
-}
-# Select a different initial display per process to avoid the teardown
-# interval of another Xvfb instance. -a still handles occupied displays.
-check "$1" workspace xvfb-run -n "$((100 + $$ % 500))" -a -s '-screen 0 1600x1000x24' \
-    dbus-run-session -- cargo test --locked --workspace --no-fail-fast "${opts[@]}" \
+# --all-targets includes the examples already opted into cargo test. A
+# separate --examples pass used to run those harnesses a second time.
+echo "[$1] workspace and examples"
+xvfb-run -n "$((100 + $$ % 500))" -a -s '-screen 0 1600x1000x24' \
+    dbus-run-session -- cargo test --locked --workspace --all-targets "${opts[@]}" \
     -- --include-ignored --test-threads=1
-check "$1" examples cargo test --locked --workspace --examples --no-fail-fast "${opts[@]}" \
-    -- --include-ignored --test-threads=1
-check "$1" clippy cargo clippy --locked --workspace --all-targets "${opts[@]}" -- -D warnings
-exit "$failed"
+
+# Cargo excludes doctests from --all-targets.
+echo "[$1] doctests"
+cargo test --locked --workspace --doc "${opts[@]}" -- --include-ignored --test-threads=1
+echo "[$1] clippy"
+cargo clippy --locked --workspace --all-targets "${opts[@]}" -- -D warnings

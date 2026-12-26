@@ -74,7 +74,7 @@ The check validates the effective folder handler and the executables handling D-
 
 ## Development checks
 
-Run `scripts/test-profile.sh` once per profile with `default`, `content-index`, `terminal-panel` and `full`. Each invocation runs the workspace, explicit examples and strict Clippy. The GUI tests need Xvfb, xauth and dbus-run-session. On a provisioned test host, set `ODYSSEY_TEST_SQUASHFS=1` for the SquashFS round trip and use the native preview settings below. Environment-dependent tests can return early. Check the fixtures separately before qualifying a build.
+Run `scripts/test-profile.sh` once per profile with `default`, `content-index`, `terminal-panel` and `full`. Each invocation tests all workspace targets, including examples, once. It then runs doctests and strict Clippy. CI reuses the build directory across profiles and stops on the first failure. The GUI tests need Xvfb, xauth and dbus-run-session. On a provisioned test host, set `ODYSSEY_TEST_SQUASHFS=1` for the SquashFS round trip and use the native preview settings below. Environment-dependent tests can return early. Check the fixtures separately before qualifying a build.
 
 For a private candidate, run `scripts/test-candidate.sh OLD_INSTALLER OLD_BINARY` with frozen copies from the previous build on a provisioned host. It checks headless diagnostics, installer rollback and eight named mount and preview fixtures. Keep native namespaces enabled. A skipped or missing fixture fails this step. Run the network, desktop, performance and package checks separately. Do not rebuild a profile while its GTK tests are running. They launch private child processes from the same test executable.
 
