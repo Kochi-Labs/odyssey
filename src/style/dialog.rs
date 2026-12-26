@@ -55,12 +55,16 @@ pub(crate) fn button(
     response: gtk::ResponseType,
 ) -> gtk::Widget {
     let button = dialog.add_button(text, response);
+    wrap_button(&button);
+    button
+}
+
+pub(crate) fn wrap_button(button: &gtk::Widget) {
     if let Some(label) = button.first_child().and_downcast::<gtk::Label>() {
         label.set_wrap(true);
         label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
         label.set_justify(gtk::Justification::Center);
     }
-    button
 }
 
 pub(crate) fn cancel(dialog: &impl IsA<gtk::Dialog>, text: &str) {

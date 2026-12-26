@@ -56,13 +56,11 @@ fn conflict_review_keeps_long_paths_scrollable_and_actions_reachable() {
                 .widget_for_response(gtk::ResponseType::Cancel)
                 .unwrap();
             assert!(cancel.is_focus());
-            for response in [
-                gtk::ResponseType::Cancel,
-                gtk::ResponseType::Reject,
-                gtk::ResponseType::Accept,
-                gtk::ResponseType::Apply,
-            ] {
-                let button = dialog.widget_for_response(response).unwrap();
+            for text in ["Cancel Batch", "Skip", "Keep Both", "Use New Name"] {
+                let button = find(root, &|button: &gtk::Button| {
+                    button.label().as_deref() == Some(text)
+                })
+                .unwrap();
                 assert!(button.is_mapped() && !button.is_ancestor(&scroll));
             }
             let entry = find(root, &|_: &gtk::Entry| true).unwrap();
@@ -71,9 +69,57 @@ fn conflict_review_keeps_long_paths_scrollable_and_actions_reachable() {
             dialog.close();
             let result = glib::MainContext::default().block_on(handle).unwrap();
             assert!(matches!(result, (conflict::Choice::Cancel, None)));
+            check_large_conflict_actions(&parent);
             parent.close();
         },
     );
+}
+
+// Exercise long translations without depending on the host locale or
+// installing catalogs in a test's disposable profile.
+fn check_large_conflict_actions(parent: &gtk::Window) {
+    let dialog = gtk::MessageDialog::builder()
+        .transient_for(parent)
+        .text("Ein Element mit diesem Namen existiert bereits")
+        .build();
+    let area = crate::style::dialog::body(&dialog, 560);
+    area.append(&crate::style::dialog::details(&"Text ".repeat(140)));
+    let labels = [
+        "Auftrag abbrechen",
+        "Überspringen",
+        "Beide behalten",
+        "Neuen Namen verwenden",
+    ];
+    let rename = conflict::actions(&dialog, labels, true).unwrap();
+    dialog.present();
+    wait_for(|| rename.width() > 0);
+    let cancel = dialog
+        .widget_for_response(gtk::ResponseType::Cancel)
+        .unwrap();
+    assert!(cancel.is_focus());
+    assert_eq!(dialog.default_widget().as_ref(), Some(&cancel));
+    assert_ne!(rename.parent(), cancel.parent());
+    for text in labels {
+        let button = find(dialog.upcast_ref(), &|button: &gtk::Button| {
+            button.label().as_deref() == Some(text)
+        })
+        .unwrap();
+        let label = button.first_child().and_downcast::<gtk::Label>().unwrap();
+        assert!(button.is_mapped() && button.is_sensitive());
+        assert!(label.layout().line_count() <= 2, "{text}");
+        let word = label.create_pango_layout(None);
+        for part in text.split_whitespace() {
+            word.set_text(part);
+            assert!(word.pixel_size().0 <= label.width(), "{part}");
+        }
+    }
+    let response = std::rc::Rc::new(std::cell::Cell::new(gtk::ResponseType::None));
+    let observed = response.clone();
+    dialog.connect_response(move |_, choice| observed.set(choice));
+    assert!(rename.grab_focus());
+    rename.emit_clicked();
+    assert_eq!(response.get(), gtk::ResponseType::Apply);
+    dialog.close();
 }
 
 #[test]

@@ -183,6 +183,7 @@ impl Grid {
             {
                 active.scroll.set_visible(false);
                 active.grid.set_model(gtk::SelectionModel::NONE);
+                active.tiles.listing.clear();
                 details.set_visible(true);
                 if take_focus && focus.is_none() {
                     list.grab_focus();
@@ -318,6 +319,11 @@ impl Tiles {
         self.size.set(size);
         self.dirty.set(true);
         let changed = self.thumbnails.replace(thumbnails) != thumbnails;
+        // Keep warm entries across zoom and layout changes, but drop the
+        // current generation as soon as local thumbnails are turned off.
+        if changed && !thumbnails {
+            self.listing.clear();
+        }
         for tile in self.recycled.borrow().iter().filter_map(Weak::upgrade) {
             tile.resize(size, layout);
             if changed {

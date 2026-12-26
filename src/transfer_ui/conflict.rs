@@ -86,6 +86,57 @@ fn valid(name: &str) -> bool {
         && !name.contains(['/', '\0'])
 }
 
+// GTK gives each response the same width. Keep the two name choices next
+// to the editor in a second, fixed row if a word would break mid-label.
+pub(super) fn actions(
+    dialog: &gtk::MessageDialog,
+    labels: [&str; 4],
+    can_rename: bool,
+) -> Option<gtk::Button> {
+    let [cancel, skip, keep, rename] = labels;
+    review::cancel(dialog, cancel);
+    let skip = review::button(dialog, skip, gtk::ResponseType::Reject);
+    if !can_rename {
+        return None;
+    }
+    let layout = skip.create_pango_layout(None);
+    // Account for the action area's 12px side margins, button padding,
+    // borders and the 8px sibling gap in the review stylesheet.
+    let available = (dialog.default_width() - 24) / 4 - 26;
+    let split = labels
+        .into_iter()
+        .flat_map(str::split_whitespace)
+        .any(|word| {
+            layout.set_text(word);
+            layout.pixel_size().0 > available
+        });
+    let row = split.then(|| {
+        let row = gtk::Box::builder()
+            .homogeneous(true)
+            .css_classes(["dialog-action-area"])
+            .build();
+        dialog.content_area().append(&row);
+        row
+    });
+    let add = |text: &str, response| {
+        let button = gtk::Button::with_mnemonic(text);
+        review::wrap_button(button.upcast_ref());
+        if let Some(row) = &row {
+            row.append(&button);
+            button.connect_clicked(glib::clone!(
+                #[weak]
+                dialog,
+                move |_| dialog.response(response)
+            ));
+        } else {
+            dialog.add_action_widget(&button, response);
+        }
+        button
+    };
+    add(keep, gtk::ResponseType::Accept);
+    Some(add(rename, gtk::ResponseType::Apply))
+}
+
 impl Conflict {
     pub(crate) fn new(
         kinds: [gio::FileType; 2],
@@ -185,15 +236,20 @@ impl Conflict {
         review::wrap_check(&repeat);
         area.append(&name);
         area.append(&repeat);
-        review::cancel(&dialog, &tr("Cancel Batch"));
-        review::button(&dialog, &tr("Skip"), gtk::ResponseType::Reject);
-        review::button(&dialog, &tr("Keep Both"), gtk::ResponseType::Accept)
-            .set_visible(self.can_rename);
         name.set_visible(self.can_rename);
-        let rename = review::button(&dialog, &tr("Use New Name"), gtk::ResponseType::Apply);
-        rename.set_visible(self.can_rename);
-        rename.set_sensitive(false);
-        name.connect_changed(move |entry| rename.set_sensitive(valid(&entry.text())));
+        if let Some(rename) = actions(
+            &dialog,
+            [
+                &tr("Cancel Batch"),
+                &tr("Skip"),
+                &tr("Keep Both"),
+                &tr("Use New Name"),
+            ],
+            self.can_rename,
+        ) {
+            rename.set_sensitive(false);
+            name.connect_changed(move |entry| rename.set_sensitive(valid(&entry.text())));
+        }
         // Enter in the editor applies only a valid alternative. It must
         // never implicitly activate the batch-wide default.
         name.connect_activate(glib::clone!(

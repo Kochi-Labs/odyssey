@@ -507,6 +507,16 @@ fn local_decode_subscriptions_cancel_independently() {
             drop(other);
             POOL.with(|pool| assert!(pool.cache.borrow().0.is_empty()));
 
+            // Turning previews off keeps the directory open. Old callbacks
+            // must not be able to repopulate its cache after that transition.
+            let tiles = super::Tiles::default();
+            tiles.apply(64, true, super::IconLayout::default());
+            let generation = tiles.listing.token();
+            tiles.apply(80, true, super::IconLayout::default());
+            assert!(generation.upgrade().is_some(), "zoom must reuse previews");
+            tiles.apply(80, false, super::IconLayout::default());
+            assert!(generation.upgrade().is_none(), "disabled previews retained");
+
             // A full cache used to pin a closed listing's 6 MiB of RGBA
             // buffers even when no tile retained a paintable. Observe actual
             // object lifetimes independently of the process allocator.
