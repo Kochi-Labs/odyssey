@@ -601,6 +601,44 @@ fn cleanup_stops_when_a_nested_folder_is_replaced_with_an_alias() {
 }
 
 #[test]
+fn cleanup_stops_when_a_move_parent_becomes_an_alias() {
+    for (source_side, suffix) in [
+        (true, None),
+        (false, None),
+        (false, Some("")),
+        (false, Some(".")),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let from = root.path().join("from");
+        let to = root.path().join("to");
+        let tree = from.join("tree");
+        fs::create_dir_all(&tree).unwrap();
+        fs::create_dir(&to).unwrap();
+        fs::write(tree.join("item"), b"original").unwrap();
+        let visible = if source_side { &from } else { &to };
+        let parked = root.path().join("parked");
+        // Both visible roots still resolve to the original inodes. The
+        // parent itself is no longer the folder selected by the user.
+        BEFORE_REMOVE.set(Some(Box::new({
+            let visible = visible.clone();
+            let parked = parked.clone();
+            move || {
+                fs::rename(&visible, &parked).unwrap();
+                symlink(&parked, &visible).unwrap();
+            }
+        })));
+        FORCE_EXDEV.set(true);
+        let destination = suffix.map_or_else(|| to.clone(), |suffix| to.join(suffix));
+        let result = transfer(Action::Move, &tree, &destination);
+        assert_eq!(fs::read_link(visible).unwrap(), parked);
+        for folder in [&from, &to] {
+            assert_eq!(fs::read(folder.join("tree/item")).unwrap(), b"original");
+        }
+        assert!(result.is_err());
+    }
+}
+
+#[test]
 fn move_checks_both_parents_before_publication_and_cleanup() {
     let out = tempfile::tempdir().unwrap();
     moved_parent(out.path(), true);

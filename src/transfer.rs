@@ -402,6 +402,20 @@ impl Batch {
             }
             Ok(())
         };
+        // Remember the named parents as well as their resolved directories.
+        // A new symlink to a parked folder can leave both visible roots and
+        // the pinned inodes unchanged. Keep existing user-selected aliases.
+        let named_parents = || -> io::Result<_> {
+            Ok([
+                EntryIdentity::from_meta(&fs::symlink_metadata(original.parent().unwrap())?),
+                // A trailing slash or "/." otherwise makes lstat follow
+                // the final link. Keep ".." and the filesystem root intact.
+                EntryIdentity::from_meta(&fs::symlink_metadata(
+                    destination.components().as_path(),
+                )?),
+            ])
+        };
+        let mut move_parents = None;
         let mut move_input = None;
         if let Some((undo, journal)) = move_request.as_mut() {
             // Pin the source before publication, including dangling symlinks.
@@ -438,6 +452,7 @@ impl Batch {
                         ));
                     }
                     journal.preflight_move()?;
+                    move_parents = Some(named_parents()?);
                     move_input = Some(item);
                     #[cfg(test)]
                     if let Some(change) = tests::BEFORE_STAGING.take() {
@@ -505,6 +520,9 @@ impl Batch {
                     journal.ready_to_publish(stage.id(), &parent, &node.metadata, out, &root)?;
                 // The pinned parents can outlive their names during a long copy.
                 check_move_folders()?;
+                if Some(named_parents()?) != move_parents {
+                    return Err(io::Error::other("A folder changed before moving"));
+                }
             }
             check(cancel)?;
             verify_name(&staged, &root)?;
@@ -526,6 +544,8 @@ impl Batch {
         }
         verify_name(&target, &root)?;
         if let Some(node) = manifest {
+            #[cfg(test)]
+            tests::interruption::after_publish();
             #[cfg(test)]
             if let Some(root) = std::env::var_os("ODYSSEY_TEST_MOVE_ROOT") {
                 fs::write(PathBuf::from(root).join("published"), b"")?;
@@ -558,7 +578,8 @@ impl Batch {
                 .as_ref()
                 .expect("a move manifest pins its source");
             let check_locations = |item: &Node, relative: &Path| {
-                if !same_file(&node.metadata, &fs::symlink_metadata(original)?)
+                if Some(named_parents()?) != move_parents
+                    || !same_file(&node.metadata, &fs::symlink_metadata(original)?)
                     || !same_file(&published_meta, &fs::symlink_metadata(&published)?)
                 {
                     return Err(io::Error::other("A move location changed"));
