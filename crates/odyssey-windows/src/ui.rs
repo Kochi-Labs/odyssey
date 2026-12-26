@@ -1,0 +1,401 @@
+use std::{cell::Cell, ffi::OsString, mem::size_of, os::windows::ffi::OsStringExt};
+
+use windows::{
+    Win32::{
+        Foundation::*,
+        Graphics::Gdi::*,
+        UI::{
+            Controls::{EM_SETCUEBANNER, EM_SETLIMITTEXT, EM_SETSEL},
+            HiDpi::{GetDpiForWindow, SystemParametersInfoForDpi},
+            Input::KeyboardAndMouse::*,
+            Shell::*,
+            WindowsAndMessaging::*,
+        },
+    },
+    core::{PCWSTR, Result, w},
+};
+
+use crate::shell::{self, Browser};
+
+const BACK: usize = 1;
+const FORWARD: usize = 2;
+const UP: usize = 3;
+const HOME: usize = 4;
+const REFRESH: usize = 5;
+const ADDRESS: usize = 6;
+const GO: usize = 7;
+const SPLIT: usize = 8;
+const BUTTONS: [(usize, PCWSTR, i32); 7] = [
+    (BACK, w!("Back"), 50),
+    (FORWARD, w!("Forward"), 68),
+    (UP, w!("Up"), 38),
+    (HOME, w!("Home"), 54),
+    (REFRESH, w!("Refresh"), 62),
+    (GO, w!("Go"), 40),
+    (SPLIT, w!("Split view"), 80),
+];
+
+pub struct Pane {
+    pub browser: Browser,
+    host: HWND,
+    address: HWND,
+    buttons: Vec<HWND>,
+    font: Cell<HFONT>,
+    dpi: Cell<u32>,
+}
+
+fn child(
+    parent: HWND,
+    class: PCWSTR,
+    label: PCWSTR,
+    flags: WINDOW_STYLE,
+    id: usize,
+) -> Result<HWND> {
+    let ex = if class == w!("EDIT") {
+        WS_EX_CLIENTEDGE
+    } else {
+        WINDOW_EX_STYLE::default()
+    };
+    unsafe {
+        CreateWindowExW(
+            ex,
+            class,
+            label,
+            flags | WS_CHILD | WS_VISIBLE,
+            0,
+            0,
+            0,
+            0,
+            Some(parent),
+            Some(HMENU(id as *mut _)),
+            None,
+            None,
+        )
+    }
+}
+
+impl Pane {
+    pub fn new(parent: HWND, secondary: bool) -> Result<Self> {
+        let offset = if secondary { 100 } else { 0 };
+        let address = child(
+            parent,
+            w!("EDIT"),
+            w!(""),
+            WS_TABSTOP | WS_BORDER | WINDOW_STYLE(ES_AUTOHSCROLL as u32),
+            offset + ADDRESS,
+        )?;
+        unsafe {
+            SendMessageW(address, EM_SETLIMITTEXT, Some(WPARAM(32767)), None);
+            SendMessageW(
+                address,
+                EM_SETCUEBANNER,
+                None,
+                Some(LPARAM(w!("Folder path").0 as isize)),
+            );
+        }
+        let buttons = BUTTONS
+            .iter()
+            .filter(|(id, _, _)| !secondary || *id != SPLIT)
+            .map(|(id, text, _)| child(parent, w!("BUTTON"), *text, WS_TABSTOP, offset + id))
+            .collect::<Result<_>>()?;
+        let host = child(parent, w!("STATIC"), w!(""), WS_CLIPCHILDREN, offset + 10)?;
+        let browser = Browser::new(host, address)?;
+        Ok(Self {
+            host,
+            address,
+            browser,
+            buttons,
+            font: Cell::default(),
+            dpi: Cell::default(),
+        })
+    }
+
+    pub fn owns(&self, focus: HWND) -> bool {
+        focus == self.address
+            || self.buttons.contains(&focus)
+            || unsafe { IsChild(self.host, focus).as_bool() }
+    }
+
+    pub fn show(&self, visible: bool) {
+        let command = if visible { SW_SHOWNA } else { SW_HIDE };
+        for control in self.controls().chain([self.host]) {
+            unsafe {
+                let _ = ShowWindow(control, command);
+            }
+        }
+    }
+
+    fn controls(&self) -> impl Iterator<Item = HWND> + '_ {
+        self.buttons.iter().copied().chain([self.address])
+    }
+
+    fn update_font(&self, dpi: u32) {
+        if self.dpi.get() == dpi {
+            return;
+        }
+        let mut metrics = NONCLIENTMETRICSW {
+            cbSize: size_of::<NONCLIENTMETRICSW>() as u32,
+            ..Default::default()
+        };
+        unsafe {
+            if SystemParametersInfoForDpi(
+                SPI_GETNONCLIENTMETRICS.0,
+                metrics.cbSize,
+                Some((&mut metrics as *mut NONCLIENTMETRICSW).cast()),
+                0,
+                dpi,
+            )
+            .is_ok()
+            {
+                let font = CreateFontIndirectW(&metrics.lfMessageFont);
+                if !font.is_invalid() {
+                    for control in self.controls() {
+                        SendMessageW(
+                            control,
+                            WM_SETFONT,
+                            Some(WPARAM(font.0 as usize)),
+                            Some(LPARAM(1)),
+                        );
+                    }
+                    self.dpi.set(dpi);
+                    let old = self.font.replace(font);
+                    if !old.is_invalid() {
+                        let _ = DeleteObject(old.into());
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn layout(&self, bounds: RECT, dpi: u32, split: bool) -> Result<()> {
+        let px = |n: i32| n * dpi as i32 / 96;
+        self.update_font(dpi);
+        let width = bounds.right - bounds.left;
+        let margin = px(6);
+        let mut left = bounds.left + margin;
+        let mut right = bounds.right - margin;
+        let y = bounds.top + margin;
+        let height = px(30);
+        for (&button, (id, _, size)) in self.buttons.iter().zip(BUTTONS) {
+            let visible = width >= px(620) || !matches!(id, HOME | REFRESH);
+            let w = px(size);
+            unsafe {
+                let _ = ShowWindow(button, if visible { SW_SHOWNA } else { SW_HIDE });
+                if !visible {
+                    continue;
+                }
+                let x = if matches!(id, SPLIT | GO) {
+                    right -= w + px(3);
+                    right + px(3)
+                } else {
+                    let x = left;
+                    left += w + px(3);
+                    x
+                };
+                if id == SPLIT {
+                    SetWindowTextW(
+                        button,
+                        if split {
+                            w!("Single view")
+                        } else {
+                            w!("Split view")
+                        },
+                    )?;
+                }
+                MoveWindow(button, x, y, w, height, true)?;
+            }
+        }
+        let top = y + height + margin;
+        let h = (bounds.bottom - top).max(1);
+        unsafe {
+            MoveWindow(
+                self.address,
+                left + px(2),
+                y + px(2),
+                (right - left - px(4)).max(1),
+                height - px(4),
+                true,
+            )?;
+            MoveWindow(self.host, bounds.left, top, width, h, true)?;
+        }
+        self.browser.resize(RECT {
+            left: 0,
+            top: 0,
+            right: width,
+            bottom: h,
+        })
+    }
+
+    fn go(&self) -> Result<()> {
+        unsafe {
+            let mut text = vec![0; GetWindowTextLengthW(self.address) as usize + 1];
+            let len = GetWindowTextW(self.address, &mut text);
+            let path = OsString::from_wide(&text[..len as usize]);
+            self.browser.open(&shell::folder(&path)?)
+        }
+    }
+
+    fn edit(&self) {
+        unsafe {
+            let _ = SetFocus(Some(self.address));
+            SendMessageW(self.address, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+        }
+    }
+
+    fn navigate(&self, id: usize) -> Result<()> {
+        match id {
+            BACK | FORWARD | UP => {
+                let direction = match id {
+                    BACK => SBSP_NAVIGATEBACK,
+                    FORWARD => SBSP_NAVIGATEFORWARD,
+                    _ => SBSP_PARENT,
+                };
+                // Empty history and the top-level folder have no target.
+                let _ = self.browser.travel(direction);
+            }
+            HOME => self.browser.open(&shell::known(&FOLDERID_Profile)?)?,
+            REFRESH => self.browser.refresh()?,
+            GO => self.go()?,
+            _ => return Ok(()),
+        }
+        let _ = self.browser.focus();
+        Ok(())
+    }
+
+    fn escape(&self) -> Result<()> {
+        self.browser.restore_address(self.address)?;
+        self.browser.focus()
+    }
+}
+
+impl Drop for Pane {
+    fn drop(&mut self) {
+        if !self.font.get().is_invalid() {
+            unsafe {
+                for control in self.controls() {
+                    SendMessageW(control, WM_SETFONT, None, None);
+                }
+                let _ = DeleteObject(self.font.get().into());
+            }
+        }
+    }
+}
+
+pub struct Window {
+    pub handle: HWND,
+    pub primary: Pane,
+    secondary: Option<Pane>,
+    split: bool,
+}
+
+impl Window {
+    pub fn new(handle: HWND) -> Result<Self> {
+        let primary = Pane::new(handle, false)?;
+        Ok(Self {
+            handle,
+            primary,
+            secondary: None,
+            split: false,
+        })
+    }
+
+    fn other(&self) -> Option<&Pane> {
+        self.secondary.as_ref().filter(|_| self.split)
+    }
+
+    pub fn layout(&self) -> Result<()> {
+        let mut area = RECT::default();
+        let dpi = unsafe {
+            GetClientRect(self.handle, &mut area)?;
+            GetDpiForWindow(self.handle).max(96)
+        };
+        if area.right == 0 || area.bottom == 0 {
+            return Ok(());
+        }
+        if let Some(other) = self.other() {
+            let mut second = area;
+            // Keep path editing usable when a split window becomes narrow.
+            if area.right >= 900 * dpi as i32 / 96 {
+                area.right /= 2;
+                second.left = area.right + 2;
+            } else {
+                area.bottom /= 2;
+                second.top = area.bottom + 2;
+            }
+            other.layout(second, dpi, true)?;
+        }
+        self.primary.layout(area, dpi, self.split)
+    }
+
+    fn toggle_split(&mut self) -> Result<()> {
+        if self.secondary.is_none() {
+            let here = self.primary.browser.current()?;
+            let other = Pane::new(self.handle, true)?;
+            other.browser.open(&here)?;
+            self.secondary = Some(other);
+        }
+        self.split = !self.split;
+        if let Some(other) = &self.secondary {
+            other.show(self.split);
+        }
+        self.layout()?;
+        let _ = self.other().unwrap_or(&self.primary).browser.focus();
+        Ok(())
+    }
+
+    pub fn command(&mut self, id: usize) -> Result<()> {
+        match id {
+            SPLIT => self.toggle_split(),
+            n if n >= 100 => self.other().map_or(Ok(()), |p| p.navigate(n - 100)),
+            _ => self.primary.navigate(id),
+        }
+    }
+
+    pub fn key(&mut self, msg: &MSG) -> Result<bool> {
+        let focus = unsafe { GetFocus() };
+        let pane = self
+            .other()
+            .filter(|p| p.owns(focus))
+            .unwrap_or(&self.primary);
+        let down = |key: VIRTUAL_KEY| unsafe { GetKeyState(key.0.into()) < 0 };
+        let key = VIRTUAL_KEY(msg.wParam.0 as u16);
+        if down(VK_CONTROL) && key == VK_L {
+            pane.edit();
+        } else if down(VK_CONTROL) && down(VK_MENU) && key == VK_RETURN {
+            self.toggle_split()?;
+        } else if key == VK_F6 {
+            if let Some(other) = self.other() {
+                let next = if other.owns(focus) {
+                    &self.primary
+                } else {
+                    other
+                };
+                next.browser.focus()?;
+            } else if focus == pane.address {
+                pane.browser.focus()?;
+            } else {
+                pane.edit();
+            }
+        } else if key == VK_F5 {
+            pane.navigate(REFRESH)?;
+        } else if down(VK_MENU) && matches!(key, VK_LEFT | VK_RIGHT | VK_UP | VK_HOME) {
+            pane.navigate(match key {
+                VK_LEFT => BACK,
+                VK_RIGHT => FORWARD,
+                VK_UP => UP,
+                _ => HOME,
+            })?;
+        } else if focus == pane.address && key == VK_RETURN {
+            pane.navigate(GO)?;
+        } else if focus == pane.address && key == VK_ESCAPE {
+            pane.escape()?;
+        } else if unsafe { IsChild(pane.host, focus).as_bool() } && pane.browser.accelerator(msg) {
+            return Ok(true);
+        } else if matches!(key, VK_TAB | VK_RETURN) {
+            return Ok(unsafe { IsDialogMessageW(self.handle, msg).as_bool() });
+        } else {
+            return Ok(false);
+        }
+        Ok(true)
+    }
+}
