@@ -1389,3 +1389,162 @@ msgstr "Borrar historial reciente…"
 
 msgid "Unstar"
 msgstr "Quitar de destacados"
+
+msgid "Accent"
+msgstr "Color de acento"
+
+msgid "Appearance"
+msgstr "Apariencia"
+
+msgid "Aurora"
+msgstr "Aurora"
+
+msgid "Blue"
+msgstr "Azul"
+
+msgid "Bold file names"
+msgstr "Nombres de archivo en negrita"
+
+msgid "Check the selected files and destination and try again."
+msgstr "Compruebe los archivos seleccionados y el destino e inténtelo de nuevo."
+
+msgid "Choose a writable folder."
+msgstr "Elija una carpeta con permiso de escritura."
+
+msgid "Classic"
+msgstr "Clásico"
+
+msgid "Cool"
+msgstr "Frío"
+
+msgid "Copy Files To…"
+msgstr "Copiar archivos a…"
+
+msgid "Copy files to a folder"
+msgstr "Copiar archivos a una carpeta"
+
+msgid "Copy"
+msgstr "Copiar"
+
+msgid "Could not save the appearance. Check your configuration folder and try again."
+msgstr "No se pudo guardar la apariencia. Compruebe la carpeta de configuración e inténtelo de nuevo."
+
+msgid "Could not transfer files"
+msgstr "No se pudieron transferir los archivos"
+
+msgid "Dark"
+msgstr "Oscuro"
+
+msgid "Default folder"
+msgstr "Carpeta predeterminada"
+
+msgid "Dividers between rows"
+msgstr "Separadores entre filas"
+
+msgid "Dusk"
+msgstr "Ocaso"
+
+msgid "Extra space between rows"
+msgstr "Más espacio entre filas"
+
+msgid "Fade"
+msgstr "Degradado"
+
+msgid "File browser"
+msgstr "Explorador de archivos"
+
+msgid "Glass"
+msgstr "Cristal"
+
+msgid "Graphite"
+msgstr "Grafito"
+
+msgid "Green"
+msgstr "Verde"
+
+msgid "Grove"
+msgstr "Arboleda"
+
+msgid "Lagoon"
+msgstr "Laguna"
+
+msgid "Larger file names and details"
+msgstr "Nombres y detalles de archivo más grandes"
+
+msgid "Light"
+msgstr "Claro"
+
+msgid "Move Files To…"
+msgstr "Mover archivos a…"
+
+msgid "Move files to a folder"
+msgstr "Mover archivos a una carpeta"
+
+msgid "Move"
+msgstr "Mover"
+
+msgid "Orange"
+msgstr "Naranja"
+
+msgid "Paste Into Folder"
+msgstr "Pegar en la carpeta"
+
+msgid "Pink"
+msgstr "Rosa"
+
+msgid "Plain"
+msgstr "Liso"
+
+msgid "Plum"
+msgstr "Ciruela"
+
+msgid "Presets"
+msgstr "Preajustes"
+
+msgid "Projects"
+msgstr "Proyectos"
+
+msgid "Purple"
+msgstr "Morado"
+
+msgid "Red"
+msgstr "Rojo"
+
+msgid "Reduce interface transitions"
+msgstr "Reducir las transiciones de la interfaz"
+
+msgid "Reset"
+msgstr "Restablecer"
+
+msgid "Stronger contrast and selection outlines"
+msgstr "Más contraste y contornos de selección"
+
+msgid "System Drive"
+msgstr "Disco del sistema"
+
+msgid "System"
+msgstr "Sistema"
+
+msgid "Teal"
+msgstr "Verde azulado"
+
+msgid "Tint the sidebar with the accent color"
+msgstr "Teñir la barra lateral con el color de acento"
+
+msgid "Tinted"
+msgstr "Teñido"
+
+msgid "Use plain rows instead of stripes"
+msgstr "Usar filas sin franjas"
+
+msgid "Warm"
+msgstr "Cálido"
+
+msgid "Yellow"
+msgstr "Amarillo"
+
+msgid "_Background"
+msgstr "_Fondo"
+
+msgid "_Color scheme"
+msgstr "_Esquema de color"

@@ -109,6 +109,19 @@ impl Widths {
         }))
     }
 
+    // Convert the available space to ordinary text units before fitting.
+    // Keep the user's widths unchanged when hiding a column for larger text.
+    pub fn fit_for_text(self, width: i32, icon: i32, digit: i32) -> Self {
+        const BASE: i32 = 10;
+        if width == 0 || digit <= BASE {
+            return self.fit(width, icon);
+        }
+        let fixed = 2 * ROW_INSET + icon + GUTTER;
+        let available = (width - fixed).max(0) * BASE / digit + fixed;
+        let fitted = self.fit(available, icon);
+        Self(fitted.0.map(|value| value * digit / BASE))
+    }
+
     // Reserve room for a filename and extension. Keep details in display
     // order while they fit, shrinking wider preferences proportionally.
     pub fn fit(self, width: i32, icon: i32) -> Self {
@@ -242,7 +255,15 @@ mod tests {
         assert_eq!(normal.fit(260, 20), Widths::NONE);
         assert_eq!(normal.fit(432, 20), Widths([76, 0, 0, 0, 0]));
         assert_eq!(normal.fit(512, 20), normal);
+        assert_eq!(normal.fit_for_text(512, 20, 8), normal);
+        assert_eq!(normal.fit_for_text(680, 20, 20), Widths([152, 0, 0, 0, 0]));
+        assert_eq!(
+            normal.fit_for_text(1200, 20, 20),
+            Widths([152, 256, 0, 0, 0])
+        );
         let custom = Widths([0, 140, 100, 0, 0]);
+        let reviewed = Widths([0, 128, 100, 0, 0]).fit_for_text(545, 20, 11);
+        assert!(reviewed.visible(Field::Type) && reviewed.visible(Field::Modified));
         assert_eq!(custom.fit(432, 20), Widths([0, 140, 0, 0, 0]));
         assert_eq!(custom.fit(680, 20), custom);
     }

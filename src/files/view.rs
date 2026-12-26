@@ -284,9 +284,11 @@ impl View {
         let widths = if layout.mode != Mode::Details {
             Widths::NONE
         } else {
+            // Measure once per layout change, never during scrolling or binding.
+            let digit = self.headings.create_pango_layout(Some("0")).pixel_size().0;
             self.preferences[directory.is_trash() as usize]
                 .get()
-                .fit(self.viewport.get(), layout.icon_size())
+                .fit_for_text(self.viewport.get(), layout.icon_size(), digit)
         };
         let previous_widths = self.visible.replace(widths);
         let previous = self.layout.replace(layout);
@@ -322,6 +324,7 @@ impl View {
         list: &gtk::ListView,
         rows: &Rc<FileMenu>,
     ) {
+        crate::accessibility::set_label(list.upcast_ref(), &tr("Files"));
         let clear = gio::SimpleAction::new("clear-thumbnail-cache", None);
         clear.connect_activate(glib::clone!(#[weak] list,move |_,_|{
             let Some(parent)=list.root().and_downcast::<gtk::Window>() else{return};
@@ -427,6 +430,7 @@ impl View {
             move |layout: Layout, restoring: bool| {
                 // A late restore must not pull focus from the filter or another pane.
                 let widget = view.file_widget(&list);
+                let from_grid = view.layout.get().mode.uses_grid();
                 let take_focus = !restoring
                     || list
                         .root()
@@ -455,7 +459,19 @@ impl View {
                 if !layout.mode.uses_grid()
                     && let Some(pos) = focused
                 {
-                    keep_visible(&list, pos);
+                    // Restore the grid cursor immediately when possible.
+                    // Focusing the list itself reuses its old cursor, which
+                    // can differ from both the grid cursor and selection.
+                    if from_grid
+                        && take_focus
+                        && !rows
+                            .bound_row(pos)
+                            .is_some_and(|row| row.is_mapped() && row.grab_focus())
+                    {
+                        rows.focus_position(&list, pos);
+                    } else {
+                        keep_visible(&list, pos);
+                    }
                 }
             }
         );
@@ -641,6 +657,23 @@ impl View {
         }
         body.connect_visible_notify(update);
 
+        for property in ["gtk-font-name", "gtk-xft-dpi"] {
+            list.settings().connect_closure(
+                &format!("notify::{property}"),
+                false,
+                glib::closure_local!(
+                    #[watch]
+                    list,
+                    #[weak(rename_to = view)]
+                    self,
+                    move |_: gtk::Settings, _: glib::ParamSpec| {
+                        if list.width() > 0 {
+                            glib::idle_add_local_once(move || view.apply(view.layout.get()));
+                        }
+                    }
+                ),
+            );
+        }
         // Use the actual viewport width, excluding the vertical scrollbar.
         // Defer width changes until GTK finishes allocating its children.
         list.hadjustment()
@@ -1116,6 +1149,74 @@ pub(crate) fn verify_display(app: &gtk::Application, directory: &Directory) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires a private GTK display and D-Bus"]
+    fn file_rows_follow_keyboard_focus_and_selection() {
+        use crate::tests::{find, in_private_trash_session, wait_for};
+        in_private_trash_session(
+            "files::view::tests::file_rows_follow_keyboard_focus_and_selection",
+            |home| {
+                gtk::init().unwrap();
+                let app = gtk::Application::builder()
+                    .application_id("io.github.kochi_labs.Odyssey.FileRowTest")
+                    .flags(gio::ApplicationFlags::NON_UNIQUE)
+                    .build();
+                app.register(gio::Cancellable::NONE).unwrap();
+                for name in ["a.txt", "b.txt", "c.txt"] {
+                    std::fs::write(home.join(name), []).unwrap();
+                }
+                let directory = Directory::for_folder(&gio::File::for_path(home));
+                let model = directory.selection_model();
+                let tabs = crate::show_browser(&app, directory.clone(), &Default::default());
+                let page = tabs.initial_page();
+                glib::MainContext::default().block_on(View::wait_for_preferences());
+                wait_for(|| model.n_items() == 3 && page.list.is_mapped());
+                let rows = || page.view.file_rows(&page.rows);
+                let switch = |mode: &str| {
+                    page.actions
+                        .activate_action("view", Some(&mode.to_variant()));
+                };
+                let check = |pos, expected: &str, selected| {
+                    wait_for(|| {
+                        rows()
+                            .bound_row(pos)
+                            .is_some_and(|row| row.is_mapped() && row.width() > 0)
+                    });
+                    let row = rows().bound_row(pos).unwrap();
+                    let label = find(&row, &|l: &gtk::Label| l.text() == expected).unwrap();
+                    crate::accessibility::assert_file_row(&row, &label, selected);
+                };
+                model.select_item(0, true);
+                check(0, "a.txt", true);
+                assert!(rows().bound_row(0).unwrap().grab_focus());
+                switch("icons");
+                wait_for(|| rows().focused_position(page.file_widget()) == Some(0));
+                check(0, "a.txt", true);
+                // Move only the cursor, as with Ctrl+Arrow. Returning to
+                // Details should restore the cursor without selecting it.
+                assert!(rows().bound_row(1).unwrap().grab_focus());
+                check(1, "b.txt", false);
+                switch("details");
+                wait_for(|| rows().focused_position(page.file_widget()) == Some(1));
+                check(1, "b.txt", false);
+                check(0, "a.txt", true);
+                model.select_item(1, true);
+                check(1, "b.txt", true);
+                check(0, "a.txt", false);
+                directory.set_filter_text("b.txt");
+                wait_for(|| model.n_items() == 1);
+                check(0, "b.txt", true);
+                switch("icons");
+                check(0, "b.txt", true);
+                directory.set_filter_text("");
+                wait_for(|| model.n_items() == 3);
+                check(0, "a.txt", false);
+                check(1, "b.txt", true);
+                app.active_window().unwrap().close();
+            },
+        );
+    }
 
     #[test]
     fn view_menu_targets_select_the_expected_modes() {

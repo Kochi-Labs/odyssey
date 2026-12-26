@@ -1,7 +1,9 @@
+use crate::i18n::mark;
 use std::cell::{Cell, OnceCell};
 
 use gtk::{gdk, glib, prelude::*};
 
+pub(crate) mod dialog;
 #[cfg(test)]
 mod tests;
 
@@ -19,8 +21,15 @@ pub(crate) const ACCENTS: [&str; 9] = [
     "#0867d5", "#00736f", "#26733c", "#916400", "#ad5000", "#bd3339", "#b02770", "#7445bf",
     "#555f70",
 ];
-pub(crate) const BACKGROUNDS: [&str; 7] =
-    ["Plain", "Tinted", "Fade", "Aurora", "Warm", "Cool", "Glass"];
+pub(crate) const BACKGROUNDS: [&str; 7] = [
+    mark("Plain"),
+    mark("Tinted"),
+    mark("Fade"),
+    mark("Aurora"),
+    mark("Warm"),
+    mark("Cool"),
+    mark("Glass"),
+];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Palette {
@@ -201,7 +210,7 @@ pub(crate) fn set_palette(scheme: Scheme, palette: Palette) {
     }
 }
 
-fn refresh_palette(settings: &gtk::Settings) {
+pub(crate) fn desktop_scheme(settings: &gtk::Settings, requested: Scheme) -> (Scheme, bool) {
     // GTK 4.20 added the interface properties. Retain the older GTK fallback.
     let prefers = |property: &str, nick: &str| {
         settings.has_property(property)
@@ -213,8 +222,8 @@ fn refresh_palette(settings: &gtk::Settings) {
         || prefers("gtk-interface-contrast", "more");
     let effective = if high_contrast {
         Scheme::System
-    } else if scheme() != Scheme::System {
-        scheme()
+    } else if requested != Scheme::System {
+        requested
     } else if prefers("gtk-interface-color-scheme", "light") {
         Scheme::Light
     } else if prefers("gtk-interface-color-scheme", "dark")
@@ -226,6 +235,11 @@ fn refresh_palette(settings: &gtk::Settings) {
     } else {
         Scheme::System
     };
+    (effective, high_contrast)
+}
+
+fn refresh_palette(settings: &gtk::Settings) {
+    let (effective, high_contrast) = desktop_scheme(settings, scheme());
     let colors = if high_contrast {
         Palette::default()
     } else {
@@ -297,6 +311,8 @@ window.dialog .dialog-action-area > button {
 }
 window.dialog .dialog-action-area { margin: 0 12px 12px; }
 window.dialog .dialog-action-area button + button { margin-left: 8px; }
+window.dialog.od-review .dialog-action-area > button { padding: 6px 8px; }
+window.dialog.od-review .dialog-action-area button + button:dir(rtl) { margin-left: 0; margin-right: 8px; }
 window.dialog .dialog-action-area button.suggested-action:not(:disabled) {
     background: @od_selected;
     color: white;
@@ -365,7 +381,8 @@ button.od-window-control {
     min-width: 14px;
     min-height: 14px;
     font-weight: bold;
-    font-size: 0.88em;
+    /* Keep the decorative symbol inside the circle at large text sizes. */
+    font-size: 11px;
     color: transparent;
     border-radius: 50%;
     box-shadow: inset 0 0 0 1px alpha(black, 0.11);
@@ -589,6 +606,7 @@ listview.odyssey-list > row:selected .odyssey-file-icon { color: white; }
 .odyssey-file-icon { color: alpha(@od_ink, 0.83); }
 .odyssey-folder-icon { color: @od_accent; }
 .od-reduce-motion * { transition: none; }
+.od-bold .odyssey-file-name, .od-bold .od-grid-name { font-weight: bold; }
 .od-large listview.odyssey-list, .od-large gridview { font-size: 115%; }
 .od-roomy listview.odyssey-list > row { padding: 4px 0; }
 .od-lines listview.odyssey-list > row { border-bottom: 1px solid alpha(@od_ink,0.24); }

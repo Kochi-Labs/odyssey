@@ -93,7 +93,7 @@ fn show(window: &gtk::ApplicationWindow) {
         .build();
     area.append(&search);
     let list = gtk::ListBox::new();
-    list.set_placeholder(Some(&gtk::Label::new(Some(&tr("No matching commands")))));
+    super::empty_result(&list, &tr("No matching commands"));
     let scroll = gtk::ScrolledWindow::builder()
         .child(&list)
         .hscrollbar_policy(gtk::PolicyType::Never)

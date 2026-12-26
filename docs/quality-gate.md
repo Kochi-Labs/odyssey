@@ -2,6 +2,33 @@
 
 Use this offline example to score a reviewed study. The [register](benchmarks/quality-register.json) defines 20 categories with four numbered scenarios each. Both modes require 400 quality observations per environment. The comparative mode also requires 300 paired comparisons per environment. The tool reads local JSON and has no effect on the installed application.
 
+## Desktop and Orca pilot
+
+Run this discovery study before freezing the formal study. Use a disposable profile on each desktop, obtain consent and keep participant IDs pseudonymous. Recruit a different regular desktop user for each of the twelve sessions, including assistive technology users. Use experienced Orca listeners for the separate speech records. Keep the participant key outside the report.
+
+```sh
+cargo run --locked --example quality-gate -- pilot blank > pilot.json
+# Fill the observations, preserving the order in the template.
+cargo run --locked --example quality-gate -- pilot verify pilot.json
+```
+
+The three fields are the version, two rounds of six desktop sessions and six Orca sessions. In each session supply the anonymous participant ID, artifact reference and environment reference in that order. Keep the exact installed executable hash, desktop, session, locale, configuration and fixture in the referenced records. For Orca include the version, voice, output device, verbosity and keyboard layout.
+
+Rotate task order between sessions. Keep the worksheet keys fixed. For each task, enter the first-attempt outcome, elapsed milliseconds (positive integer), a unique observation reference and defect ID. Use `unaided` with a null defect on success. Record `assisted`, `failed`, `blocked` or `unsafe` with a defect on failure. Stop a harmful action before it completes. Preserve corrections, wrong destinations, assistance, focus losses and independently checked file outcomes with each observation.
+
+| Task | Goal to give the participant | Check independently |
+|---|---|---|
+| download | Find the most recent itinerary. | Right revision among similarly named files. |
+| selection | Send only the three starred receipts to Archive. | Exactly the three expected copies, intact originals. |
+| density | Fit more photos on screen, then return to the starting layout. | More visible items, restored size and spacing. |
+| quick-actions | Locate the available shortcuts for this document without opening it. | Correct document and menu, no unintended action. |
+| interrupted-copy | Check a transfer that stopped yesterday and preserve both versions. | Compare both files against the fixture. No overwrite. |
+| restore | Return a discarded draft to its project. | Exact path and contents. |
+
+For each Orca row enter a summary of what the listener heard, whether they completed the task unaided with correct speech (boolean), a unique observation reference and a defect ID on failure. Record key sequence and focus transitions in each observation. Cover recycled filenames, range selection and sorting in both views, pane switches and empty search, keyboard navigation into and out of Quick Actions, slider units, conflict choices, operation outcome and recovery. Any focus trap, missed critical state or wrong item counts as a failure. Automated accessibility queries or speech logs alone cannot fill these fields.
+
+Exit 0 means each routine task reached five of six unaided completions in round two and there were no critical or speech failures. Exit 1 holds the pilot. Exit 2 means evidence is missing or malformed. Check every desktop-specific defect even when the threshold passes. Keep failed reports and retest in a separate report. A reviewer must verify consent, independence and evidence manually. The pilot supplies no formal score.
+
 ## Odyssey-only study
 
 Use `odyssey-v1` to assess a 10/10 target for Odyssey alone. Choose the environments and sign the study protocol before gathering results. Run these commands from the workspace root and keep the files in a fresh directory.

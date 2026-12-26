@@ -22,6 +22,28 @@ Review base `80c657e`. The integration checkout includes the concurrent drive me
 - The default screen runs ten pairs per size and 1,000 stress launches. Set `ODYSSEY_SCREEN_PAIRS` or `ODYSSEY_SCREEN_LAUNCHES` for a shorter development run. Use `ODYSSEY_BENCH_TOOLS` for a separate directory containing the two measurement programs. Exit 1 means a threshold was missed. Exit 2 signals incomplete evidence. Run the [controlled comparison](quality-evidence.md) before claiming an improvement.
 - Collect independent, counterbalanced sessions for every supported peer. Register Finder and Windows File Explorer on their native systems. Verify the exact plan embedded in each report. Incomplete or missing evidence stays open. Preserve unsuccessful outcomes.
 
+## Repeatable diagnostic checks
+
+### Retained memory
+
+Build `cargo build --locked --example memory-profile`. Run `target/debug/examples/memory-profile PID` against the disposable Odyssey process at a quiet checkpoint, outside timed runs. Record the workload, binary digest, platform, session, renderer, scale, cache and feature profile alongside each JSON line. Keep accessibility enabled. Check the empty view, populated Details, cold and warm previews, split panes and return after close. For the tab loop use five warm-ups followed by 50 open, scroll and close cycles in three fresh processes. Compare the first and last ten post-warm-up samples to the same-build control.
+
+All sizes are KiB. The diagnostic groups resident mappings without printing filenames. PSS weights shared pages and the tree sum covers observed descendants only. D-Bus services outside that tree and short-lived helpers may be missed. The probe samples sequentially, rejects detectable process changes and may fail during rapid worker turnover. Retain failures. Mapping groups, anonymous memory, private dirty memory and PSS overlap. Do not add them together or subtract graphics or GTK pages from the RSS gate.
+
+### Interrupted cleanup
+
+Use only disposable writable filesystem roots. The test creates temporary subdirectories. It sends SIGKILL only to its own isolated child after an actual source removal. It compares original and published identities, file names, contents, hard links and unrelated sentinels. Removing the destination from view by renaming it exercises review behavior while missing. It does not test loss of power or an actual unplug.
+
+```sh
+mkdir -p target/tmp
+TMPDIR="$PWD/target/tmp" ODYSSEY_TEST_MOVE_VOLUME=/dev/shm ODYSSEY_TEST_MOVE_LARGE=1 \
+cargo test --locked --bin odyssey transfer::tests::interruption::exdev_partial_cleanup_is_review_only -- --exact --ignored --test-threads=1
+```
+
+The two roots must be on distinct filesystems. The normal cross-filesystem fixture interrupts after 1 and 3 removals out of 4, in both directions. The opt-in large run adds an interruption halfway through 10,004 entries in each direction. Set the second root to another disposable test volume to check other filesystem pairs. Run the separate nested-mount test with `ODYSSEY_TEST_BWRAP=1` where unprivileged Bubblewrap is available. Track VM power loss, spare hardware, network interruptions, restored backups and the 72-hour soak separately.
+
+For human review use the [desktop and Orca pilot](quality-gate.md#desktop-and-orca-pilot) before collecting signed results.
+
 ## Release decision
 
 Hold when a safety check fails, a required measurement is unavailable, the comparison regresses or a declared setup lacks evidence. Track count under 200 ms, main-process CPU under 150 ms and resident memory under 50 MiB at 1,000 and 100,000 entries. Retain the existing million-file stability and responsiveness limits. A local development screen cannot qualify a release.

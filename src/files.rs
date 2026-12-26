@@ -129,6 +129,7 @@ struct Columns {
     heading: OnceCell<gtk::Label>,
     icon: OnceCell<gtk::Image>,
     name: gtk::Label,
+    named: Cell<bool>,
     fields: [OnceCell<gtk::Label>; FIELDS.len()],
     widths: Cell<Widths>,
     initial_icon_rows: Cell<u32>,
@@ -150,6 +151,7 @@ impl Columns {
             heading: OnceCell::new(),
             icon: OnceCell::new(),
             name,
+            named: Cell::default(),
             fields: Default::default(),
             widths: Cell::new(Widths::NONE),
             initial_icon_rows: Cell::new(0),
@@ -742,6 +744,14 @@ impl RowQuery {
         }
         if !visible || rapid_scroll {
             return;
+        }
+        // The row wrapper can still be floating during the initial bind.
+        // Attach the relation once GTK has parented and allocated it.
+        if !columns.named.get()
+            && let Some(wrapper) = item.child().and_then(|child| child.parent())
+        {
+            crate::accessibility::file_row(&wrapper, &columns.name);
+            columns.named.set(true);
         }
         let Some(file) = info
             .attribute_object("standard::file")

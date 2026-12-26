@@ -1,5 +1,6 @@
 //! A single vector snapshot per color and mark, shared across sizes and windows.
 use super::{glyph, line, rect};
+use crate::i18n::mark;
 use gtk::{
     cairo::{Context, LineCap, LineJoin, LinearGradient},
     gdk, graphene,
@@ -9,15 +10,15 @@ use std::cell::OnceCell;
 
 // Indices are saved in preferences. Append new choices without reordering.
 pub(crate) const COLORS: &[(&str, &str)] = &[
-    ("Blue", "#299ef5"),
-    ("Teal", "#12afab"),
-    ("Green", "#3eb968"),
-    ("Yellow", "#f2bc21"),
-    ("Orange", "#f78521"),
-    ("Red", "#ef5353"),
-    ("Pink", "#eb599c"),
-    ("Purple", "#9965e5"),
-    ("Graphite", "#758094"),
+    (mark("Blue"), "#299ef5"),
+    (mark("Teal"), "#12afab"),
+    (mark("Green"), "#3eb968"),
+    (mark("Yellow"), "#f2bc21"),
+    (mark("Orange"), "#f78521"),
+    (mark("Red"), "#ef5353"),
+    (mark("Pink"), "#eb599c"),
+    (mark("Purple"), "#9965e5"),
+    (mark("Graphite"), "#758094"),
 ];
 pub(crate) const SYMBOLS: &[&str] = &[
     "None", "Star", "Heart", "Work", "Home", "Music", "Photos", "Code", "Book", "Cloud",

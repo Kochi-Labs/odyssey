@@ -683,8 +683,8 @@ impl Directory {
         let mut access = backend.capabilities();
         if backend == Backend::Remote {
             access.stale = !self.is_ready() || self.has_error();
-            access.read_only = self.read_only();
         }
+        access.read_only |= self.read_only();
         access
     }
 

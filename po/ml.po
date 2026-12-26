@@ -1389,3 +1389,162 @@ msgstr "സമീപകാല ചരിത്രം മായ്ക്കുക�
 
 msgid "Unstar"
 msgstr "നക്ഷത്രം നീക്കുക"
+
+msgid "Accent"
+msgstr "ഹൈലൈറ്റ് നിറം"
+
+msgid "Appearance"
+msgstr "രൂപഭാവം"
+
+msgid "Aurora"
+msgstr "ധ്രുവദീപ്തി"
+
+msgid "Blue"
+msgstr "നീല"
+
+msgid "Bold file names"
+msgstr "ഫയൽ പേരുകൾ കട്ടിയിൽ കാണിക്കുക"
+
+msgid "Check the selected files and destination and try again."
+msgstr "തിരഞ്ഞെടുത്ത ഫയലുകളും ലക്ഷ്യസ്ഥാനവും പരിശോധിച്ച് വീണ്ടും ശ്രമിക്കുക."
+
+msgid "Choose a writable folder."
+msgstr "എഴുതാൻ അനുമതിയുള്ള ഒരു ഫോൾഡർ തിരഞ്ഞെടുക്കുക."
+
+msgid "Classic"
+msgstr "ക്ലാസിക്"
+
+msgid "Cool"
+msgstr "തണുത്ത നിറം"
+
+msgid "Copy Files To…"
+msgstr "ഫയലുകൾ പകർത്തുക…"
+
+msgid "Copy files to a folder"
+msgstr "ഫയലുകൾ ഒരു ഫോൾഡറിലേക്ക് പകർത്തുക"
+
+msgid "Copy"
+msgstr "പകർത്തുക"
+
+msgid "Could not save the appearance. Check your configuration folder and try again."
+msgstr "രൂപഭാവം സംരക്ഷിക്കാനായില്ല. ക്രമീകരണ ഫോൾഡർ പരിശോധിച്ച് വീണ്ടും ശ്രമിക്കുക."
+
+msgid "Could not transfer files"
+msgstr "ഫയലുകൾ കൈമാറാനായില്ല"
+
+msgid "Dark"
+msgstr "ഇരുണ്ടത്"
+
+msgid "Default folder"
+msgstr "സ്വതേയുള്ള ഫോൾഡർ"
+
+msgid "Dividers between rows"
+msgstr "വരികൾക്കിടയിൽ വിഭജനരേഖകൾ"
+
+msgid "Dusk"
+msgstr "സന്ധ്യ"
+
+msgid "Extra space between rows"
+msgstr "വരികൾക്കിടയിൽ കൂടുതൽ ഇടം"
+
+msgid "Fade"
+msgstr "നിറവ്യത്യാസം"
+
+msgid "File browser"
+msgstr "ഫയൽ ബ്രൗസർ"
+
+msgid "Glass"
+msgstr "ഗ്ലാസ്"
+
+msgid "Graphite"
+msgstr "ഗ്രാഫൈറ്റ്"
+
+msgid "Green"
+msgstr "പച്ച"
+
+msgid "Grove"
+msgstr "തോപ്പ്"
+
+msgid "Lagoon"
+msgstr "കായൽ"
+
+msgid "Larger file names and details"
+msgstr "ഫയൽ പേരുകളും വിവരങ്ങളും വലുതാക്കുക"
+
+msgid "Light"
+msgstr "ഇളം നിറം"
+
+msgid "Move Files To…"
+msgstr "ഫയലുകൾ മാറ്റുക…"
+
+msgid "Move files to a folder"
+msgstr "ഫയലുകൾ ഒരു ഫോൾഡറിലേക്ക് മാറ്റുക"
+
+msgid "Move"
+msgstr "മാറ്റുക"
+
+msgid "Orange"
+msgstr "ഓറഞ്ച്"
+
+msgid "Paste Into Folder"
+msgstr "ഫോൾഡറിൽ ഒട്ടിക്കുക"
+
+msgid "Pink"
+msgstr "പിങ്ക്"
+
+msgid "Plain"
+msgstr "ഏകനിറം"
+
+msgid "Plum"
+msgstr "പ്ലം"
+
+msgid "Presets"
+msgstr "മുൻക്രമീകരണങ്ങൾ"
+
+msgid "Projects"
+msgstr "പദ്ധതികൾ"
+
+msgid "Purple"
+msgstr "പർപ്പിൾ"
+
+msgid "Red"
+msgstr "ചുവപ്പ്"
+
+msgid "Reduce interface transitions"
+msgstr "ഇന്റർഫേസിലെ ചലനങ്ങൾ കുറയ്ക്കുക"
+
+msgid "Reset"
+msgstr "പുനഃക്രമീകരിക്കുക"
+
+msgid "Stronger contrast and selection outlines"
+msgstr "കോൺട്രാസ്റ്റും തിരഞ്ഞെടുപ്പിന്റെ അതിരുകളും കൂടുതൽ വ്യക്തമാക്കുക"
+
+msgid "System Drive"
+msgstr "സിസ്റ്റം ഡ്രൈവ്"
+
+msgid "System"
+msgstr "സിസ്റ്റം"
+
+msgid "Teal"
+msgstr "നീലകലർന്ന പച്ച"
+
+msgid "Tint the sidebar with the accent color"
+msgstr "സൈഡ്‌ബാറിൽ ഹൈലൈറ്റ് നിറം ചേർക്കുക"
+
+msgid "Tinted"
+msgstr "നിറം ചേർത്തത്"
+
+msgid "Use plain rows instead of stripes"
+msgstr "വരികൾക്ക് ഒരേ നിറം ഉപയോഗിക്കുക"
+
+msgid "Warm"
+msgstr "ചൂടുള്ള നിറം"
+
+msgid "Yellow"
+msgstr "മഞ്ഞ"
+
+msgid "_Background"
+msgstr "_പശ്ചാത്തലം"
+
+msgid "_Color scheme"
+msgstr "_വർണപദ്ധതി"

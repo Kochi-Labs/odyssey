@@ -26,6 +26,12 @@ msgstr ""
 msgid "Tags and Rating…"
 msgstr ""
 
+msgid "Paste"
+msgstr ""
+
+msgid "Paste Into Folder"
+msgstr ""
+
 msgid "Review the command carefully. External programs run with your permissions. Odyssey cannot undo their changes."
 msgstr ""
 
@@ -193,6 +199,9 @@ msgstr ""
 msgid "Remote Thumbnails (1 MiB each)"
 msgstr ""
 
+msgid "Files"
+msgstr ""
+
 msgid "Zoom In"
 msgstr ""
 
@@ -238,9 +247,6 @@ msgstr ""
 msgid "All items"
 msgstr ""
 
-msgid "Files"
-msgstr ""
-
 msgid "Folders"
 msgstr ""
 
@@ -266,6 +272,117 @@ msgid "Sort & Filter"
 msgstr ""
 
 msgid "Manage Action Packs…"
+msgstr ""
+
+msgid "Larger file names and details"
+msgstr ""
+
+msgid "Extra space between rows"
+msgstr ""
+
+msgid "Dividers between rows"
+msgstr ""
+
+msgid "Stronger contrast and selection outlines"
+msgstr ""
+
+msgid "Use plain rows instead of stripes"
+msgstr ""
+
+msgid "Tint the sidebar with the accent color"
+msgstr ""
+
+msgid "Bold file names"
+msgstr ""
+
+msgid "Reduce interface transitions"
+msgstr ""
+
+msgid "Appearance"
+msgstr ""
+
+msgid "Reset"
+msgstr ""
+
+msgid "Could not save the appearance. Check your configuration folder and try again."
+msgstr ""
+
+msgid "Classic"
+msgstr ""
+
+msgid "Lagoon"
+msgstr ""
+
+msgid "Grove"
+msgstr ""
+
+msgid "Plum"
+msgstr ""
+
+msgid "Dusk"
+msgstr ""
+
+msgid "Glass"
+msgstr ""
+
+msgid "Projects"
+msgstr ""
+
+msgid "Documents"
+msgstr ""
+
+msgid "Presets"
+msgstr ""
+
+msgid "System"
+msgstr ""
+
+msgid "Light"
+msgstr ""
+
+msgid "Dark"
+msgstr ""
+
+msgid "_Color scheme"
+msgstr ""
+
+msgid "_Background"
+msgstr ""
+
+msgid "Accent"
+msgstr ""
+
+msgid "Default folder"
+msgstr ""
+
+msgid "File browser"
+msgstr ""
+
+msgid "Blue"
+msgstr ""
+
+msgid "Teal"
+msgstr ""
+
+msgid "Green"
+msgstr ""
+
+msgid "Yellow"
+msgstr ""
+
+msgid "Orange"
+msgstr ""
+
+msgid "Red"
+msgstr ""
+
+msgid "Pink"
+msgstr ""
+
+msgid "Purple"
+msgstr ""
+
+msgid "Graphite"
 msgstr ""
 
 #, rust-format
@@ -325,9 +442,6 @@ msgid_plural "Counting… {count} items"
 msgstr[0] ""
 msgstr[1] ""
 
-msgid "Drive Storage"
-msgstr ""
-
 msgid "Total"
 msgstr ""
 
@@ -335,6 +449,12 @@ msgid "Used"
 msgstr ""
 
 msgid "Free"
+msgstr ""
+
+msgid "System Drive"
+msgstr ""
+
+msgid "Drive Storage"
 msgstr ""
 
 msgid "Scaled preview"
@@ -488,9 +608,6 @@ msgid "System applications folder unavailable"
 msgstr ""
 
 msgid "Desktop"
-msgstr ""
-
-msgid "Documents"
 msgstr ""
 
 msgid "Downloads"
@@ -1069,6 +1186,24 @@ msgstr ""
 msgid "No matching commands"
 msgstr ""
 
+msgid "Plain"
+msgstr ""
+
+msgid "Tinted"
+msgstr ""
+
+msgid "Fade"
+msgstr ""
+
+msgid "Aurora"
+msgstr ""
+
+msgid "Warm"
+msgstr ""
+
+msgid "Cool"
+msgstr ""
+
 msgid "Up to date"
 msgstr ""
 
@@ -1311,9 +1446,6 @@ msgstr ""
 msgid "Paste multiple lines into the terminal?"
 msgstr ""
 
-msgid "Paste"
-msgstr ""
-
 msgid "Pasted lines may run commands immediately."
 msgstr ""
 
@@ -1357,6 +1489,33 @@ msgid "Running commands may be interrupted."
 msgstr ""
 
 msgid "End Sessions"
+msgstr ""
+
+msgid "Copy Files To…"
+msgstr ""
+
+msgid "Move Files To…"
+msgstr ""
+
+msgid "Could not transfer files"
+msgstr ""
+
+msgid "Choose a writable folder."
+msgstr ""
+
+msgid "Check the selected files and destination and try again."
+msgstr ""
+
+msgid "Copy files to a folder"
+msgstr ""
+
+msgid "Copy"
+msgstr ""
+
+msgid "Move files to a folder"
+msgstr ""
+
+msgid "Move"
 msgstr ""
 
 msgid "Skipped existing item."

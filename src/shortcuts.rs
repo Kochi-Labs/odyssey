@@ -18,7 +18,19 @@ fn reveal(list: &gtk::ListBox, adjustment: &gtk::Adjustment) {
     }
 }
 
-pub(crate) fn wire_picker(
+pub(crate) fn empty_result(list: &gtk::ListBox, message: &str) {
+    let empty = gtk::Label::builder()
+        .label(message)
+        .accessible_role(gtk::AccessibleRole::Status)
+        .wrap(true)
+        .build();
+    crate::accessibility::set_label(empty.upcast_ref(), message);
+    list.set_placeholder(Some(&empty));
+}
+
+// The F1 guide shares result navigation and focus semantics with the
+// command and tab pickers, but must never run the highlighted command.
+fn wire_navigation(
     dialog: &gtk::Dialog,
     search: &gtk::SearchEntry,
     list: &gtk::ListBox,
@@ -95,6 +107,15 @@ pub(crate) fn wire_picker(
         }
     ));
     search.add_controller(keys);
+}
+
+pub(crate) fn wire_picker(
+    dialog: &gtk::Dialog,
+    search: &gtk::SearchEntry,
+    list: &gtk::ListBox,
+    scroll: &gtk::ScrolledWindow,
+) {
+    wire_navigation(dialog, search, list, scroll);
     search.connect_activate(glib::clone!(
         #[weak]
         dialog,
@@ -176,6 +197,7 @@ fn guide_rows(window: &gtk::ApplicationWindow) -> Vec<(String, String)> {
         ("Copy selected files", "Ctrl+C"),
         ("Cut selected files", "Ctrl+X"),
         ("Paste files", "Ctrl+V"),
+        ("Duplicate selected files", "Ctrl+D"),
         ("Select all files", "Ctrl+A"),
         ("Clear filter or selection", "Escape"),
         ("Open file actions", "Shift+F10 / Menu"),
@@ -211,19 +233,19 @@ fn show(window: &gtk::ApplicationWindow) {
     let search = gtk::SearchEntry::builder()
         .placeholder_text("Search commands or keys")
         .build();
-    label_search(&search);
     content.append(&search);
-    let list = gtk::ListBox::builder()
-        .selection_mode(gtk::SelectionMode::None)
+    let list = gtk::ListBox::new();
+    empty_result(&list, "No matching shortcuts");
+    let scroll = gtk::ScrolledWindow::builder()
+        .child(&list)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .vexpand(true)
         .build();
-    let empty = gtk::Label::new(Some("No matching shortcuts"));
-    list.set_placeholder(Some(&empty));
+    content.append(&scroll);
+    wire_navigation(&dialog, &search, &list, &scroll);
     let mut entries = Vec::new();
     for (name, keys) in guide_rows(window) {
-        let row = gtk::ListBoxRow::builder()
-            .activatable(false)
-            .selectable(false)
-            .build();
+        let row = gtk::ListBoxRow::builder().activatable(false).build();
         let labels = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         let command = gtk::Label::builder()
             .label(&name)
@@ -239,21 +261,23 @@ fn show(window: &gtk::ApplicationWindow) {
         shortcuts.set_xalign(1.);
         labels.append(&shortcuts);
         row.set_child(Some(&labels));
+        let text = format!("{name} {keys}");
+        crate::accessibility::set_label(row.upcast_ref(), &text);
         list.append(&row);
-        entries.push((row, format!("{name} {keys}").to_lowercase()));
+        entries.push((row, glib::casefold(text)));
     }
-    content.append(
-        &gtk::ScrolledWindow::builder()
-            .child(&list)
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .vexpand(true)
-            .build(),
-    );
+    list.select_row(list.row_at_index(0).as_ref());
     search.connect_changed(move |entry| {
-        let query = entry.text().trim().to_lowercase();
+        let query = glib::casefold(entry.text().trim());
+        let mut first = None;
         for (row, text) in &entries {
-            row.set_visible(text.contains(&query));
+            let visible = query.split_whitespace().all(|word| text.contains(word));
+            row.set_visible(visible);
+            if visible && first.is_none() {
+                first = Some(row);
+            }
         }
+        list.select_row(first);
     });
     search.connect_stop_search(glib::clone!(
         #[weak]

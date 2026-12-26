@@ -1,6 +1,15 @@
-//! The sidebar and status bar share a single filesystem snapshot.
+//! Reuse the folder snapshot on disk. On RAM-backed mounts show the
+//! system drive in the sidebar while the status bar keeps the folder's space.
 use crate::i18n::tr;
 use gtk::{gio, glib, prelude::*};
+
+pub(super) fn memory_backed(info: &gio::FileInfo) -> bool {
+    matches!(
+        info.attribute_string(gio::FILE_ATTRIBUTE_FILESYSTEM_TYPE)
+            .as_deref(),
+        Some("tmpfs" | "ramfs" | "devtmpfs")
+    )
+}
 
 fn amounts(info: Option<&gio::FileInfo>) -> [Option<u64>; 3] {
     let read = |key: &str| {
@@ -16,6 +25,7 @@ fn amounts(info: Option<&gio::FileInfo>) -> [Option<u64>; 3] {
 
 pub(super) struct Storage {
     pub(super) grid: gtk::Grid,
+    heading: gtk::Label,
     values: [gtk::Label; 3],
     bar: gtk::ProgressBar,
 }
@@ -31,9 +41,14 @@ impl Storage {
             .visible(false)
             .column_spacing(8)
             .row_spacing(3)
-            .tooltip_text(tr("Drive Storage"))
             .build();
         panel.append(&grid);
+        let heading = gtk::Label::builder()
+            .xalign(0.)
+            .css_classes(["heading"])
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .build();
+        grid.attach(&heading, 0, 0, 2, 1);
         let titles = [tr("Total"), tr("Used"), tr("Free")];
         let values = std::array::from_fn(|i| {
             let title = gtk::Label::builder()
@@ -46,17 +61,29 @@ impl Storage {
                 .hexpand(true)
                 .ellipsize(gtk::pango::EllipsizeMode::End)
                 .build();
-            grid.attach(&title, 0, i as i32, 1, 1);
-            grid.attach(&value, 1, i as i32, 1, 1);
+            grid.attach(&title, 0, i as i32 + 1, 1, 1);
+            grid.attach(&value, 1, i as i32 + 1, 1, 1);
             value
         });
         let bar = gtk::ProgressBar::new();
         crate::accessibility::set_label(bar.upcast_ref(), &titles[1]);
-        grid.attach(&bar, 0, 3, 2, 1);
-        Self { grid, values, bar }
+        grid.attach(&bar, 0, 4, 2, 1);
+        Self {
+            grid,
+            heading,
+            values,
+            bar,
+        }
     }
 
-    pub(super) fn update(&self, info: Option<&gio::FileInfo>) {
+    pub(super) fn update(&self, info: Option<&gio::FileInfo>, system: bool) {
+        let title = if system {
+            tr("System Drive")
+        } else {
+            tr("Drive Storage")
+        };
+        self.heading.set_label(&title);
+        self.heading.set_tooltip_text(Some(&title));
         let bytes = amounts(info);
         for (value, amount) in self.values.iter().zip(bytes) {
             let text = amount.map(glib::format_size);
@@ -78,6 +105,19 @@ impl Storage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_memory_filesystems_need_a_separate_drive_read() {
+        let info = gio::FileInfo::new();
+        assert!(!memory_backed(&info));
+        for fs in ["tmpfs", "ramfs", "devtmpfs", "btrfs", "ext4", "nfs"] {
+            info.set_attribute_string(gio::FILE_ATTRIBUTE_FILESYSTEM_TYPE, fs);
+            assert_eq!(
+                memory_backed(&info),
+                matches!(fs, "tmpfs" | "ramfs" | "devtmpfs")
+            );
+        }
+    }
 
     #[test]
     fn drive_storage_handles_missing_reserved_and_full_space() {

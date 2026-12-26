@@ -1,3 +1,5 @@
+pub(super) mod interruption;
+
 use super::*;
 use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
 
@@ -512,8 +514,167 @@ fn interrupted_cross_drive_move() {
 
 // Only the worker on this test thread should see the injected race.
 thread_local! {
+    pub(super) static FORCE_EXDEV: Cell<bool> = const { Cell::new(false) };
     pub(super) static BEFORE_STAGING: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
     pub(super) static BEFORE_CLEANUP: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+    pub(super) static BEFORE_REMOVE: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+}
+
+#[test]
+fn move_stops_if_an_open_nested_folder_moves_during_cleanup() {
+    for (source_side, empty_folder) in [(true, false), (false, false), (true, true), (false, true)]
+    {
+        let root = tempfile::tempdir().unwrap();
+        let tree = root.path().join("tree");
+        let out = root.path().join("out");
+        let source = tree.join("sub");
+        let dest = out.join("tree/sub");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir(&out).unwrap();
+        if empty_folder {
+            fs::create_dir(source.join("item")).unwrap();
+        } else {
+            fs::write(source.join("item"), b"original").unwrap();
+        }
+        // Both subfolders are already open. The pinned names and the two
+        // tree roots will still match after this replacement.
+        let visible = if source_side { &source } else { &dest };
+        let parked = root.path().join("parked");
+        BEFORE_REMOVE.set(Some(Box::new({
+            let visible = visible.clone();
+            let parked = parked.clone();
+            move || {
+                fs::rename(&visible, parked).unwrap();
+                fs::create_dir(&visible).unwrap();
+                fs::write(visible.join("item"), b"replacement").unwrap();
+            }
+        })));
+        FORCE_EXDEV.set(true);
+        assert!(transfer(Action::Move, &tree, &out).is_err());
+        assert_eq!(fs::read(visible.join("item")).unwrap(), b"replacement");
+        for folder in [&parked, if source_side { &dest } else { &source }] {
+            let item = folder.join("item");
+            if empty_folder {
+                assert!(item.is_dir());
+            } else {
+                assert_eq!(fs::read(item).unwrap(), b"original");
+            }
+        }
+    }
+}
+
+#[test]
+fn cleanup_stops_when_a_nested_folder_is_replaced_with_an_alias() {
+    for source_side in [true, false] {
+        let root = tempfile::tempdir().unwrap();
+        let tree = root.path().join("tree");
+        let out = root.path().join("out");
+        let source = tree.join("sub");
+        let dest = out.join("tree/sub");
+        fs::create_dir_all(source.join("deep")).unwrap();
+        fs::create_dir(&out).unwrap();
+        fs::write(source.join("deep/item"), b"original").unwrap();
+
+        // The visible leaf still names the same inode via the alias. Cleanup
+        // must not follow it into a directory moved outside the chosen tree.
+        let visible = if source_side { &source } else { &dest };
+        let parked = root.path().join("parked");
+        BEFORE_REMOVE.set(Some(Box::new({
+            let visible = visible.clone();
+            let parked = parked.clone();
+            move || {
+                fs::rename(&visible, &parked).unwrap();
+                symlink(&parked, &visible).unwrap();
+            }
+        })));
+        FORCE_EXDEV.set(true);
+        let error = transfer(Action::Move, &tree, &out).unwrap_err();
+        let warning = crate::i18n::tr(
+            "The copy was published. Some originals may be missing. Inspect both locations before dismissing.",
+        );
+        assert!(error.to_string().starts_with(warning.as_str()));
+        assert_eq!(fs::read_link(visible).unwrap(), parked);
+        for folder in [&source, &dest] {
+            assert_eq!(fs::read(folder.join("deep/item")).unwrap(), b"original");
+        }
+    }
+}
+
+#[test]
+fn move_checks_both_parents_before_publication_and_cleanup() {
+    let out = tempfile::tempdir().unwrap();
+    moved_parent(out.path(), true);
+}
+
+#[test]
+#[ignore = "requires a writable tmpfs on a separate filesystem"]
+fn exdev_checks_both_parents_before_publication_and_cleanup() {
+    let out = tempfile::tempdir_in("/dev/shm").unwrap();
+    moved_parent(out.path(), false);
+}
+
+fn moved_parent(out: &Path, simulate_exdev: bool) {
+    for (source_side, published) in [(true, false), (false, false), (true, true), (false, true)] {
+        let root = tempfile::tempdir().unwrap();
+        let dest = tempfile::tempdir_in(out).unwrap();
+        if !simulate_exdev {
+            assert_ne!(
+                root.path().metadata().unwrap().dev(),
+                dest.path().metadata().unwrap().dev()
+            );
+        }
+        let from = root.path().join("from");
+        let to = dest.path().join("to");
+        fs::create_dir_all(from.join("tree")).unwrap();
+        fs::create_dir(&to).unwrap();
+        fs::write(from.join("tree/file"), b"original").unwrap();
+
+        let parent = if source_side { &from } else { &to };
+        let parked = parent.with_file_name("parked");
+        let swap = {
+            let parent = parent.clone();
+            let parked = parked.clone();
+            move || {
+                fs::rename(&parent, parked).unwrap();
+                fs::create_dir_all(parent.join("tree")).unwrap();
+                fs::write(parent.join("tree/file"), b"replacement").unwrap();
+            }
+        };
+        let mut during_copy = Some(swap);
+        if published {
+            BEFORE_CLEANUP.set(Some(Box::new(during_copy.take().unwrap())));
+        }
+        FORCE_EXDEV.set(simulate_exdev);
+        let result = Batch::default().transfer(
+            Action::Move,
+            &from.join("tree"),
+            &to,
+            &AtomicBool::new(false),
+            &mut |bytes, _| {
+                if bytes > 0
+                    && let Some(swap) = during_copy.take()
+                {
+                    swap();
+                }
+            },
+        );
+        assert!(
+            result.is_err(),
+            "source_side={source_side}, published={published}"
+        );
+        assert_eq!(fs::read(parent.join("tree/file")).unwrap(), b"replacement");
+        let original = if source_side { &parked } else { &from };
+        let destination = if source_side { &to } else { &parked };
+        assert_eq!(fs::read(original.join("tree/file")).unwrap(), b"original");
+        if published {
+            assert_eq!(
+                fs::read(destination.join("tree/file")).unwrap(),
+                b"original"
+            );
+        } else {
+            assert_eq!(fs::read_dir(destination).unwrap().count(), 0);
+        }
+    }
 }
 
 #[test]

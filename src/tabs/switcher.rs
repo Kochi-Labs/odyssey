@@ -147,7 +147,7 @@ pub(super) fn show(tabs: &Rc<Tabs>, window: &gtk::ApplicationWindow) {
         .build();
     content.append(&search);
     let list = gtk::ListBox::new();
-    list.set_placeholder(Some(&gtk::Label::new(Some("No matching tabs"))));
+    crate::shortcuts::empty_result(&list, "No matching tabs");
     let scroll = gtk::ScrolledWindow::builder()
         .child(&list)
         .hscrollbar_policy(gtk::PolicyType::Never)

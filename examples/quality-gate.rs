@@ -4,6 +4,8 @@ use std::{collections::HashSet, env, fs, process::ExitCode};
 
 #[path = "quality-gate/odyssey.rs"]
 mod odyssey;
+#[path = "quality-gate/pilot.rs"]
+mod pilot;
 
 #[cfg(test)]
 #[path = "quality-gate/tests.rs"]
@@ -360,6 +362,7 @@ fn worksheet(plan: &Value, environment: &str, cohort: &str) -> Result<Value> {
 
 fn run(args: &[String]) -> Result<bool> {
     match args {
+        [mode, rest @ ..] if mode == "pilot" => return pilot::run(rest).map_err(|e| format!("Pilot INCOMPLETE — {e}")),
         [mode, rest @ ..] if mode == "odyssey" => return odyssey::run(rest).map_err(|e| format!("Odyssey study INCOMPLETE — {e}")),
         [mode, peer] if mode == "template" => println!("{:#}", peer_template(peer)?),
         [mode] if mode == "template" => println!("{:#}", template()),
@@ -398,7 +401,7 @@ fn run(args: &[String]) -> Result<bool> {
                 _ => Err("incomplete evidence".into()),
             };
         }
-        _ => return Err("usage: quality-gate template [dolphin|explorer|finder|nautilus] | odyssey template | worksheet PLAN ENVIRONMENT A|B | [odyssey] blank PLAN | [odyssey] verify PLAN REPORT".into()),
+        _ => return Err("usage: quality-gate pilot blank | pilot verify REPORT | template [dolphin|explorer|finder|nautilus] | odyssey template | worksheet PLAN ENVIRONMENT A|B | [odyssey] blank PLAN | [odyssey] verify PLAN REPORT".into()),
     }
     Ok(true)
 }

@@ -31,16 +31,20 @@ diff -u - "$tmp/unmarked" <<'EOF'
 .
 ..
 accessories-calculator-symbolic
-filesystem::free,filesystem::size,filesystem::used,filesystem::readonly
+devtmpfs
+filesystem::free,filesystem::size,filesystem::used,filesystem::readonly,filesystem::type
 filesystem::readonly
+heading
 id::filesystem
 linux
 odyssey-status
 odyssey-storage
 odyssey-summary
+ramfs
 selection measurement worker panicked
 standard::name,standard::type,standard::size,standard::is-symlink,access::can-read,unix::is-mountpoint,id::filesystem
 storage
+tmpfs
 unix::is-mountpoint
 {bytes}
 {count}

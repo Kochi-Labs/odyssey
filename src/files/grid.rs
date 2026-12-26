@@ -184,7 +184,7 @@ impl Grid {
                 active.scroll.set_visible(false);
                 active.grid.set_model(gtk::SelectionModel::NONE);
                 details.set_visible(true);
-                if take_focus {
+                if take_focus && focus.is_none() {
                     list.grab_focus();
                 }
             }
@@ -198,7 +198,15 @@ impl Grid {
                 .min_columns(1)
                 .max_columns(MAX_COLUMNS)
                 .build();
+            crate::accessibility::set_label(grid.upcast_ref(), &super::tr("Files"));
             let tiles = Rc::new(Tiles::default());
+            let weak = Rc::downgrade(&tiles);
+            self.directory.connect_local("leaving", false, move |_| {
+                if let Some(tiles) = weak.upgrade() {
+                    tiles.listing.clear();
+                }
+                None
+            });
             let factory = tiles.factory();
             let rows =
                 context_menu::install(&grid, &factory, &self.directory, &self.hidden, &self.jobs);
@@ -295,6 +303,7 @@ impl Grid {
 
 #[derive(Default)]
 struct Tiles {
+    listing: thumbnails::Listing,
     layout: Cell<IconLayout>,
     thumbnails: Cell<bool>,
     remote: Cell<bool>,
@@ -357,14 +366,12 @@ impl Tiles {
                         if grid.orientation() == gtk::Orientation::Vertical {
                             update_columns(&grid, grid.width(), tiles.size.get());
                         }
-                        if tiles.thumbnails.get() || tiles.remote.get() {
-                            let mut deferred = false;
-                            for tile in tiles.recycled.borrow().iter().filter_map(Weak::upgrade) {
-                                deferred |= tile.update_thumbnail(&grid);
-                            }
-                            if deferred {
-                                thumbnails::when_available(&tiles, &grid);
-                            }
+                        let mut deferred = false;
+                        for tile in tiles.recycled.borrow().iter().filter_map(Weak::upgrade) {
+                            deferred |= tile.update_visible(&grid, &tiles.listing);
+                        }
+                        if deferred {
+                            thumbnails::when_available(&tiles, &grid);
                         }
                     }
                 ));
@@ -419,6 +426,7 @@ struct Tile {
     item: glib::WeakRef<gtk::ListItem>,
     icon: gtk::Image,
     name: gtk::Label,
+    named: Cell<bool>,
     candidate: RefCell<
         Option<(
             gio::FileInfo,
@@ -483,6 +491,7 @@ impl Tile {
             item: item.downgrade(),
             icon,
             name,
+            named: Cell::default(),
             request: RefCell::default(),
             candidate: RefCell::default(),
         }
@@ -510,25 +519,36 @@ impl Tile {
 
     // Only queue saturation needs a retry. A cache hit or failed decode
     // stays resolved until the tile leaves the viewport or is rebound.
-    fn update_thumbnail(&self, grid: &gtk::GridView) -> bool {
+    fn update_visible(&self, grid: &gtk::GridView, listing: &thumbnails::Listing) -> bool {
+        let visible = |widget: &gtk::Widget| {
+            widget.compute_bounds(grid).is_some_and(|bounds| {
+                bounds.width() > 0.
+                    && bounds.height() > 0.
+                    && bounds.x() < grid.width() as f32
+                    && bounds.x() + bounds.width() > 0.
+                    && bounds.y() < grid.height() as f32
+                    && bounds.y() + bounds.height() > 0.
+            })
+        };
+        // As in Details, install the relation once per displayed widget.
+        // The label follows subsequent binds, even with thumbnails disabled.
+        if !self.named.get()
+            && visible(self.container.upcast_ref())
+            && let Some(wrapper) = self.container.parent()
+        {
+            crate::accessibility::file_row(&wrapper, &self.name);
+            self.named.set(true);
+        }
         let candidate = self.candidate.borrow();
         let Some((info, file, kind)) = candidate.as_ref() else {
             return false;
         };
-        let visible = self.icon.compute_bounds(grid).is_some_and(|bounds| {
-            bounds.width() > 0.
-                && bounds.height() > 0.
-                && bounds.x() < grid.width() as f32
-                && bounds.x() + bounds.width() > 0.
-                && bounds.y() < grid.height() as f32
-                && bounds.y() + bounds.height() > 0.
-        });
-        if !visible {
+        if !visible(self.icon.upcast_ref()) {
             if self.request.take().is_some() {
                 self.fallback(&super::filename_mime(&info.display_name()));
             }
         } else if self.request.borrow().is_none() {
-            let Some(request) = thumbnails::request(info, file, &self.icon, *kind) else {
+            let Some(request) = thumbnails::request(listing, info, file, &self.icon, *kind) else {
                 return true;
             };
             self.request.replace(Some(request));
@@ -549,13 +569,14 @@ impl Tile {
         else {
             self.icon.clear();
             self.name.set_label("");
+            self.name.set_tooltip_text(None);
             return;
         };
         let name = info.display_name();
         // Pango limits lines per paragraph. Keep unusual filenames in one
         // paragraph while retaining the original text in the tooltip.
         let separators = ['\r', '\n', '\u{2028}', '\u{2029}'];
-        if self.name.text() != name {
+        if self.name.tooltip_text().as_ref() != Some(&name) {
             let display = if name.contains(separators) {
                 std::borrow::Cow::Owned(name.replace(separators, "↵"))
             } else {

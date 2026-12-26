@@ -83,13 +83,50 @@ fn navigation_refresh_and_searchable_guide() {
                 .unwrap();
             assert!(help.is_modal());
             let query = find(help.upcast_ref(), &|_: &gtk::SearchEntry| true).unwrap();
+            let list = find(help.upcast_ref(), &|_: &gtk::ListBox| true).unwrap();
+            wait_for(|| list.row_at_index(1).is_some_and(|row| row.height() > 0));
+            assert!(crate::accessibility::has_picker_selection(&query));
+            let keys = query
+                .observe_controllers()
+                .iter::<gtk::glib::Object>()
+                .flatten()
+                .filter_map(|obj| obj.downcast::<gtk::EventControllerKey>().ok())
+                .find(|c| c.propagation_phase() == gtk::PropagationPhase::Capture)
+                .unwrap();
+            let focus = gtk::prelude::RootExt::focus(&help).unwrap();
+            assert!(keys.emit_by_name::<bool>(
+                "key-pressed",
+                &[
+                    &gtk::gdk::Key::Down,
+                    &0u32,
+                    &gtk::gdk::ModifierType::empty()
+                ]
+            ));
+            let second = list.selected_row().unwrap();
+            assert_eq!(second.index(), 1);
+            assert!(crate::accessibility::has_direct_label(second.upcast_ref()));
+            assert_eq!(gtk::prelude::RootExt::focus(&help), Some(focus));
+            query.emit_activate();
+            assert!(help.is_visible());
+            query.set_text("missing shortcut 012345");
+            assert!(list.selected_row().is_none());
+            assert!(!crate::accessibility::has_picker_selection(&query));
+            let empty = find(help.upcast_ref(), &|l: &gtk::Label| {
+                l.text() == "No matching shortcuts"
+            })
+            .unwrap();
+            assert_eq!(
+                empty.property::<gtk::AccessibleRole>("accessible-role"),
+                gtk::AccessibleRole::Status
+            );
             let result = |text: &str| {
                 find(help.upcast_ref(), &|l: &gtk::Label| l.text() == text)
                     .unwrap()
                     .ancestor(gtk::ListBoxRow::static_type())
                     .unwrap()
             };
-            query.set_text("refresh");
+            query.set_text("F5 refresh");
+            assert!(crate::accessibility::has_picker_selection(&query));
             assert!(result("Refresh folder").is_visible());
             assert!(!result("Show hidden files").is_visible());
             query.set_text("F5");

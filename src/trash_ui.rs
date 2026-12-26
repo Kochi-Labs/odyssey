@@ -17,6 +17,7 @@ use gtk::{gio, glib, prelude::*};
 use crate::{
     Directory, job_ui,
     jobs::{JobId, Jobs, Operation},
+    style::dialog as review,
     transfer_ui,
     trash::{self, Conflict, RestoreError},
 };
@@ -157,36 +158,33 @@ async fn choose_name(window: &gtk::ApplicationWindow, original: &Path, remaining
         .modal(true)
         .destroy_with_parent(true)
         .build();
-    dialog.add_button("Keep in Trash", gtk::ResponseType::Cancel);
+    let content = review::body(&dialog, 512);
+    review::button(&dialog, "Keep in Trash", gtk::ResponseType::Cancel);
     if remaining > 0 {
-        dialog.add_button("Keep Remaining in Trash", gtk::ResponseType::Reject);
+        review::button(
+            &dialog,
+            "Keep Remaining in Trash",
+            gtk::ResponseType::Reject,
+        );
     }
-    let restore = dialog.add_button("Restore with New Name", gtk::ResponseType::Accept);
+    let restore = review::button(&dialog, "Restore with New Name", gtk::ResponseType::Accept);
     restore.set_sensitive(false);
+    restore.add_css_class("suggested-action");
     dialog.set_default_response(gtk::ResponseType::Accept);
-    let content = dialog.content_area();
-    content.set_spacing(8);
-    content.set_margin_top(12);
-    content.set_margin_bottom(12);
-    content.set_margin_start(12);
-    content.set_margin_end(12);
-    let label = gtk::Label::builder()
-        .label(format!(
-            "{} already exists. Enter another name to restore this item in the same folder.",
-            glib::filename_display_name(original)
-        ))
-        .wrap(true)
-        .wrap_mode(gtk::pango::WrapMode::WordChar)
-        .max_width_chars(50)
-        .xalign(0.)
-        .build();
+    let label = review::details(&format!(
+        "{} already exists. Enter another name to restore this item in the same folder.",
+        glib::filename_display_name(original)
+    ));
     content.append(&label);
     let entry = gtk::Entry::builder()
         .placeholder_text("New name")
         .activates_default(true)
         .build();
+    crate::accessibility::set_label(entry.upcast_ref(), "New name");
+    crate::accessibility::describe(entry.upcast_ref(), &label);
     entry.connect_changed(move |entry| restore.set_sensitive(valid_name(&entry.text())));
     content.append(&entry);
+    entry.grab_focus();
     let response = dialog.run_future().await;
     let name = entry.text();
     dialog.close();
@@ -229,6 +227,7 @@ async fn choose_restore_folder(actions: Rc<Actions>, key: PathBuf, generation: t
         Some("Cancel"),
     );
     chooser.set_modal(true);
+    crate::style::dialog::folders_only(&chooser);
     let answer = chooser.run_future().await;
     let folder = chooser
         .file()
@@ -316,8 +315,7 @@ fn trash_prompt(window: &gtk::ApplicationWindow, count: usize) -> gtk::MessageDi
             if count == 1 { "item" } else { "items" }
         ))
         .build();
-    dialog.add_button("Cancel", gtk::ResponseType::Cancel);
-    dialog.set_default_response(gtk::ResponseType::Cancel);
+    review::cancel(&dialog, "Cancel");
     dialog
 }
 
@@ -375,8 +373,7 @@ async fn prepare_batch<T: Send + 'static>(
     let Some(dialog) = dialog else {
         return Some((paths, review));
     };
-    dialog
-        .add_button("Move to Trash", gtk::ResponseType::Accept)
+    review::button(&dialog, "Move to Trash", gtk::ResponseType::Accept)
         .add_css_class("destructive-action");
     let answer = dialog.run_future().await;
     dialog.close();
@@ -391,20 +388,7 @@ async fn confirm_drop(window: &gtk::ApplicationWindow, actions: &Actions, paths:
         .map(|path| gio::File::for_path(path).parse_name().replace('\n', "\\n"))
         .collect::<Vec<_>>()
         .join("\n");
-    let label = gtk::Label::builder()
-        .label(names)
-        .xalign(0.)
-        .wrap(true)
-        .wrap_mode(gtk::pango::WrapMode::WordChar)
-        .max_width_chars(50)
-        .build();
-    let scroll = gtk::ScrolledWindow::builder()
-        .child(&label)
-        .hscrollbar_policy(gtk::PolicyType::Never)
-        .max_content_height(240)
-        .propagate_natural_height(true)
-        .build();
-    dialog.content_area().append(&scroll);
+    review::body(&dialog, 448).append(&review::details(&names));
     if let Some((paths, review)) = prepare_batch(
         window,
         actions,

@@ -86,11 +86,13 @@ pub(crate) fn in_private_trash_session(test_name: &str, check: impl FnOnce(&Path
     {
         child.env("GSK_RENDERER", "cairo");
     }
-    // The menu assertions need a live accessibility context even on
+    // The menu and file row assertions need a live accessibility context even on
     // headless displays that disable AT-SPI or set GTK_A11Y=none.
-    if test_name
-        == "context_menu::tests::blank_click_clears_selection_and_context_menu_in_both_views"
-    {
+    if matches!(
+        test_name,
+        "context_menu::tests::blank_click_clears_selection_and_context_menu_in_both_views"
+            | "files::view::tests::file_rows_follow_keyboard_focus_and_selection"
+    ) {
         child.env("GTK_A11Y", "test");
     }
     let result = child
@@ -395,10 +397,14 @@ fn toolbar_menus_open_on_demand_and_follow_tab_actions() {
                 .unwrap()
                 .menu_model()
                 .unwrap();
-            assert_eq!(model.n_items(), 2);
-            for (i, action) in ["win.copy-location", "win.copy-files-to"]
-                .iter()
-                .enumerate()
+            assert_eq!(model.n_items(), 3);
+            for (i, action) in [
+                "win.copy-location",
+                "win.copy-files-to",
+                "win.move-files-to",
+            ]
+            .iter()
+            .enumerate()
             {
                 assert_eq!(
                     model
