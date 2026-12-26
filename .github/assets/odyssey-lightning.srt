@@ -1,0 +1,112 @@
+1
+00:00:00,120 --> 00:00:01,190
+Meet Odyssey.
+
+2
+00:00:01,280 --> 00:00:02,330
+Lightweight.
+
+3
+00:00:02,460 --> 00:00:03,820
+Lightning fast.
+
+4
+00:00:04,000 --> 00:00:06,330
+I kept every drawing
+my daughter ever made.
+
+5
+00:00:06,340 --> 00:00:08,700
+Today, she asked for the one
+with the moon.
+
+6
+00:00:08,720 --> 00:00:10,800
+A thousand and five folders.
+
+7
+00:00:10,820 --> 00:00:12,450
+Watch Odyssey open this one.
+
+8
+00:00:12,480 --> 00:00:14,790
+We even tried 100,000 files.
+
+9
+00:00:14,800 --> 00:00:17,680
+Sorted and counted
+in just 95 milliseconds.
+
+10
+00:00:17,710 --> 00:00:19,600
+And in that test, Odyssey used
+
+11
+00:00:19,600 --> 00:00:21,660
+73% less RAM than Dolphin.
+
+12
+00:00:21,740 --> 00:00:22,860
+What did she call it?
+
+13
+00:00:22,970 --> 00:00:23,640
+Moon.
+
+14
+00:00:23,680 --> 00:00:24,850
+Sort by date.
+
+15
+00:00:24,890 --> 00:00:26,050
+There it is.
+
+16
+00:00:26,080 --> 00:00:27,690
+Two little astronauts.
+
+17
+00:00:27,750 --> 00:00:28,780
+That’s us.
+
+18
+00:00:28,870 --> 00:00:31,820
+I’ll put it right beside the photos
+from that day.
+
+19
+00:00:31,840 --> 00:00:33,140
+And these old exports?
+
+20
+00:00:33,160 --> 00:00:34,410
+Straight to the trash.
+
+21
+00:00:34,460 --> 00:00:36,040
+Oh, wait. I need those.
+
+22
+00:00:36,110 --> 00:00:37,950
+Restore. And they’re back.
+
+23
+00:00:38,000 --> 00:00:40,380
+I’ll give her folder
+a little gold star.
+
+24
+00:00:40,450 --> 00:00:42,610
+So the next time she asks…
+
+25
+00:00:42,660 --> 00:00:44,530
+I’ll know right where to look.
+
+26
+00:00:44,590 --> 00:00:45,510
+Odyssey.
+
+27
+00:00:45,590 --> 00:00:47,180
+A lighter file manager.
