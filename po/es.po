@@ -1578,3 +1578,200 @@ msgstr "Completadas"
 
 msgid "History…"
 msgstr "Historial…"
+
+msgid "View Errors"
+msgstr "Ver errores"
+
+msgid "Retry Failed"
+msgstr "Reintentar fallidos"
+
+msgid "Could not retry the copy"
+msgstr "No se pudo volver a copiar"
+
+msgid "Could not retry the archive operation"
+msgstr "No se pudo reintentar la operación de archivo"
+
+msgid "Dismiss"
+msgstr "Descartar"
+
+msgid "Retry Interrupted Item"
+msgstr "Reintentar el elemento interrumpido"
+
+msgid "Retry Failed and Interrupted"
+msgstr "Reintentar fallidos e interrumpidos"
+
+msgid "View Details"
+msgstr "Ver detalles"
+
+msgid "File operation errors"
+msgstr "Errores en operaciones de archivos"
+
+msgid "Previous"
+msgstr "Anterior"
+
+msgid "Next"
+msgstr "Siguiente"
+
+msgid "Copy to {path}"
+msgstr "Copiar a {path}"
+
+msgid "Move to {path}"
+msgstr "Mover a {path}"
+
+msgid "Compress to {path}"
+msgstr "Comprimir en {path}"
+
+msgid "Extract to {path}"
+msgstr "Extraer en {path}"
+
+msgid "Save {path}"
+msgstr "Guardar {path}"
+
+msgid "Test {path}"
+msgstr "Comprobar {path}"
+
+msgid "Convert image to {path}"
+msgstr "Convertir imagen a {path}"
+
+msgid "Duplicate"
+msgstr "Duplicar"
+
+msgid "Create symbolic links"
+msgstr "Crear enlaces simbólicos"
+
+msgid "Move to Trash"
+msgstr "Mover a la papelera"
+
+msgid "Restore from Trash"
+msgstr "Restaurar desde la papelera"
+
+msgid "Delete from Trash"
+msgstr "Eliminar de la papelera"
+
+msgid "Bulk Rename"
+msgstr "Renombrar en lote"
+
+msgid "Undo"
+msgstr "Deshacer"
+
+msgid "Redo"
+msgstr "Rehacer"
+
+msgid "Running"
+msgstr "En curso"
+
+msgid "Cancelling"
+msgstr "Cancelando"
+
+msgid "Cancelled"
+msgstr "Cancelado"
+
+msgid "Finished"
+msgstr "Finalizado"
+
+msgid "{completed} of {total} copied"
+msgstr "Copiados: {completed} de {total}"
+
+msgid "{completed} of {total} moved"
+msgstr "Movidos: {completed} de {total}"
+
+msgid "{completed} of {total} duplicated"
+msgstr "Duplicados: {completed} de {total}"
+
+msgid "{completed} of {total} linked"
+msgstr "Enlazados: {completed} de {total}"
+
+msgid "{completed} of {total} compressed"
+msgstr "Comprimidos: {completed} de {total}"
+
+msgid "{completed} of {total} extracted"
+msgstr "Extraídos: {completed} de {total}"
+
+msgid "{completed} of {total} saved"
+msgstr "Guardados: {completed} de {total}"
+
+msgid "{completed} of {total} tested"
+msgstr "Comprobados: {completed} de {total}"
+
+msgid "{completed} of {total} converted"
+msgstr "Convertidos: {completed} de {total}"
+
+msgid "{completed} of {total} trashed"
+msgstr "Enviados a la papelera: {completed} de {total}"
+
+msgid "{completed} of {total} restored"
+msgstr "Restaurados: {completed} de {total}"
+
+msgid "{completed} of {total} deleted"
+msgstr "Eliminados: {completed} de {total}"
+
+msgid "{completed} of {total} renamed"
+msgstr "Renombrados: {completed} de {total}"
+
+msgid "{completed} of {total} undone"
+msgstr "Deshechos: {completed} de {total}"
+
+msgid "{completed} of {total} redone"
+msgstr "Rehechos: {completed} de {total}"
+
+msgid "{count} failed"
+msgstr "{count} fallidos"
+
+msgid "{count} skipped during conflict review"
+msgstr "{count} omitidos al revisar conflictos"
+
+msgid "Excluded from Undo: {count}"
+msgstr "Excluidos de Deshacer: {count}"
+
+msgid "Interruption record unavailable"
+msgstr "Registro de interrupción no disponible"
+
+msgid "{count} skipped · select again to copy"
+msgstr "{count} omitidos · vuelve a seleccionarlos para copiar"
+
+msgid "{count} entry · {size} processed"
+msgid_plural "{count} entries · {size} processed"
+msgstr[0] "{count} entrada · {size} procesados"
+msgstr[1] "{count} entradas · {size} procesados"
+
+msgid "Current file: {copied} of {size}"
+msgstr "Archivo actual: {copied} de {size}"
+
+msgid "View Operations"
+msgstr "Ver operaciones"
+
+msgid "Network transfer needs attention"
+msgstr "La transferencia de red requiere atención"
+
+msgid "Review the transfer in File Operations."
+msgstr "Revisa la transferencia en Operaciones de archivos."
+
+msgid "Network transfer complete"
+msgstr "Transferencia de red completada"
+
+msgid "All items were transferred."
+msgstr "Se transfirieron todos los elementos."
+
+msgid "File operation complete"
+msgstr "Operación de archivos completada"
+
+msgid "Items processed: {count}"
+msgstr "Elementos procesados: {count}"
+
+msgid "{failed} of {total} items failed."
+msgstr "Han fallado {failed} de {total} elementos."
+
+msgid "{completed} completed · {skipped} skipped"
+msgstr "{completed} completados · {skipped} omitidos"
+
+msgid "File operation needs attention"
+msgstr "La operación de archivos requiere atención"
+
+msgid "Review the new names in this folder. Existing items will be skipped."
+msgstr "Revisa los nombres nuevos en esta carpeta. Se omitirán los elementos existentes."
+
+msgid "Undo can cover up to {count} unchanged regular files. Folders and symbolic links are excluded."
+msgstr "Se puede deshacer la duplicación de hasta {count} archivos normales sin modificar. Se excluyen las carpetas y los enlaces simbólicos."
+
+msgid "Create Symbolic Link"
+msgstr "Crear enlace simbólico"

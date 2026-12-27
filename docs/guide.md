@@ -400,7 +400,7 @@ Press **Ctrl+Z** to review Undo or **Ctrl+Shift+Z** to review Redo. You can also
 | Change local permissions | Restores the previous mode after confirming the file identity and recorded metadata. Redo reapplies the edit. |
 | New Folder on a supported local filesystem | Moves the empty folder to Trash. Redo restores the same directory and refuses to replace another item. |
 | Rename or Bulk Rename | Restores the previous names in reverse order. Redo reapplies them in the original order. |
-| Queued local copy of a regular file | Moves the unchanged copy to Trash. Redo restores that copy without reading the source again. |
+| Queued local copy or Duplicate of a regular file | Moves the unchanged copy to Trash. Redo restores that copy without reading the source again. |
 | Local Cut and Paste or Move Here on the same filesystem | Moves each item back to its original folder. Edits to the same file travel with it. |
 | Move to Trash | Restores the recorded items. Redo sends them back to Trash and records their new Trash entries. |
 
@@ -433,6 +433,8 @@ For a finished local copy job, **Operations** shows its destination and failed c
 Select files or folders, press **Ctrl+C** to copy or **Ctrl+X** to cut, then open the destination and press **Ctrl+V** to paste. The same commands are in the context menu. You can also drag a selection onto a folder or drop it in the current folder, then choose **Copy Here** or **Move Here**. Odyssey accepts local and supported network file URIs and the GNOME copied-files clipboard format. See [Work on a share](#work-on-a-share) for move and conflict handling.
 
 To work in the same folder, select local files, folders or symbolic links and right-click or press **Shift+F10**. Choose **Duplicate** or press **Ctrl+D** in the file view for an independent copy or **Create Symbolic Link** for a relative link to each selected name. Review the generated names before confirming. For example, if `Copy of notes.txt` is taken, the preview offers `Copy 2 of notes.txt`. A name taken after the preview is skipped and reported in **Operations**. Duplicating a symbolic link copies the link itself, including a broken link.
+
+**Duplicate** warns before you confirm if you select folders, symbolic links or more than 100 items. Undo covers up to 100 unchanged regular files. Check **Operations** (**Ctrl+J**) for the number excluded from Undo. Odyssey leaves edited duplicates in place.
 
 For a single symbolic link, **Show Target** opens its containing folder and selects the resolved target without launching it. Relative targets are resolved from the link’s folder. A missing target or loop leaves the current folder open and displays the error in the status bar.
 

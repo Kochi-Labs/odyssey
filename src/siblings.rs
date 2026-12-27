@@ -4,7 +4,9 @@ use std::{cell::Cell, fs, io, path::PathBuf, rc::Rc};
 use gtk::{gio, glib, prelude::*};
 
 use crate::{
-    Directory, job_ui,
+    Directory,
+    i18n::{mark, tr},
+    job_ui,
     jobs::Jobs,
     transfer::siblings::{Kind, Plan},
 };
@@ -16,7 +18,7 @@ async fn confirm(window: &gtk::Window, title: &str, plan: &Plan) -> bool {
         .transient_for(window)
         .destroy_with_parent(true)
         .build();
-    dialog.add_button("Cancel", gtk::ResponseType::Cancel);
+    dialog.add_button(&tr("Cancel"), gtk::ResponseType::Cancel);
     dialog.add_button(title, gtk::ResponseType::Accept);
     let body = dialog.content_area();
     body.set_spacing(10);
@@ -25,11 +27,24 @@ async fn confirm(window: &gtk::Window, title: &str, plan: &Plan) -> bool {
     }
     body.append(
         &gtk::Label::builder()
-            .label("Review the new names in this folder. Existing items will be skipped.")
+            .label(tr(
+                "Review the new names in this folder. Existing items will be skipped.",
+            ))
             .wrap(true)
             .xalign(0.)
             .build(),
     );
+    if plan.limited_undo {
+        let message = tr("Undo can cover up to {count} unchanged regular files. Folders and symbolic links are excluded.")
+            .replace("{count}", &crate::undo::MAX_ITEMS.to_string());
+        let warning = gtk::Label::builder()
+            .label(message)
+            .wrap(true)
+            .xalign(0.)
+            .build();
+        warning.add_css_class("warning");
+        body.append(&warning);
+    }
     let names = gtk::TextView::builder()
         .editable(false)
         .monospace(true)
@@ -67,8 +82,8 @@ pub(super) fn install(
     let group = gio::SimpleActionGroup::new();
     let holding = Rc::new(Cell::new(false));
     for (name, title, kind) in [
-        ("duplicate", "Duplicate", Kind::Duplicate),
-        ("link", "Create Symbolic Link", Kind::Link),
+        ("duplicate", mark("Duplicate"), Kind::Duplicate),
+        ("link", mark("Create Symbolic Link"), Kind::Link),
     ] {
         let action = gio::SimpleAction::new(name, None);
         action.connect_activate(glib::clone!(
@@ -113,7 +128,7 @@ pub(super) fn install(
                                 .set_status_text(&format!("Could not preview names: {error}"));
                         }
                     };
-                    if !confirm(&window, title, &plan).await {
+                    if !confirm(&window, &tr(title), &plan).await {
                         return;
                     }
                     let Some(app) = window.application() else {

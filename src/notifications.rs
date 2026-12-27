@@ -1,35 +1,9 @@
 //! Send summaries only. Notification history can outlive a window or a login.
-use crate::jobs::{JobId, Jobs, Phase};
+use crate::{
+    i18n::tr,
+    jobs::{CompletionCursor, Jobs},
+};
 use gtk::{gio, glib, prelude::*};
-use std::collections::HashSet;
-
-#[derive(Debug, PartialEq, Eq)]
-enum Outcome {
-    Complete,
-    Attention,
-}
-
-#[derive(Default)]
-struct Results(HashSet<JobId>);
-
-impl Results {
-    fn record(
-        &mut self,
-        id: JobId,
-        failed: bool,
-        cancelled: bool,
-        background: bool,
-    ) -> Option<Outcome> {
-        if !self.0.insert(id) || cancelled || !background {
-            return None;
-        }
-        Some(if failed {
-            Outcome::Attention
-        } else {
-            Outcome::Complete
-        })
-    }
-}
 
 fn background(app: &gtk::Application) -> bool {
     !app.windows().iter().any(|window| window.is_active())
@@ -54,7 +28,7 @@ fn send(app: &gtk::Application, title: &str, body: &str) {
             .any(|w| w.has_css_class("odyssey-window")),
     ) {
         notification.set_default_action("app.view-operations");
-        notification.add_button("View Operations", "app.view-operations");
+        notification.add_button(&tr("View Operations"), "app.view-operations");
     }
     app.send_notification(None, &notification);
 }
@@ -69,14 +43,14 @@ pub(crate) fn network(attention: bool) {
     if attention {
         send(
             &app,
-            "Network transfer needs attention",
-            "Review the transfer in File Operations.",
+            &tr("Network transfer needs attention"),
+            &tr("Review the transfer in File Operations."),
         );
     } else {
         send(
             &app,
-            "Network transfer complete",
-            "All items were transferred.",
+            &tr("Network transfer complete"),
+            &tr("All items were transferred."),
         );
     }
 }
@@ -107,47 +81,47 @@ pub(crate) fn install(app: &gtk::Application, jobs: &Jobs) {
     ));
     app.add_action(&action);
 
-    // One observer per queue. Keep only IDs still visible in Operations, including
-    // cancelled queued jobs which may finish ahead of the worker's current item.
+    // Advance the cursor even while the foreground app suppresses alerts.
     let mut updates = jobs.subscribe();
     let queue = jobs.clone();
     let weak = app.downgrade();
     let task = glib::spawn_future_local(async move {
-        let mut seen = Results::default();
-        let mut finished_runs = 0;
+        let mut cursor = CompletionCursor::default();
         while updates.next().await.is_some() {
             let Some(app) = weak.upgrade() else { break };
-            let (snapshots, runs) = queue.snapshots_with_finished_runs();
-            if runs != finished_runs {
-                finished_runs = runs;
-                crate::network::refresh_local_space();
+            let Some(completed) = queue.completions(&mut cursor) else {
+                continue;
+            };
+            crate::network::refresh_local_space();
+            if completed.is_empty() || !background(&app) {
+                continue;
             }
-            let mut finished = HashSet::new();
-            for job in snapshots.iter().filter(|j| j.phase == Phase::Finished) {
-                finished.insert(job.id);
-                if seen.0.contains(&job.id) {
-                    continue;
-                }
-                match seen.record(job.id, job.failed > 0, job.cancelled, background(&app)) {
-                    Some(Outcome::Attention) => send(
+            for job in completed {
+                if job.complete() {
+                    send(
                         &app,
-                        "File operation needs attention",
-                        &format!("{} of {} items failed.", job.failed, job.total),
-                    ),
-                    Some(Outcome::Complete) if job.skipped > 0 => send(
-                        &app,
-                        "File operation complete",
-                        &format!("{} completed · {} skipped", job.completed, job.skipped),
-                    ),
-                    Some(Outcome::Complete) => send(
-                        &app,
-                        "File operation complete",
-                        &format!("Items processed: {}", job.completed),
-                    ),
-                    None => {}
+                        &tr("File operation complete"),
+                        &tr("Items processed: {count}")
+                            .replace("{count}", &job.completed.to_string()),
+                    );
+                } else {
+                    let body = if job.failed > 0 {
+                        tr("{failed} of {total} items failed.")
+                            .replace("{failed}", &job.failed.to_string())
+                            .replace("{total}", &job.total.to_string())
+                    } else if job.skipped > 0 {
+                        tr("{completed} completed · {skipped} skipped")
+                            .replace("{completed}", &job.completed.to_string())
+                            .replace("{skipped}", &job.skipped.to_string())
+                    } else if job.undo_omitted > 0 {
+                        tr("Excluded from Undo: {count}")
+                            .replace("{count}", &job.undo_omitted.to_string())
+                    } else {
+                        tr("Review the transfer in File Operations.").into()
+                    };
+                    send(&app, &tr("File operation needs attention"), &body);
                 }
             }
-            seen.0 = finished;
         }
     });
     app.connect_shutdown(move |_| task.abort());

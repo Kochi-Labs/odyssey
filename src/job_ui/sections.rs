@@ -16,18 +16,7 @@ impl Group {
         match job.phase {
             Phase::Queued => Self::Waiting,
             Phase::Running | Phase::Cancelling => Self::Active,
-            Phase::Finished
-                if job.completed == job.total
-                    && !job.cancelled
-                    && !job.interrupted_copy
-                    && !job.recovery_unavailable
-                    && !job.retry_archive
-                    && job.undo_omitted == 0
-                    && job.failed == 0
-                    && job.skipped == 0 =>
-            {
-                Self::Completed
-            }
+            Phase::Finished if job.complete() => Self::Completed,
             Phase::Finished => Self::Attention,
         }
     }

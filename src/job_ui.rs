@@ -1,6 +1,7 @@
 mod history;
 mod recovery;
 mod sections;
+mod status;
 
 use crate::i18n::tr;
 use sections::{Group, Sections};
@@ -14,7 +15,7 @@ use gtk::{gio, glib, prelude::*};
 
 use crate::{
     Directory,
-    jobs::{JobId, JobSnapshot, Jobs, Operation, Phase},
+    jobs::{JobId, JobSnapshot, Jobs, Operation, PanelCursor, PanelUpdate, Phase},
 };
 
 /// Keep a single application hold per submitting window while its work drains.
@@ -154,10 +155,21 @@ fn panel(jobs: &Jobs, holding: &Rc<Cell<bool>>) -> gtk::Popover {
         let handle = glib::spawn_future_local(async move {
             let mut rows = Vec::<(JobId, JobRow)>::new();
             let mut focus_first = true;
+            let mut cursor = PanelCursor::default();
             while updates.next().await.is_some() {
+                let snapshots = match cursor.read(&queue) {
+                    PanelUpdate::Progress(job) => {
+                        // IDs are in submission order even when the widgets
+                        // are grouped by phase. No GTK work for other rows.
+                        if let Ok(index) = rows.binary_search_by_key(&job.id, |row| row.0) {
+                            rows[index].1.update(&job);
+                        }
+                        continue;
+                    }
+                    PanelUpdate::All(rows) => rows,
+                };
                 undo.update(&queue);
                 redo.update(&queue);
-                let snapshots = queue.snapshots();
                 let mut successes = 0;
                 let mut restore = None;
                 // Job IDs increase on submission. After dismissals, the old
@@ -168,7 +180,7 @@ fn panel(jobs: &Jobs, holding: &Rc<Cell<bool>>) -> gtk::Popover {
                         let group = Group::of(snapshot);
                         successes += usize::from(group == Group::Completed);
                         restore = sections.place(&row.widget, group).or(restore.take());
-                        row.update(snapshot);
+                        row.refresh(snapshot);
                         true
                     } else {
                         if let Some(parent) = row.widget.parent().and_downcast::<gtk::Box>() {
@@ -223,30 +235,19 @@ struct JobRow {
     failed: Rc<Cell<usize>>,
 }
 
+// Long translations must fit the same narrow popover as the English controls.
+fn set_action_label(button: &gtk::Button, label: &str) {
+    button.set_label(label);
+    if let Some(text) = button.child().and_downcast::<gtk::Label>() {
+        text.set_wrap(true);
+        text.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+    }
+}
+
 impl JobRow {
     fn new(jobs: &Jobs, snapshot: &JobSnapshot, holding: &Rc<Cell<bool>>) -> Self {
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 4);
-        let heading = match &snapshot.operation {
-            Operation::CopyTo(path) => format!("Copy to {}", glib::filename_display_name(path)),
-            Operation::MoveTo(path) => format!("Move to {}", glib::filename_display_name(path)),
-            Operation::Duplicate => "Duplicate".to_owned(),
-            Operation::CreateLinks => "Create symbolic links".to_owned(),
-            Operation::Compress(path) => {
-                format!("Compress to {}", glib::filename_display_name(path))
-            }
-            Operation::Extract(path) => format!("Extract to {}", glib::filename_display_name(path)),
-            Operation::SaveArchive(path) => format!("Save {}", glib::filename_display_name(path)),
-            Operation::TestArchive(path) => format!("Test {}", glib::filename_display_name(path)),
-            Operation::ConvertTo(path) => {
-                format!("Convert image to {}", glib::filename_display_name(path))
-            }
-            Operation::Trash => "Move to Trash".to_owned(),
-            Operation::Restore => "Restore from Trash".to_owned(),
-            Operation::DiscardTrash => "Delete from Trash".to_owned(),
-            Operation::Rename => "Bulk Rename".to_owned(),
-            Operation::Undo => "Undo".to_owned(),
-            Operation::Redo => "Redo".to_owned(),
-        };
+        let heading = status::title(&snapshot.operation);
         let title = gtk::Label::builder()
             .label(&heading)
             .xalign(0.)
@@ -279,10 +280,12 @@ impl JobRow {
             .wrap(true)
             .wrap_mode(gtk::pango::WrapMode::WordChar)
             .build();
+        crate::accessibility::describe(meter.upcast_ref(), &progress);
         widget.append(&progress);
         let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         widget.append(&buttons);
-        let action = gtk::Button::with_label("Cancel");
+        let action = gtk::Button::new();
+        set_action_label(&action, &tr("Cancel"));
         let phase = Rc::new(Cell::new(snapshot.phase));
         let id = snapshot.id;
         let queue = jobs.clone();
@@ -296,7 +299,8 @@ impl JobRow {
             }
         });
         buttons.append(&action);
-        let failures = gtk::Button::with_label("View Errors");
+        let failures = gtk::Button::new();
+        set_action_label(&failures, &tr("View Errors"));
         let failed = Rc::new(Cell::new(0));
         let count = failed.clone();
         let queue = jobs.clone();
@@ -312,7 +316,8 @@ impl JobRow {
             Operation::Extract(_) | Operation::Compress(_)
         );
         let retry = (copy || archive).then(|| {
-            let retry = gtk::Button::with_label("Retry Failed");
+            let retry = gtk::Button::new();
+            set_action_label(&retry, &tr("Retry Failed"));
             let queue = jobs.clone();
             let holding = holding.clone();
             retry.connect_clicked(move |button| {
@@ -335,9 +340,9 @@ impl JobRow {
                             .transient_for(&window)
                             .modal(true)
                             .text(if copy {
-                                "Could not retry the copy"
+                                tr("Could not retry the copy")
                             } else {
-                                "Could not retry the archive operation"
+                                tr("Could not retry the archive operation")
                             })
                             .secondary_text(error.to_string())
                             .buttons(gtk::ButtonsType::Close)
@@ -365,101 +370,44 @@ impl JobRow {
         }
     }
 
-    fn update(&self, snapshot: &JobSnapshot) {
-        let state = match snapshot.phase {
-            Phase::Queued => "Queued",
-            Phase::Running => "Running",
-            Phase::Cancelling => "Cancelling",
-            Phase::Finished if snapshot.cancelled => "Cancelled",
-            Phase::Finished => "Finished",
-        };
-        let verb = match snapshot.operation {
-            Operation::CopyTo(_) => "copied",
-            Operation::MoveTo(_) => "moved",
-            Operation::Duplicate => "duplicated",
-            Operation::CreateLinks => "linked",
-            Operation::Compress(_) => "compressed",
-            Operation::Extract(_) => "extracted",
-            Operation::SaveArchive(_) => "saved",
-            Operation::TestArchive(_) => "tested",
-            Operation::ConvertTo(_) => "converted",
-            Operation::Trash => "trashed",
-            Operation::Restore => "restored",
-            Operation::DiscardTrash => "deleted",
-            Operation::Rename => "renamed",
-            Operation::Undo => "undone",
-            Operation::Redo => "redone",
-        };
-        let mut message = format!(
-            "{state} · {} of {} {verb}",
-            snapshot.completed, snapshot.total,
-        );
-        if snapshot.failed > 0 {
-            use std::fmt::Write;
-            let _ = write!(message, " · {} failed", snapshot.failed);
+    fn refresh(&self, snapshot: &JobSnapshot) {
+        // Structural updates include every retained row. Finished results and
+        // waiting jobs don't change with another transfer's byte counter. An
+        // archive retry is the one action consumed on a finished row.
+        if self.phase.get() == snapshot.phase {
+            match snapshot.phase {
+                Phase::Queued => return,
+                Phase::Finished => {
+                    if let Some(retry) = &self.retry
+                        && !matches!(snapshot.operation, Operation::CopyTo(_))
+                    {
+                        retry.set_visible(snapshot.retry_archive);
+                    }
+                    return;
+                }
+                _ => {}
+            }
         }
+        self.update(snapshot);
+    }
+
+    fn update(&self, snapshot: &JobSnapshot) {
         if let Some(fraction) = meter_fraction(snapshot) {
             self.meter.set_fraction(fraction);
             self.meter.set_visible(true);
         } else {
             self.meter.set_visible(false);
         }
-        if snapshot.skipped > 0 {
-            use std::fmt::Write;
-            let _ = write!(
-                message,
-                "\n{} skipped during conflict review",
-                snapshot.skipped
-            );
-        }
-        if snapshot.undo_omitted > 0 {
-            use std::fmt::Write;
-            let _ = write!(message, "\nExcluded from Undo: {}", snapshot.undo_omitted);
-        }
-        if snapshot.recovery_unavailable {
-            message.push_str("\nInterruption record unavailable");
-        }
-        if snapshot.cancelled && matches!(snapshot.operation, Operation::CopyTo(_)) {
-            let skipped = snapshot.total.saturating_sub(
-                snapshot.completed
-                    + snapshot.failed
-                    + snapshot.skipped
-                    + usize::from(snapshot.interrupted_copy),
-            );
-            if skipped > 0 {
-                use std::fmt::Write;
-                let _ = write!(message, "\n{skipped} skipped · select again to copy");
-            }
-        }
-        if let Some(summary) = snapshot.archive_progress {
-            use std::fmt::Write;
-            let _ = write!(
-                message,
-                "\n{} entries · {} processed",
-                summary.members,
-                glib::format_size(summary.bytes)
-            );
-        } else if let Some((copied, size)) = snapshot.current_bytes {
-            use std::fmt::Write;
-            let _ = write!(
-                message,
-                "\nCurrent file: {} of {}",
-                glib::format_size(copied),
-                glib::format_size(size)
-            );
-        }
-        self.progress.set_label(&message);
+        self.progress.set_label(&status::progress(snapshot));
         if snapshot.failed > 0 || Group::of(snapshot) == Group::Attention {
             self.progress.add_css_class("warning");
         } else {
             self.progress.remove_css_class("warning");
         }
         self.phase.set(snapshot.phase);
-        self.action.set_label(if snapshot.phase == Phase::Finished {
-            "Dismiss"
-        } else {
-            "Cancel"
-        });
+        if snapshot.phase == Phase::Finished {
+            set_action_label(&self.action, &tr("Dismiss"));
+        }
         self.action
             .set_sensitive(snapshot.phase != Phase::Cancelling);
         if let Some(retry) = &self.retry {
@@ -469,19 +417,22 @@ impl JobRow {
                         && (snapshot.failed > 0 || snapshot.interrupted_copy)
                         && snapshot.phase == Phase::Finished),
             );
-            retry.set_label(match (snapshot.interrupted_copy, snapshot.failed) {
-                (true, 0) => "Retry Interrupted Item",
-                (true, _) => "Retry Failed and Interrupted",
-                (false, _) => "Retry Failed",
-            });
+            if snapshot.interrupted_copy {
+                set_action_label(
+                    retry,
+                    &if snapshot.failed == 0 {
+                        tr("Retry Interrupted Item")
+                    } else {
+                        tr("Retry Failed and Interrupted")
+                    },
+                );
+            }
         }
-        self.failed.set(snapshot.failed + snapshot.skipped);
-        self.failures.set_visible(self.failed.get() != 0);
-        self.failures.set_label(if snapshot.skipped > 0 {
-            "View Details"
-        } else {
-            "View Errors"
-        });
+        let count = snapshot.failed + snapshot.skipped;
+        if self.failed.replace(count) != count && snapshot.skipped > 0 {
+            set_action_label(&self.failures, &tr("View Details"));
+        }
+        self.failures.set_visible(count != 0);
     }
 }
 
@@ -502,14 +453,14 @@ fn meter_fraction(job: &JobSnapshot) -> Option<f64> {
 fn show_errors(parent: &gtk::Window, jobs: &Jobs, id: JobId, count: usize) {
     const PAGE: usize = 10;
     let dialog = gtk::Dialog::builder()
-        .title("File operation errors")
+        .title(tr("File operation errors"))
         .transient_for(parent)
         .modal(true)
         .default_width(460)
         .build();
-    let previous = dialog.add_button("Previous", gtk::ResponseType::Other(1));
-    let next = dialog.add_button("Next", gtk::ResponseType::Other(2));
-    dialog.add_button("Close", gtk::ResponseType::Close);
+    let previous = dialog.add_button(&tr("Previous"), gtk::ResponseType::Other(1));
+    let next = dialog.add_button(&tr("Next"), gtk::ResponseType::Other(2));
+    dialog.add_button(&tr("Close"), gtk::ResponseType::Close);
     let details = gtk::Label::builder()
         .xalign(0.)
         .selectable(true)

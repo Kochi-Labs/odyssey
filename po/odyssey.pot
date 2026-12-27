@@ -532,6 +532,39 @@ msgstr ""
 msgid "Operation settings"
 msgstr ""
 
+msgid "View Errors"
+msgstr ""
+
+msgid "Retry Failed"
+msgstr ""
+
+msgid "Could not retry the copy"
+msgstr ""
+
+msgid "Could not retry the archive operation"
+msgstr ""
+
+msgid "Dismiss"
+msgstr ""
+
+msgid "Retry Interrupted Item"
+msgstr ""
+
+msgid "Retry Failed and Interrupted"
+msgstr ""
+
+msgid "View Details"
+msgstr ""
+
+msgid "File operation errors"
+msgstr ""
+
+msgid "Previous"
+msgstr ""
+
+msgid "Next"
+msgstr ""
+
 msgid "History…"
 msgstr ""
 
@@ -580,10 +613,196 @@ msgstr ""
 msgid "Completed"
 msgstr ""
 
+#, rust-format
+msgid "Copy to {path}"
+msgstr ""
+
+#, rust-format
+msgid "Move to {path}"
+msgstr ""
+
+#, rust-format
+msgid "Compress to {path}"
+msgstr ""
+
+#, rust-format
+msgid "Extract to {path}"
+msgstr ""
+
+#, rust-format
+msgid "Save {path}"
+msgstr ""
+
+#, rust-format
+msgid "Test {path}"
+msgstr ""
+
+#, rust-format
+msgid "Convert image to {path}"
+msgstr ""
+
+msgid "Duplicate"
+msgstr ""
+
+msgid "Create symbolic links"
+msgstr ""
+
+msgid "Move to Trash"
+msgstr ""
+
+msgid "Restore from Trash"
+msgstr ""
+
+msgid "Delete from Trash"
+msgstr ""
+
+msgid "Bulk Rename"
+msgstr ""
+
+msgid "Undo"
+msgstr ""
+
+msgid "Redo"
+msgstr ""
+
+msgid "Running"
+msgstr ""
+
+msgid "Cancelling"
+msgstr ""
+
+msgid "Cancelled"
+msgstr ""
+
+msgid "Finished"
+msgstr ""
+
+#, rust-format
+msgid "{completed} of {total} copied"
+msgstr ""
+
+#, rust-format
+msgid "{completed} of {total} moved"
+msgstr ""
+
+#, rust-format
+msgid "{completed} of {total} duplicated"
+msgstr ""
+
+#, rust-format
+msgid "{completed} of {total} linked"
+msgstr ""
+
+#, rust-format
+msgid "{completed} of {total} compressed"
+msgstr ""
+
+#, rust-format
+msgid "{completed} of {total} extracted"
+msgstr ""
+
+#, rust-format
+msgid "{completed} of {total} saved"
+msgstr ""
+
+#, rust-format
+msgid "{completed} of {total} tested"
+msgstr ""
+
+#, rust-format
+msgid "{completed} of {total} converted"
+msgstr ""
+
+#, rust-format
+msgid "{completed} of {total} trashed"
+msgstr ""
+
+#, rust-format
+msgid "{completed} of {total} restored"
+msgstr ""
+
+#, rust-format
+msgid "{completed} of {total} deleted"
+msgstr ""
+
+#, rust-format
+msgid "{completed} of {total} renamed"
+msgstr ""
+
+#, rust-format
+msgid "{completed} of {total} undone"
+msgstr ""
+
+#, rust-format
+msgid "{completed} of {total} redone"
+msgstr ""
+
+#, rust-format
+msgid "{count} failed"
+msgstr ""
+
+#, rust-format
+msgid "{count} skipped during conflict review"
+msgstr ""
+
+#, rust-format
+msgid "Excluded from Undo: {count}"
+msgstr ""
+
+msgid "Interruption record unavailable"
+msgstr ""
+
+#, rust-format
+msgid "{count} skipped · select again to copy"
+msgstr ""
+
+#, rust-format
+msgid "{count} entry · {size} processed"
+msgid_plural "{count} entries · {size} processed"
+msgstr[0] ""
+msgstr[1] ""
+
+#, rust-format
+msgid "Current file: {copied} of {size}"
+msgstr ""
+
 msgid "Cross-drive move"
 msgstr ""
 
 msgid "Cannot save a cross-drive move record. The original was kept."
+msgstr ""
+
+msgid "View Operations"
+msgstr ""
+
+msgid "Network transfer needs attention"
+msgstr ""
+
+msgid "Review the transfer in File Operations."
+msgstr ""
+
+msgid "Network transfer complete"
+msgstr ""
+
+msgid "All items were transferred."
+msgstr ""
+
+msgid "File operation complete"
+msgstr ""
+
+#, rust-format
+msgid "Items processed: {count}"
+msgstr ""
+
+#, rust-format
+msgid "{failed} of {total} items failed."
+msgstr ""
+
+#, rust-format
+msgid "{completed} completed · {skipped} skipped"
+msgstr ""
+
+msgid "File operation needs attention"
 msgstr ""
 
 #, rust-format
@@ -1214,6 +1433,16 @@ msgid "Search commands and shortcuts"
 msgstr ""
 
 msgid "No matching commands"
+msgstr ""
+
+msgid "Review the new names in this folder. Existing items will be skipped."
+msgstr ""
+
+#, rust-format
+msgid "Undo can cover up to {count} unchanged regular files. Folders and symbolic links are excluded."
+msgstr ""
+
+msgid "Create Symbolic Link"
 msgstr ""
 
 msgid "Plain"

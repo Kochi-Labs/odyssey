@@ -91,6 +91,13 @@ pub(crate) fn verify_panel(
         bar.is_mapped()
     })
     .unwrap();
+    let status = find(popup.upcast_ref(), &|l: &gtk::Label| {
+        l.text().contains("1 of 3 copied")
+    })
+    .unwrap();
+    assert!(crate::accessibility::has_direct_label(meter.upcast_ref()));
+    crate::accessibility::assert_described_by(meter.upcast_ref(), &status);
+    assert!(status.text().contains("Running · 1 of 3 copied · 1 failed"));
     // Two paths were processed (one failed), the third is half copied.
     assert_eq!(meter.fraction(), 2.0 / 3.0);
     assert!(matches_label("In progress"));
@@ -814,22 +821,7 @@ fn history_lists_operations_and_only_persists_the_limit() {
 
 #[test]
 fn operation_sections_keep_partial_work_visible() {
-    let mut job = JobSnapshot {
-        id: 1,
-        operation: Operation::Trash,
-        phase: Phase::Queued,
-        cancelled: false,
-        total: 2,
-        completed: 0,
-        failed: 0,
-        skipped: 0,
-        interrupted_copy: false,
-        undo_omitted: 0,
-        recovery_unavailable: false,
-        current_bytes: None,
-        archive_progress: None,
-        retry_archive: false,
-    };
+    let mut job = sample_job();
     assert_eq!(Group::of(&job), Group::Waiting);
     assert_eq!(meter_fraction(&job), None);
     job.phase = Phase::Running;
@@ -852,4 +844,69 @@ fn operation_sections_keep_partial_work_visible() {
     job.undo_omitted = 0;
     job.recovery_unavailable = true;
     assert_eq!(Group::of(&job), Group::Attention);
+}
+
+fn sample_job() -> JobSnapshot {
+    JobSnapshot {
+        id: 1,
+        operation: Operation::Trash,
+        phase: Phase::Queued,
+        cancelled: false,
+        total: 2,
+        completed: 0,
+        failed: 0,
+        skipped: 0,
+        interrupted_copy: false,
+        undo_omitted: 0,
+        recovery_unavailable: false,
+        current_bytes: None,
+        archive_progress: None,
+        retry_archive: false,
+    }
+}
+
+#[test]
+fn operation_status_keeps_counts_and_literal_paths_distinct() {
+    let mut job = sample_job();
+    job.operation = Operation::CopyTo(std::path::Path::new("/copy/{total}/{path}").into());
+    assert_eq!(
+        status::title(&job.operation),
+        "Copy to /copy/{total}/{path}"
+    );
+    assert_eq!(status::progress(&job), "Queued · 0 of 2 copied");
+    job.phase = Phase::Cancelling;
+    assert_eq!(status::progress(&job), "Cancelling · 0 of 2 copied");
+    job.phase = Phase::Finished;
+    job.cancelled = true;
+    job.total = 8;
+    job.completed = 2;
+    job.failed = 1;
+    job.skipped = 1;
+    job.undo_omitted = 1;
+    job.interrupted_copy = true;
+    job.recovery_unavailable = true;
+    assert_eq!(
+        status::progress(&job),
+        concat!(
+            "Cancelled · 2 of 8 copied · 1 failed\n",
+            "1 skipped during conflict review\n",
+            "Excluded from Undo: 1\n",
+            "Interruption record unavailable\n",
+            "3 skipped · select again to copy",
+        )
+    );
+}
+
+#[test]
+fn archive_progress_distinguishes_one_entry_from_many() {
+    let mut job = sample_job();
+    job.operation = Operation::Extract(std::path::Path::new("out").into());
+    job.phase = Phase::Running;
+    for (members, expected) in [(1, "1 entry · "), (2, "2 entries · ")] {
+        job.archive_progress = Some(crate::jobs::ArchiveProgress {
+            members,
+            bytes: 120,
+        });
+        assert!(status::progress(&job).contains(expected));
+    }
 }

@@ -254,6 +254,12 @@ fn generated_names_are_reviewed_before_queueing() {
                 ] {
                     choose(list, "notes.txt", true, title);
                     let dialog = preview(title);
+                    assert!(
+                        find(dialog.upcast_ref(), &|l: &gtk::Label| l
+                            .text()
+                            .contains("Undo can cover"))
+                        .is_none()
+                    );
                     let buffer = find(dialog.upcast_ref(), &|_: &gtk::TextView| true)
                         .unwrap()
                         .buffer();
@@ -318,6 +324,12 @@ fn duplicate_batch_preserves_raw_names_and_skips_failures() {
                 dir.selection_model().select_all();
                 choose(list, "folder", false, "Duplicate");
                 let dialog = preview("Duplicate");
+                assert!(
+                    find(dialog.upcast_ref(), &|l: &gtk::Label| l
+                        .text()
+                        .contains("Undo can cover up to 100"))
+                    .is_some()
+                );
                 // Competing changes while the preview is open must not be overwritten.
                 fs::write(home.join("Copy of occupied"), b"keep").unwrap();
                 fs::rename(home.join("replaced"), home.join("old")).unwrap();
@@ -328,6 +340,8 @@ fn duplicate_batch_preserves_raw_names_and_skips_failures() {
                 assert_eq!(result.total, 6);
                 assert_eq!(result.failed, 2 + denied);
                 assert_eq!(result.completed, 4 - denied);
+                assert_eq!(result.undo_omitted, 2);
+                assert_eq!(jobs.latest_undo().unwrap().len(), 2 - denied);
             });
             fs::set_permissions(&private, fs::Permissions::from_mode(0o600)).unwrap();
             assert_eq!(

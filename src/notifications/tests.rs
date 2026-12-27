@@ -1,4 +1,5 @@
 use super::*;
+use crate::jobs::Phase;
 
 #[test]
 #[ignore = "requires a GTK display and dbus-run-session"]
@@ -89,8 +90,20 @@ fn background_copy_on_private_bus() {
             )
             .unwrap();
             wait_for(|| messages.borrow().len() >= 2);
+            // A successful folder duplicate cannot be undone. Report the gap
+            // without disclosing the source path in the desktop notification.
+            use crate::transfer::siblings::{Kind, Plan};
+            let folder = home.join("private-folder");
+            fs::create_dir(&folder).unwrap();
+            Plan::prepare(home, std::iter::once(folder), Kind::Duplicate)
+                .unwrap()
+                .submit(&jobs)
+                .unwrap();
+            wait_for(|| messages.borrow().len() >= 3);
             let messages = messages.borrow();
-            assert_eq!(messages.len(), 2);
+            assert_eq!(messages.len(), 3);
+            assert!(messages[2].contains("needs attention"));
+            assert!(messages[2].contains("Excluded from Undo: 1"));
             assert!(messages[0].contains("File operation complete"));
             assert!(messages[1].contains("needs attention"));
             assert!(
@@ -112,11 +125,35 @@ fn secondary_instances_cannot_route_actions_to_the_primary_queue() {
 
 #[test]
 fn only_new_background_results_are_announced() {
-    let mut seen = Results::default();
-    assert_eq!(seen.record(1, false, false, false), None);
-    assert_eq!(seen.record(1, false, false, true), None);
-    assert_eq!(seen.record(2, false, true, true), None);
-    assert_eq!(seen.record(3, true, false, true), Some(Outcome::Attention));
-    assert_eq!(seen.record(3, true, false, true), None);
-    assert_eq!(seen.record(4, false, false, true), Some(Outcome::Complete));
+    use crate::transfer::Action;
+    let jobs = Jobs::default();
+    let mut cursor = CompletionCursor::default();
+    let root = tempfile::tempdir().unwrap();
+    let enqueue = |name: &str| {
+        jobs.enqueue_transfer(
+            [root.path().join(name)],
+            root.path().to_owned(),
+            Action::Copy,
+        )
+        .unwrap()
+    };
+    // Two errors before the foreground observer drains its update.
+    let first = enqueue("one");
+    let second = enqueue("two");
+    let wait = |id| glib::MainContext::new().block_on(jobs.wait_for_success(id));
+    assert!(!wait(second));
+    let foreground = jobs.completions(&mut cursor).unwrap();
+    assert_eq!(
+        foreground.iter().map(|job| job.id).collect::<Vec<_>>(),
+        [first, second]
+    );
+    assert!(foreground.iter().all(|job| !job.complete()));
+    assert!(jobs.completions(&mut cursor).is_none());
+    jobs.dismiss(first);
+    let third = enqueue("three");
+    assert!(!wait(third));
+    let next = jobs.completions(&mut cursor).unwrap();
+    assert_eq!(next.len(), 1);
+    assert_eq!(next[0].id, third);
+    assert!(jobs.completions(&mut cursor).is_none());
 }

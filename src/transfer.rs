@@ -192,6 +192,7 @@ fn publish(source: &Path, target: &Path) -> io::Result<()> {
 type VerifySource<'a> = &'a mut dyn FnMut(&Metadata) -> io::Result<()>;
 
 pub(super) enum Request<'a> {
+    #[cfg(test)]
     Copy(Option<VerifySource<'a>>),
     TrackedCopy(
         VerifySource<'a>,
@@ -249,6 +250,7 @@ impl Batch {
         let original = source;
         let mut expected = None;
         let (mut verify, mut move_request, mut tracked) = match request {
+            #[cfg(test)]
             Request::Copy(check) => (check, None, None),
             Request::TrackedCopy(check, journal, undo) => {
                 (Some(check), None, Some((journal, undo)))

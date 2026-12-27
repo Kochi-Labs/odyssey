@@ -1576,3 +1576,200 @@ msgstr "Abgeschlossen"
 
 msgid "History…"
 msgstr "Verlauf…"
+
+msgid "View Errors"
+msgstr "Fehler anzeigen"
+
+msgid "Retry Failed"
+msgstr "Fehlgeschlagene erneut versuchen"
+
+msgid "Could not retry the copy"
+msgstr "Kopiervorgang konnte nicht wiederholt werden"
+
+msgid "Could not retry the archive operation"
+msgstr "Archivvorgang konnte nicht wiederholt werden"
+
+msgid "Dismiss"
+msgstr "Ausblenden"
+
+msgid "Retry Interrupted Item"
+msgstr "Unterbrochenes Element erneut versuchen"
+
+msgid "Retry Failed and Interrupted"
+msgstr "Fehlgeschlagene und unterbrochene erneut versuchen"
+
+msgid "View Details"
+msgstr "Details anzeigen"
+
+msgid "File operation errors"
+msgstr "Fehler bei Dateivorgängen"
+
+msgid "Previous"
+msgstr "Zurück"
+
+msgid "Next"
+msgstr "Weiter"
+
+msgid "Copy to {path}"
+msgstr "Nach {path} kopieren"
+
+msgid "Move to {path}"
+msgstr "Nach {path} verschieben"
+
+msgid "Compress to {path}"
+msgstr "In {path} komprimieren"
+
+msgid "Extract to {path}"
+msgstr "Nach {path} entpacken"
+
+msgid "Save {path}"
+msgstr "{path} speichern"
+
+msgid "Test {path}"
+msgstr "{path} prüfen"
+
+msgid "Convert image to {path}"
+msgstr "Bild in {path} umwandeln"
+
+msgid "Duplicate"
+msgstr "Duplizieren"
+
+msgid "Create symbolic links"
+msgstr "Symbolische Verknüpfungen erstellen"
+
+msgid "Move to Trash"
+msgstr "In den Papierkorb verschieben"
+
+msgid "Restore from Trash"
+msgstr "Aus dem Papierkorb wiederherstellen"
+
+msgid "Delete from Trash"
+msgstr "Aus dem Papierkorb löschen"
+
+msgid "Bulk Rename"
+msgstr "Mehrere Elemente umbenennen"
+
+msgid "Undo"
+msgstr "Rückgängig"
+
+msgid "Redo"
+msgstr "Wiederholen"
+
+msgid "Running"
+msgstr "Wird ausgeführt"
+
+msgid "Cancelling"
+msgstr "Wird abgebrochen"
+
+msgid "Cancelled"
+msgstr "Abgebrochen"
+
+msgid "Finished"
+msgstr "Beendet"
+
+msgid "{completed} of {total} copied"
+msgstr "{completed} von {total} kopiert"
+
+msgid "{completed} of {total} moved"
+msgstr "{completed} von {total} verschoben"
+
+msgid "{completed} of {total} duplicated"
+msgstr "{completed} von {total} dupliziert"
+
+msgid "{completed} of {total} linked"
+msgstr "{completed} von {total} verknüpft"
+
+msgid "{completed} of {total} compressed"
+msgstr "{completed} von {total} komprimiert"
+
+msgid "{completed} of {total} extracted"
+msgstr "{completed} von {total} entpackt"
+
+msgid "{completed} of {total} saved"
+msgstr "{completed} von {total} gespeichert"
+
+msgid "{completed} of {total} tested"
+msgstr "{completed} von {total} geprüft"
+
+msgid "{completed} of {total} converted"
+msgstr "{completed} von {total} umgewandelt"
+
+msgid "{completed} of {total} trashed"
+msgstr "{completed} von {total} in den Papierkorb verschoben"
+
+msgid "{completed} of {total} restored"
+msgstr "{completed} von {total} wiederhergestellt"
+
+msgid "{completed} of {total} deleted"
+msgstr "{completed} von {total} gelöscht"
+
+msgid "{completed} of {total} renamed"
+msgstr "{completed} von {total} umbenannt"
+
+msgid "{completed} of {total} undone"
+msgstr "{completed} von {total} rückgängig gemacht"
+
+msgid "{completed} of {total} redone"
+msgstr "{completed} von {total} wiederholt"
+
+msgid "{count} failed"
+msgstr "{count} fehlgeschlagen"
+
+msgid "{count} skipped during conflict review"
+msgstr "{count} bei der Konfliktprüfung übersprungen"
+
+msgid "Excluded from Undo: {count}"
+msgstr "Nicht rückgängig zu machen: {count}"
+
+msgid "Interruption record unavailable"
+msgstr "Unterbrechungsprotokoll nicht verfügbar"
+
+msgid "{count} skipped · select again to copy"
+msgstr "{count} übersprungen · zum Kopieren erneut auswählen"
+
+msgid "{count} entry · {size} processed"
+msgid_plural "{count} entries · {size} processed"
+msgstr[0] "{count} Eintrag · {size} verarbeitet"
+msgstr[1] "{count} Einträge · {size} verarbeitet"
+
+msgid "Current file: {copied} of {size}"
+msgstr "Aktuelle Datei: {copied} von {size}"
+
+msgid "View Operations"
+msgstr "Vorgänge anzeigen"
+
+msgid "Network transfer needs attention"
+msgstr "Netzwerkübertragung erfordert Aufmerksamkeit"
+
+msgid "Review the transfer in File Operations."
+msgstr "Übertragung unter Dateivorgänge prüfen."
+
+msgid "Network transfer complete"
+msgstr "Netzwerkübertragung abgeschlossen"
+
+msgid "All items were transferred."
+msgstr "Alle Elemente wurden übertragen."
+
+msgid "File operation complete"
+msgstr "Dateivorgang abgeschlossen"
+
+msgid "Items processed: {count}"
+msgstr "Verarbeitete Elemente: {count}"
+
+msgid "{failed} of {total} items failed."
+msgstr "{failed} von {total} Elementen fehlgeschlagen."
+
+msgid "{completed} completed · {skipped} skipped"
+msgstr "{completed} abgeschlossen · {skipped} übersprungen"
+
+msgid "File operation needs attention"
+msgstr "Dateivorgang erfordert Aufmerksamkeit"
+
+msgid "Review the new names in this folder. Existing items will be skipped."
+msgstr "Prüfen Sie die neuen Namen in diesem Ordner. Vorhandene Einträge werden übersprungen."
+
+msgid "Undo can cover up to {count} unchanged regular files. Folders and symbolic links are excluded."
+msgstr "Bis zu {count} unveränderte reguläre Dateien können rückgängig gemacht werden. Ordner und symbolische Verknüpfungen sind ausgeschlossen."
+
+msgid "Create Symbolic Link"
+msgstr "Symbolische Verknüpfung erstellen"

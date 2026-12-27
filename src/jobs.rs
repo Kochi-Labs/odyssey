@@ -51,6 +51,14 @@ pub(crate) enum Operation {
     Redo,
 }
 
+/// Per observer. Worker completions are in submission order, but a queued
+/// cancellation may be visible before an earlier job finishes.
+#[derive(Default)]
+pub(crate) struct CompletionCursor {
+    runs: u64,
+    through: JobId,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct JobSnapshot {
     pub id: JobId,
@@ -67,6 +75,22 @@ pub(crate) struct JobSnapshot {
     pub current_bytes: Option<(u64, u64)>,
     pub archive_progress: Option<ArchiveProgress>,
     pub retry_archive: bool,
+}
+
+impl JobSnapshot {
+    /// Shared by the panel and desktop notifications. A completed copy may
+    /// still need attention when the undo history couldn't cover every item.
+    pub fn complete(&self) -> bool {
+        self.phase == Phase::Finished
+            && self.completed == self.total
+            && !self.cancelled
+            && !self.interrupted_copy
+            && !self.recovery_unavailable
+            && !self.retry_archive
+            && self.undo_omitted == 0
+            && self.failed == 0
+            && self.skipped == 0
+    }
 }
 
 // The archive writers report an absolute byte count within each member.
@@ -138,6 +162,7 @@ struct Work {
 struct State {
     next_id: JobId,
     finished_runs: u64,
+    panel_revision: u64,
     jobs: BTreeMap<JobId, Job>,
     pending: VecDeque<Work>,
     worker_live: bool,
@@ -162,6 +187,11 @@ impl State {
     }
 
     fn notify(&mut self) {
+        self.panel_revision = self.panel_revision.wrapping_add(1);
+        self.wake_listeners();
+    }
+
+    fn wake_listeners(&mut self) {
         // A full mailbox already represents every change since its last read.
         self.listeners
             .retain_mut(|listener| match listener.try_send(()) {
@@ -175,6 +205,44 @@ impl State {
 pub(crate) struct Jobs(Arc<Mutex<State>>, bool);
 
 pub(crate) struct Updates(mpsc::Receiver<()>);
+
+/// Each mapped panel tracks its own revision. The single worker can update
+/// only the running row between changes of phase, queue or history.
+#[derive(Default)]
+pub(crate) struct PanelCursor {
+    revision: u64,
+    active: Option<JobId>,
+}
+
+pub(crate) enum PanelUpdate {
+    All(Vec<JobSnapshot>),
+    Progress(JobSnapshot),
+}
+
+impl PanelCursor {
+    pub fn read(&mut self, jobs: &Jobs) -> PanelUpdate {
+        let state = jobs.0.lock().unwrap();
+        if self.revision == state.panel_revision
+            && let Some(id) = self.active
+            && let Some(job) = state.jobs.get(&id)
+        {
+            return PanelUpdate::Progress(job.view.clone());
+        }
+        self.revision = state.panel_revision;
+        let rows = state.snapshots();
+        self.active = rows
+            .iter()
+            .find(|job| matches!(job.phase, Phase::Running | Phase::Cancelling))
+            .map(|job| job.id);
+        PanelUpdate::All(rows)
+    }
+}
+
+impl State {
+    fn snapshots(&self) -> Vec<JobSnapshot> {
+        self.jobs.values().map(|job| job.view.clone()).collect()
+    }
+}
 
 impl Updates {
     pub async fn next(&mut self) -> Option<()> {
@@ -197,16 +265,33 @@ impl Jobs {
         Updates(receiver)
     }
 
+    #[cfg(test)]
     pub fn snapshots(&self) -> Vec<JobSnapshot> {
-        self.snapshots_with_finished_runs().0
+        self.0.lock().unwrap().snapshots()
     }
 
-    // Completion must survive coalesced updates and immediate dismissal.
-    // A cancelled queued job never reached the worker or touched a drive.
-    pub fn snapshots_with_finished_runs(&self) -> (Vec<JobSnapshot>, u64) {
+    /// None means a progress-only update. Some(empty) still needs a space
+    /// refresh if a worker finished and was dismissed before we woke up.
+    pub fn completions(&self, cursor: &mut CompletionCursor) -> Option<Vec<JobSnapshot>> {
+        use std::ops::Bound::{Excluded, Unbounded};
         let state = self.0.lock().unwrap();
-        let snapshots = state.jobs.values().map(|job| job.view.clone()).collect();
-        (snapshots, state.finished_runs)
+        if cursor.runs == state.finished_runs {
+            return None;
+        }
+        cursor.runs = state.finished_runs;
+        let mut new = Vec::new();
+        for (&id, job) in state.jobs.range((Excluded(cursor.through), Unbounded)) {
+            // The single FIFO worker never finishes a later run first.
+            // Stop before any out-of-order queued cancellations.
+            if job.view.phase != Phase::Finished {
+                break;
+            }
+            cursor.through = id;
+            if !job.view.cancelled {
+                new.push(job.view.clone());
+            }
+        }
+        Some(new)
     }
 
     pub async fn wait_for_success(&self, id: JobId) -> bool {
@@ -503,16 +588,40 @@ impl Jobs {
         I::IntoIter: ExactSizeIterator + Send + 'static,
         F: FnMut(&Path, &AtomicBool, &mut dyn FnMut(u64, u64)) -> io::Result<()> + Send + 'static,
     {
+        self.enqueue_with_history(operation, items, move |path, cancel, progress, _, _| {
+            execute(path, cancel, progress)
+        })
+    }
+
+    pub(crate) fn enqueue_with_history<I, F>(
+        &self,
+        operation: Operation,
+        items: I,
+        mut execute: F,
+    ) -> io::Result<JobId>
+    where
+        I: IntoIterator<Item = PathBuf>,
+        I::IntoIter: ExactSizeIterator + Send + 'static,
+        F: FnMut(
+                &Path,
+                &AtomicBool,
+                &mut dyn FnMut(u64, u64),
+                &mut Batch,
+                &mut Journal,
+            ) -> io::Result<()>
+            + Send
+            + 'static,
+    {
         let mut items = items.into_iter();
         self.submit(
             operation,
             items.len(),
-            Box::new(move |cancel, progress, _, _| {
+            Box::new(move |cancel, progress, undo, journal| {
                 let path = items.next()?;
                 if cancel.load(Ordering::Relaxed) {
                     return None;
                 }
-                let result = execute(&path, cancel, progress);
+                let result = execute(&path, cancel, progress, undo, journal);
                 Some((path, result, None))
             }),
         )
@@ -861,7 +970,11 @@ impl Jobs {
         job.errors.append(errors);
         job.view.failed = job.errors.len() - job.view.skipped;
         match publication {
-            Publication::Progress(bytes) => job.view.current_bytes = bytes,
+            Publication::Progress(bytes) => {
+                job.view.current_bytes = bytes;
+                state.wake_listeners();
+                return;
+            }
             Publication::Finished(interrupted, omitted, recovery_unavailable) => {
                 job.view.recovery_unavailable = recovery_unavailable;
                 job.view.retry_archive = job.archive_retry.is_some() && job.view.failed != 0;

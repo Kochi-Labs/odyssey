@@ -121,6 +121,23 @@ pub(crate) fn describe(widget: &gtk::Widget, detail: &gtk::Label) {
     }
 }
 
+#[cfg(test)]
+#[track_caller]
+pub(crate) fn assert_described_by(widget: &gtk::Widget, detail: &gtk::Label) {
+    // SAFETY: GTK compares the NULL-terminated relation on these borrowed
+    // widgets, returning a newly allocated diagnostic only on mismatch.
+    unsafe {
+        let error: Option<glib::GString> =
+            glib::translate::from_glib_full(gtk_test_accessible_check_relation(
+                widget.as_ptr().cast(),
+                gtk::ffi::GTK_ACCESSIBLE_RELATION_DESCRIBED_BY,
+                detail.as_ptr().cast::<gtk::ffi::GtkAccessible>(),
+                std::ptr::null::<gtk::ffi::GtkAccessible>(),
+            ));
+        assert!(error.is_none(), "unexpected description: {error:?}");
+    }
+}
+
 // Keep repeated actions (Cancel, Retry, Dismiss) identifiable by operation.
 // Link to the existing labels once instead of rewriting each button's name
 // or sending a new announcement for every byte-count update.

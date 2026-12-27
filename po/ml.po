@@ -1578,3 +1578,200 @@ msgstr "പൂർത്തിയായി"
 
 msgid "History…"
 msgstr "ചരിത്രം…"
+
+msgid "View Errors"
+msgstr "പിശകുകൾ കാണുക"
+
+msgid "Retry Failed"
+msgstr "പരാജയപ്പെട്ടവ വീണ്ടും ശ്രമിക്കുക"
+
+msgid "Could not retry the copy"
+msgstr "വീണ്ടും പകർത്താനായില്ല"
+
+msgid "Could not retry the archive operation"
+msgstr "ആർക്കൈവ് പ്രവർത്തനം വീണ്ടും നടത്താനായില്ല"
+
+msgid "Dismiss"
+msgstr "മറയ്ക്കുക"
+
+msgid "Retry Interrupted Item"
+msgstr "തടസ്സപ്പെട്ട ഇനം വീണ്ടും ശ്രമിക്കുക"
+
+msgid "Retry Failed and Interrupted"
+msgstr "പരാജയപ്പെട്ടതും തടസ്സപ്പെട്ടതും വീണ്ടും ശ്രമിക്കുക"
+
+msgid "View Details"
+msgstr "വിശദാംശങ്ങൾ കാണുക"
+
+msgid "File operation errors"
+msgstr "ഫയൽ പ്രവർത്തനങ്ങളിലെ പിശകുകൾ"
+
+msgid "Previous"
+msgstr "മുമ്പത്തേത്"
+
+msgid "Next"
+msgstr "അടുത്തത്"
+
+msgid "Copy to {path}"
+msgstr "{path} എന്നതിലേക്ക് പകർത്തുക"
+
+msgid "Move to {path}"
+msgstr "{path} എന്നതിലേക്ക് മാറ്റുക"
+
+msgid "Compress to {path}"
+msgstr "{path} എന്നതിലേക്ക് കംപ്രസ് ചെയ്യുക"
+
+msgid "Extract to {path}"
+msgstr "{path} എന്നതിലേക്ക് വേർതിരിച്ചെടുക്കുക"
+
+msgid "Save {path}"
+msgstr "{path} സംരക്ഷിക്കുക"
+
+msgid "Test {path}"
+msgstr "{path} പരിശോധിക്കുക"
+
+msgid "Convert image to {path}"
+msgstr "ചിത്രം {path} ആയി പരിവർത്തനം ചെയ്യുക"
+
+msgid "Duplicate"
+msgstr "തനിപ്പകർപ്പ് ഉണ്ടാക്കുക"
+
+msgid "Create symbolic links"
+msgstr "സിംബോളിക് ലിങ്കുകൾ സൃഷ്ടിക്കുക"
+
+msgid "Move to Trash"
+msgstr "ചവറ്റുകുട്ടയിലേക്ക് മാറ്റുക"
+
+msgid "Restore from Trash"
+msgstr "ചവറ്റുകുട്ടയിൽ നിന്ന് വീണ്ടെടുക്കുക"
+
+msgid "Delete from Trash"
+msgstr "ചവറ്റുകുട്ടയിൽ നിന്ന് ഇല്ലാതാക്കുക"
+
+msgid "Bulk Rename"
+msgstr "കൂട്ടമായി പേരുമാറ്റുക"
+
+msgid "Undo"
+msgstr "പൂർവസ്ഥിതിയിലാക്കുക"
+
+msgid "Redo"
+msgstr "വീണ്ടും ചെയ്യുക"
+
+msgid "Running"
+msgstr "പുരോഗമിക്കുന്നു"
+
+msgid "Cancelling"
+msgstr "റദ്ദാക്കുന്നു"
+
+msgid "Cancelled"
+msgstr "റദ്ദാക്കി"
+
+msgid "Finished"
+msgstr "പൂർത്തിയായി"
+
+msgid "{completed} of {total} copied"
+msgstr "{total} ൽ {completed} പകർത്തി"
+
+msgid "{completed} of {total} moved"
+msgstr "{total} ൽ {completed} മാറ്റി"
+
+msgid "{completed} of {total} duplicated"
+msgstr "{total} ൽ {completed} തനിപ്പകർപ്പുണ്ടാക്കി"
+
+msgid "{completed} of {total} linked"
+msgstr "{total} ൽ {completed} ലിങ്ക് ചെയ്തു"
+
+msgid "{completed} of {total} compressed"
+msgstr "{total} ൽ {completed} കംപ്രസ് ചെയ്തു"
+
+msgid "{completed} of {total} extracted"
+msgstr "{total} ൽ {completed} വേർതിരിച്ചെടുത്തു"
+
+msgid "{completed} of {total} saved"
+msgstr "{total} ൽ {completed} സംരക്ഷിച്ചു"
+
+msgid "{completed} of {total} tested"
+msgstr "{total} ൽ {completed} പരിശോധിച്ചു"
+
+msgid "{completed} of {total} converted"
+msgstr "{total} ൽ {completed} പരിവർത്തനം ചെയ്തു"
+
+msgid "{completed} of {total} trashed"
+msgstr "{total} ൽ {completed} ചവറ്റുകുട്ടയിലേക്ക് മാറ്റി"
+
+msgid "{completed} of {total} restored"
+msgstr "{total} ൽ {completed} വീണ്ടെടുത്തു"
+
+msgid "{completed} of {total} deleted"
+msgstr "{total} ൽ {completed} ഇല്ലാതാക്കി"
+
+msgid "{completed} of {total} renamed"
+msgstr "{total} ൽ {completed} പേരുമാറ്റി"
+
+msgid "{completed} of {total} undone"
+msgstr "{total} ൽ {completed} പൂർവസ്ഥിതിയിലാക്കി"
+
+msgid "{completed} of {total} redone"
+msgstr "{total} ൽ {completed} വീണ്ടും ചെയ്തു"
+
+msgid "{count} failed"
+msgstr "{count} പരാജയപ്പെട്ടു"
+
+msgid "{count} skipped during conflict review"
+msgstr "പൊരുത്തക്കേടുകൾ പരിശോധിക്കുമ്പോൾ {count} ഒഴിവാക്കി"
+
+msgid "Excluded from Undo: {count}"
+msgstr "പൂർവസ്ഥിതിയിലാക്കാൻ കഴിയാത്തവ: {count}"
+
+msgid "Interruption record unavailable"
+msgstr "തടസ്സത്തിന്റെ രേഖ ലഭ്യമല്ല"
+
+msgid "{count} skipped · select again to copy"
+msgstr "{count} ഒഴിവാക്കി · പകർത്താൻ വീണ്ടും തിരഞ്ഞെടുക്കുക"
+
+msgid "{count} entry · {size} processed"
+msgid_plural "{count} entries · {size} processed"
+msgstr[0] "{count} ഇനം · {size} പ്രോസസ് ചെയ്തു"
+msgstr[1] "{count} ഇനങ്ങൾ · {size} പ്രോസസ് ചെയ്തു"
+
+msgid "Current file: {copied} of {size}"
+msgstr "നിലവിലെ ഫയൽ: {size} ൽ {copied}"
+
+msgid "View Operations"
+msgstr "പ്രവർത്തനങ്ങൾ കാണുക"
+
+msgid "Network transfer needs attention"
+msgstr "നെറ്റ്‌വർക്ക് കൈമാറ്റം പരിശോധിക്കുക"
+
+msgid "Review the transfer in File Operations."
+msgstr "ഫയൽ പ്രവർത്തനങ്ങളിൽ കൈമാറ്റം പരിശോധിക്കുക."
+
+msgid "Network transfer complete"
+msgstr "നെറ്റ്‌വർക്ക് കൈമാറ്റം പൂർത്തിയായി"
+
+msgid "All items were transferred."
+msgstr "എല്ലാ ഇനങ്ങളും കൈമാറി."
+
+msgid "File operation complete"
+msgstr "ഫയൽ പ്രവർത്തനം പൂർത്തിയായി"
+
+msgid "Items processed: {count}"
+msgstr "പ്രോസസ് ചെയ്ത ഇനങ്ങൾ: {count}"
+
+msgid "{failed} of {total} items failed."
+msgstr "{total} ഇനങ്ങളിൽ {failed} പരാജയപ്പെട്ടു."
+
+msgid "{completed} completed · {skipped} skipped"
+msgstr "{completed} പൂർത്തിയായി · {skipped} ഒഴിവാക്കി"
+
+msgid "File operation needs attention"
+msgstr "ഫയൽ പ്രവർത്തനം പരിശോധിക്കുക"
+
+msgid "Review the new names in this folder. Existing items will be skipped."
+msgstr "ഈ ഫോൾഡറിലെ പുതിയ പേരുകൾ പരിശോധിക്കുക. നിലവിലുള്ള ഇനങ്ങൾ ഒഴിവാക്കും."
+
+msgid "Undo can cover up to {count} unchanged regular files. Folders and symbolic links are excluded."
+msgstr "മാറ്റമില്ലാത്ത {count} സാധാരണ ഫയലുകൾ വരെ പൂർവസ്ഥിതിയിലാക്കാം. ഫോൾഡറുകളും സിംബോളിക് ലിങ്കുകളും ഇതിൽ ഉൾപ്പെടില്ല."
+
+msgid "Create Symbolic Link"
+msgstr "സിംബോളിക് ലിങ്ക് സൃഷ്ടിക്കുക"

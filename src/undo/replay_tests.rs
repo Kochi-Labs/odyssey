@@ -1,5 +1,6 @@
 use super::tests::wait_idle;
 use super::*;
+use crate::transfer::siblings::{Kind, Plan};
 use crate::{jobs::Jobs, transfer::Action};
 use std::os::unix::{ffi::OsStrExt, fs::symlink};
 
@@ -363,7 +364,7 @@ fn queued_copy_bounds_receipts_and_drops_writable_descriptors() {
     symlink("item0", &link).unwrap();
     paths.extend([folder, link]);
     let jobs = Jobs::default();
-    jobs.enqueue_transfer(paths, out.clone(), Action::Copy)
+    jobs.enqueue_transfer(paths.clone(), out.clone(), Action::Copy)
         .unwrap();
     wait_idle(&jobs);
     let batch = jobs.latest_undo().unwrap();
@@ -376,6 +377,69 @@ fn queued_copy_bounds_receipts_and_drops_writable_descriptors() {
     }
     assert!(out.join("folder").is_dir());
     assert!(out.join("link").is_symlink());
+
+    Plan::prepare(root.path(), paths.into_iter(), Kind::Duplicate)
+        .unwrap()
+        .submit(&jobs)
+        .unwrap();
+    wait_idle(&jobs);
+    let batch = jobs.latest_undo().unwrap();
+    assert_eq!((batch.len(), batch.omitted()), (MAX_ITEMS, 3));
+    assert_eq!(jobs.snapshots().last().unwrap().undo_omitted, 3);
+    assert_eq!(batch.parents.len(), 1);
+    assert_eq!(
+        batch.items.front().unwrap().original,
+        root.path().join("Copy of item1")
+    );
+}
+
+#[test]
+#[ignore = "requires a private D-Bus session and GVfs"]
+fn duplicate_replays_only_verified_files_and_preserves_unrelated_entries() {
+    crate::tests::in_private_trash_session(
+        "undo::replay_tests::duplicate_replays_only_verified_files_and_preserves_unrelated_entries",
+        |home| {
+            let paths = ["note", "collision", "link", "folder"].map(|name| home.join(name));
+            fs::write(&paths[0], b"original").unwrap();
+            fs::write(&paths[1], b"source").unwrap();
+            symlink("missing", &paths[2]).unwrap();
+            fs::create_dir(&paths[3]).unwrap();
+            let occupied = home.join("Copy of note");
+            fs::write(&occupied, b"previous").unwrap();
+            let plan = Plan::prepare(home, paths.iter().cloned(), Kind::Duplicate).unwrap();
+            let collision = home.join("Copy of collision");
+            fs::write(&collision, b"taken").unwrap();
+            let jobs = Jobs::default();
+            plan.submit(&jobs).unwrap();
+            wait_idle(&jobs);
+            let result = &jobs.snapshots()[0];
+            assert_eq!(
+                (result.completed, result.failed, result.undo_omitted),
+                (3, 1, 2)
+            );
+            let duplicate = home.join("Copy 2 of note");
+            let undo = jobs.latest_undo().unwrap();
+            assert_eq!(undo.len(), 1);
+            assert_eq!(undo.items[0].original, duplicate);
+            fs::write(&paths[0], b"changed source").unwrap();
+            jobs.undo(&undo).unwrap();
+            wait_idle(&jobs);
+            assert!(!duplicate.exists());
+            assert_eq!(fs::read(&paths[0]).unwrap(), b"changed source");
+            assert_eq!(fs::read(&occupied).unwrap(), b"previous");
+            assert_eq!(fs::read(&collision).unwrap(), b"taken");
+            assert!(home.join("Copy of folder").is_dir());
+            assert!(home.join("Copy of link").is_symlink());
+            jobs.redo(&jobs.latest_redo().unwrap()).unwrap();
+            wait_idle(&jobs);
+            assert_eq!(fs::read(&duplicate).unwrap(), b"original");
+            fs::write(&duplicate, b"edited duplicate").unwrap();
+            jobs.undo(&jobs.latest_undo().unwrap()).unwrap();
+            wait_idle(&jobs);
+            assert_eq!(jobs.snapshots().last().unwrap().failed, 1);
+            assert_eq!(fs::read(&duplicate).unwrap(), b"edited duplicate");
+        },
+    );
 }
 
 #[test]

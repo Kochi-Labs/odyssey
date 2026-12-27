@@ -105,13 +105,15 @@ fn cancel_before_and_during_work_preserves_outcomes_and_queue_order() {
     jobs.dismiss(running);
     assert_eq!(view.snapshots()[0].phase, Phase::Cancelling);
     assert_eq!(view.snapshots()[1].phase, Phase::Finished);
-    assert_eq!(view.snapshots_with_finished_runs().1, 0);
+    let mut cursor = CompletionCursor::default();
+    assert!(view.completions(&mut cursor).is_none());
     release.send(()).unwrap();
     at_next.recv_timeout(DEADLINE).unwrap();
     jobs.cancel(running);
     jobs.cancel(queued);
     assert_eq!(view.snapshots()[2].phase, Phase::Running);
-    assert_eq!(view.snapshots_with_finished_runs().1, 1);
+    assert!(view.completions(&mut cursor).unwrap().is_empty());
+    assert!(view.completions(&mut cursor).is_none());
     next_release.send(()).unwrap();
     wait_idle(&jobs);
     let snapshot = view.snapshots();
@@ -136,7 +138,14 @@ fn cancel_before_and_during_work_preserves_outcomes_and_queue_order() {
     jobs.dismiss(running);
     assert!(jobs.errors(running, 0, 10).is_empty());
     assert_eq!(jobs.snapshots().len(), 2);
-    assert_eq!(view.snapshots_with_finished_runs().1, 2);
+    let completions = view.completions(&mut cursor).unwrap();
+    assert_eq!(completions.len(), 1);
+    assert_eq!(completions[0].id, last);
+    assert!(view.completions(&mut cursor).is_none());
+    jobs.dismiss(last);
+    let mut late = CompletionCursor::default();
+    assert!(view.completions(&mut late).unwrap().is_empty());
+    assert!(view.completions(&mut late).is_none());
 }
 
 #[test]
@@ -484,4 +493,61 @@ fn unverified_destination_requires_reselection() {
     wait_idle(&jobs);
     assert_eq!(fs::read_dir(&other).unwrap().count(), 0);
     assert!(retry.unwrap_err().to_string().contains("destination"));
+}
+
+#[test]
+fn mapped_panels_refresh_only_the_running_job_until_a_structural_change() {
+    let jobs = Jobs::default();
+    let (ready, reached) = gate();
+    let (resume, paused) = gate();
+    let id = jobs
+        .enqueue_operation(
+            Operation::Trash,
+            [PathBuf::from("active")],
+            move |_, _, _| {
+                ready.send(()).unwrap();
+                paused.recv_timeout(DEADLINE).unwrap();
+                Ok(())
+            },
+        )
+        .unwrap();
+    reached.recv_timeout(DEADLINE).unwrap();
+    let mut panel = PanelCursor::default();
+    let mut other = PanelCursor::default();
+    assert!(matches!(panel.read(&jobs), PanelUpdate::All(rows) if rows.len() == 1));
+    let tick = || {
+        jobs.progress(
+            id,
+            &mut 0,
+            &mut vec![],
+            Publication::Progress(Some((5, 10))),
+            None,
+        )
+    };
+    tick();
+    assert!(
+        matches!(panel.read(&jobs), PanelUpdate::Progress(job) if job.id == id && job.current_bytes == Some((5,10)))
+    );
+    assert!(matches!(other.read(&jobs), PanelUpdate::All(rows) if rows.len() == 1));
+    let queued = jobs
+        .enqueue_operation(
+            Operation::Trash,
+            [PathBuf::from("later")],
+            |_, _, _| unreachable!(),
+        )
+        .unwrap();
+    // A subsequent progress tick must not hide a coalesced insertion.
+    tick();
+    assert!(matches!(panel.read(&jobs), PanelUpdate::All(rows) if rows.len() == 2));
+    tick();
+    assert!(matches!(panel.read(&jobs), PanelUpdate::Progress(job) if job.id == id));
+    jobs.cancel(queued);
+    tick();
+    assert!(matches!(other.read(&jobs), PanelUpdate::All(rows) if rows[1].cancelled));
+    jobs.dismiss(queued);
+    tick();
+    assert!(matches!(panel.read(&jobs), PanelUpdate::All(rows) if rows.len() == 1));
+    resume.send(()).unwrap();
+    wait_idle(&jobs);
+    assert!(matches!(panel.read(&jobs), PanelUpdate::All(rows) if rows[0].complete()));
 }
