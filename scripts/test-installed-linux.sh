@@ -26,18 +26,23 @@ windows() {
     echo "Expected $1 windows, got $result" >&2
     exit 1
 }
-gio launch "$launcher" "$HOME/First #1"
+# Keep the caller connected through cold activation. On dbus-daemon,
+# a short-lived "gio launch" can exit while Open is still queued and
+# leave the newly started service with no request to handle.
+gdbus call --session --dest "$app" --object-path /io/github/kochi_labs/Odyssey \
+    --method org.freedesktop.Application.Open "['file://$HOME/Cold']" '{}'
 windows 1
 owner=$(gdbus call --session --dest org.freedesktop.DBus \
     --object-path /org/freedesktop/DBus --method org.freedesktop.DBus.GetConnectionUnixProcessID "$app")
 [[ $owner =~ uint32\ ([0-9]+) ]]
 pid=${BASH_REMATCH[1]}
 test "$(readlink "/proc/$pid/exe")" = "$binary"
-gdbus call --session --dest "$app" --object-path /io/github/kochi_labs/Odyssey \
-    --method org.freedesktop.Application.Open "['file://$HOME/Cold']" '{}'
+gio launch "$launcher" "$HOME/First #1"
 windows 2
 "$binary" "$HOME/Second Ω"
 windows 3
+test "$(gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
+    --method org.freedesktop.DBus.GetConnectionUnixProcessID "$app")" = "$owner"
 kill -TERM "$pid"
 echo "Verified D-Bus, launcher and command-line folders on $binary"
 SESSION
