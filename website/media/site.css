@@ -125,6 +125,12 @@ kbd {display:inline-block;color:#2a425f;font:500 .8rem/1.4 system-ui;background:
 .text-action {font-weight:570;font-size:.9rem}
 .release .between {flex-wrap:wrap}
 .release h3 {overflow-wrap:anywhere}
+#version {
+  max-width:100%;min-height:44px;padding:.35rem .65rem;border:1px solid var(--border);border-radius:10px;
+  background-color:white;color:var(--ink);font:inherit;font-size:1.13rem;font-weight:650;letter-spacing:-.025em;cursor:pointer
+}
+#version:hover {border-color:var(--blue)}
+#version:focus-visible {outline:3px solid #ec8910;outline-offset:4px}
 .release p,#status {margin-top:.5rem}
 #status:empty,#status:empty+div:empty {display:none}
 #status,#published {overflow-wrap:anywhere}
@@ -164,7 +170,7 @@ footer div {gap:1.25rem;flex-wrap:wrap}
   .brand {font-size:1.28rem}
   .github {padding:.4rem .73rem;font-size:.84rem}
   .navlinks {gap:1.15rem;font-size:.86rem}
-  .navlinks a:not(:first-child) {display:none}
+  .navlinks a:not([href="#downloads"]) {display:none}
   .intro {margin-top:3.55rem;width:92%}
   h1 {font-size:clamp(3.45rem,12vw,4.6rem);line-height:1.01}
   h1 em {display:block}
@@ -208,3 +214,45 @@ footer div {gap:1.25rem;flex-wrap:wrap}
 }
 
 #published > button {margin-top:1rem}
+
+/* The quick download always follows the published default, independently of the archive. */
+.quick-info {display:flex;justify-content:center;align-items:center;flex-wrap:wrap;gap:.3rem .8rem;margin:1rem auto 0;font-size:.89rem;color:#304964}
+.quick-info button {font-weight:600;text-decoration:underline;text-underline-offset:3px}
+#reader {width:min(92vw,680px);padding:0;border:1px solid var(--border);border-radius:22px;color:var(--ink);box-shadow:0 20px 80px #08142338}
+#reader[open] {display:flex;flex-direction:column;max-height:86vh;max-height:86dvh}
+#reader header {display:flex;align-items:center;justify-content:space-between;gap:1rem;padding:1.25rem clamp(1rem,4vw,1.7rem);border-bottom:1px solid var(--border)}
+#reader small {display:block;color:var(--blue);font-weight:650;margin-bottom:.4rem}
+#reader h2 {font-size:clamp(1.4rem,4vw,1.85rem);letter-spacing:-.035em;overflow-wrap:anywhere}
+#dismiss {display:grid;place-items:center;background:var(--paper);border-radius:50%;width:44px;height:44px;flex:none}
+#dismiss:hover {background:#e1efff}
+#reader-body {overflow:auto;overscroll-behavior:contain;padding:1.35rem clamp(1rem,4vw,1.7rem) 1.7rem;overflow-wrap:anywhere;color:var(--muted)}
+#reader-body:focus-visible {outline:3px solid #ec8910;outline-offset:-4px}
+#reader-body :is(h3,strong) {color:var(--ink)}
+#reader-body h3 {font-size:1.12rem;line-height:1.35;letter-spacing:-.02em}
+#reader-body > * + * {margin-top:.9rem}
+#reader-body > * + h3 {margin-top:1.5rem}
+#reader-body li + li {margin-top:.7rem}
+#reader-body ul {padding-left:1.4rem}
+#reader-body pre,.build-info {white-space:pre-wrap;overflow-wrap:anywhere}
+#reader-body pre,#reader-body code {background:var(--paper);color:var(--ink);font-size:.88rem}
+#reader-body pre {padding:.85rem;border-radius:12px;border:1px solid var(--border)}
+#reader-body table {border-collapse:collapse;font-size:.92rem;width:100%;text-align:left}
+#reader-body :is(th,td) {border-bottom:1px solid var(--border);padding:.65rem .45rem;vertical-align:top}
+#reader-body th {background:var(--paper);color:var(--ink)}
+.platform-choice {display:flex;align-items:center;justify-content:space-between;gap:1rem;border:1px solid var(--border);padding:.75rem 1rem;border-radius:12px}
+.platform-choice span {font-size:.91rem;color:var(--blue);text-align:right}
+.platform-choice:hover {border-color:var(--blue);background:var(--paper)}
+@media(max-width:700px) {
+  .quick-info {font-size:.84rem}
+  .window {margin-top:2.4rem}
+}
+@media(max-width:480px) {
+  .cta {flex-direction:column}
+  .cta .pill {min-width:13rem;min-height:44px}
+  .quick-info {margin-top:.75rem}
+  #reader-body table {font-size:.84rem}
+}
+@media(max-width:359px) {
+  .github {font-size:0;gap:0;padding:10px}
+  .github svg:first-child {width:18px;height:18px}
+}

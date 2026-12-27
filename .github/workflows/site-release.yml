@@ -1,0 +1,15 @@
+name: Odyssey release changed
+
+# Release events run on tags. Signal the main-branch Pages workflow without
+# granting tags deployment access or checking out any code from the tag.
+on:
+  release:
+    types: [published, edited, unpublished, deleted]
+
+permissions: {}
+
+jobs:
+  refresh:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo "Refresh the public release list on main."
