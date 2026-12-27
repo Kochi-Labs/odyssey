@@ -152,3 +152,46 @@ fn verification_is_read_only_and_rejects_missing_modified_and_redirected_files()
     assert_eq!(fs::read_link(path)?, source);
     Ok(())
 }
+
+#[test]
+fn late_directory_error_restores_all_published_paths() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let old = tmp.path().join("bin/app");
+    let new = tmp.path().join("share/entry");
+    fs::create_dir_all(old.parent().unwrap())?;
+    fs::write(&old, b"installed")?;
+    let mut changes = [Change::new(&old)?, Change::new(&new)?];
+    for change in &mut changes {
+        change.write(&b"candidate"[..], 0o755)?;
+    }
+    let result = publish_checked(&mut changes, |_| {
+        assert_eq!(fs::read(&old)?, b"candidate");
+        assert_eq!(fs::read(&new)?, b"candidate");
+        Err(io::Error::from_raw_os_error(libc::ENOSPC).into())
+    });
+    assert!(result.is_err());
+    drop(changes);
+    assert_eq!(fs::read(old)?, b"installed");
+    assert!(!new.exists());
+    Ok(())
+}
+
+#[test]
+fn late_permission_or_link_change_stops_upgrade() -> Result<()> {
+    for link in [false, true] {
+        let tmp = tempfile::tempdir()?;
+        let file = tmp.path().join("tool");
+        fs::write(&file, b"original")?;
+        fs::set_permissions(&file, Permissions::from_mode(0o644))?;
+        let mut change = Change::new(&file)?;
+        change.write(&b"candidate"[..], 0o755)?;
+        if link {
+            fs::hard_link(&file, tmp.path().join("alias"))?;
+        } else {
+            fs::set_permissions(&file, Permissions::from_mode(0o600))?;
+        }
+        assert!(publish(&mut [change]).is_err());
+        assert_eq!(fs::read(file)?, b"original");
+    }
+    Ok(())
+}

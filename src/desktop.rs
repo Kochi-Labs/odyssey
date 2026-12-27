@@ -40,6 +40,8 @@ fn write(path: &Path, old: Option<&str>, new: &str) -> io::Result<()> {
     fs::create_dir_all(dir)?;
     let mut temp = tempfile::NamedTempFile::new_in(dir)?;
     temp.write_all(new.as_bytes())?;
+    // The saved handler must reach disk before publishing its replacement.
+    temp.as_file().sync_all()?;
     if old.is_none() {
         temp.persist_noclobber(path)?;
     } else if read(path)?.as_deref() == old {
@@ -49,7 +51,7 @@ fn write(path: &Path, old: Option<&str>, new: &str) -> io::Result<()> {
             "Settings changed. Reopen Desktop Integration.",
         ));
     }
-    Ok(())
+    fs::File::open(dir)?.sync_all()
 }
 
 #[derive(Clone, Copy, PartialEq)]

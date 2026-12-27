@@ -366,10 +366,20 @@ fn copy_hash(mut input: impl Read, mut output: impl Write) -> Result<String> {
     Ok(hash.string().expect("SHA-256 string"))
 }
 
-type Identity = (u64, u64, u64, i64, i64);
+// A rename changes ctime. Preserve checks for permission and link changes
+// that would otherwise leave the data length and mtime untouched.
+type Identity = (u64, u64, u64, i64, i64, u32, u64);
 
 fn stamp(m: fs::Metadata) -> Identity {
-    (m.dev(), m.ino(), m.len(), m.mtime(), m.mtime_nsec())
+    (
+        m.dev(),
+        m.ino(),
+        m.len(),
+        m.mtime(),
+        m.mtime_nsec(),
+        m.mode(),
+        m.nlink(),
+    )
 }
 
 fn identity(path: &Path) -> Result<Option<Identity>> {
@@ -467,12 +477,36 @@ impl Change {
     }
 }
 
+fn sync_directories(changes: &[Change]) -> Result<()> {
+    let mut seen = std::collections::BTreeSet::new();
+    for change in changes {
+        let parent = change.path.parent().ok_or("missing install directory")?;
+        if seen.insert(parent) {
+            File::open(parent)?.sync_all()?;
+        }
+    }
+    Ok(())
+}
+
 fn publish(changes: &mut [Change]) -> Result<()> {
+    publish_checked(changes, sync_directories)
+}
+
+fn publish_checked(
+    changes: &mut [Change],
+    checkpoint: impl FnOnce(&[Change]) -> Result<()>,
+) -> Result<()> {
     for i in 0..changes.len() {
         if let Err(error) = changes[i].swap() {
             rollback(&mut changes[..i]);
             return Err(error);
         }
+    }
+    // File data was synced at staging. Catch late directory write errors
+    // while the displaced originals are still available for rollback.
+    if let Err(error) = checkpoint(changes) {
+        rollback(changes);
+        return Err(error);
     }
     Ok(())
 }
@@ -486,6 +520,9 @@ fn rollback(changes: &mut [Change]) {
                 previous.staged.path().display()
             );
         }
+    }
+    if let Err(error) = sync_directories(changes) {
+        eprintln!("could not sync desktop files after rollback: {error}");
     }
 }
 
