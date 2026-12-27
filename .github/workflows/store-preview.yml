@@ -1,0 +1,33 @@
+name: Odyssey Windows Store preview
+
+on:
+  push:
+    branches: [store/odyssey-files-rc3-preview]
+    paths:
+      - '.github/workflows/store-preview.yml'
+      - 'scripts/capture-store-preview.ps1'
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/capture-store-preview.ps1
+          sparse-checkout-cone-mode: false
+      - name: Open the published RC3 build with sample data
+        shell: pwsh
+        env:
+          PREVIEW_HOST: ${{ runner.environment }}
+        run: ./scripts/capture-store-preview.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: odyssey-windows-preview
+          path: preview/*.png
+          if-no-files-found: error
+          retention-days: 2
