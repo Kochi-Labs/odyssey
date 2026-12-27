@@ -270,7 +270,7 @@ fn walk_local(
                         deferred.push(name.to_owned());
                         continue;
                     }
-                    match filter.matches(&fd, name, cancel) {
+                    match filter.matches(&fd, &folder, name, cancel) {
                         Ok(true) => (),
                         Ok(false) => continue,
                         Err(_) => {
@@ -298,7 +298,7 @@ fn walk_local(
                 if cancel.is_cancelled() {
                     return skipped;
                 }
-                match filter.matches(&fd, &name, cancel) {
+                match filter.matches(&fd, &folder, &name, cancel) {
                     Ok(true) => {
                         packet.push(&folder, &name);
                         if !flush(&mut packet) {
@@ -491,6 +491,38 @@ pub(super) fn remote_query(
         }
     }
     skipped
+}
+
+#[test]
+fn content_hits_from_a_detached_directory_are_not_published() {
+    use std::fs;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("selected");
+    let replacement = temp.path().join("other");
+    fs::create_dir(&root).unwrap();
+    fs::create_dir(&replacement).unwrap();
+    for name in ["a", "b", "c"] {
+        fs::write(root.join(name), "needle").unwrap();
+        fs::write(replacement.join(name), "absent").unwrap();
+    }
+    let mut filter = Filter::new(&root, "needle", true).unwrap();
+    let mut hits = 0;
+    let skipped = local(
+        root.clone(),
+        &SearchQuery::new("", Default::default()),
+        Some(&mut filter),
+        false,
+        &gio::Cancellable::new(),
+        |paths| {
+            if hits == 0 {
+                fs::rename(&root, temp.path().join("detached")).unwrap();
+                fs::rename(&replacement, &root).unwrap();
+            }
+            hits += paths.len();
+            true
+        },
+    );
+    assert_eq!((hits, skipped), (1, 2));
 }
 
 #[test]

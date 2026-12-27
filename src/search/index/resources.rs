@@ -1,4 +1,4 @@
-//! Sample Linux system pressure only during a requested build. Both probes
+//! Sample Linux system pressure only during a requested build. These probes
 //! are optional. The writer still yields on machines without PSI or ACPI.
 use std::{
     fs,
@@ -14,9 +14,13 @@ pub(super) fn busy(psi: &str) -> bool {
 }
 
 fn under_pressure() -> bool {
-    ["/proc/pressure/io", "/proc/pressure/cpu"]
-        .iter()
-        .any(|file| fs::read_to_string(file).is_ok_and(|text| busy(&text)))
+    [
+        "/proc/pressure/io",
+        "/proc/pressure/cpu",
+        "/proc/pressure/memory",
+    ]
+    .iter()
+    .any(|file| fs::read_to_string(file).is_ok_and(|text| busy(&text)))
         || fs::read_to_string("/sys/firmware/acpi/platform_profile")
             .is_ok_and(|s| s.trim() == "low-power")
 }

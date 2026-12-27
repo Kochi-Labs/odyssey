@@ -261,11 +261,7 @@ fn render_frame(
     };
     let limit = if small { 128 * 1024 } else { FRAME_LIMIT };
     let bytes = capture(&mut command, limit, deadline, cancelled)?;
-    if small {
-        decode_bounded(&bytes, 128)
-    } else {
-        decode(&bytes)
-    }
+    decode_bounded(&bytes, if small { 128 } else { 4096 }, deadline, cancelled)
 }
 
 pub(super) fn probe(
@@ -585,13 +581,22 @@ pub(super) fn capture(
 ) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     pump(command, &|| deadline, cancelled, |chunk| {
-        if chunk.len() > max - bytes.len() {
-            return Err(ErrorKind::InvalidData.into());
-        }
-        bytes.extend_from_slice(chunk);
-        Ok(())
+        append_output(&mut bytes, chunk, max)
     })?;
     Ok(bytes)
+}
+
+// Short pipe reads can leave a non-power-of-two capacity. Don't allow a
+// final doubling to reserve nearly twice the helper's entire output budget.
+pub(super) fn append_output(bytes: &mut Vec<u8>, chunk: &[u8], max: usize) -> io::Result<()> {
+    if chunk.len() > max.saturating_sub(bytes.len()) {
+        return Err(ErrorKind::InvalidData.into());
+    }
+    if bytes.len() + chunk.len() > bytes.capacity() && (bytes.capacity() > max / 2 || max < 8) {
+        bytes.reserve_exact(max - bytes.len());
+    }
+    bytes.extend_from_slice(chunk);
+    Ok(())
 }
 
 pub(super) fn pump(
@@ -662,11 +667,23 @@ pub(super) fn valid_size(width: u32, height: u32) -> bool {
         && u64::from(width) * u64::from(height) * 4 <= FRAME_LIMIT as u64
 }
 
+#[cfg(test)]
 pub(super) fn decode(bytes: &[u8]) -> io::Result<Frame> {
-    decode_bounded(bytes, 4096)
+    decode_bounded(
+        bytes,
+        4096,
+        Instant::now() + Duration::from_secs(5),
+        &|| false,
+    )
 }
 
-fn decode_bounded(bytes: &[u8], max_side: u32) -> io::Result<Frame> {
+pub(super) fn decode_bounded(
+    bytes: &[u8],
+    max_side: u32,
+    deadline: Instant,
+    cancelled: &dyn Fn() -> bool,
+) -> io::Result<Frame> {
+    check(deadline, cancelled)?;
     let mut input = io::Cursor::new(bytes);
     let mut options = png::DecodeOptions::default();
     options.set_ignore_adler32(false);
@@ -689,11 +706,24 @@ fn decode_bounded(bytes: &[u8], max_side: u32) -> io::Result<Frame> {
     if reader.info().animation_control.is_some() {
         return Err(ErrorKind::InvalidData.into());
     }
-    let mut pixels = vec![0; width as usize * height as usize * 3];
-    let output = reader.next_frame(&mut pixels)?;
+    // The helper has exited, but inflating a poster or large PDF page can
+    // still occupy one of the two renderer slots after selection changes.
+    let stride = width as usize * 3;
+    let mut pixels = vec![0; stride * height as usize];
+    for (y, row) in pixels.chunks_exact_mut(stride).enumerate() {
+        if y.is_multiple_of(32) {
+            check(deadline, cancelled)?;
+        }
+        reader.read_row(row)?.ok_or(ErrorKind::UnexpectedEof)?;
+    }
+    // Exhaust the image stream, including its final checksum, before IEND.
+    if reader.read_row(&mut pixels[..stride])?.is_some() {
+        return Err(ErrorKind::InvalidData.into());
+    }
     reader.finish()?;
     drop(reader);
-    if input.position() != bytes.len() as u64 || output.buffer_size() != pixels.len() {
+    check(deadline, cancelled)?;
+    if input.position() != bytes.len() as u64 {
         return Err(ErrorKind::InvalidData.into());
     }
     Ok(Frame {

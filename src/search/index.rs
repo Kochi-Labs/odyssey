@@ -26,6 +26,7 @@ use std::{
 const BUDGET: u64 = 512 << 20;
 const RESERVE: u64 = 1 << 30;
 const CANDIDATES: usize = 4096;
+const RETAINED_TEXT: usize = 1 << 20;
 
 fn private(meta: &Metadata) -> bool {
     // SAFETY: geteuid takes no arguments.
@@ -145,6 +146,7 @@ struct Pause {
     held: Mutex<bool>,
     wake: Condvar,
 }
+
 impl Pause {
     fn set(&self, value: bool) {
         *self.held.lock().unwrap() = value;
@@ -162,6 +164,16 @@ impl Pause {
         } else {
             Ok(())
         }
+    }
+}
+
+// Keep the common small-file buffer reusable. One large or invalid document
+// must not pin its entire folded text through a pause or the rest of a build.
+fn recycle_text(text: &mut String) {
+    if text.capacity() > RETAINED_TEXT {
+        *text = String::new();
+    } else {
+        text.clear();
     }
 }
 
@@ -183,6 +195,7 @@ impl Writer {
     }
 
     pub(super) fn checkpoint(&mut self, cancel: &gio::Cancellable) -> io::Result<()> {
+        recycle_text(&mut self.text);
         self.throttle.yield_if_needed(cancel);
         self.pause.wait(cancel)
     }

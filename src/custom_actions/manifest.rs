@@ -182,6 +182,17 @@ impl Pack {
 }
 
 fn load(dir: &File, name: &str, review_backup: bool) -> io::Result<Pack> {
+    // Disabled packs have no approval file. The command picker can skip
+    // their entire manifest (up to 64 KiB each) and their rollback copy.
+    // The manager still needs to review them, including broken approvals.
+    let id = name
+        .strip_suffix(".action")
+        .filter(|id| token(id))
+        .ok_or_else(invalid)?;
+    let approval = config::read(dir, &format!("{id}.approved"));
+    if !review_backup && approval.is_err() {
+        return Err(invalid());
+    }
     let mut p = parse(&config::read(dir, name)?)?;
     if p.filename() != name {
         return Err(invalid());
@@ -195,7 +206,7 @@ fn load(dir: &File, name: &str, review_backup: bool) -> io::Result<Pack> {
             _ => Previous::Invalid,
         };
     }
-    p.enabled = config::read(dir, &p.approval()).is_ok_and(|d| d == p.digest);
+    p.enabled = approval.is_ok_and(|d| d == p.digest);
     Ok(p)
 }
 
@@ -226,6 +237,7 @@ fn scan(dir: &File, purpose: Purpose) -> io::Result<Vec<Pack>> {
             }
             if purpose != Purpose::Import
                 && let Ok(p) = load(dir, name, purpose == Purpose::Manager)
+                && (purpose == Purpose::Manager || p.enabled)
             {
                 result.push(p)
             }

@@ -15,11 +15,8 @@ use std::{
     collections::HashSet,
     ffi::{OsStr, OsString},
     fs, io,
-    io::{BufRead, Read},
-    os::unix::{
-        ffi::{OsStrExt, OsStringExt},
-        fs::OpenOptionsExt,
-    },
+    io::Read,
+    os::unix::{ffi::OsStrExt, fs::OpenOptionsExt},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -350,34 +347,76 @@ pub(super) fn hidden_names(
     folder: &Path,
     cancel: &gio::Cancellable,
 ) -> Result<HashSet<OsString>, glib::Error> {
-    let mut names = HashSet::new();
-    // .hidden is optional and may be a FIFO or a symlink. Check the opened fd
-    // before reading it so a concurrent replacement cannot block this worker.
-    let Ok(file) = fs::OpenOptions::new()
+    // .hidden may be a FIFO or symlink. As in GIO, follow a link but never
+    // block waiting for a writer. Only consume a regular file.
+    let file = fs::OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(folder.join(".hidden"))
-    else {
-        return Ok(names);
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(folder.join(".hidden"));
+    read_hidden(file, cancel)
+}
+
+fn read_hidden(
+    file: io::Result<fs::File>,
+    cancel: &gio::Cancellable,
+) -> Result<HashSet<OsString>, glib::Error> {
+    let Ok(file) = file else {
+        return Ok(HashSet::new());
     };
     let Ok(metadata) = file.metadata() else {
-        return Ok(names);
+        return Ok(HashSet::new());
     };
-    if metadata.is_file() && metadata.len() > 0 {
-        for line in io::BufReader::new(file.take(metadata.len())).split(b'\n') {
-            cancel.set_error_if_cancelled()?;
-            let Ok(mut line) = line else { break };
-            // GIO treats the manifest as a NUL-terminated byte string.
-            let end = line.iter().position(|byte| *byte == 0);
-            if let Some(at) = end {
-                line.truncate(at);
+    if !metadata.is_file() || metadata.len() == 0 {
+        return Ok(HashSet::new());
+    }
+    hidden_lines(file.take(metadata.len()), cancel)
+}
+
+fn hidden_lines(
+    mut source: impl Read,
+    cancel: &gio::Cancellable,
+) -> Result<HashSet<OsString>, glib::Error> {
+    // Never grow a line buffer past a possible Linux directory record.
+    // Check cancellation even when a manifest has no line breaks.
+    const MAX_RECORD: usize = u16::MAX as usize;
+    let mut block = [0u8; 8192];
+    let mut names = HashSet::new();
+    let mut name = Vec::new();
+    let mut skip = false;
+    loop {
+        cancel.set_error_if_cancelled()?;
+        let n = match source.read(&mut block) {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+            Ok(n) => n,
+        };
+        // GIO treats the manifest as a NUL-terminated byte string.
+        let end = block[..n].iter().position(|&c| c == 0).unwrap_or(n);
+        for piece in block[..end].split_inclusive(|&c| c == b'\n') {
+            let part = piece.strip_suffix(b"\n").unwrap_or(piece);
+            if !skip {
+                skip = name.len() + part.len() > MAX_RECORD || part.contains(&b'/');
+                if !skip {
+                    if name.len() + part.len() > name.capacity() && name.capacity() > MAX_RECORD / 2
+                    {
+                        name.reserve_exact(MAX_RECORD - name.len());
+                    }
+                    name.extend_from_slice(part);
+                }
             }
-            if !line.is_empty() {
-                names.insert(OsString::from_vec(line));
+            if part.len() != piece.len() {
+                if !skip && !name.is_empty() {
+                    names.insert(OsStr::from_bytes(&name).to_owned());
+                }
+                skip = false;
+                name.clear();
             }
-            if end.is_some() {
-                break;
+        }
+        if n == 0 || end < n {
+            if !skip && !name.is_empty() {
+                names.insert(OsStr::from_bytes(&name).to_owned());
             }
+            break;
         }
     }
     Ok(names)
@@ -501,7 +540,17 @@ fn native_entries(folder: &Path, cancel: &gio::Cancellable) -> Result<Vec<Entry>
         Mode::empty(),
     )
     .map_err(|err| io_error(err.into()))?;
-    let hidden_names = hidden_names(folder, cancel)?;
+    // Resolve the manifest in the same directory as the listing even if
+    // its path is renamed during enumeration. Avoid joining another path.
+    let manifest = rustix::fs::openat(
+        &fd,
+        c".hidden",
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOCTTY,
+        Mode::empty(),
+    )
+    .map(fs::File::from)
+    .map_err(io::Error::from);
+    let hidden_names = read_hidden(manifest, cancel)?;
     let utf8 = glib::filename_charsets().0;
     let mut entries = EntryBatch::default();
     visit_native(&fd, cancel, |name, kind, is_symlink| {
@@ -1049,6 +1098,36 @@ mod tests {
         assert!(result.unwrap_err().matches(gio::IOErrorEnum::Cancelled));
         assert!((2..=257).contains(&visited));
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn hidden_file_limits_scratch_space_and_checks_each_read() {
+        let cancel = gio::Cancellable::new();
+        let mut bytes = vec![b'x'; 8192 * 16 + 17];
+        bytes.extend_from_slice(b"\nfirst\ninvalid/name\nbad\xff\0ignored\n");
+        let names = hidden_lines(&bytes[..], &cancel).unwrap();
+        assert_eq!(names.len(), 2);
+        assert!(names.contains(OsStr::new("first")));
+        assert!(names.contains(OsStr::from_bytes(b"bad\xff")));
+        let mut split = vec![b'\n'; 8190];
+        split.extend_from_slice(b"raw\xff\nlast");
+        let names = hidden_lines(&split[..], &cancel).unwrap();
+        assert!(names.contains(OsStr::from_bytes(b"raw\xff")));
+        assert!(names.contains(OsStr::new("last")));
+        struct CancelAfterBlock(gio::Cancellable);
+        impl Read for CancelAfterBlock {
+            fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+                assert!(!self.0.is_cancelled());
+                bytes.fill(b'x');
+                self.0.cancel();
+                Ok(bytes.len())
+            }
+        }
+        assert!(
+            hidden_lines(CancelAfterBlock(cancel.clone()), &cancel)
+                .unwrap_err()
+                .matches(gio::IOErrorEnum::Cancelled)
+        );
     }
 
     #[test]

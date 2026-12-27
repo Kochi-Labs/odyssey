@@ -11,6 +11,41 @@ fn fixture_dir() -> tempfile::TempDir {
 }
 
 #[test]
+fn index_reuses_small_buffers_and_releases_large_folded_documents() {
+    let mut small = String::with_capacity(32 << 10);
+    small.push_str("entry");
+    let cap = small.capacity();
+    recycle_text(&mut small);
+    assert!(small.is_empty());
+    assert_eq!(small.capacity(), cap);
+    let mut large = "x".repeat(RETAINED_TEXT + 1);
+    recycle_text(&mut large);
+    assert_eq!(large.capacity(), 0);
+}
+
+#[test]
+fn grouped_exclusions_apply_only_in_the_selected_parent() {
+    let dir = fixture_dir();
+    let root = dir.path();
+    let policy = settings::Policy::parse(
+        root,
+        &root.join("cache"),
+        "a/b/item\na/b/extra/\na/item\nentry",
+    )
+    .unwrap();
+    let nested = root.join("a/b");
+    assert!(!policy.include(&nested, "item".as_ref()));
+    assert!(!policy.include(&nested, "extra".as_ref()));
+    assert!(policy.include(&nested, "entry".as_ref()));
+    assert!(policy.include(root, "item".as_ref()));
+    assert!(!policy.include(root, "entry".as_ref()));
+    assert!(policy.include(&root.join("other"), "item".as_ref()));
+    fs::create_dir_all(nested.join("extra/deep")).unwrap();
+    assert!(!policy.eligible(&nested.join("extra/deep")));
+    assert!(policy.eligible(&nested));
+}
+
+#[test]
 fn hidden_ancestors_and_private_state_are_excluded() {
     let tmp = fixture_dir();
     let root = tmp.path();

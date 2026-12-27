@@ -221,6 +221,8 @@ fn packs_require_explicit_approval_and_recheck_on_change() {
     let dir = root.join("odyssey/actions.d");
     let action = dir.join("org.example.open-text.action");
     fs::write(&action, PACK).unwrap();
+    assert!(manifest::commands(root).unwrap().is_empty());
+    assert!(!manifest::list(root).unwrap()[0].enabled);
     assert_eq!(load().len(), 1);
     assert!(recheck(root, &reviewed, &targets).is_err());
     change(manifest::Change::Enable);
@@ -279,7 +281,7 @@ fn rollback_rechecks_saved_bytes_and_commands_skip_backup_reads() {
     let reviewed = current();
     assert!(reviewed.label().contains("org.example.open-text"));
     assert_eq!(reviewed.previous().unwrap().action.args, ["--new"]);
-    assert!(manifest::commands(root).unwrap()[0].previous().is_none());
+    assert!(manifest::commands(root).unwrap().is_empty());
     let backup = root.join("odyssey/actions.d/org.example.open-text.previous");
     // A comment changes the exact bytes without changing command semantics.
     let swapped = format!("{PACK}# changed since review\n");
@@ -299,6 +301,9 @@ fn rollback_rechecks_saved_bytes_and_commands_skip_backup_reads() {
     manifest::change(root, &current(), manifest::Change::Enable).unwrap();
     fs::write(&backup, "damaged").unwrap();
     assert!(current().enabled);
+    let enabled = manifest::commands(root).unwrap();
+    assert_eq!(enabled.len(), 1);
+    assert!(enabled[0].previous().is_none());
     manifest::change(root, &current(), manifest::Change::Disable).unwrap();
     assert!(!current().enabled);
     assert_eq!(fs::read_to_string(&backup).unwrap(), "damaged");

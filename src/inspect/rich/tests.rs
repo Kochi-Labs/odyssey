@@ -24,6 +24,45 @@ fn cancelled_frame_never_enters_the_shared_cache() {
 }
 
 #[test]
+fn partial_helper_output_stays_within_the_capture_budget() {
+    let mut buf = Vec::new();
+    for _ in 0..14 {
+        append_output(&mut buf, &[0; 70], 1000).unwrap();
+        assert!(buf.capacity() <= 1000);
+    }
+    append_output(&mut buf, &[1; 20], 1000).unwrap();
+    assert_eq!(buf.len(), 1000);
+    assert!(append_output(&mut buf, &[2], 1000).is_err());
+    assert_eq!(buf.len(), 1000);
+}
+
+#[test]
+fn poster_decode_observes_cancellation_between_rows() {
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, 64, 128);
+    encoder.set_color(png::ColorType::Rgb);
+    let original = vec![37; 64 * 128 * 3];
+    encoder
+        .write_header()
+        .unwrap()
+        .write_image_data(&original)
+        .unwrap();
+    let checks = std::cell::Cell::new(0);
+    let cancelled = || {
+        checks.set(checks.get() + 1);
+        checks.get() == 3
+    };
+    let result = decode_bounded(
+        &bytes,
+        128,
+        Instant::now() + Duration::from_secs(5),
+        &cancelled,
+    );
+    assert!(matches!(result, Err(ref err) if err.kind() == std::io::ErrorKind::Interrupted));
+    assert_eq!(decode(&bytes).unwrap().pixels, original);
+}
+
+#[test]
 fn rejects_incomplete_oversized_and_trailing_frames() {
     let mut bytes = Vec::new();
     let mut encoder = png::Encoder::new(&mut bytes, 1, 1);

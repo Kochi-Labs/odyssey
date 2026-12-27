@@ -1,13 +1,19 @@
 //! Only consult this catalog on explicit management or rebuild requests.
 //! A missing mount must never be accessed to delete its snapshot.
 use super::*;
-use std::{collections::BTreeSet, ffi::OsStr, path::Component};
+use std::{
+    collections::{BTreeSet, HashMap},
+    ffi::{OsStr, OsString},
+    path::Component,
+};
 
 const MAX_POLICY: usize = 16 * 1024;
 pub(super) const MAX_ROOTS: usize = 256;
 
 pub(super) struct Policy {
-    excluded: HashSet<PathBuf>,
+    // Most visited folders have no exclusions. Check the borrowed parent
+    // and basename directly instead of allocating a path per child.
+    excluded: HashMap<PathBuf, HashSet<OsString>>,
 }
 
 impl Policy {
@@ -28,13 +34,16 @@ impl Policy {
         if text.len() > MAX_POLICY || text.contains('\0') {
             return None;
         }
-        let mut excluded = HashSet::new();
+        let mut excluded: HashMap<PathBuf, HashSet<OsString>> = HashMap::new();
         for line in text.lines().filter(|line| !line.is_empty()) {
             let path = Path::new(line);
             if !path.components().all(|c| matches!(c, Component::Normal(_))) {
                 return None;
             }
-            excluded.insert(root.join(path));
+            excluded
+                .entry(root.join(path.parent()?))
+                .or_default()
+                .insert(path.file_name()?.to_owned());
         }
         // XDG homes can be visible, and need not share a parent.
         for home in [
@@ -44,7 +53,10 @@ impl Policy {
             glib::user_data_dir(),
             state,
         ] {
-            excluded.insert(home.join("odyssey"));
+            excluded
+                .entry(home)
+                .or_default()
+                .insert(OsString::from("odyssey"));
         }
         Some(Self { excluded })
     }
@@ -55,13 +67,20 @@ impl Policy {
             && !root
                 .components()
                 .any(|part| part.as_os_str().as_bytes().starts_with(b"."))
-            && !self.excluded.iter().any(|path| root.starts_with(path))
+            && root
+                .ancestors()
+                .all(|path| match (path.parent(), path.file_name()) {
+                    (Some(folder), Some(name)) => self.include(folder, name),
+                    _ => true,
+                })
             && pin(root).and_then(|file| root_id(&file)).is_ok()
             && fs::canonicalize(root).is_ok_and(|resolved| resolved.as_os_str() == root.as_os_str())
     }
 
     pub(super) fn include(&self, folder: &Path, name: &OsStr) -> bool {
-        !self.excluded.contains(&folder.join(name))
+        self.excluded
+            .get(folder)
+            .is_none_or(|names| !names.contains(name))
     }
 }
 

@@ -241,7 +241,7 @@ impl Index {
 
 // One small read-ahead buffer per sorted run. Positioned reads let concurrent
 // searches and visible rows share an immutable index without sharing a cursor.
-#[derive(Default)]
+#[derive(Default, Debug)]
 struct Page {
     start: usize,
     data: Vec<u8>,
@@ -279,6 +279,9 @@ impl Page {
 pub(super) struct Builder<'a> {
     pub(super) index: Index,
     seen: HashMap<u64, u32>,
+    // Spilled names are immutable. A directory shared by thousands of
+    // members should not require a new positioned read for each child.
+    directories: Page,
     cancel: &'a AtomicBool,
     pub(super) memory_limit: usize,
     pub(super) protected: bool,
@@ -289,6 +292,7 @@ impl<'a> Builder<'a> {
         Self {
             index: Index::default(),
             seen: HashMap::new(),
+            directories: Page::default(),
             cancel,
             memory_limit: RAM_NAMES,
             protected: false,
@@ -339,7 +343,7 @@ impl<'a> Builder<'a> {
             }
             // Validate the bytes even for synthetic folders. A hash collision
             // must never let two distinct member identities alias each other.
-            if Page::default().name(index, entry, 0)? != name {
+            if self.directories.name(index, entry, MAX_PATH)? != name {
                 return Err(io::Error::other("Ambiguous archive directory names."));
             }
             if kind == Kind::Folder {
@@ -360,6 +364,15 @@ impl<'a> Builder<'a> {
             }
             index.spill(self.cancel)?;
         }
+        // Geometric Vec growth can overshoot the name budget even though
+        // the bytes themselves fit. Cap just the final growth of a run.
+        if index.names.len() + name.len() > index.names.capacity()
+            && index.names.capacity() > self.memory_limit / 2
+        {
+            index
+                .names
+                .reserve_exact(self.memory_limit - index.names.len());
+        }
         self.seen.insert(hash, index.len() as u32);
         index.members.push(Member {
             size,
@@ -376,6 +389,10 @@ impl<'a> Builder<'a> {
         self.index.sort_run();
         if self.index.file.is_none() {
             self.index.runs.clear();
+        } else {
+            // A small final run should not pin the previous full 8 MiB
+            // allocation for the lifetime of the archive tab.
+            self.index.names.shrink_to_fit();
         }
         self.index
     }
@@ -384,6 +401,51 @@ impl<'a> Builder<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spilled_names_respect_the_buffer_budget_and_release_unused_capacity() {
+        let cancel = AtomicBool::new(false);
+        let mut listing = Builder::new(&cancel);
+        listing.memory_limit = 1000;
+        // A 70-byte first allocation doubles to 1,120 before the first
+        // spill without the final exact reservation.
+        for n in 0..15 {
+            listing
+                .add(Path::new(&format!("{n:070}")), false, 1)
+                .unwrap();
+            assert!(listing.index.names.capacity() <= listing.memory_limit);
+        }
+        let index = listing.finish();
+        assert_eq!(index.disk_len, 980);
+        assert_eq!(index.names.capacity(), 70);
+        assert_eq!(
+            index.try_path(14).unwrap(),
+            PathBuf::from(format!("{:070}", 14))
+        );
+    }
+
+    #[test]
+    fn spilled_parent_names_stay_verifiable_as_more_runs_are_appended() {
+        let cancel = AtomicBool::new(false);
+        let mut listing = Builder::new(&cancel);
+        listing.memory_limit = 48;
+        for n in 0..64 {
+            listing
+                .add(Path::new(&format!("parent/sub/report-{n}")), false, 1)
+                .unwrap();
+        }
+        assert!(!listing.directories.data.is_empty());
+        listing.add(Path::new("parent/sub"), true, 0).unwrap();
+        assert!(listing.add(Path::new("parent/sub"), true, 0).is_err());
+        let index = listing.finish();
+        assert_eq!(
+            index
+                .try_children(Path::new("parent/sub"), "", false)
+                .unwrap()
+                .len(),
+            64
+        );
+    }
 
     #[test]
     fn multi_selection_retains_order_across_disk_pages_and_resident_rows() {

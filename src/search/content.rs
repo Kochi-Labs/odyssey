@@ -166,6 +166,7 @@ impl Filter {
     pub(super) fn matches(
         &mut self,
         parent: &OwnedFd,
+        folder: &Path,
         name: &OsStr,
         cancel: &gio::Cancellable,
     ) -> io::Result<bool> {
@@ -182,8 +183,18 @@ impl Filter {
         #[cfg(not(feature = "content-index"))]
         let building = false;
         if found || building {
-            let after = file.metadata()?;
-            if meta.len() != after.len()
+            // A directory can be renamed while we are enumerating its open
+            // descriptor. Before showing a hit check what the user would
+            // actually open, even when the original inode is unchanged.
+            // The index only stores hints, so keep its descriptor check.
+            let after = if building {
+                file.metadata()?
+            } else {
+                std::fs::symlink_metadata(folder.join(name))?
+            };
+            if meta.dev() != after.dev()
+                || meta.ino() != after.ino()
+                || meta.len() != after.len()
                 || meta.ctime() != after.ctime()
                 || meta.ctime_nsec() != after.ctime_nsec()
             {
@@ -205,10 +216,6 @@ impl Filter {
         cancel: &gio::Cancellable,
     ) -> io::Result<bool> {
         self.window.clear();
-        #[cfg(feature = "content-index")]
-        if let Some(writer) = &mut self.writer {
-            writer.text.clear();
-        }
         let mut carry = 0;
         let mut found = false;
         while left > 0 {
