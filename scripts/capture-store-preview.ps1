@@ -22,10 +22,17 @@ Set-Content "$source\Reading list.txt" 'Design and architecture'
 Set-Content "$source\Spring schedule.csv" 'Project,Due'
 Set-Content "$destination\Index.txt" 'Archived collections'
 Add-Type -AssemblyName System.Drawing
+# The fresh VM may start at 1024x768. Use a larger display when supported.
+if (Get-Command Set-DisplayResolution -ErrorAction SilentlyContinue) {
+    try { Set-DisplayResolution -Width 1920 -Height 1080 -Force }
+    catch { Write-Warning "Keeping the runner's default display size." }
+}
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 public static class OdysseyView {
+    [StructLayout(LayoutKind.Sequential)] public struct Bounds { public int Left, Top, Right, Bottom; }
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out Bounds rect);
     [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int width, int height, bool repaint);
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, uint flags);
     [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr h, int id);
@@ -48,6 +55,11 @@ try {
         if ($ownerId -ne $app.Id -or [OdysseyView]::GetDlgItem($window,8) -eq [IntPtr]::Zero) { throw 'Missing Odyssey window.' }
         if (![OdysseyView]::MoveWindow($window,0,0,$width,$height,$true)) { throw 'Resize failed.' }
         Start-Sleep -Seconds 3
+        $rect = [OdysseyView+Bounds]::new()
+        if (![OdysseyView]::GetWindowRect($window, [ref]$rect)) { throw 'Window bounds unavailable.' }
+        $width = $rect.Right - $rect.Left
+        $height = $rect.Bottom - $rect.Top
+        Write-Host "$name window size $width x $height"
         $image = [Drawing.Bitmap]::new($width,$height,[Drawing.Imaging.PixelFormat]::Format24bppRgb)
         $graphics = [Drawing.Graphics]::FromImage($image)
         try {
@@ -61,7 +73,7 @@ try {
             $image.Dispose()
         }
     }
-    Save-OdysseyView 'Folders' 1440 900
+    Save-OdysseyView 'Folders' 1366 768
     # Use the same Split view and Go buttons as a user.
     $null = [OdysseyView]::SendMessage([OdysseyView]::GetDlgItem($window,8),0xF5,0,$null)
     Start-Sleep -Seconds 2
@@ -69,8 +81,8 @@ try {
     if ($pathField -eq [IntPtr]::Zero) { throw 'Second folder pane did not open.' }
     $null = [OdysseyView]::SendMessage($pathField,0x0C,0,$destination)
     $null = [OdysseyView]::SendMessage([OdysseyView]::GetDlgItem($window,107),0xF5,0,$null)
-    Save-OdysseyView 'Split' 1600 900
-    Save-OdysseyView 'Stacked' 864 1440
+    Save-OdysseyView 'Split' 1664 936
+    Save-OdysseyView 'Stacked' 864 1080
 } finally {
     if (!$app.HasExited) { $null = $app.CloseMainWindow() }
 }
