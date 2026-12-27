@@ -124,8 +124,20 @@ The generated report is `[frozen_plan, checks, comparisons]`. Keep the plan and 
 
 ## Interpret the result
 
-Each quality check earns 0.5 points only if it passes in every declared environment. Each category needs 19 of 20 checks and every mandatory check. Only independent use is optional for scoring, and it still needs evidence.
+Each quality check earns 0.5 points only if it passes in every declared environment. The standard `verify` command requires 19 of 20 checks per category and every mandatory check. Only independent use is optional for scoring, and it still needs evidence.
 
 Each comparison needs a lower confidence bound strictly above the margin. A perfect observed tie counts separately when both applications meet every expected outcome for a registered fraction measure. Every comparison must win or tie perfectly, with at least one win across the study.
 
 Verification exits 0 when both decisions pass, 1 on a complete study with a hold, and 2 for missing, malformed or mismatched evidence. Check both printed decisions. This tool trusts the supplied identifiers, signatures, reviewer independence, environment coverage, study design and interval calculations. Verify them separately. A pass alone cannot authorize a release or establish an advantage outside the study.
+
+## Require 10/10 against Dolphin
+
+Use the same frozen Dolphin plan and comparative report for the stricter decision.
+
+```sh
+cargo run --locked --example quality-gate -- verify-perfect plan.json report.json
+```
+
+The command requires all 20 checks in each of 20 categories on every declared setup. A single unaided-use failure anywhere puts the study on hold. Each comparison must still clear the predeclared margin or show an exact perfect tie, with at least one clear win overall. For example, 100 correct outcomes out of 100 for both applications qualifies as a perfect tie. Matching 99 out of 100 blocks the claim. Equal timings, memory readings or other sampled costs cannot establish perfection, even if both counters read zero.
+
+The exit codes above apply. A different peer, an empty environment list or missing evidence yields exit 2. Preserve the separate baseline performance checks and the independent review records alongside a passing report. The score covers only the tested builds and conditions.

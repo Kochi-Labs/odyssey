@@ -88,13 +88,13 @@ fn stable_losses_inside_legacy_allowances_never_pass_screening() {
 }
 
 #[test]
-fn alternates_ten_pairs_per_size() {
+fn alternates_twenty_pairs_per_size() {
     let (code, rows) = run("", |_, _| {});
     assert_eq!(code, ExitCode::SUCCESS);
-    assert_eq!(rows.len(), 40);
+    assert_eq!(rows.len(), 80);
     for (i, row) in rows.iter().enumerate() {
-        assert_eq!(row["visible_files"], [1000, 100000][i / 20]);
-        assert_eq!(row["pair"], i % 20 / 2 + 1);
+        assert_eq!(row["visible_files"], [1000, 100000][i / 40]);
+        assert_eq!(row["pair"], i % 40 / 2 + 1);
         assert_eq!(
             row["arm"],
             ["baseline", "candidate", "candidate", "baseline"][i % 4]
@@ -391,4 +391,26 @@ fn failed_launch_is_in_the_raw_log() {
     assert_eq!(row["outcome"], "excluded");
     assert_eq!(row["reason"], "missing frame");
     assert_eq!(row["order"], 1);
+}
+
+#[test]
+fn rejects_hidden_tail_costs_even_with_identical_medians() {
+    for (key, spike) in [
+        (TIMES[1], 150),
+        (TIMES[2], 395),
+        (SETTLED, 140),
+        (PEAK, 63),
+        ("post_scroll_resident_mib", 65),
+    ] {
+        for (outliers, expected) in [(1, ExitCode::SUCCESS), (2, ExitCode::FAILURE)] {
+            let mut n = 0;
+            let (code, _) = run("--pairs 30", |files, row| {
+                if files == 100000 && n < outliers {
+                    row[key] = json!(spike);
+                    n += 1;
+                }
+            });
+            assert_eq!(code, expected, "{key} with {outliers} spikes");
+        }
+    }
 }

@@ -34,6 +34,62 @@ fn fail(report: &mut Value, i: usize) {
     report[1][i][7] = json!("issue-1");
 }
 
+fn verify(mode: &str, plan: &Value, report: &Value) -> Result<bool> {
+    let dir = tempfile::tempdir().unwrap();
+    let write = |name: &str, value: &Value| {
+        let path = dir.path().join(name);
+        fs::write(&path, serde_json::to_vec(value).unwrap()).unwrap();
+        path.to_str().unwrap().to_owned()
+    };
+    run(&[
+        mode.to_owned(),
+        write("plan.json", plan),
+        write("report.json", report),
+    ])
+}
+
+#[test]
+fn perfect_requires_unaided_use_in_the_last_category_and_environment() {
+    let (plan, mut report) = study();
+    assert!(verify("verify-perfect", &plan, &report).unwrap());
+    let last = report[1].as_array().unwrap().len() - 1;
+    assert_eq!(report[1][last][3], "independent_use");
+    fail(&mut report, last);
+    assert!(verify("verify", &plan, &report).unwrap());
+    assert!(!verify("verify-perfect", &plan, &report).unwrap());
+}
+
+#[test]
+fn perfect_only_accepts_ties_at_an_exact_endpoint() {
+    let (plan, mut report) = study();
+    report[2][0][7] = json!(["simultaneous-95", -0.01, 0.01]);
+    report[2][0][8] = json!([100, 100, 100]);
+    assert!(verify("verify-perfect", &plan, &report).unwrap());
+    report[2][0][8] = json!([99, 99, 100]);
+    report[2][0][9] = json!("issue-2");
+    assert!(!verify("verify-perfect", &plan, &report).unwrap());
+    report[2][0][8] = json!([100, 100, 100]);
+    report[2][0][9] = Value::Null;
+    // A zero improvement in time can never be a perfect tie.
+    report[2][3][7] = json!(["simultaneous-95", 0, 0]);
+    report[2][3][9] = json!("issue-3");
+    assert!(!verify("verify-perfect", &plan, &report).unwrap());
+}
+
+#[test]
+fn perfect_requires_complete_dolphin_comparisons() {
+    let (mut other, mut own) = study();
+    other[0] = peer_template("finder").unwrap()[0].clone();
+    own[0] = other.clone();
+    assert!(verify("verify", &other, &own).unwrap());
+    assert!(verify("verify-perfect", &other, &own).is_err());
+    let (mut plan, mut report) = study();
+    report[2].as_array_mut().unwrap().pop();
+    assert!(verify("verify-perfect", &plan, &report).is_err());
+    plan[2] = json!([]);
+    assert!(verify("verify-perfect", &plan, &json!([plan, [], []])).is_err());
+}
+
 #[test]
 fn perfect_quality_without_comparisons_cannot_support_superiority() {
     let (plan, mut report) = study();

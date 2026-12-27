@@ -152,7 +152,7 @@ fn comparable([a, b, trial]: &[Series; 3]) -> Result<()> {
     let mut control = trial.context.clone();
     control["candidate_source"] = control["baseline_source"].clone();
     control["candidate_binary"] = control["baseline_binary"].clone();
-    if trial.context == control {
+    if trial.context["baseline_binary"] == trial.context["candidate_binary"] {
         return Err("the trial repeats the reference rather than testing a candidate".into());
     }
     for series in [a, b] {
@@ -225,11 +225,50 @@ fn assess(arms: &Arms, key: &str, noise: f64, ranks: &[(usize, usize)]) -> Verdi
     verdict
 }
 
-pub(super) fn run(paths: [&OsString; 3]) -> Result<ExitCode> {
+fn load(paths: [&OsString; 3]) -> Result<[Series; 3]> {
     let [a, b, trial] = paths.map(|path| read(BufReader::new(fs::File::open(path)?)));
     let series = [a?, b?, trial?];
     comparable(&series)?;
-    let [a, b, trial] = &series;
+    Ok(series)
+}
+
+pub(super) fn run(paths: [&OsString; 3]) -> Result<ExitCode> {
+    Ok(evaluate(&load(paths)?).exit())
+}
+
+fn check_modes(ac: &[Series; 3], battery: &[Series; 3]) -> Result<()> {
+    if ac[2].context != battery[2].context || ac[2].hz != battery[2].hz {
+        return Err("AC and battery trials must use the same artifacts and declared setup".into());
+    }
+    if ac.iter().any(|a| battery.iter().any(|b| a.id == b.id)) {
+        return Err("reused run ID across power modes".into());
+    }
+    let plugged: PowerProfile = serde_json::from_value(ac[2].power.clone())?;
+    let unplugged: PowerProfile = serde_json::from_value(battery[2].power.clone())?;
+    let online = |name: &str| name.ends_with("/online");
+    if !plugged.iter().any(|(k, v)| online(k) && v == "1")
+        || plugged.values().any(|v| v == "Discharging")
+        || !plugged
+            .keys()
+            .filter(|k| online(k))
+            .all(|k| unplugged.get(k).is_some_and(|v| v == "0"))
+    {
+        return Err("require mains online for AC and explicitly offline for battery".into());
+    }
+    check_power(&unplugged, true)
+}
+
+pub(super) fn both(ac: [&OsString; 3], battery: [&OsString; 3]) -> Result<ExitCode> {
+    let ac = load(ac)?;
+    let battery = load(battery)?;
+    check_modes(&ac, &battery)?;
+    println!("AC");
+    let plugged = evaluate(&ac);
+    println!("Battery");
+    Ok(plugged.max(evaluate(&battery)).exit())
+}
+
+fn evaluate([a, b, trial]: &[Series; 3]) -> Verdict {
     let ranks = resamples();
     let mut verdict = Verdict::Pass;
     for (i, files) in [1000, 100000].into_iter().enumerate() {
@@ -269,11 +308,15 @@ pub(super) fn run(paths: [&OsString; 3]) -> Result<ExitCode> {
             let band = noise[N - 1].midpoint(noise[N]);
             let before = median(&arms[0], key);
             let cost = median(&arms[1], key) - before;
-            let cap = match key {
-                CPU | SETTLED => (before * 0.10).max(1000. / f64::from(trial.hz)),
-                _ if MEMORY.contains(&key) => before * 0.02,
-                _ => before * 0.10,
+            let (pct, floor) = match key {
+                CPU | SETTLED => (10., 1000. / f64::from(trial.hz)),
+                _ if MEMORY.contains(&key) => (2., 0.),
+                _ => (10., 0.),
             };
+            let cap = (before * pct / 100.).max(floor);
+            if tail_over_budget(files, arms, key, pct, floor) {
+                verdict = Verdict::Regression;
+            }
             if cost > cap {
                 eprintln!("Median budget missed for {files} {key}");
                 verdict = Verdict::Regression;
@@ -282,11 +325,17 @@ pub(super) fn run(paths: [&OsString; 3]) -> Result<ExitCode> {
         }
     }
     println!("Main-process launch assessment {verdict:?}");
-    Ok(match verdict {
-        Verdict::Pass => ExitCode::SUCCESS,
-        Verdict::Regression => ExitCode::FAILURE,
-        Verdict::Inconclusive => ExitCode::from(2),
-    })
+    verdict
+}
+
+impl Verdict {
+    fn exit(self) -> ExitCode {
+        match self {
+            Self::Pass => ExitCode::SUCCESS,
+            Self::Regression => ExitCode::FAILURE,
+            Self::Inconclusive => ExitCode::from(2),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -404,6 +453,45 @@ mod tests {
             assert!(read(raw.as_slice()).is_err(), "{key}");
             rows[1][key] = old;
         }
+    }
+
+    #[test]
+    fn two_power_modes_require_independent_runs_of_the_same_candidate() {
+        let series =
+            || ["a", "a", "b"].map(|hash| read(capture(&hash.repeat(64)).as_slice()).unwrap());
+        let mut ac = series();
+        let mut battery = series();
+        for s in &mut ac {
+            s.power = json!({"/AC/online":"1","/BAT/status":"Full"});
+        }
+        for s in &mut battery {
+            s.power = json!({"/AC/online":"0","/BAT/status":"Discharging"});
+        }
+        comparable(&ac).unwrap();
+        comparable(&battery).unwrap();
+        check_modes(&ac, &battery).unwrap();
+        assert!(check_modes(&battery, &ac).is_err());
+        let trial = &mut battery[2];
+        trial.power = json!({"/BAT/status":"Discharging"});
+        assert!(check_modes(&ac, &battery).is_err());
+        battery[2].power = battery[1].power.clone();
+        battery[2].context["candidate_binary"] = json!("c".repeat(64));
+        assert!(check_modes(&ac, &battery).is_err());
+        battery[2].context = ac[2].context.clone();
+        battery[1].id = ac[0].id.clone();
+        assert!(check_modes(&ac, &battery).is_err());
+        ac[2].context["candidate_binary"] = ac[2].context["baseline_binary"].clone();
+        assert!(comparable(&ac).is_err());
+    }
+
+    #[test]
+    fn offline_assessment_rejects_a_tail_regression_with_unchanged_medians() {
+        let mut series =
+            ["a", "a", "b"].map(|hash| read(capture(&hash.repeat(64)).as_slice()).unwrap());
+        series[2].samples[1][1][0]["post_scroll_resident_mib"] = json!(67);
+        assert_eq!(evaluate(&series), Verdict::Pass);
+        series[2].samples[1][1][1]["post_scroll_resident_mib"] = json!(67);
+        assert_eq!(evaluate(&series), Verdict::Regression);
     }
 
     #[test]

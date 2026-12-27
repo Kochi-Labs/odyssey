@@ -368,9 +368,14 @@ fn run(args: &[String]) -> Result<bool> {
         [mode] if mode == "template" => println!("{:#}", template()),
         [mode,file,environment,cohort] if mode=="worksheet"=>println!("{:#}",worksheet(&read(file)?,environment,cohort)?),
         [mode, file] if mode == "blank" => println!("{}", blank(&read(file)?)?),
-        [mode, file, data] if mode == "verify" => {
+        [mode, file, data] if mode == "verify" || mode == "verify-perfect" => {
             let (plan, report) = (read(file)?, read(data)?);
             let peer = comparator(&plan)?;
+            let perfect = mode == "verify-perfect";
+            if perfect && peer != "Dolphin" {
+                return Err("verify-perfect requires a Dolphin study".into());
+            }
+            let meets_target = |q: &Quality| q.passed() && (!perfect || q.points == [20; 20]);
             let scores = quality(&plan, &report);
             let comparison = comparisons(&plan, &report);
             match &scores {
@@ -382,7 +387,8 @@ fn run(args: &[String]) -> Result<bool> {
                             p as f64 / 2.
                         );
                     }
-                    println!("Quality  {}", if q.passed() { "PASS" } else { "HOLD" });
+                    let label = if perfect { "Quality (20/20 required)" } else { "Quality" };
+                    println!("{label}  {}", if meets_target(q) { "PASS" } else { "HOLD" });
                 }
                 Err(e) => eprintln!("Quality incomplete — {e}"),
             }
@@ -397,11 +403,11 @@ fn run(args: &[String]) -> Result<bool> {
                 Err(e) => eprintln!("{peer} comparison incomplete — {e}"),
             }
             return match (scores, comparison) {
-                (Ok(q), Ok(c)) => Ok(q.passed() && c.passed()),
+                (Ok(q), Ok(c)) => Ok(meets_target(&q) && c.passed()),
                 _ => Err("incomplete evidence".into()),
             };
         }
-        _ => return Err("usage: quality-gate pilot blank | pilot verify REPORT | template [dolphin|explorer|finder|nautilus] | odyssey template | worksheet PLAN ENVIRONMENT A|B | [odyssey] blank PLAN | [odyssey] verify PLAN REPORT".into()),
+        _ => return Err("usage: quality-gate pilot blank | pilot verify REPORT | template [dolphin|explorer|finder|nautilus] | odyssey template | worksheet PLAN ENVIRONMENT A|B | [odyssey] blank PLAN | [odyssey] verify PLAN REPORT | verify-perfect PLAN REPORT".into()),
     }
     Ok(true)
 }

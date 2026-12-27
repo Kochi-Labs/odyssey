@@ -27,9 +27,10 @@ const HELP: &str = "compare-launch [--battery] --million BINARY  (five launches,
 compare-launch --write-context NEW.json BASE_MANIFEST BASELINE NEW_MANIFEST CANDIDATE
     --host NAME --session NAME --filesystem NAME --package NAME --features NAME --cache NAME --thermal-policy NAME
 compare-launch --assess CONTROL1.jsonl CONTROL2.jsonl TRIAL.jsonl
+compare-launch --assess-power AC1 AC2 AC_TRIAL BATTERY1 BATTERY2 BATTERY_TRIAL
 compare-launch BASELINE CANDIDATE --context RUN.json --ready-desktop --pairs 30 --output NEW.jsonl
 compare-launch BASELINE CANDIDATE --output NEW.jsonl
-    [--ready-desktop] [--battery] [--pairs 10] [--max-load-ms N] [--max-cpu-ms N]
+    [--ready-desktop] [--battery] [--pairs 20] [--max-load-ms N] [--max-cpu-ms N]
     [--max-settled-cpu-ms N] [--max-rss-mib N] [--max-p95-ms N] [--time-pct 10] [--cpu-pct 10] [--rss-pct 2]
 
 Alternate launches of 1,000 and 100,000 files. --battery requires discharge.
@@ -81,7 +82,7 @@ fn options(mut args: impl Iterator<Item = OsString>) -> Result<Option<Options>> 
     let mut max_p95 = None;
     let mut max_settled = None;
     let mut battery = false;
-    let mut pairs = NonZeroU32::new(10).unwrap();
+    let mut pairs = NonZeroU32::new(20).unwrap();
     let (mut max_load, mut max_cpu, mut max_rss) = (None, None, None);
     let (mut time_pct, mut cpu_pct, mut rss_pct) = (10.0_f64, 10., 2.);
     while let Some(arg) = args.next() {
@@ -260,20 +261,44 @@ fn median(rows: &[Value], key: &str) -> f64 {
 }
 
 // Nearest rank. With fewer than 20 observations p95 is the maximum.
-fn p95(rows: &[Value]) -> f64 {
-    let mut values: Vec<_> = rows.iter().map(|r| r[LOAD].as_f64().unwrap()).collect();
+fn p95(rows: &[Value], key: &str) -> f64 {
+    let mut values: Vec<_> = rows.iter().map(|r| measurement(r, key)).collect();
     let index = values.len() - 1 - values.len() / 20;
     *values.select_nth_unstable_by(index, f64::total_cmp).1
 }
 
-fn compare(opts: &Options, files: u32, [base, new]: &[Vec<Value>; 2], hz: u32) -> bool {
+// Compare arm percentiles, not the percentile of paired differences. A slow
+// tail can hide behind a stable median even in a carefully paired run.
+fn tail_over_budget(files: u32, arms: &[Vec<Value>; 2], key: &str, pct: f64, floor: f64) -> bool {
+    let [base, new] = arms;
+    if base.len() < 20 {
+        return false;
+    }
+    let before = p95(base, key);
+    let after = p95(new, key);
+    let limit = before + (before * pct / 100.).max(floor);
+    let missed = after > limit;
+    let verdict = if missed { " REGRESSION" } else { "" };
+    println!("{files} {key} p95 {before:.4} -> {after:.4} (limit {limit:.4}){verdict}");
+    missed
+}
+
+fn compare(opts: &Options, files: u32, arms: &[Vec<Value>; 2], hz: u32) -> bool {
+    let [base, new] = arms;
     let mut failed = false;
     let tick = (1000. / f64::from(hz)).max(10.);
     println!(
         "{files} executable bytes {} -> {}",
         base[0]["binary_bytes"], new[0]["binary_bytes"]
     );
-    println!("{files} p95 count {:.2} -> {:.2} ms", p95(base), p95(new));
+    println!(
+        "{files} p95 count {:.2} -> {:.2} ms",
+        p95(base, LOAD),
+        p95(new, LOAD)
+    );
+    if base.len() < 20 {
+        println!("{files} relative p95 screen requires at least 20 pairs");
+    }
     for key in TIMES.into_iter().chain([CPU, SETTLED]).chain(MEMORY) {
         let (pct, floor) = match key {
             CPU | SETTLED => (opts.cpu_pct, tick),
@@ -294,6 +319,7 @@ fn compare(opts: &Options, files: u32, [base, new]: &[Vec<Value>; 2], hz: u32) -
             "{files} {key} median {before:.2} -> {after:.2} (limit {limit:.2}) paired delta {range}{verdict}"
         );
         failed |= regression;
+        failed |= tail_over_budget(files, arms, key, pct, floor);
     }
     for (i, row) in new.iter().enumerate() {
         let elapsed = row[LOAD].as_f64().unwrap();
@@ -311,7 +337,7 @@ fn compare(opts: &Options, files: u32, [base, new]: &[Vec<Value>; 2], hz: u32) -
         .map(|r| r[LOAD].as_f64().unwrap())
         .fold(0., f64::max);
     for (label, value, budget, unit) in [
-        ("candidate p95", p95(new), opts.max_p95, "ms"),
+        ("candidate p95", p95(new, LOAD), opts.max_p95, "ms"),
         ("slowest candidate", slowest, opts.max_load, "ms"),
         ("candidate median CPU", median(new, CPU), opts.max_cpu, "ms"),
         (
@@ -463,6 +489,11 @@ fn run() -> Result<ExitCode> {
         && mode == "--assess"
     {
         return assessment::run([a, b, trial]);
+    }
+    if let [mode, a, b, trial, c, d, mobile] = args.as_slice()
+        && mode == "--assess-power"
+    {
+        return assessment::both([a, b, trial], [c, d, mobile]);
     }
     if let Some((binary, battery)) = million::arguments(&args) {
         return million::run(binary, battery);

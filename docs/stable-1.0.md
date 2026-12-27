@@ -49,7 +49,7 @@ Start participant recruitment, hardware reservations and signing coordination on
 | Final workload | Required result |
 | --- | --- |
 | Installed build, 1,000 and 100,000 entries | Every count under 200 ms, median CPU to count and at four seconds each under 150 ms, median settled RSS under 50 MiB. Correct counts, populated paint, zero idle ticks in the launch check and no relative regression |
-| Controlled AC and battery separately | Ten alternating screening pairs per size, then two independent reference controls and a trial, each 30 randomized balanced pairs per size. Require successful assessment under [the decision rule](quality-evidence.md#controlled-launch-procedure). Keep invalid attempts |
+| Controlled AC and battery separately | Twenty alternating screening pairs per size, then two independent reference controls and a trial, each 30 randomized balanced pairs per size. Require successful assessment under [the decision rule](quality-evidence.md#controlled-launch-procedure). Keep invalid attempts |
 | Startup stress and large folders | 1,000 successful stress launches per planned screen. Five launches with 1,000,000 files each, median count under 1 s, each under 1.5 s, all settled and navigation readings under 90 MiB, all peaks under 110 MiB, including 20 extra returns |
 | Mixed input and background work | Ten complete alternating idle/loaded pairs of 60 seconds. Every loaded p95 at most 50 ms and at most 20 ms above idle. Worst paint and heartbeat gaps at most 100 ms. Each measured scope at most 512 MiB and 120 CPU-seconds. Final cooldown CPU within 10 ms of idle |
 

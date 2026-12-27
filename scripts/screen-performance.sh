@@ -17,7 +17,7 @@ if cmp -s "$before" "$after"; then
     echo "Both binaries are identical. Check the build directories." >&2
     exit 2
 fi
-pairs=${ODYSSEY_SCREEN_PAIRS:-10}
+pairs=${ODYSSEY_SCREEN_PAIRS:-20}
 [[ $pairs =~ ^[1-9][0-9]*$ ]] || { echo 'Expected a positive pair count' >&2; exit 2; }
 umask 077
 mkdir -- "$3"
