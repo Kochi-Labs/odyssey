@@ -1,4 +1,6 @@
 //! Stream filename matches without retaining entries from ordinary directories.
+mod pending;
+
 use std::{collections::HashSet, ffi::OsStr, os::unix::ffi::OsStrExt, path::PathBuf};
 
 use gtk::{gio, glib, prelude::*};
@@ -127,7 +129,8 @@ fn walk_local(
     let mut flush = |packet: &mut Paths| {
         !cancel.is_cancelled() && (packet.len() == 0 || emit(std::mem::take(packet)))
     };
-    let mut pending = vec![root];
+    let mut folder = root;
+    let mut pending = pending::Pending::default();
     let mut visited = HashSet::new();
     let mut skipped = 0;
     #[cfg(target_os = "linux")]
@@ -144,7 +147,7 @@ fn walk_local(
         let _ = filter;
         cancel.is_cancelled()
     };
-    while let Some(folder) = pending.pop() {
+    while pending.advance(&mut folder) {
         if interrupted(&mut content) {
             break;
         }
@@ -244,7 +247,7 @@ fn walk_local(
                 kind => kind,
             };
             if kind == FileType::Directory {
-                pending.push(folder.join(name));
+                pending.push(&folder, name);
             }
             // Type filters affect hits only. A file search must still
             // traverse directories that don't match the name or type.
@@ -325,7 +328,10 @@ mod tests {
         let root = tmp.path().join("files");
         fs::create_dir(&root).unwrap();
         let name = OsStr::from_bytes(b"Trace-\xff");
+        let nested = PathBuf::from(OsStr::from_bytes(b"folder-\xfe")).join(name);
+        fs::create_dir(root.join(nested.parent().unwrap())).unwrap();
         fs::write(root.join(name), []).unwrap();
+        fs::write(root.join(&nested), []).unwrap();
         let alias = tmp.path().join("alias");
         symlink(&root, &alias).unwrap();
         symlink(&root, root.join("loop")).unwrap();
@@ -341,7 +347,7 @@ mod tests {
             },
         );
         assert_eq!(skipped, 0);
-        assert_eq!(hits, [alias.join(name)]);
+        assert_eq!(hits, [alias.join(name), alias.join(nested)]);
     }
 }
 
