@@ -21,6 +21,12 @@ const formats = [
 ];
 
 async function get(url) {
+  // Hosted runners share anonymous API limits. Only the GitHub API receives
+  // the job's read-only credentials. Release assets use public HTTPS URLs.
+  if (url.startsWith(api) && process.env.GH_TOKEN) {
+    const {stdout} = await run("gh", ["api", url], {maxBuffer:4194304,encoding:"buffer"});
+    return stdout;
+  }
   const {stdout} = await run("curl", ["-fsSL", "--proto", "=https", "--retry", "3",
     "--max-time", "30", "--max-filesize", "4194304", url], {maxBuffer:4194304,encoding:"buffer"});
   return stdout;
@@ -74,7 +80,7 @@ export async function releaseCard(release, dir) {
 }
 
 async function build() {
-  // Use the unauthenticated public feed. A draft or local binary cannot enter Pages.
+  // Only published, non-draft GitHub releases enter the site.
   const list = [];
   for (let page = 1; ; page++) {
     const batch = JSON.parse(await get(`${api}?per_page=100&page=${page}`));

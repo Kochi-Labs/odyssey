@@ -48,6 +48,8 @@ jobs:
           node --test scripts/website.test.mjs
       - name: Build static pages from the published releases
         id: site
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           directory=$(node scripts/build-website.mjs)
           test -s "$directory/index.html"
