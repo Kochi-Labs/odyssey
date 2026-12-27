@@ -7,17 +7,9 @@
   <meta name="description" content="Download Odyssey for Linux and Windows, try five file management features with sample files and explore the source code.">
   <title>Odyssey — File manager for Linux and Windows</title>
   <link rel="icon" type="image/svg+xml" href="media/odyssey.svg?v=ice">
-  <!--
-    Hosting: deploy only website/ to any static HTTPS host. No server, build step,
-    environment variables, GitHub token or external fonts. Keep the media directory beside index.html.
-    Releases: attach the tested desktop packages, matching source archive
-    and SHA256SUMS to a draft in Kochi-Labs/odyssey. Publish last.
-    Mark test versions as prereleases.
-    Update the pinned preview links and version list with README.md when publishing.
-    Local builds and CI artifacts are intentionally never published by this site.
-  -->
+  <!-- Run node scripts/build-website.mjs and serve the directory it prints. -->
   <link rel="preload" href="media/mountains.webp" as="image">
-  <link rel="stylesheet" href="media/site.css?v=versions">
+  <link rel="stylesheet" href="media/site.css?v=downloads2">
   <link rel="stylesheet" href="media/playground.css">
 </head>
 <body id="top">
@@ -59,11 +51,15 @@
         <h1>Your files, <em>in focus.</em></h1>
         <p>A lightweight file manager for Linux, with a native Windows preview.</p>
         <div class="flex cta">
-          <a class="pill" href="#downloads"><svg aria-hidden="true"><use href="#download"/></svg>Downloads</a>
+          <a id="quick" class="pill" href="#downloads"><svg aria-hidden="true"><use href="#download"/></svg><span>Download Odyssey</span></a>
           <a class="pill light" id="watch" href="media/odyssey-lightning.mp4" aria-haspopup="dialog">
             <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><path d="M10 8.5v7l5.5-3.5Z" fill="currentColor" stroke-width="1"/></svg>Watch film · 0:48
           </a>
         </div>
+      </div>
+      <div class="quick-info">
+        <span>{{channel}} {{latest}} · x86-64</span>
+        <button id="choose" aria-haspopup="dialog" hidden>Other platforms</button>
       </div>
       <figure>
         <button class="window" aria-label="Expand the split view and filtering demo" aria-haspopup="dialog" id="enlarge">
@@ -152,54 +148,17 @@
             <button id="testing" aria-pressed="true">Preview</button>
           </div>
         </div>
-        <p>Choose the x86-64 download for your system. <a class="text-action" href="#install">Installation help</a></p>
+        <p>Choose the x86-64 download for your system. <a class="text-action" href="#install" data-doc="Installation help">Installation help</a></p>
         <div class="release">
           <div class="flex between">
-            <h3 id="release-title" data-tag="v1.0.0-rc.3">Preview v1.0.0-rc.3</h3>
+            <h3 id="release-title">{{channel}} {{latest}}</h3>
             <select id="version" aria-label="Download version" hidden></select>
             <button id="refresh" class="text-action" hidden>Check again</button>
           </div>
-          <p id="warning">Unsigned preview builds are for testing. Use copies of your files and keep your current file manager.</p>
+          <p id="warning" {{warning}}>Unsigned preview builds are for testing. Use copies of your files and keep your current file manager.</p>
           <div id="status" role="status"></div>
-          <div id="published">
-            <div class="package">
-              <div><strong>Windows x64</strong><small>odyssey-1.0.0-rc.3-windows-x86_64.exe · 0.64 MiB</small></div>
-              <a class="pill small" href="https://github.com/Kochi-Labs/odyssey/releases/download/v1.0.0-rc.3/odyssey-1.0.0-rc.3-windows-x86_64.exe" aria-label="Download Portable EXE for Windows x64">Download Portable EXE</a>
-            </div>
-            <div class="package">
-              <div><strong>Arch Linux</strong><small>odyssey-1.0.0rc3-1-x86_64.pkg.tar.zst · 4.27 MiB</small></div>
-              <a class="pill small" href="https://github.com/Kochi-Labs/odyssey/releases/download/v1.0.0-rc.3/odyssey-1.0.0rc3-1-x86_64.pkg.tar.zst" aria-label="Download pacman package for Arch Linux">Download pacman package</a>
-            </div>
-            <div class="package">
-              <div><strong>Linux Mint 22</strong><small>odyssey-1.0.0-rc.3-linuxmint22-amd64.deb · 3.23 MiB</small></div>
-              <a class="pill small" href="https://github.com/Kochi-Labs/odyssey/releases/download/v1.0.0-rc.3/odyssey-1.0.0-rc.3-linuxmint22-amd64.deb" aria-label="Download DEB for Linux Mint 22">Download DEB</a>
-            </div>
-            <div class="package">
-              <div><strong>Ubuntu 24.04</strong><small>odyssey-1.0.0-rc.3-ubuntu2404-amd64.deb · 3.48 MiB</small></div>
-              <a class="pill small" href="https://github.com/Kochi-Labs/odyssey/releases/download/v1.0.0-rc.3/odyssey-1.0.0-rc.3-ubuntu2404-amd64.deb" aria-label="Download DEB for Ubuntu 24.04">Download DEB</a>
-            </div>
-            <div class="package">
-              <div><strong>Debian 13</strong><small>odyssey-1.0.0-rc.3-debian13-amd64.deb · 3.25 MiB</small></div>
-              <a class="pill small" href="https://github.com/Kochi-Labs/odyssey/releases/download/v1.0.0-rc.3/odyssey-1.0.0-rc.3-debian13-amd64.deb" aria-label="Download DEB for Debian 13">Download DEB</a>
-            </div>
-            <div class="package">
-              <div><strong>Fedora 44</strong><small>odyssey-1.0.0-rc.3-fedora44-x86_64.rpm · 3.53 MiB</small></div>
-              <a class="pill small" href="https://github.com/Kochi-Labs/odyssey/releases/download/v1.0.0-rc.3/odyssey-1.0.0-rc.3-fedora44-x86_64.rpm" aria-label="Download RPM for Fedora 44">Download RPM</a>
-            </div>
-            <div class="package">
-              <div><strong>Linux with GNOME Platform 50</strong><small>odyssey-1.0.0-rc.3-x86_64.flatpak · 3.26 MiB</small></div>
-              <a class="pill small" href="https://github.com/Kochi-Labs/odyssey/releases/download/v1.0.0-rc.3/odyssey-1.0.0-rc.3-x86_64.flatpak" aria-label="Download Flatpak beta for Linux with GNOME Platform 50">Download Flatpak beta</a>
-            </div>
-            <div class="package">
-              <div><strong>Source</strong><small>odyssey-1.0.0-rc.3.tar.gz · 22.80 MiB</small></div>
-              <a class="pill small" href="https://github.com/Kochi-Labs/odyssey/releases/download/v1.0.0-rc.3/odyssey-1.0.0-rc.3.tar.gz" aria-label="Download tar.gz for Source">Download tar.gz</a>
-            </div>
-            <div class="flex meta">
-              <a href="https://github.com/Kochi-Labs/odyssey/releases/tag/v1.0.0-rc.3">Release notes ↗</a>
-              <a href="https://github.com/Kochi-Labs/odyssey/releases/download/v1.0.0-rc.3/SHA256SUMS">SHA-256 checksums</a>
-              <a href="https://github.com/Kochi-Labs/odyssey/releases/download/v1.0.0-rc.3/BUILD.txt">Build details</a>
-            </div>
-          </div>
+          <div id="published"><!-- packages --></div>
+          <template id="history"><!-- history --></template>
         </div>
         <div class="package source">
           <div><strong>Development source</strong><small>Latest main branch · Requires Rust and GTK 4 to build</small></div>
@@ -207,9 +166,9 @@
             <svg aria-hidden="true"><use href="#download"/></svg>Source code (.zip)
           </a>
         </div>
-        <div class="package">
+        <div class="package" id="windows-info">
           <div><strong>Windows preview</strong><small>Uses native Windows Shell views. See how it differs from the Linux edition.</small></div>
-          <a class="pill small" href="https://github.com/Kochi-Labs/odyssey/blob/main/docs/platforms.md#windows">Windows guide <svg aria-hidden="true"><use href="#out"/></svg></a>
+          <a class="pill small" href="help/windows.txt" data-doc="Current Windows guide">Windows guide</a>
         </div>
       </div>
     </section>
@@ -223,15 +182,15 @@
         </details>
         <details>
           <summary>Where can I find the film benchmarks?</summary>
-          <p>See the <a href="https://github.com/Kochi-Labs/odyssey/blob/main/docs/benchmarks/launch-film.md">measurements and test conditions</a> behind the film. You can also download the <a href="media/odyssey-lightning.mp4" download>film</a> and <a href="media/odyssey-lightning.vtt" download>English captions</a>.</p>
+          <p>See the <a href="help/benchmarks.txt" data-doc="Film benchmarks">measurements and test conditions</a> behind the film. You can also download the <a href="media/odyssey-lightning.mp4" download>film</a> and <a href="media/odyssey-lightning.vtt" download>English captions</a>.</p>
         </details>
         <details>
           <summary>Which package should I download?</summary>
-          <p>For Windows x64 choose the portable EXE. For Linux, choose the DEB labeled for your exact Debian, Ubuntu or Mint version, the Arch package, the Fedora RPM or the Flatpak bundle. Run <code>uname -m</code> to check your CPU. An x86_64 system uses amd64 packages, and aarch64 uses arm64. Check the release notes for supported systems.</p>
+          <p>For Windows x64 choose the portable EXE. For Linux, choose the DEB labeled for your exact Debian, Ubuntu or Mint version, the Arch package, the Fedora RPM or the Flatpak bundle. Run <code>uname -m</code> to check your CPU. The x86-64 and amd64 labels mean the same architecture. Odyssey has no ARM package yet. Check the release notes for supported systems.</p>
         </details>
         <details id="install">
           <summary>How do I install Odyssey?</summary>
-          <p>On Windows, launch the portable EXE as a regular user. On Arch, run <code>sudo pacman -U ./filename.pkg.tar.zst</code> with your downloaded filename. Open a compatible DEB or RPM with your software installer. For Flatpak, run <code>flatpak install --user ./filename.flatpak</code> using the actual filename. If only source is available, extract the archive and follow the <a href="https://github.com/Kochi-Labs/odyssey#run-locally">build instructions</a>.</p>
+          <p>On Windows, launch the portable EXE as a regular user. On Arch, run <code>sudo pacman -U ./filename.pkg.tar.zst</code> with your downloaded filename. Open a compatible DEB or RPM with your software installer. For Flatpak, run <code>flatpak install --user ./filename.flatpak</code> using the actual filename. If only source is available, extract the archive and follow the <a href="help/source.txt" data-doc="Build from source">build instructions</a>.</p>
         </details>
         <details>
           <summary>How can I check a download?</summary>
@@ -239,7 +198,7 @@
         </details>
         <details>
           <summary>Is Odyssey free and open source?</summary>
-          <p>Yes. Odyssey is released under the <a href="https://github.com/Kochi-Labs/odyssey/blob/main/LICENSE">GNU General Public License v3.0</a>. You can read the source without signing in.</p>
+          <p>Yes. Odyssey is released under the <a href="help/license.txt" data-doc="GNU General Public License">GNU General Public License v3.0</a>. You can read the source without signing in.</p>
         </details>
       </div>
     </section>
@@ -247,12 +206,19 @@
   <footer class="wrap flex between">
     <a class="brand" href="#top"><img src="media/odyssey.svg?v=ice" alt="" width="44" height="44">Odyssey</a>
     <div class="flex">
-      <a href="https://github.com/Kochi-Labs/odyssey/releases">All releases</a>
+      <a href="#downloads">All releases</a>
       <a href="https://github.com/Kochi-Labs/odyssey/issues">Report an issue</a>
       <span>Kochi Labs</span>
     </div>
   </footer>
   <noscript><style>.interactive,.expand{display:none}.window{pointer-events:none;cursor:auto}</style></noscript>
+  <dialog id="reader" aria-labelledby="reader-title">
+    <header>
+      <div><small id="reader-context"></small><h2 id="reader-title"></h2></div>
+      <button id="dismiss" aria-label="Close" autofocus><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 6l12 12M6 18 18 6"/></svg></button>
+    </header>
+    <div id="reader-body" tabindex="0"></div>
+  </dialog>
   <script src="media/playground.js"></script>
   <script>
     "use strict";
@@ -305,218 +271,6 @@
     });
     $("#playground").addEventListener("close", syncDemo);
   </script>
-  <script>
-    // Release adapter. No tokens, package copies, local storage or API polling.
-    document.querySelector('a[href="#install"]').onclick = () => { $("#install").open = true; };
-    const project = "Kochi-Labs/odyssey";
-    const releases = "https://github.com/" + project + "/releases";
-    const api = "https://api.github.com/repos/" + project + "/releases";
-    const types = {
-      deb:"Debian / Ubuntu", rpm:"Fedora", flatpak:"Flatpak bundle",
-      appimage:"AppImage", "pkg.tar.zst":"Arch Linux", exe:"Windows portable"
-    };
-    const debTargets = {
-      debian:"Debian", ubuntu:"Ubuntu", linuxmint:"Linux Mint",
-      debian13:"Debian 13", ubuntu2404:"Ubuntu 24.04", linuxmint22:"Linux Mint 22"
-    };
-    const target = $("#published"), statusLine = $("#status");
-    const refresh = $("#refresh");
-    const version = $("#version"), heading = $("#release-title");
-    // Keep the original package list available even when GitHub is unreachable.
-    const pinnedTag = heading.dataset.tag;
-    const pinnedRows = Array.from(target.children);
-    // Reuse the same labels and button styles for matching formats in older builds.
-    const rowTemplates = new Map(pinnedRows.filter(row => row.matches(".package")).map(row =>
-      [packageFormat(row.querySelector("a").pathname.split("/").pop()), row]));
-    const pinnedPreviews = [
-      {tag_name:pinnedTag},
-      archivedPreview("v1.0.0-rc.2", [
-        ["odyssey-1.0.0-rc.2-windows-x86_64.exe", 666112],
-        ["odyssey-1.0.0rc2-1-x86_64.pkg.tar.zst", 4459693],
-        ["odyssey-1.0.0-rc.2-linuxmint22-amd64.deb", 3378800],
-        ["odyssey-1.0.0-rc.2-ubuntu2404-amd64.deb", 3648686],
-        ["odyssey-1.0.0-rc.2-debian13-amd64.deb", 3397368],
-        ["odyssey-1.0.0-rc.2-fedora44-x86_64.rpm", 3697041],
-        ["odyssey-1.0.0-rc.2-x86_64.flatpak", 3417024],
-        ["odyssey-1.0.0-rc.2.tar.gz", 12970439],
-        ["SHA256SUMS", 1297], ["BUILD.txt", 1479]
-      ]),
-      archivedPreview("v1.0.0-rc.1", [
-        ["odyssey-1.0.0-rc.1-fedora44-x86_64.rpm", 3694186],
-        ["odyssey-1.0.0-rc.1-x86_64.flatpak", 3414104],
-        ["odyssey-1.0.0-rc.1.tar.gz", 1380867],
-        ["SHA256SUMS", 772], ["BUILD.txt", 933]
-      ])
-    ];
-    let preview = true, request;
-
-    function archivedPreview(tag, files) {
-      const assets = files.map(([name,size]) => ({
-        name, size, state:"uploaded", browser_download_url:releases + "/download/" + tag + "/" + name
-      }));
-      return {tag_name:tag, assets};
-    }
-
-    function showPreviews(choices, selected) {
-      version.replaceChildren(...choices.map(r => new Option("Preview " + r.tag_name, r.tag_name)));
-      version.selectedIndex = Math.max(0, choices.findIndex(r => r.tag_name === selected));
-      heading.hidden = true;
-      version.hidden = false;
-      version.onchange = () => {
-        const release = choices[version.selectedIndex];
-        if (release === pinnedPreviews[0]) {
-          heading.textContent = "Preview " + pinnedTag;
-          statusLine.textContent = "";
-          target.replaceChildren(...pinnedRows);
-        } else {
-          renderRelease(release);
-        }
-      };
-      version.onchange();
-    }
-
-    function element(tag, text, className) {
-      const node = document.createElement(tag);
-      if (text) node.textContent = text;
-      if (className) node.className = className;
-      return node;
-    }
-    function link(label, href, className) {
-      const a = element("a", label, className);
-      a.href = href;
-      return a;
-    }
-    function assetLink(asset, tag) {
-      if (!asset || asset.state !== "uploaded" || !(asset.size > 0) ||
-          !/^[a-z0-9][a-z0-9+_.~-]*$/i.test(asset.name)) return null;
-      // Accept only files from this repository and the selected release.
-      try {
-        const url = new URL(asset.browser_download_url);
-        const path = "/" + project + "/releases/download/" + tag + "/" + asset.name;
-        if (url.origin === "https://github.com" && !url.username && !url.password &&
-            !url.search && !url.hash && decodeURIComponent(url.pathname) === path) return url.href;
-      } catch { /* Ignore invalid asset URLs. */ }
-      return null;
-    }
-    function packageFormat(name) {
-      return name.replace(/^odyssey-\d+\.\d+\.\d+(?:-?rc\.?\d+)?/, "");
-    }
-    function fileRow(asset, url, type) {
-      const template = preview && rowTemplates.get(packageFormat(asset.name));
-      if (template) {
-        const row = template.cloneNode(true);
-        row.querySelector("small").textContent = asset.name + " · " + (asset.size / 1048576).toFixed(2) + " MiB";
-        row.querySelector("a").href = url;
-        return row;
-      }
-      const arch = asset.name.match(/(?:-|_|\.)(x86_64|amd64|aarch64|arm64|i686|i386|armhf|riscv64)(?=\.|-|_|$)/i);
-      const distro = /-(debian13|ubuntu2404|linuxmint22|debian|ubuntu|linuxmint)-(?:amd64|deb)\.deb$/i.exec(asset.name);
-      const title = distro ? debTargets[distro[1].toLowerCase()] :
-        /-fedora44-/i.test(asset.name) ? "Fedora 44" : types[type];
-      const label = (title || "Release archive") + (arch ? " · " + arch[1] : "");
-      const size = asset.size >= 1048576 ? (asset.size / 1048576).toFixed(1) + " MiB" : Math.ceil(asset.size / 1024) + " KiB";
-      const row = element("div", "", "package");
-      const info = element("div");
-      info.append(element("strong",label), element("small",asset.name + " · " + size));
-      const download = link("Download ." + (type === "appimage" ? "AppImage" : type), url, "pill small");
-      download.setAttribute("aria-label", "Download " + asset.name);
-      row.append(info,download);
-      return row;
-    }
-    function renderRelease(release) {
-      const tag = release.tag_name;
-      if (typeof tag !== "string" || !/^[a-z0-9][a-z0-9+_.~-]*$/i.test(tag) || !Array.isArray(release.assets)) throw Error("Invalid release");
-      $("#release-title").textContent = (preview ? "Preview " : "Stable ") + tag;
-      const meta = element("div","","flex meta");
-      meta.append(link("Release notes ↗", releases + "/tag/" + encodeURIComponent(tag)));
-      const packages = [], archives = [];
-      for (const asset of release.assets) {
-        const url = assetLink(asset,tag);
-        if (!url) continue;
-        if (asset.name === "BUILD.txt") {
-          meta.append(link("Build details",url));
-          continue;
-        }
-        if (/^SHA256SUMS(?:\.txt)?$/i.test(asset.name)) {
-          meta.append(link("SHA-256 checksums",url));
-          continue;
-        }
-        if (/^SHA256SUMS\.(asc|sig)$/i.test(asset.name)) {
-          meta.append(link("Checksum signature",url));
-          continue;
-        }
-        const match = /^odyssey[-_].*\.(deb|rpm|flatpak|exe|appimage|pkg\.tar\.zst|tar\.gz|tar\.xz|zip)$/i.exec(asset.name);
-        if (!match || /(?:debug(?:info|source)?|dbgsym|\.src\.rpm$)/i.test(asset.name)) continue;
-        const type = match[1].toLowerCase();
-        if (type === "exe" && !/^odyssey-[0-9.]+(?:-rc\.[0-9]+)?-windows-x86_64\.exe$/i.test(asset.name)) continue;
-        (types[type] ? packages : archives).push(fileRow(asset, url, type));
-      }
-      statusLine.textContent = packages.length ? "" :
-        "This release has no installable desktop packages yet.";
-      target.replaceChildren(...packages,...archives,meta);
-    }
-    function empty(message) {
-      statusLine.textContent = message;
-      target.replaceChildren(link("Browse all releases ↗", releases, "flex meta"));
-    }
-    async function checkReleases(testing) {
-      const selected = preview && version.selectedIndex > 0 ? version.value : null;
-      preview = testing;
-      request?.abort();
-      const current = request = new AbortController();
-      const timeout = setTimeout(() => current.abort(), 9000);
-      $("#stable").setAttribute("aria-pressed", !testing);
-      $("#testing").setAttribute("aria-pressed", testing);
-      $("#warning").hidden = !testing;
-      version.hidden = true;
-      heading.hidden = false;
-      $("#release-title").textContent = testing ? "Preview builds" : "Stable releases";
-      target.replaceChildren();
-      statusLine.textContent = "Checking for downloads…";
-      refresh.disabled = true;
-      try {
-        // GitHub's Latest designation respects maintainer rollbacks.
-        const response = await fetch(api + (testing ? "?per_page=30" : "/latest"), {
-          credentials:"omit", cache:"no-store", signal:current.signal
-        });
-        if (current !== request) return;
-        if (!testing && response.status === 404) {
-          empty("No stable release is available yet. Preview builds are for testing.");
-          const showPreview = element("button", "View preview builds", "pill small");
-          showPreview.onclick = () => { $("#testing").focus(); checkReleases(true); };
-          target.prepend(showPreview);
-          return;
-        }
-        if (!response.ok) throw Error("Release feed unavailable");
-        const data = await response.json();
-        if (current !== request) return;
-        if (testing) {
-          const choices = data.filter(r => !r.draft && r.prerelease === true && r.published_at &&
-            /^[a-z0-9][a-z0-9+_.~-]*$/i.test(r.tag_name) && Array.isArray(r.assets))
-            .sort((a,b) => Date.parse(b.published_at) - Date.parse(a.published_at));
-          if (!choices.length) return empty("No preview is available among the most recent releases.");
-          showPreviews(choices, selected);
-        } else {
-          if (!data || data.draft || data.prerelease !== false || !data.published_at) throw Error("Unpublished release");
-          renderRelease(data);
-        }
-      } catch {
-        if (current !== request) return;
-        if (testing) {
-          showPreviews(pinnedPreviews, selected);
-          statusLine.textContent = "GitHub is unavailable. Showing the saved preview list.";
-        } else empty("We couldn’t check for packages. Try again or use the release archive.");
-      } finally {
-        clearTimeout(timeout);
-        if (current === request) refresh.disabled = false;
-      }
-    }
-    $(".switch").hidden = refresh.hidden = false;
-    showPreviews(pinnedPreviews);
-    $("#stable").onclick = () => checkReleases(false);
-    $("#testing").onclick = () => checkReleases(true);
-    refresh.onclick = () => checkReleases(preview);
-    // Direct release links also work without JavaScript or a GitHub API request.
-  </script>
+  <script type="module" src="media/downloads.mjs"></script>
 </body>
 </html>

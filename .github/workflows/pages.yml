@@ -6,6 +6,16 @@ on:
     paths:
       - 'website/**'
       - '.github/workflows/pages.yml'
+      - .github/workflows/site-release.yml
+      - scripts/build-website.mjs
+      - scripts/website.test.mjs
+      - docs/platforms.md
+      - docs/development.md
+      - docs/benchmarks/launch-film.md
+      - LICENSE
+  workflow_run:
+    workflows: [Odyssey release changed]
+    types: [completed]
   workflow_dispatch:
 
 permissions: {}
@@ -24,16 +34,27 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          sparse-checkout: website
+          sparse-checkout: |
+            website
+            scripts
+            docs
       - name: Check the static site
         run: |
           test -s website/index.html
           # The Pages archiver follows symlinks. Keep the upload inside website/.
           test -z "$(find website -type l -print -quit)"
           node --check website/media/playground.js
+          node --check website/media/downloads.mjs
+          node --test scripts/website.test.mjs
+      - name: Build static pages from the published releases
+        id: site
+        run: |
+          directory=$(node scripts/build-website.mjs)
+          test -s "$directory/index.html"
+          echo "directory=$directory" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
-          path: website
+          path: ${{ steps.site.outputs.directory }}
 
   deploy:
     needs: package
