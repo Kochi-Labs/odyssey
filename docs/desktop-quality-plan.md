@@ -1,5 +1,7 @@
 # Odyssey desktop quality plan
 
+For RC.3 and later, follow the [20-category implementation and comparison plan](dolphin-comparison-plan.md).
+
 Review base `80c657e`. The integration checkout includes the concurrent drive meter, sidebar, command and frame measurement changes. Run the acceptance checks against the final executable and retain its SHA-256. The [20 categories](benchmarks/quality-register.json) and the [study protocol](quality-gate.md) define how to evaluate a perfect score.
 
 ## 1. Consistent controls and safe recovery
@@ -19,7 +21,7 @@ Review base `80c657e`. The integration checkout includes the concurrent drive me
 
 - Run the locked default and all-feature workspace suites, explicitly test the installer, packaging and quality examples, run both strict Clippy profiles, format, gettext, desktop metadata and the network fixtures. Use the private test setup in the [README](../README.md). In-process native chooser tests need GTK's fallback. Keep the normal desktop application configuration for review.
 - Build one frozen baseline and candidate in separate build directories. Build `smoke-linux` and `compare-launch` with `cargo build --release --locked --example smoke-linux --example compare-launch`. Run `scripts/screen-performance.sh BASELINE CANDIDATE NEW_DIRECTORY` on AC or append `--battery` while discharging. Keep at least a million free inodes on the output volume. The runner refuses identical executables, retains raw failures and checks both folder sizes, sorts, million-file navigation and repeated startup.
-- The default screen runs ten pairs per size and 1,000 stress launches. Set `ODYSSEY_SCREEN_PAIRS` or `ODYSSEY_SCREEN_LAUNCHES` for a shorter development run. Use `ODYSSEY_BENCH_TOOLS` for a separate directory containing the two measurement programs. Exit 1 means a threshold was missed. Exit 2 signals incomplete evidence. Run the [controlled comparison](quality-evidence.md) before claiming an improvement.
+- The default screen runs twenty pairs per size and 1,000 stress launches. Set `ODYSSEY_SCREEN_PAIRS` or `ODYSSEY_SCREEN_LAUNCHES` for a shorter development run. Use `ODYSSEY_BENCH_TOOLS` for a separate directory containing the two measurement programs. Exit 1 means a threshold was missed. Exit 2 signals incomplete evidence. Run the [controlled comparison](quality-evidence.md) before claiming an improvement.
 - Collect independent, counterbalanced sessions for every supported peer. Register Finder and Windows File Explorer on their native systems. Verify the exact plan embedded in each report. Incomplete or missing evidence stays open. Preserve unsuccessful outcomes.
 
 ## Repeatable diagnostic checks

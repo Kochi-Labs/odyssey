@@ -2,6 +2,8 @@
 
 **Decision — hold.** The current work adds safeguards and test coverage. No score, installed-build performance claim or advantage over Dolphin is established. Use the [quality register](quality-gate.md) and [desktop matrix](release-matrix.md) independently. A passing launch screen only permits further testing.
 
+The [RC.3 engineering screen](benchmarks/2026-12-27-quality-screen.md) records a missed memory target and a stopped run. See the [comparison plan](dolphin-comparison-plan.md) for the required follow-up.
+
 ## What the launch numbers mean
 
 The [two original on-demand series](benchmarks/2026-12-22-launch.csv) have 100,000-entry count medians of 164.10 → 176.05 ms and 171.10 → 183.55 ms. Both increases round to 7.3%. A synthetic increase of those sizes in every pair passed the old 10% check. The regression test now rejects both. In the actual data the paired differences span both signs. The historical rows lack the complete navigation counters and identical-build controls required for qualification. Keep the original reference.
@@ -28,7 +30,7 @@ These are separate medians. For the 100,000-entry count, the median paired diffe
 
 1. Freeze the accepted reference, candidate, source manifests, build flags, dependency lockfiles and tools in separate directories. Include untracked build inputs. Check the binaries against the build records independently. A source manifest hash identifies the supplied manifest and cannot prove what built a binary.
 2. Predeclare the physical machine, kernel, filesystem, power and thermal conditions, session, renderer, cache treatment, package and feature profile. Keep a separate thermal trace. Reject a whole set if conditions drift, a helper fails or any observation is missing. Keep invalid runs. Never append to a partial file.
-3. Build both probes once with `cargo build --release --locked --example compare-launch --example smoke-linux`. Run ten alternating pairs per size without a context as a quick screen. Repeatable costs fail even within percentage allowances. For the controlled test use two independent reference-against-itself series, then a fresh trial. Each series uses 30 pairs per size with a random permutation of 15 starts per arm. Repeat the entire procedure in a separate directory with `--battery` while discharging.
+3. Build both probes once with `cargo build --release --locked --example compare-launch --example smoke-linux`. Run twenty alternating pairs per size without a context as a quick screen. Repeatable costs fail even within percentage allowances. For the controlled test use two independent reference-against-itself series, then a fresh trial. Each series uses 30 pairs per size with a random permutation of 15 starts per arm. Repeat the entire procedure in a separate directory with `--battery` while discharging.
 4. Run the following from the project directory. Set `BASE`, `NEW`, `BASE_MANIFEST` and `NEW_MANIFEST` to frozen inputs. Adjust the lab labels to the actual setup. Use a new evidence directory for each attempt. Stop after a failed command and preserve the log.
 
 ```bash
@@ -55,9 +57,21 @@ series trial "$NEW" trial
 
 The JSONL schema records context, run ID, arm, order, pair, workload, binary, power samples, outcomes and reasons. The workload digest covers NUL-terminated empty-file names in creation order, then `.hidden`. Timing and CPU values use ms, memory uses MiB with raw settled and peak bytes. A probe failure stops collection. No row can stand in for a missing measurement. Context-free screens cannot qualify.
 
-**Decision rule.** For each of 12 costs at two sizes compute candidate minus reference within each pair. Report median, nearest-rank p95 and worst difference. Use 32,768 deterministic resamples of paired differences, seeded with `0x4f445953534559`. Widen the percentile interval to include the exact sign-test interval. Bonferroni correction protects a simultaneous 95% family of 24 median comparisons within one condition, assuming independent comparable pairs. Tail numbers are descriptive. A tail claim needs its own study of at least 100 pairs.
+**Decision rule.** For each of 12 costs at two sizes compute candidate minus reference within each pair. Report median, nearest-rank p95 and worst difference. Use 32,768 deterministic resamples of paired differences, seeded with `0x4f445953534559`. Widen the percentile interval to include the exact sign-test interval. Bonferroni correction protects a simultaneous 95% family of 24 median comparisons within one condition, assuming independent comparable pairs. Paired tail differences are descriptive. Separately, a candidate p95 above the allowed relative increase over the reference p95 blocks the run. A tail claim needs its own study of at least 100 pairs.
 
 A control interval excluding zero makes the study inconclusive. The noise band uses the pooled median absolute control difference per cost, capped by the original relative budget. A wholly positive trial interval fails even inside this band. A wholly negative interval passes. A zero-containing interval must fit completely inside the band. Preserve strict absolute targets of every count under 200 ms, both median CPU measurements under 150 ms and median settled RSS under 50 MiB. Exit 1 means a regression or missed target. Exit 2 means incomplete or inconclusive. Exit 0 on assessment covers only that launch condition. Whole-process-tree, installed, million-entry, sustained-load and battery qualification remain separate.
+
+### Final power check
+
+Assess both power modes together after collecting all six series. Keep the same builds, host and workload for every series. Use distinct run IDs, explicit online mains for AC and offline mains with a discharging battery for battery runs.
+
+```sh
+target/release/examples/compare-launch --assess-power \
+  ac/first.jsonl ac/second.jsonl ac/trial.jsonl \
+  battery/first.jsonl battery/second.jsonl battery/trial.jsonl
+```
+
+Each group requires two independent 30-pair control series and one 30-pair trial per size. A relative p95 check also covers time, CPU and memory. Exit 0 permits the next qualification step. Exit 1 means a regression or missed budget. Exit 2 means incomplete or inconclusive evidence. Preserve every attempt.
 
 ## Integration record
 
