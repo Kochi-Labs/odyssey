@@ -688,3 +688,93 @@ fn copy_undo_follows_only_our_own_verified_renames() {
         },
     );
 }
+
+// Exercise a long-lived queue, rather than constructing a new history for
+// each round. This is a private user profile, including the real GVfs Trash.
+#[test]
+#[ignore = "requires a private D-Bus session and GVfs"]
+fn sustained_replay_preserves_bytes_and_releases_evicted_pins() {
+    use std::os::unix::ffi::OsStringExt;
+    let cycles = std::env::var("ODYSSEY_REPLAY_CYCLES")
+        .map(|s| s.parse::<usize>().expect("positive replay cycle count"))
+        .unwrap_or(MAX_BATCHES + 1);
+    assert!((1..=100_000).contains(&cycles));
+    crate::tests::in_private_trash_session(
+        "undo::replay_tests::sustained_replay_preserves_bytes_and_releases_evicted_pins",
+        |home| {
+            let root = home.join("queue");
+            let dest = home.join("other");
+            fs::create_dir(&root).unwrap();
+            fs::create_dir(&dest).unwrap();
+            let sentinel = root.join("unrelated");
+            fs::write(&sentinel, b"preserve").unwrap();
+            let jobs = Jobs::default();
+            let check = || {
+                wait_idle(&jobs);
+                let rows = jobs.snapshots();
+                assert_eq!(rows.len(), 1);
+                assert!(rows[0].complete(), "{:?}", rows[0]);
+                jobs.dismiss(rows[0].id);
+            };
+            let pins = || {
+                fs::read_dir("/proc/self/fd")
+                    .unwrap()
+                    .filter_map(|entry| fs::read_link(entry.ok()?.path()).ok())
+                    .filter(|path| path.starts_with(&root) || path.starts_with(&dest))
+                    .count()
+            };
+            for i in 1..=cycles {
+                let raw = std::ffi::OsString::from_vec(
+                    [format!("résumé {i}-").as_bytes(), b"\xff"].concat(),
+                );
+                let source = root.join(&raw);
+                let mut new = std::ffi::OsString::from("Copy of ");
+                new.push(&raw);
+                let duplicate = root.join(&new);
+                let moved = dest.join(&new);
+                let bytes = format!("contents {i}\0{}", "Z".repeat(i % 8192));
+                fs::write(&source, &bytes).unwrap();
+                Plan::prepare(&root, std::iter::once(source.clone()), Kind::Duplicate)
+                    .unwrap()
+                    .submit(&jobs)
+                    .unwrap();
+                check();
+                assert_eq!(fs::read(&duplicate).unwrap(), bytes.as_bytes());
+                fs::write(&source, b"later").unwrap();
+                jobs.undo(&jobs.latest_undo().unwrap()).unwrap();
+                check();
+                assert!(!duplicate.try_exists().unwrap());
+                jobs.redo(&jobs.latest_redo().unwrap()).unwrap();
+                check();
+                assert_eq!(fs::read(&duplicate).unwrap(), bytes.as_bytes());
+                jobs.enqueue_transfer([duplicate.clone()], dest.clone(), Action::Move)
+                    .unwrap();
+                check();
+                assert!(!duplicate.try_exists().unwrap());
+                assert_eq!(fs::read(&moved).unwrap(), bytes.as_bytes());
+                jobs.undo(&jobs.latest_undo().unwrap()).unwrap();
+                check();
+                assert!(!moved.try_exists().unwrap());
+                assert_eq!(fs::read(&duplicate).unwrap(), bytes.as_bytes());
+                assert_eq!(fs::read(&source).unwrap(), b"later");
+                assert_eq!(fs::read(&sentinel).unwrap(), b"preserve");
+                fs::remove_file(&duplicate).unwrap();
+                fs::remove_file(&source).unwrap();
+                if i == MAX_BATCHES || i.is_multiple_of(100) || i == cycles {
+                    let retained = pins();
+                    assert!(retained <= MAX_PINS);
+                    let status = fs::read_to_string("/proc/self/status").unwrap();
+                    let rss = status
+                        .lines()
+                        .find(|line| line.starts_with("VmRSS:"))
+                        .unwrap();
+                    eprintln!("replay cycles={i} retained_pins={retained} {rss}");
+                }
+            }
+            assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+            assert_eq!(fs::read_dir(&dest).unwrap().count(), 0);
+            drop(jobs);
+            assert_eq!(pins(), 0);
+        },
+    );
+}

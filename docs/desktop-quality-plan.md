@@ -44,6 +44,8 @@ cargo test --locked --bin odyssey transfer::tests::interruption::exdev_partial_c
 
 The two roots must be on distinct filesystems. Each seed tests staging, publication, 1 and 3 removals out of 4, and a replaced destination before removal. With 20 seeds and both directions this gives 200 stops. The large run adds two more halfway through 10,004 entries. Set the second root to a disposable ext4 volume for Btrfs/ext4 coverage. Run the separate nested-mount test with `ODYSSEY_TEST_BWRAP=1` where unprivileged Bubblewrap is available. Track VM power loss, spare hardware, network interruptions, restored backups and the 72-hour soak separately.
 
+The extended candidate check also runs 1,000 replay cycles on a single operation queue under a private session bus. Each cycle duplicates a file with a non-UTF-8 name, changes its source, undoes and redoes the duplicate, moves the duplicate and undoes the move. It compares the expected bytes and an unrelated sentinel, checks retained descriptors against the history budget and requires every pin under the fixture roots to be released at shutdown. The log contains test-process RSS samples, separate from release-build resource measurements. This check complements the 72-hour installed workload.
+
 For human review use the [desktop and Orca pilot](quality-gate.md#desktop-and-orca-pilot) before collecting signed results.
 
 ## Release decision

@@ -11,6 +11,8 @@ for helper in bwrap ffmpeg pdftocairo soffice mksquashfs unsquashfs; do
 done
 export ODYSSEY_TEST_BWRAP=1 ODYSSEY_TEST_WORD=1 ODYSSEY_TEST_OFFICE=1
 export ODYSSEY_TEST_SQUASHFS=1
+# Keep a single queue alive through many full history evictions.
+export ODYSSEY_REPLAY_CYCLES=1000
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 git rev-parse HEAD
@@ -21,6 +23,7 @@ scripts/test-desktop-rollback.sh "$previous" "$baseline" "$dir/examples/desktop-
 cargo test --locked --example package-linux round_trip_squashfs -- --ignored | tee "$work/squashfs"
 grep -Fq "test result: ok. 1 passed; 0 failed; 0 ignored" "$work/squashfs"
 tests=(
+    sustained_replay_preserves_bytes_and_releases_evicted_pins
     exdev_refuses_nested_mounts_before_publication
     isolated_audio_follows_video_timestamps_and_stops_on_mute
     isolated_pdf_and_video_are_bounded_and_seekable
@@ -35,6 +38,7 @@ export XDG_RUNTIME_DIR=$work GDK_BACKEND=x11 GSK_RENDERER=cairo
 export ATSPI_DBUS_IMPLEMENTATION=dbus-daemon GSETTINGS_BACKEND=memory GDK_DEBUG=no-portals
 xvfb-run -a dbus-run-session -- cargo test --locked --bin odyssey --all-features \
     -- --ignored --nocapture --test-threads=1 "${tests[@]}" 2>&1 | tee "$work/log"
+grep -Fq 'replay cycles=1000 retained_pins=' "$work/log"
 for fixture in "${tests[@]}"; do
     grep -Fq "::$fixture ..." "$work/log" || { echo "Missing $fixture" >&2; exit 1; }
 done
