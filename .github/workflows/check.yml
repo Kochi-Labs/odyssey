@@ -78,9 +78,13 @@ jobs:
         run: |
           # Share compiled dependencies and stop on the first failed profile.
           set -e
-          for profile in default content-index terminal-panel full; do
+          for profile in default content-index terminal-panel; do
             scripts/test-profile.sh "$profile"
           done
+          # Exercise eviction on one long-lived queue and interrupt moves
+          # in both directions. Keep the three other profiles short.
+          ODYSSEY_REPLAY_CYCLES=1000 ODYSSEY_TEST_MOVE_TRIALS=20 ODYSSEY_TEST_MOVE_LARGE=1 \
+            scripts/test-profile.sh full
       - name: Check translation catalogs
         run: |
           while read -r lang; do
