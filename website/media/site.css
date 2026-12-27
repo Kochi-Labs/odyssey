@@ -125,6 +125,12 @@ kbd {display:inline-block;color:#2a425f;font:500 .8rem/1.4 system-ui;background:
 .text-action {font-weight:570;font-size:.9rem}
 .release .between {flex-wrap:wrap}
 .release h3 {overflow-wrap:anywhere}
+#version {
+  max-width:100%;min-height:44px;padding:.35rem .65rem;border:1px solid var(--border);border-radius:10px;
+  background-color:white;color:var(--ink);font:inherit;font-size:1.13rem;font-weight:650;letter-spacing:-.025em;cursor:pointer
+}
+#version:hover {border-color:var(--blue)}
+#version:focus-visible {outline:3px solid #ec8910;outline-offset:4px}
 .release p,#status {margin-top:.5rem}
 #status:empty,#status:empty+div:empty {display:none}
 #status,#published {overflow-wrap:anywhere}

@@ -13,11 +13,11 @@
     Releases: attach the tested desktop packages, matching source archive
     and SHA256SUMS to a draft in Kochi-Labs/odyssey. Publish last.
     Mark test versions as prereleases.
-    Update the pinned preview links with README.md when publishing. Check again queries GitHub.
+    Update the pinned preview links and version list with README.md when publishing.
     Local builds and CI artifacts are intentionally never published by this site.
   -->
   <link rel="preload" href="media/mountains.webp" as="image">
-  <link rel="stylesheet" href="media/site.css">
+  <link rel="stylesheet" href="media/site.css?v=versions">
   <link rel="stylesheet" href="media/playground.css">
 </head>
 <body id="top">
@@ -154,7 +154,11 @@
         </div>
         <p>Choose the x86-64 download for your system. <a class="text-action" href="#install">Installation help</a></p>
         <div class="release">
-          <div class="flex between"><h3 id="release-title">Preview v1.0.0-rc.3</h3><button id="refresh" class="text-action" hidden>Check again</button></div>
+          <div class="flex between">
+            <h3 id="release-title" data-tag="v1.0.0-rc.3">Preview v1.0.0-rc.3</h3>
+            <select id="version" aria-label="Download version" hidden></select>
+            <button id="refresh" class="text-action" hidden>Check again</button>
+          </div>
           <p id="warning">Unsigned preview builds are for testing. Use copies of your files and keep your current file manager.</p>
           <div id="status" role="status"></div>
           <div id="published">
@@ -317,7 +321,59 @@
     };
     const target = $("#published"), statusLine = $("#status");
     const refresh = $("#refresh");
+    const version = $("#version"), heading = $("#release-title");
+    // Keep the original package list available even when GitHub is unreachable.
+    const pinnedTag = heading.dataset.tag;
+    const pinnedRows = Array.from(target.children);
+    // Reuse the same labels and button styles for matching formats in older builds.
+    const rowTemplates = new Map(pinnedRows.filter(row => row.matches(".package")).map(row =>
+      [packageFormat(row.querySelector("a").pathname.split("/").pop()), row]));
+    const pinnedPreviews = [
+      {tag_name:pinnedTag},
+      archivedPreview("v1.0.0-rc.2", [
+        ["odyssey-1.0.0-rc.2-windows-x86_64.exe", 666112],
+        ["odyssey-1.0.0rc2-1-x86_64.pkg.tar.zst", 4459693],
+        ["odyssey-1.0.0-rc.2-linuxmint22-amd64.deb", 3378800],
+        ["odyssey-1.0.0-rc.2-ubuntu2404-amd64.deb", 3648686],
+        ["odyssey-1.0.0-rc.2-debian13-amd64.deb", 3397368],
+        ["odyssey-1.0.0-rc.2-fedora44-x86_64.rpm", 3697041],
+        ["odyssey-1.0.0-rc.2-x86_64.flatpak", 3417024],
+        ["odyssey-1.0.0-rc.2.tar.gz", 12970439],
+        ["SHA256SUMS", 1297], ["BUILD.txt", 1479]
+      ]),
+      archivedPreview("v1.0.0-rc.1", [
+        ["odyssey-1.0.0-rc.1-fedora44-x86_64.rpm", 3694186],
+        ["odyssey-1.0.0-rc.1-x86_64.flatpak", 3414104],
+        ["odyssey-1.0.0-rc.1.tar.gz", 1380867],
+        ["SHA256SUMS", 772], ["BUILD.txt", 933]
+      ])
+    ];
     let preview = true, request;
+
+    function archivedPreview(tag, files) {
+      const assets = files.map(([name,size]) => ({
+        name, size, state:"uploaded", browser_download_url:releases + "/download/" + tag + "/" + name
+      }));
+      return {tag_name:tag, assets};
+    }
+
+    function showPreviews(choices, selected) {
+      version.replaceChildren(...choices.map(r => new Option("Preview " + r.tag_name, r.tag_name)));
+      version.selectedIndex = Math.max(0, choices.findIndex(r => r.tag_name === selected));
+      heading.hidden = true;
+      version.hidden = false;
+      version.onchange = () => {
+        const release = choices[version.selectedIndex];
+        if (release === pinnedPreviews[0]) {
+          heading.textContent = "Preview " + pinnedTag;
+          statusLine.textContent = "";
+          target.replaceChildren(...pinnedRows);
+        } else {
+          renderRelease(release);
+        }
+      };
+      version.onchange();
+    }
 
     function element(tag, text, className) {
       const node = document.createElement(tag);
@@ -342,7 +398,17 @@
       } catch { /* Ignore invalid asset URLs. */ }
       return null;
     }
+    function packageFormat(name) {
+      return name.replace(/^odyssey-\d+\.\d+\.\d+(?:-?rc\.?\d+)?/, "");
+    }
     function fileRow(asset, url, type) {
+      const template = preview && rowTemplates.get(packageFormat(asset.name));
+      if (template) {
+        const row = template.cloneNode(true);
+        row.querySelector("small").textContent = asset.name + " · " + (asset.size / 1048576).toFixed(2) + " MiB";
+        row.querySelector("a").href = url;
+        return row;
+      }
       const arch = asset.name.match(/(?:-|_|\.)(x86_64|amd64|aarch64|arm64|i686|i386|armhf|riscv64)(?=\.|-|_|$)/i);
       const distro = /-(debian13|ubuntu2404|linuxmint22|debian|ubuntu|linuxmint)-(?:amd64|deb)\.deb$/i.exec(asset.name);
       const title = distro ? debTargets[distro[1].toLowerCase()] :
@@ -367,6 +433,10 @@
       for (const asset of release.assets) {
         const url = assetLink(asset,tag);
         if (!url) continue;
+        if (asset.name === "BUILD.txt") {
+          meta.append(link("Build details",url));
+          continue;
+        }
         if (/^SHA256SUMS(?:\.txt)?$/i.test(asset.name)) {
           meta.append(link("SHA-256 checksums",url));
           continue;
@@ -381,7 +451,7 @@
         if (type === "exe" && !/^odyssey-[0-9.]+(?:-rc\.[0-9]+)?-windows-x86_64\.exe$/i.test(asset.name)) continue;
         (types[type] ? packages : archives).push(fileRow(asset, url, type));
       }
-      statusLine.textContent = packages.length ? "Select a package that matches your operating system and CPU." :
+      statusLine.textContent = packages.length ? "" :
         "This release has no installable desktop packages yet.";
       target.replaceChildren(...packages,...archives,meta);
     }
@@ -390,6 +460,7 @@
       target.replaceChildren(link("Browse all releases ↗", releases, "flex meta"));
     }
     async function checkReleases(testing) {
+      const selected = preview && version.selectedIndex > 0 ? version.value : null;
       preview = testing;
       request?.abort();
       const current = request = new AbortController();
@@ -397,6 +468,8 @@
       $("#stable").setAttribute("aria-pressed", !testing);
       $("#testing").setAttribute("aria-pressed", testing);
       $("#warning").hidden = !testing;
+      version.hidden = true;
+      heading.hidden = false;
       $("#release-title").textContent = testing ? "Preview builds" : "Stable releases";
       target.replaceChildren();
       statusLine.textContent = "Checking for downloads…";
@@ -417,19 +490,29 @@
         if (!response.ok) throw Error("Release feed unavailable");
         const data = await response.json();
         if (current !== request) return;
-        const release = testing ? data.filter(r => !r.draft && r.prerelease && r.published_at)
-          .sort((a,b) => Date.parse(b.published_at) - Date.parse(a.published_at))[0] : data;
-        if (!release && testing) return empty("No preview is available among the most recent releases.");
-        if (!release || release.draft || release.prerelease !== testing || !release.published_at) throw Error("Unpublished release");
-        renderRelease(release);
+        if (testing) {
+          const choices = data.filter(r => !r.draft && r.prerelease === true && r.published_at &&
+            /^[a-z0-9][a-z0-9+_.~-]*$/i.test(r.tag_name) && Array.isArray(r.assets))
+            .sort((a,b) => Date.parse(b.published_at) - Date.parse(a.published_at));
+          if (!choices.length) return empty("No preview is available among the most recent releases.");
+          showPreviews(choices, selected);
+        } else {
+          if (!data || data.draft || data.prerelease !== false || !data.published_at) throw Error("Unpublished release");
+          renderRelease(data);
+        }
       } catch {
-        if (current === request) empty("We couldn’t check for packages. Try again or use the release archive.");
+        if (current !== request) return;
+        if (testing) {
+          showPreviews(pinnedPreviews, selected);
+          statusLine.textContent = "GitHub is unavailable. Showing the saved preview list.";
+        } else empty("We couldn’t check for packages. Try again or use the release archive.");
       } finally {
         clearTimeout(timeout);
         if (current === request) refresh.disabled = false;
       }
     }
     $(".switch").hidden = refresh.hidden = false;
+    showPreviews(pinnedPreviews);
     $("#stable").onclick = () => checkReleases(false);
     $("#testing").onclick = () => checkReleases(true);
     refresh.onclick = () => checkReleases(preview);
