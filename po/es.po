@@ -1775,3 +1775,170 @@ msgstr "Se puede deshacer la duplicación de hasta {count} archivos normales sin
 
 msgid "Create Symbolic Link"
 msgstr "Crear enlace simbólico"
+
+msgid "Could not save view preferences"
+msgstr "No se pudieron guardar las preferencias de vista"
+
+msgid "View buttons"
+msgstr "Botones de vista"
+
+msgid "New Folder"
+msgstr "Nueva carpeta"
+
+msgid "Share"
+msgstr "Compartir"
+
+msgid "Up"
+msgstr "Subir"
+
+msgid "Refresh"
+msgstr "Actualizar"
+
+msgid "Quick Look"
+msgstr "Vista rápida"
+
+msgid "Hide Sidebar"
+msgstr "Ocultar barra lateral"
+
+msgid "Narrow"
+msgstr "Estrecha"
+
+msgid "Standard"
+msgstr "Estándar"
+
+msgid "Wide"
+msgstr "Ancha"
+
+msgid "Sidebar _width"
+msgstr "_Ancho de la barra lateral"
+
+msgid "Back and Forward"
+msgstr "Atrás y adelante"
+
+msgid "Search"
+msgstr "Buscar"
+
+msgid "Arrange buttons from left to right with Alt+↑ and Alt+↓."
+msgstr "Usa Alt+↑ y Alt+↓ para ordenar los botones de izquierda a derecha."
+
+#, rust-format
+msgid "Move {title} left"
+msgstr "Mover «{title}» a la izquierda"
+
+#, rust-format
+msgid "Move {title} right"
+msgstr "Mover «{title}» a la derecha"
+
+msgid "Customize Sidebar"
+msgstr "Personalizar barra lateral"
+
+msgid "Customize Toolbar"
+msgstr "Personalizar barra de herramientas"
+
+msgid "Could not save changes. Please try again."
+msgstr "No se pudieron guardar los cambios. Vuelve a intentarlo."
+
+msgid "Icon Layout"
+msgstr "Disposición de iconos"
+
+msgid "Spacious"
+msgstr "Amplio"
+
+msgid "1 line"
+msgstr "1 línea"
+
+msgid "2 lines"
+msgstr "2 líneas"
+
+msgid "3 lines"
+msgstr "3 líneas"
+
+msgid "Icon _size"
+msgstr "_Tamaño de los iconos"
+
+msgid "_Grid spacing"
+msgstr "_Espaciado de la cuadrícula"
+
+msgid "Filename _lines"
+msgstr "_Líneas del nombre del archivo"
+
+msgid "Applies to icon view in every window."
+msgstr "Se aplica a la vista de iconos de todas las ventanas."
+
+msgid "Could not save the icon layout. Check your configuration folder and try again."
+msgstr "No se pudo guardar la disposición de los iconos. Comprueba la carpeta de configuración y vuelve a intentarlo."
+
+msgid "Compare file contents"
+msgstr "Comparar el contenido de los archivos"
+
+msgid "Both locations match. Both files have identical contents."
+msgstr "Ambas ubicaciones coinciden con el registro. El contenido de los dos archivos es idéntico."
+
+msgid "Both locations match. File contents differ. Inspect both copies."
+msgstr "Ambas ubicaciones coinciden con el registro. El contenido de los archivos es diferente. Revisa ambas copias."
+
+msgid "File Operations (Ctrl+J)"
+msgstr "Operaciones de archivos (Ctrl+J)"
+
+msgid "File Operations (Ctrl+J) · Review interrupted operations"
+msgstr "Operaciones de archivos (Ctrl+J) · Revisar operaciones interrumpidas"
+
+msgid "Interrupted local operations"
+msgstr "Operaciones locales interrumpidas"
+
+msgid "Check the paths before trying again. Dismissing a record leaves your files unchanged."
+msgstr "Comprueba las rutas antes de volver a intentarlo. Descartar un registro no modifica tus archivos."
+
+msgid "Dismiss record"
+msgstr "Descartar registro"
+
+msgid "No later paths were recorded."
+msgstr "No se registraron más rutas."
+
+msgid "Later paths recorded · {count} of {remaining}"
+msgstr "Rutas posteriores registradas · {count} de {remaining}"
+
+msgid "Queue snapshot only. Check each path before trying again."
+msgstr "Instantánea de la cola. Comprueba cada ruta antes de volver a intentarlo."
+
+msgid "Start a new copy of this item from the beginning. Existing files won't be overwritten. This record stays until you dismiss it."
+msgstr "Vuelve a copiar este elemento desde el principio. No se sobrescribirán los archivos existentes. El registro se conservará hasta que lo descartes."
+
+msgid "Restart copy from beginning"
+msgstr "Reiniciar la copia desde el principio"
+
+msgid "New copy queued."
+msgstr "Nueva copia en cola."
+
+msgid "Could not restart the copy."
+msgstr "No se pudo reiniciar la copia."
+
+msgid "Current item result unknown"
+msgstr "Se desconoce el resultado del elemento actual"
+
+msgid "Current item completed"
+msgstr "Elemento actual completado"
+
+msgid "Current item failed or was interrupted. Check for partial changes."
+msgstr "El elemento actual falló o se interrumpió. Comprueba si hay cambios parciales."
+
+msgid "Earlier items · {completed} completed · {failed} failed or skipped"
+msgstr "Elementos anteriores · {completed} completados · {failed} fallidos u omitidos"
+
+msgid "Requested destination"
+msgstr "Destino solicitado"
+
+msgid "Items in job"
+msgstr "Elementos de la tarea"
+
+msgid "Remaining after this item"
+msgstr "Restantes tras este elemento"
+
+msgid "Keep interruption records"
+msgstr "Guardar registros de interrupciones"
+
+msgid "Save the current local item and up to 32 following paths for review after a crash. This adds writes to each job. Turning this off leaves existing records available."
+msgstr "Guarda el elemento local actual y hasta 32 rutas posteriores para revisarlos tras un cierre inesperado. Esto añade escrituras a cada tarea. Al desactivar esta opción se conservan los registros existentes."
+
+msgid "Could not save the recovery preference."
+msgstr "No se pudo guardar la preferencia de recuperación."

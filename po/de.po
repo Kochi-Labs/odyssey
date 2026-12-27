@@ -1773,3 +1773,170 @@ msgstr "Bis zu {count} unveränderte reguläre Dateien können rückgängig gema
 
 msgid "Create Symbolic Link"
 msgstr "Symbolische Verknüpfung erstellen"
+
+msgid "Could not save view preferences"
+msgstr "Ansichtseinstellungen konnten nicht gespeichert werden"
+
+msgid "View buttons"
+msgstr "Ansichtsschaltflächen"
+
+msgid "New Folder"
+msgstr "Neuer Ordner"
+
+msgid "Share"
+msgstr "Teilen"
+
+msgid "Up"
+msgstr "Übergeordneter Ordner"
+
+msgid "Refresh"
+msgstr "Aktualisieren"
+
+msgid "Quick Look"
+msgstr "Schnellansicht"
+
+msgid "Hide Sidebar"
+msgstr "Seitenleiste ausblenden"
+
+msgid "Narrow"
+msgstr "Schmal"
+
+msgid "Standard"
+msgstr "Standard"
+
+msgid "Wide"
+msgstr "Breit"
+
+msgid "Sidebar _width"
+msgstr "_Breite der Seitenleiste"
+
+msgid "Back and Forward"
+msgstr "Zurück und Vorwärts"
+
+msgid "Search"
+msgstr "Suche"
+
+msgid "Arrange buttons from left to right with Alt+↑ and Alt+↓."
+msgstr "Mit Alt+↑ und Alt+↓ die Reihenfolge der Schaltflächen von links nach rechts ändern."
+
+#, rust-format
+msgid "Move {title} left"
+msgstr "„{title}“ nach links verschieben"
+
+#, rust-format
+msgid "Move {title} right"
+msgstr "„{title}“ nach rechts verschieben"
+
+msgid "Customize Sidebar"
+msgstr "Seitenleiste anpassen"
+
+msgid "Customize Toolbar"
+msgstr "Werkzeugleiste anpassen"
+
+msgid "Could not save changes. Please try again."
+msgstr "Änderungen konnten nicht gespeichert werden. Bitte erneut versuchen."
+
+msgid "Icon Layout"
+msgstr "Symbolanordnung"
+
+msgid "Spacious"
+msgstr "Großzügig"
+
+msgid "1 line"
+msgstr "1 Zeile"
+
+msgid "2 lines"
+msgstr "2 Zeilen"
+
+msgid "3 lines"
+msgstr "3 Zeilen"
+
+msgid "Icon _size"
+msgstr "Symbol_größe"
+
+msgid "_Grid spacing"
+msgstr "_Rasterabstand"
+
+msgid "Filename _lines"
+msgstr "_Zeilen für Dateinamen"
+
+msgid "Applies to icon view in every window."
+msgstr "Gilt für die Symbolansicht in allen Fenstern."
+
+msgid "Could not save the icon layout. Check your configuration folder and try again."
+msgstr "Symbolanordnung konnte nicht gespeichert werden. Prüfen Sie den Konfigurationsordner und versuchen Sie es erneut."
+
+msgid "Compare file contents"
+msgstr "Dateiinhalte vergleichen"
+
+msgid "Both locations match. Both files have identical contents."
+msgstr "Beide Speicherorte stimmen mit dem Eintrag überein. Die Dateiinhalte sind identisch."
+
+msgid "Both locations match. File contents differ. Inspect both copies."
+msgstr "Beide Speicherorte stimmen mit dem Eintrag überein. Die Dateiinhalte unterscheiden sich. Prüfen Sie beide Kopien."
+
+msgid "File Operations (Ctrl+J)"
+msgstr "Dateivorgänge (Strg+J)"
+
+msgid "File Operations (Ctrl+J) · Review interrupted operations"
+msgstr "Dateivorgänge (Strg+J) · Unterbrochene Vorgänge prüfen"
+
+msgid "Interrupted local operations"
+msgstr "Unterbrochene lokale Vorgänge"
+
+msgid "Check the paths before trying again. Dismissing a record leaves your files unchanged."
+msgstr "Prüfen Sie die Pfade vor einem erneuten Versuch. Beim Verwerfen eines Eintrags bleiben Ihre Dateien unverändert."
+
+msgid "Dismiss record"
+msgstr "Eintrag verwerfen"
+
+msgid "No later paths were recorded."
+msgstr "Keine weiteren Pfade aufgezeichnet."
+
+msgid "Later paths recorded · {count} of {remaining}"
+msgstr "Weitere aufgezeichnete Pfade · {count} von {remaining}"
+
+msgid "Queue snapshot only. Check each path before trying again."
+msgstr "Momentaufnahme der Warteschlange. Prüfen Sie jeden Pfad vor einem erneuten Versuch."
+
+msgid "Start a new copy of this item from the beginning. Existing files won't be overwritten. This record stays until you dismiss it."
+msgstr "Kopieren Sie dieses Objekt erneut von Anfang an. Vorhandene Dateien werden nicht überschrieben. Dieser Eintrag bleibt erhalten, bis Sie ihn verwerfen."
+
+msgid "Restart copy from beginning"
+msgstr "Kopiervorgang von vorn beginnen"
+
+msgid "New copy queued."
+msgstr "Neuer Kopiervorgang eingereiht."
+
+msgid "Could not restart the copy."
+msgstr "Der Kopiervorgang konnte nicht neu gestartet werden."
+
+msgid "Current item result unknown"
+msgstr "Ergebnis des aktuellen Objekts unbekannt"
+
+msgid "Current item completed"
+msgstr "Aktuelles Objekt abgeschlossen"
+
+msgid "Current item failed or was interrupted. Check for partial changes."
+msgstr "Die Verarbeitung des aktuellen Objekts ist fehlgeschlagen oder wurde unterbrochen. Prüfen Sie, ob bereits Änderungen vorgenommen wurden."
+
+msgid "Earlier items · {completed} completed · {failed} failed or skipped"
+msgstr "Vorherige Objekte · {completed} abgeschlossen · {failed} fehlgeschlagen oder übersprungen"
+
+msgid "Requested destination"
+msgstr "Angefordertes Ziel"
+
+msgid "Items in job"
+msgstr "Objekte im Auftrag"
+
+msgid "Remaining after this item"
+msgstr "Nach diesem Objekt verbleibend"
+
+msgid "Keep interruption records"
+msgstr "Unterbrechungen protokollieren"
+
+msgid "Save the current local item and up to 32 following paths for review after a crash. This adds writes to each job. Turning this off leaves existing records available."
+msgstr "Das aktuelle lokale Objekt und bis zu 32 weitere Pfade zur Überprüfung nach einem Absturz speichern. Dies verursacht zusätzliche Schreibvorgänge pro Auftrag. Vorhandene Einträge bleiben beim Ausschalten erhalten."
+
+msgid "Could not save the recovery preference."
+msgstr "Die Einstellung zur Wiederherstellung konnte nicht gespeichert werden."

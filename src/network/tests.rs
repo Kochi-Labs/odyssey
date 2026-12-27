@@ -467,6 +467,100 @@ fn paused_download(local: &Path, remote: &gio::File, expected: &[u8]) {
 }
 
 #[test]
+fn resumed_download_rechecks_local_prefix_and_stage_before_appending() {
+    // Use a local GIO stream for deterministic injection at the exact
+    // boundary between local verification and remote prefix replay.
+    for change in ["rewrite", "relocate", "append-edit", "untouched"] {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source");
+        let target = dir.path().join("target");
+        let bytes = vec![42; 256 * 1024];
+        fs::write(&source, &bytes).unwrap();
+        let mut request = item(gio::File::for_path(&source), gio::File::for_path(&target));
+        let cancel = gio::Cancellable::new();
+        let meta = copy::info(&request.source, &cancel).unwrap();
+        request.version = copy::revision(&meta);
+        let mut journal = Journal::new();
+        journal.path = dir.path().join("state/checkpoint");
+        let mut buffer = Vec::new();
+        let stopped = download::transfer(
+            &request,
+            &meta,
+            &journal,
+            &mut buffer,
+            &cancel,
+            &mut |_, _, _| cancel.cancel(),
+        );
+        assert!(stopped.unwrap_err().matches(gio::IOErrorEnum::Cancelled));
+        let saved = journal.offset();
+        assert_eq!(saved, 128 * 1024);
+        let stage = fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .find(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with(".odyssey-transfer-")
+            })
+            .unwrap()
+            .path();
+        let payload = stage.join("payload");
+        let parked = dir.path().join("parked");
+        let mut injected = false;
+        let retry = download::transfer(
+            &request,
+            &meta,
+            &journal,
+            &mut buffer,
+            &gio::Cancellable::new(),
+            &mut |done, _, _| {
+                if !injected && change == "append-edit" {
+                    if done as u64 > saved {
+                        use std::os::unix::fs::FileExt;
+                        let fd = fs::File::options().write(true).open(&payload).unwrap();
+                        fd.write_all_at(&[0x1e], 0).unwrap();
+                        injected = true;
+                    }
+                } else if !injected {
+                    assert_eq!(done as u64, saved);
+                    injected = true;
+                    match change {
+                        "rewrite" => {
+                            fs::write(&payload, vec![7; saved as usize]).unwrap();
+                            fs::File::open(&payload)
+                                .unwrap()
+                                .set_modified(std::time::UNIX_EPOCH)
+                                .unwrap();
+                        }
+                        "relocate" => fs::rename(&stage, &parked).unwrap(),
+                        _ => (),
+                    }
+                }
+            },
+        );
+        assert!(injected);
+        if change == "untouched" {
+            retry.unwrap();
+            assert_eq!(fs::read(target).unwrap(), bytes);
+        } else {
+            assert!(copy::diagnostic(&retry.unwrap_err()).contains("Saved download"));
+            assert!(!target.exists());
+            assert_eq!(journal.offset(), saved);
+            if change == "append-edit" {
+                assert_eq!(fs::read(payload).unwrap()[0], 0x1e);
+            } else if change == "rewrite" {
+                assert_eq!(fs::read(payload).unwrap(), vec![7; saved as usize]);
+            } else {
+                assert_eq!(
+                    fs::read(parked.join("payload")).unwrap(),
+                    &bytes[..saved as usize]
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn upload_matches_the_reviewed_descriptor_before_sending_any_bytes() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("source");

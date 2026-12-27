@@ -274,6 +274,12 @@ msgstr ""
 msgid "Manage Action Packs…"
 msgstr ""
 
+msgid "Could not save view preferences"
+msgstr ""
+
+msgid "Reset"
+msgstr ""
+
 msgid "Larger file names and details"
 msgstr ""
 
@@ -299,9 +305,6 @@ msgid "Reduce interface transitions"
 msgstr ""
 
 msgid "Appearance"
-msgstr ""
-
-msgid "Reset"
 msgstr ""
 
 msgid "Could not save the appearance. Check your configuration folder and try again."
@@ -359,6 +362,98 @@ msgid "Default folder"
 msgstr ""
 
 msgid "File browser"
+msgstr ""
+
+msgid "View buttons"
+msgstr ""
+
+msgid "New Folder"
+msgstr ""
+
+msgid "Share"
+msgstr ""
+
+msgid "Tags"
+msgstr ""
+
+msgid "Up"
+msgstr ""
+
+msgid "Refresh"
+msgstr ""
+
+msgid "Quick Look"
+msgstr ""
+
+msgid "Hide Sidebar"
+msgstr ""
+
+msgid "Narrow"
+msgstr ""
+
+msgid "Standard"
+msgstr ""
+
+msgid "Wide"
+msgstr ""
+
+msgid "Sidebar _width"
+msgstr ""
+
+msgid "Back and Forward"
+msgstr ""
+
+msgid "Search"
+msgstr ""
+
+msgid "Arrange buttons from left to right with Alt+↑ and Alt+↓."
+msgstr ""
+
+#, rust-format
+msgid "Move {title} left"
+msgstr ""
+
+#, rust-format
+msgid "Move {title} right"
+msgstr ""
+
+msgid "Customize Sidebar"
+msgstr ""
+
+msgid "Customize Toolbar"
+msgstr ""
+
+msgid "Could not save changes. Please try again."
+msgstr ""
+
+msgid "Icon Layout"
+msgstr ""
+
+msgid "Spacious"
+msgstr ""
+
+msgid "1 line"
+msgstr ""
+
+msgid "2 lines"
+msgstr ""
+
+msgid "3 lines"
+msgstr ""
+
+msgid "Icon _size"
+msgstr ""
+
+msgid "_Grid spacing"
+msgstr ""
+
+msgid "Filename _lines"
+msgstr ""
+
+msgid "Applies to icon view in every window."
+msgstr ""
+
+msgid "Could not save the icon layout. Check your configuration folder and try again."
 msgstr ""
 
 msgid "Blue"
@@ -568,10 +663,35 @@ msgstr ""
 msgid "History…"
 msgstr ""
 
+msgid "File Operations (Ctrl+J)"
+msgstr ""
+
+msgid "File Operations (Ctrl+J) · Review interrupted operations"
+msgstr ""
+
 msgid "Could not resolve this record. Check both locations and try again."
 msgstr ""
 
 msgid "Could not read interrupted operations."
+msgstr ""
+
+msgid "Interrupted local operations"
+msgstr ""
+
+msgid "Check the paths before trying again. Dismissing a record leaves your files unchanged."
+msgstr ""
+
+msgid "Dismiss record"
+msgstr ""
+
+msgid "No later paths were recorded."
+msgstr ""
+
+#, rust-format
+msgid "Later paths recorded · {count} of {remaining}"
+msgstr ""
+
+msgid "Queue snapshot only. Check each path before trying again."
 msgstr ""
 
 msgid "Staging folder"
@@ -589,6 +709,9 @@ msgstr ""
 msgid "Keep Both"
 msgstr ""
 
+msgid "Compare file contents"
+msgstr ""
+
 msgid "Decide Later"
 msgstr ""
 
@@ -596,6 +719,61 @@ msgid "Both locations match. Contents were not verified. Inspect both copies man
 msgstr ""
 
 msgid "A location changed or is unavailable. Nothing was removed."
+msgstr ""
+
+msgid "Both locations match. Both files have identical contents."
+msgstr ""
+
+msgid "Both locations match. File contents differ. Inspect both copies."
+msgstr ""
+
+msgid "Start a new copy of this item from the beginning. Existing files won't be overwritten. This record stays until you dismiss it."
+msgstr ""
+
+msgid "Restart copy from beginning"
+msgstr ""
+
+msgid "New copy queued."
+msgstr ""
+
+msgid "Could not restart the copy."
+msgstr ""
+
+msgid "Trash"
+msgstr ""
+
+msgid "Current item result unknown"
+msgstr ""
+
+msgid "Current item completed"
+msgstr ""
+
+msgid "Current item failed or was interrupted. Check for partial changes."
+msgstr ""
+
+#, rust-format
+msgid "Earlier items · {completed} completed · {failed} failed or skipped"
+msgstr ""
+
+msgid "Source"
+msgstr ""
+
+msgid "Requested destination"
+msgstr ""
+
+msgid "Items in job"
+msgstr ""
+
+msgid "Remaining after this item"
+msgstr ""
+
+msgid "Keep interruption records"
+msgstr ""
+
+msgid "Save the current local item and up to 32 following paths for review after a crash. This adds writes to each job. Turning this off leaves existing records available."
+msgstr ""
+
+msgid "Could not save the recovery preference."
 msgstr ""
 
 msgid "No operations in progress"
@@ -878,12 +1056,6 @@ msgid "Home"
 msgstr ""
 
 msgid "File System"
-msgstr ""
-
-msgid "Trash"
-msgstr ""
-
-msgid "Tags"
 msgstr ""
 
 #, rust-format
@@ -1790,9 +1962,6 @@ msgid "Keep Both uses a separate name. The existing file stays unchanged."
 msgstr ""
 
 msgid "The item types differ or a link is involved. Keep Both uses a separate name."
-msgstr ""
-
-msgid "Source"
 msgstr ""
 
 msgid "Destination"

@@ -6,12 +6,12 @@ use super::{
     copy::{self, error},
     journal::owns,
 };
-use crate::transfer::Stage;
+use crate::transfer::{Stage, staged::Staged};
 use gtk::{gio, glib, prelude::*};
 use std::{
     fmt,
     fs::{self, File},
-    io::{Read, Write},
+    io::{Read, Seek, Write},
     os::{
         fd::IntoRawFd,
         unix::fs::{MetadataExt, OpenOptionsExt},
@@ -56,6 +56,7 @@ impl Checkpoint {
         let offset = fields.next()?.parse().ok()?;
         let digest = fields.next()?;
         (glib::uuid_string_is_valid(id)
+            && offset <= i64::MAX as u64
             && digest.len() == 64
             && digest.bytes().all(|b| b.is_ascii_hexdigit())
             && fields.next().is_none())
@@ -230,15 +231,22 @@ pub(super) fn transfer(
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(&path)
         .map_err(|_| error("Cannot open the private download file."))?;
-    if !owns(&output, &path)
-        || saved.as_ref().is_some_and(|d| {
-            !output
-                .metadata()
-                .is_ok_and(|m| m.ino() == d.identity[3] && m.len() <= total)
-        })
-    {
+    if !owns(&output, &path) {
         return Err(error(INVALID));
     }
+    // The server's prefix check can run for minutes. An edit to the
+    // verified local prefix in that interval invalidates its digest, even
+    // if the length and inode are unchanged. Reuse the two metadata reads
+    // already required for recovery. A fresh download needs no snapshot.
+    let original = if let Some(d) = &saved {
+        let meta = output.metadata().map_err(|_| error(INVALID))?;
+        if meta.ino() != d.identity[3] || meta.dev() != d.identity[0] || meta.len() > total {
+            return Err(error(INVALID));
+        }
+        Some(meta)
+    } else {
+        None
+    };
     copy::prepare_buffer(buffer, meta.size());
     let mut hash = glib::Checksum::new(glib::ChecksumType::Sha256).unwrap();
     let mut checkpoint = if let Some(d) = saved {
@@ -262,7 +270,9 @@ pub(super) fn transfer(
         stage.retain();
         d
     };
-    let mut committed = checkpoint.offset;
+    let saved_offset = checkpoint.offset;
+    let mut committed = saved_offset;
+    let mut final_check_failed = false;
     let result = (|| {
         // A stop between the last write and publication needs no further
         // GET with a strong validator. A Range starting at EOF yields 416.
@@ -280,11 +290,18 @@ pub(super) fn transfer(
                 )?;
             }
             cancel.set_error_if_cancelled()?;
-            let length = output.metadata().map_err(|_| error(INVALID))?.len();
-            if length < checkpoint.offset {
+            let current = output.metadata().map_err(|_| error(INVALID))?;
+            if current.len() < checkpoint.offset
+                || original.as_ref().is_some_and(|before| {
+                    !Staged::same_version(before, &current)
+                        || stage.verify_location().is_err()
+                        || !owns(&output, &path)
+                        || identity(target.parent().unwrap(), &path) != Some(checkpoint.identity)
+                })
+            {
                 return Err(error(INVALID));
             }
-            if length > checkpoint.offset {
+            if current.len() > checkpoint.offset {
                 output
                     .set_len(checkpoint.offset)
                     .map_err(|_| error(INVALID))?;
@@ -315,8 +332,32 @@ pub(super) fn transfer(
         {
             return Err(error("Source changed during copy. Select it again."));
         }
+        let current = output.metadata().map_err(|_| error(INVALID))?;
+        // Suffix writes legitimately change timestamps. Recheck the completed
+        // contents on resumed transfers so those writes cannot mask a local
+        // edit to the already verified prefix. No extra GET or buffer.
+        if original.is_some() && saved_offset < total {
+            final_check_failed = true;
+            if current.len() != total {
+                return Err(error(INVALID));
+            }
+            output.rewind().map_err(|_| error(INVALID))?;
+            checkpoint.digest = hash.clone().string().unwrap();
+            let mut actual = glib::Checksum::new(glib::ChecksumType::Sha256).unwrap();
+            verify(&mut output, &checkpoint, &mut actual, buffer, cancel)?;
+            let after = output.metadata().map_err(|_| error(INVALID))?;
+            if !Staged::same_version(&current, &after) {
+                return Err(error(INVALID));
+            }
+            final_check_failed = false;
+        }
         if !owns(&output, &path)
-            || !output.metadata().is_ok_and(|m| m.len() == total)
+            || current.len() != total
+            || (saved_offset == total
+                && original
+                    .as_ref()
+                    .is_some_and(|before| !Staged::same_version(before, &current)))
+            || stage.verify_location().is_err()
             || identity(target.parent().unwrap(), &path) != Some(checkpoint.identity)
         {
             return Err(error(INVALID));
@@ -330,7 +371,7 @@ pub(super) fn transfer(
     })();
     if result.is_ok() {
         stage.remove_if_empty();
-    } else if committed != checkpoint.offset {
+    } else if !final_check_failed && committed != checkpoint.offset {
         checkpoint.save(journal, item, &hash)?;
     }
     result

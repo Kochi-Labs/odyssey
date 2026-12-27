@@ -22,6 +22,7 @@ use futures_util::{StreamExt, future::LocalBoxFuture};
 use gtk::{gio, glib, prelude::*};
 
 use super::{Layout, MAX, MIN, Mode, View};
+use crate::i18n::tr;
 
 fn folder_key(file: &gio::File) -> Option<String> {
     // Keep path bytes distinct, including non-UTF-8 names. Never store a URI.
@@ -117,12 +118,31 @@ fn report_in_window(window: &gtk::Window, error: io::Error) {
         .transient_for(window)
         .modal(true)
         .destroy_with_parent(true)
-        .text("Could not save view preferences")
+        .text(tr("Could not save view preferences"))
         .secondary_text(error.to_string())
         .buttons(gtk::ButtonsType::Close)
         .build();
     dialog.connect_response(|dialog, _| dialog.close());
     dialog.present();
+}
+
+// A common bounded viewport keeps all settings reachable with large text,
+// while GTK keeps Reset, Cancel and Apply fixed outside the scrolling body.
+fn layout_dialog(window: &gtk::ApplicationWindow, title: &str) -> (gtk::Dialog, gtk::Box) {
+    use crate::style::dialog as review;
+    let dialog = gtk::Dialog::builder()
+        .title(title)
+        .transient_for(window)
+        .destroy_with_parent(true)
+        .modal(true)
+        .build();
+    review::button(&dialog, &tr("Reset"), gtk::ResponseType::Other(1));
+    review::button(&dialog, &tr("Cancel"), gtk::ResponseType::Cancel);
+    review::button(&dialog, &tr("Apply"), gtk::ResponseType::Accept)
+        .add_css_class("suggested-action");
+    dialog.set_default_response(gtk::ResponseType::Accept);
+    let content = review::body(&dialog, window.width().clamp(300, 420));
+    (dialog, content)
 }
 
 const DEFAULT: &str = "default";

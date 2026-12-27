@@ -3,10 +3,11 @@
 //! decision retires it. No stored path is ever used to remove a user file.
 use super::{Journal, Record, Review, restart};
 use crate::i18n::tr;
+use crate::transfer::staged::Staged;
 use std::{
     fs::{self, File, Metadata},
-    io,
-    os::unix::fs::MetadataExt,
+    io::{self, Read},
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::PathBuf,
     time::UNIX_EPOCH,
 };
@@ -64,7 +65,7 @@ impl MoveReview {
 
     // Check named parents and roots only on demand. Even matching root IDs
     // cannot authorize a destructive replay or establish tree completeness.
-    fn check(&self, record: &Review) -> io::Result<()> {
+    fn check(&self, record: &Review) -> io::Result<[Metadata; 2]> {
         let source = &record.source;
         let target = record.target.as_ref().ok_or(io::ErrorKind::InvalidData)?;
         if !restart::valid_paths(source, target) {
@@ -72,19 +73,21 @@ impl MoveReview {
         }
         let offset = self.revision.len() - WORDS * 8 - 1;
         let mut words = self.revision[offset..].as_chunks::<8>().0.iter();
-        for meta in [
+        let locations = [
             fs::metadata(source.parent().unwrap())?,
             fs::symlink_metadata(source)?,
             fs::metadata(target.parent().unwrap())?,
             fs::symlink_metadata(target)?,
-        ] {
-            for field in identity(&meta) {
+        ];
+        for meta in &locations {
+            for field in identity(meta) {
                 if words.next() != Some(&field.to_le_bytes()) {
                     return Err(io::Error::other("A move location changed"));
                 }
             }
         }
-        Ok(())
+        let [_, source, _, target] = locations;
+        Ok([source, target])
     }
 }
 
@@ -95,10 +98,11 @@ impl Review {
             .as_ref()
             .filter(|item| !item.cleaning)
             .ok_or(io::ErrorKind::InvalidInput)?;
-        self.handle.resolve(&item.revision, || item.check(self))
+        self.handle
+            .resolve(&item.revision, || item.check(self).map(drop))
     }
 
-    pub(crate) fn check_move(&self) -> io::Result<()> {
+    fn checked_locations(&self) -> io::Result<[Metadata; 2]> {
         let item = self
             .cross_drive
             .as_ref()
@@ -107,6 +111,67 @@ impl Review {
         // started, even when both root inodes still match.
         let _claim = self.handle.claim_revision(&item.revision)?;
         item.check(self)
+    }
+
+    /// Return whether the two current locations support a byte comparison.
+    pub(crate) fn check_move(&self) -> io::Result<bool> {
+        Ok(self.checked_locations()?.iter().all(Metadata::is_file))
+    }
+
+    /// Compare the two named versions on explicit request. Never hold the
+    /// journal lock across file I/O or use equality to authorize an unlink.
+    pub(crate) fn compare_move(&self, mut cancelled: impl FnMut() -> bool) -> io::Result<bool> {
+        let before = self.checked_locations()?;
+        let unchanged = |expected: &Metadata, actual: &Metadata| {
+            if !expected.is_file() || !Staged::same_version(expected, actual) {
+                return Err(io::Error::other("A move location changed"));
+            }
+            Ok(())
+        };
+        let mut check_cancel = || {
+            if cancelled() {
+                Err(io::Error::from(io::ErrorKind::Interrupted))
+            } else {
+                Ok(())
+            }
+        };
+        check_cancel()?;
+        let open = |path: &std::path::Path, expected: &Metadata| {
+            if !expected.is_file() {
+                return Err(io::Error::from(io::ErrorKind::InvalidInput));
+            }
+            let file = File::options()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
+                .open(path)?;
+            unchanged(expected, &file.metadata()?)?;
+            Ok(file)
+        };
+        let mut source = open(&self.source, &before[0])?;
+        let mut target = open(self.target.as_deref().unwrap(), &before[1])?;
+        let mut left = before[0].len();
+        let mut equal = left == before[1].len();
+        if equal && left > 0 {
+            let mut buffer = vec![0; 2 * left.min(64 * 1024) as usize];
+            let half = buffer.len() / 2;
+            let (a, b) = buffer.split_at_mut(half);
+            while left > 0 {
+                check_cancel()?;
+                let n = left.min(a.len() as u64) as usize;
+                source.read_exact(&mut a[..n])?;
+                target.read_exact(&mut b[..n])?;
+                if a[..n] != b[..n] {
+                    equal = false;
+                    break;
+                }
+                left -= n as u64;
+            }
+        }
+        check_cancel()?;
+        for (previous, current) in before.iter().zip(self.checked_locations()?) {
+            unchanged(previous, &current)?;
+        }
+        Ok(equal)
     }
 }
 
@@ -188,6 +253,80 @@ impl PendingMove {
 mod tests {
     use super::*;
     use crate::local_recovery::{Action, load_at};
+
+    #[test]
+    fn byte_comparison_never_resolves_a_move_or_trusts_a_changed_path() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let base = temp.path();
+        let state = base.join("state");
+        let source = base.join("file");
+        let output = base.join("out");
+        let target = output.join("file");
+        let bytes = vec![42; 128 * 1024 + 1];
+        fs::create_dir(&output)?;
+        fs::write(&source, &bytes)?;
+        fs::write(&target, &bytes)?;
+        let mut journal = Journal::new(false, 1);
+        journal.root = Some(state.clone());
+        journal.begin(Action::Move, &source, Some(&target));
+        drop(
+            journal
+                .ready_to_publish(
+                    &gtk::glib::uuid_string_random(),
+                    &File::open(base)?,
+                    &source.metadata()?,
+                    &File::open(&output)?,
+                    &File::open(&target)?,
+                )?
+                .unwrap(),
+        );
+        let record = load_at(&state)?.pop().unwrap();
+        assert!(record.check_move()?);
+        assert!(record.compare_move(|| false)?);
+        let mut different = bytes.clone();
+        *different.last_mut().unwrap() = 1;
+        fs::write(&target, &different)?;
+        assert!(!record.compare_move(|| false)?);
+        fs::write(&target, &bytes)?;
+        let mut checks = 0;
+        assert_eq!(
+            record
+                .compare_move(|| {
+                    checks += 1;
+                    checks == 3
+                })
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::Interrupted
+        );
+        // Change only an already-compared byte and force a distinct mtime.
+        // Comparing the remaining blocks alone would report equality.
+        let mut tick = 0;
+        assert!(
+            record
+                .compare_move(|| {
+                    tick += 1;
+                    if tick == 3 {
+                        use std::os::unix::fs::FileExt;
+                        let file = File::options().write(true).open(&target).unwrap();
+                        file.write_all_at(&[7], 0).unwrap();
+                        file.set_modified(UNIX_EPOCH).unwrap();
+                    }
+                    false
+                })
+                .is_err()
+        );
+        assert_eq!(fs::read(&source)?, bytes);
+        assert_eq!(fs::read(&target)?[0], 7);
+        fs::rename(&target, base.join("parked"))?;
+        fs::write(&target, &bytes)?;
+        assert!(record.compare_move(|| false).is_err());
+        assert!(record.keep_both().is_err());
+        assert_eq!(load_at(&state)?.len(), 1);
+        assert_eq!(fs::read(source)?, bytes);
+        assert_eq!(fs::read(target)?, bytes);
+        Ok(())
+    }
 
     #[test]
     fn review_is_unlocked_and_only_the_displayed_revision_can_be_retired() -> io::Result<()> {

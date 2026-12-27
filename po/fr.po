@@ -1775,3 +1775,170 @@ msgstr "L’annulation peut concerner jusqu’à {count} fichiers ordinaires inc
 
 msgid "Create Symbolic Link"
 msgstr "Créer un lien symbolique"
+
+msgid "Could not save view preferences"
+msgstr "Impossible d’enregistrer les préférences d’affichage"
+
+msgid "View buttons"
+msgstr "Boutons d’affichage"
+
+msgid "New Folder"
+msgstr "Nouveau dossier"
+
+msgid "Share"
+msgstr "Partager"
+
+msgid "Up"
+msgstr "Dossier parent"
+
+msgid "Refresh"
+msgstr "Actualiser"
+
+msgid "Quick Look"
+msgstr "Aperçu rapide"
+
+msgid "Hide Sidebar"
+msgstr "Masquer la barre latérale"
+
+msgid "Narrow"
+msgstr "Étroite"
+
+msgid "Standard"
+msgstr "Standard"
+
+msgid "Wide"
+msgstr "Large"
+
+msgid "Sidebar _width"
+msgstr "_Largeur de la barre latérale"
+
+msgid "Back and Forward"
+msgstr "Précédent et suivant"
+
+msgid "Search"
+msgstr "Recherche"
+
+msgid "Arrange buttons from left to right with Alt+↑ and Alt+↓."
+msgstr "Utilisez Alt+↑ et Alt+↓ pour ordonner les boutons de gauche à droite."
+
+#, rust-format
+msgid "Move {title} left"
+msgstr "Déplacer « {title} » vers la gauche"
+
+#, rust-format
+msgid "Move {title} right"
+msgstr "Déplacer « {title} » vers la droite"
+
+msgid "Customize Sidebar"
+msgstr "Personnaliser la barre latérale"
+
+msgid "Customize Toolbar"
+msgstr "Personnaliser la barre d’outils"
+
+msgid "Could not save changes. Please try again."
+msgstr "Impossible d’enregistrer les modifications. Veuillez réessayer."
+
+msgid "Icon Layout"
+msgstr "Disposition des icônes"
+
+msgid "Spacious"
+msgstr "Aéré"
+
+msgid "1 line"
+msgstr "1 ligne"
+
+msgid "2 lines"
+msgstr "2 lignes"
+
+msgid "3 lines"
+msgstr "3 lignes"
+
+msgid "Icon _size"
+msgstr "_Taille des icônes"
+
+msgid "_Grid spacing"
+msgstr "_Espacement de la grille"
+
+msgid "Filename _lines"
+msgstr "_Lignes du nom de fichier"
+
+msgid "Applies to icon view in every window."
+msgstr "S’applique à la vue en icônes de toutes les fenêtres."
+
+msgid "Could not save the icon layout. Check your configuration folder and try again."
+msgstr "Impossible d’enregistrer la disposition des icônes. Vérifiez votre dossier de configuration et réessayez."
+
+msgid "Compare file contents"
+msgstr "Comparer le contenu des fichiers"
+
+msgid "Both locations match. Both files have identical contents."
+msgstr "Les deux emplacements correspondent à l’enregistrement. Les fichiers ont le même contenu."
+
+msgid "Both locations match. File contents differ. Inspect both copies."
+msgstr "Les deux emplacements correspondent à l’enregistrement. Le contenu des fichiers diffère. Vérifiez les deux copies."
+
+msgid "File Operations (Ctrl+J)"
+msgstr "Opérations sur les fichiers (Ctrl+J)"
+
+msgid "File Operations (Ctrl+J) · Review interrupted operations"
+msgstr "Opérations sur les fichiers (Ctrl+J) · Examiner les opérations interrompues"
+
+msgid "Interrupted local operations"
+msgstr "Opérations locales interrompues"
+
+msgid "Check the paths before trying again. Dismissing a record leaves your files unchanged."
+msgstr "Vérifiez les chemins avant de réessayer. Ignorer une entrée ne modifie pas vos fichiers."
+
+msgid "Dismiss record"
+msgstr "Ignorer cette entrée"
+
+msgid "No later paths were recorded."
+msgstr "Aucun autre chemin enregistré."
+
+msgid "Later paths recorded · {count} of {remaining}"
+msgstr "Chemins suivants enregistrés · {count} sur {remaining}"
+
+msgid "Queue snapshot only. Check each path before trying again."
+msgstr "Aperçu de la file d’attente au moment de l’interruption. Vérifiez chaque chemin avant de réessayer."
+
+msgid "Start a new copy of this item from the beginning. Existing files won't be overwritten. This record stays until you dismiss it."
+msgstr "Relancez la copie de cet élément depuis le début. Les fichiers existants ne seront pas écrasés. Cette entrée sera conservée jusqu’à ce que vous l’ignoriez."
+
+msgid "Restart copy from beginning"
+msgstr "Reprendre la copie depuis le début"
+
+msgid "New copy queued."
+msgstr "Nouvelle copie en attente."
+
+msgid "Could not restart the copy."
+msgstr "Impossible de relancer la copie."
+
+msgid "Current item result unknown"
+msgstr "Résultat de l’élément actuel inconnu"
+
+msgid "Current item completed"
+msgstr "Traitement de l’élément actuel terminé"
+
+msgid "Current item failed or was interrupted. Check for partial changes."
+msgstr "Le traitement de l’élément actuel a échoué ou a été interrompu. Vérifiez les modifications partielles."
+
+msgid "Earlier items · {completed} completed · {failed} failed or skipped"
+msgstr "Éléments précédents · {completed} terminés · {failed} en échec ou ignorés"
+
+msgid "Requested destination"
+msgstr "Destination demandée"
+
+msgid "Items in job"
+msgstr "Éléments de la tâche"
+
+msgid "Remaining after this item"
+msgstr "Éléments restants après celui-ci"
+
+msgid "Keep interruption records"
+msgstr "Conserver les traces des interruptions"
+
+msgid "Save the current local item and up to 32 following paths for review after a crash. This adds writes to each job. Turning this off leaves existing records available."
+msgstr "Enregistrer l’élément local actuel et jusqu’à 32 chemins suivants pour les vérifier après un arrêt inattendu. Cela ajoute des écritures à chaque tâche. Les entrées existantes sont conservées si vous désactivez cette option."
+
+msgid "Could not save the recovery preference."
+msgstr "Impossible d’enregistrer le paramètre de récupération."

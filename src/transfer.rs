@@ -680,6 +680,12 @@ impl Stage {
         self.cleanup = Cleanup::Retain;
     }
 
+    // A pinned directory can outlive its name. A resumed download must
+    // still belong to the staging folder identified by its checkpoint.
+    pub(super) fn verify_location(&self) -> io::Result<()> {
+        verify_name(&self.path, &self.directory)
+    }
+
     pub(super) fn remove_if_empty(&mut self) {
         self.cleanup = Cleanup::EmptyOnly;
     }
@@ -719,9 +725,7 @@ impl Drop for Stage {
         if matches!(self.cleanup, Cleanup::Retain) {
             return;
         }
-        if let (Ok(named), Ok(open)) = (fs::symlink_metadata(&self.path), self.directory.metadata())
-            && same_file(&named, &open)
-        {
+        if self.verify_location().is_ok() {
             // Only the manifest or a checkpoint can identify owned files.
             // An unrecognized child must keep this directory alive.
             let _ = fs::remove_dir(&self.path);

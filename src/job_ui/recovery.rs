@@ -9,7 +9,7 @@ use std::{
 use gtk::{gio, glib, prelude::*};
 
 use crate::{
-    i18n::tr,
+    i18n::{mark, tr},
     jobs::Jobs,
     local_recovery::{self, Outcome, Review},
 };
@@ -34,20 +34,21 @@ thread_local! {
 }
 
 const NORMAL_ICON: &str = "document-open-recent-symbolic";
-const NORMAL_TITLE: &str = "File Operations (Ctrl+J)";
+const NORMAL_TITLE: &str = mark("File Operations (Ctrl+J)");
 
 // Keep the compact toolbar width stable when a review becomes available.
 fn indicate_review(button: &gtk::MenuButton, available: bool) {
     let (icon, title) = if available {
         (
             "dialog-warning-symbolic",
-            "File Operations (Ctrl+J) · Review interrupted operations",
+            mark("File Operations (Ctrl+J) · Review interrupted operations"),
         )
     } else {
         (NORMAL_ICON, NORMAL_TITLE)
     };
-    button.set_tooltip_text(Some(title));
-    crate::accessibility::set_label(button.upcast_ref(), title);
+    let title = tr(title);
+    button.set_tooltip_text(Some(&title));
+    crate::accessibility::set_label(button.upcast_ref(), &title);
     if button.has_property("child") {
         button.set_property("child", crate::finder_icons::image(icon, 19));
     } else {
@@ -56,7 +57,7 @@ fn indicate_review(button: &gtk::MenuButton, available: bool) {
 }
 
 pub(super) fn button() -> gtk::MenuButton {
-    let button = crate::icon_menu(NORMAL_TITLE, NORMAL_ICON, NORMAL_ICON);
+    let button = crate::icon_menu(&tr(NORMAL_TITLE), NORMAL_ICON, NORMAL_ICON);
     BUTTONS.with_borrow_mut(|buttons| {
         buttons.retain(|weak| weak.upgrade().is_some());
         buttons.push(button.downgrade());
@@ -192,6 +193,12 @@ fn label(text: &str) -> gtk::Label {
     message().label(text).build()
 }
 
+fn review_button(title: &str) -> gtk::Button {
+    let button = gtk::Button::new();
+    super::set_action_label(&button, title);
+    button
+}
+
 fn result_status() -> gtk::Label {
     message()
         .accessible_role(gtk::AccessibleRole::Status)
@@ -206,12 +213,12 @@ fn render(panel: &gtk::Box, queue: &Queue, error: Option<&str>) {
         if records.is_empty() {
             return;
         }
-        let heading = label("Interrupted local operations");
+        let heading = label(&tr("Interrupted local operations"));
         heading.add_css_class("heading");
         panel.append(&heading);
-        panel.append(&label(
+        panel.append(&label(&tr(
             "Check the paths before trying again. Dismissing a record leaves your files unchanged.",
-        ));
+        )));
         for record in records {
             let name = record
                 .source
@@ -241,7 +248,7 @@ fn render(panel: &gtk::Box, queue: &Queue, error: Option<&str>) {
             }
             add_move_review(&body, record);
             add_queue_review(&body, record);
-            let dismiss = gtk::Button::with_label("Dismiss record");
+            let dismiss = review_button(&tr("Dismiss record"));
             crate::accessibility::action_context(&dismiss, &title, &text);
             let record = Arc::downgrade(record);
             dismiss.connect_clicked(move |_| {
@@ -266,11 +273,13 @@ fn add_queue_review(body: &gtk::Box, record: &Arc<Review>) {
         return;
     }
     if record.pending.is_empty() {
-        body.append(&label("No later paths were recorded."));
+        body.append(&label(&tr("No later paths were recorded.")));
         return;
     }
     let count = record.pending.len();
-    let heading = format!("Later paths recorded · {count} of {remaining}");
+    let heading = tr("Later paths recorded · {count} of {remaining}")
+        .replace("{count}", &count.to_string())
+        .replace("{remaining}", &remaining.to_string());
     let expander = gtk::Expander::new(Some(&heading));
     // Keep the compact review cheap and construct long labels only on demand.
     let record = Arc::downgrade(record);
@@ -290,7 +299,7 @@ fn add_queue_review(body: &gtk::Box, record: &Arc<Review>) {
 
 fn queue_details(record: &Review) -> String {
     use std::fmt::Write;
-    let mut text = String::from("Queue snapshot only. Check each path before trying again.");
+    let mut text = tr("Queue snapshot only. Check each path before trying again.").to_string();
     for (index, item) in record.pending.iter().enumerate() {
         let position = record.completed + record.failed + 2 + index;
         let _ = write!(text, "\n{position}. {:?}", item.source);
@@ -320,16 +329,20 @@ fn add_move_review(body: &gtk::Box, record: &Arc<Review>) {
     };
     let explanation = label(&explanation);
     body.append(&explanation);
-    let check = gtk::Button::with_label(&tr("Check locations"));
+    let check = review_button(&tr("Check locations"));
     let status = result_status();
-    let keep = gtk::Button::with_label(&tr("Keep Both"));
+    let keep = review_button(&tr("Keep Both"));
+    let compare = review_button(&tr("Compare file contents"));
     crate::accessibility::action_context(&check, &explanation, &status);
+    crate::accessibility::action_context(&compare, &explanation, &status);
     crate::accessibility::action_context(&keep, &explanation, &status);
     keep.set_visible(false);
+    compare.set_visible(false);
     body.append(&check);
     body.append(&status);
+    body.append(&compare);
     body.append(&keep);
-    let later = gtk::Button::with_label(&tr("Decide Later"));
+    let later = review_button(&tr("Decide Later"));
     later.connect_clicked(|button| {
         if let Some(panel) = button
             .ancestor(gtk::Popover::static_type())
@@ -347,17 +360,19 @@ fn add_move_review(body: &gtk::Box, record: &Arc<Review>) {
     });
     let weak = Arc::downgrade(record);
     let cleaning = item.cleaning;
+    connect_comparison(&compare, &check, &status, &keep, record, cleaning);
     check.connect_clicked(move |button| {
         let Some(record) = weak.upgrade() else { return };
         button.set_sensitive(false);
         keep.set_visible(false);
+        compare.set_visible(false);
         status.set_text("");
+        let compare = compare.clone();
         let (button, status, keep) = (button.clone(), status.clone(), keep.clone());
         glib::spawn_future_local(async move {
-            let matched = matches!(
-                gio::spawn_blocking(move || record.check_move()).await,
-                Ok(Ok(()))
-            );
+            let result = gio::spawn_blocking(move || record.check_move()).await;
+            let matched = matches!(result, Ok(Ok(_)));
+            compare.set_visible(matches!(result, Ok(Ok(true))));
             let message = if matched {
                 tr("Both locations match. Contents were not verified. Inspect both copies manually.")
             } else {
@@ -370,12 +385,74 @@ fn add_move_review(body: &gtk::Box, record: &Arc<Review>) {
     });
 }
 
+fn connect_comparison(
+    compare: &gtk::Button,
+    check: &gtk::Button,
+    status: &gtk::Label,
+    keep: &gtk::Button,
+    record: &Arc<Review>,
+    cleaning: bool,
+) {
+    // This action never runs during panel construction or a location check.
+    // Stop reading as soon as the review is closed or collapsed.
+    let active = Rc::new(RefCell::new(None::<gio::Cancellable>));
+    let running = active.clone();
+    compare.connect_unmap(move |_| {
+        if let Some(cancel) = running.borrow().as_ref() {
+            cancel.cancel();
+        }
+    });
+    let weak = Arc::downgrade(record);
+    let check = check.downgrade();
+    let (keep, status) = (keep.clone(), status.clone());
+    compare.connect_clicked(move |button| {
+        if let Some(cancel) = active.borrow().as_ref() {
+            cancel.cancel();
+            return;
+        }
+        let (Some(record), Some(check)) = (weak.upgrade(), check.upgrade()) else {
+            return;
+        };
+        let cancel = gio::Cancellable::new();
+        active.replace(Some(cancel.clone()));
+        let active = active.clone();
+        check.set_sensitive(false);
+        keep.set_visible(false);
+        status.set_text("");
+        super::set_action_label(button, &tr("Cancel"));
+        let (button, status, keep) = (button.clone(), status.clone(), keep.clone());
+        glib::spawn_future_local(async move {
+            let token = cancel.clone();
+            let result =
+                gio::spawn_blocking(move || record.compare_move(|| token.is_cancelled())).await;
+            active.take();
+            super::set_action_label(&button, &tr("Compare file contents"));
+            check.set_sensitive(true);
+            if cancel.is_cancelled() {
+                button.set_visible(false);
+                return;
+            }
+            let message = match result {
+                Ok(Ok(true)) => tr("Both locations match. Both files have identical contents."),
+                Ok(Ok(false)) => {
+                    tr("Both locations match. File contents differ. Inspect both copies.")
+                }
+                _ => tr("A location changed or is unavailable. Nothing was removed."),
+            };
+            status.set_text(&message);
+            let matched = matches!(result, Ok(Ok(_)));
+            button.set_visible(matched);
+            keep.set_visible(matched && !cleaning);
+        });
+    });
+}
+
 fn add_restart(body: &gtk::Box, queue: &Queue, record: &Arc<Review>) {
-    let explanation = label(
+    let explanation = label(&tr(
         "Start a new copy of this item from the beginning. Existing files won't be overwritten. This record stays until you dismiss it.",
-    );
+    ));
     body.append(&explanation);
-    let restart = gtk::Button::with_label("Restart copy from beginning");
+    let restart = review_button(&tr("Restart copy from beginning"));
     body.append(&restart);
     let status = result_status();
     crate::accessibility::action_context(&restart, &explanation, &status);
@@ -396,9 +473,11 @@ fn add_restart(body: &gtk::Box, queue: &Queue, record: &Arc<Review>) {
                     super::track(&app, &queue.jobs, &queue.holding);
                 }
                 button.set_sensitive(false);
-                status.set_text("New copy queued.");
+                status.set_text(&tr("New copy queued."));
             }
-            Err(error) => status.set_text(&format!("Could not restart the copy. {error}")),
+            Err(error) => {
+                status.set_text(&format!("{} {error}", tr("Could not restart the copy.")))
+            }
         }
         status.set_visible(true);
     });
@@ -414,28 +493,33 @@ fn details(
     failed: usize,
     total: usize,
 ) -> String {
-    let target = target.map_or_else(|| "Trash".to_owned(), |path| format!("{path:?}"));
+    let target = target.map_or_else(|| tr("Trash").to_string(), |path| format!("{path:?}"));
     let status = match outcome {
-        Outcome::Unknown => "Current item result unknown",
-        Outcome::Completed => "Current item completed",
+        Outcome::Unknown => tr("Current item result unknown"),
+        Outcome::Completed => tr("Current item completed"),
         Outcome::FailedOrInterrupted => {
-            "Current item failed or was interrupted. Check for partial changes."
+            tr("Current item failed or was interrupted. Check for partial changes.")
         }
     };
     let later = total - completed - failed - 1;
+    let history = tr("Earlier items · {completed} completed · {failed} failed or skipped")
+        .replace("{completed}", &completed.to_string())
+        .replace("{failed}", &failed.to_string());
     format!(
-        "{status}\nSource  {source:?}\nRequested destination  {target}\n\
-         Items in job  {total}\nEarlier items · {completed} completed · {failed} failed or skipped\n\
-         Remaining after this item  {later}"
+        "{status}\n{}  {source:?}\n{}  {target}\n{}  {total}\n{history}\n{}  {later}",
+        tr("Source"),
+        tr("Requested destination"),
+        tr("Items in job"),
+        tr("Remaining after this item")
     )
 }
 
 pub(super) fn preference() -> gtk::Box {
     let row = gtk::Box::new(gtk::Orientation::Vertical, 4);
-    let toggle = gtk::CheckButton::with_label("Keep interruption records");
-    toggle.set_tooltip_text(Some("Save the current local item and up to 32 following paths for review after a crash. This adds writes to each job. Turning this off leaves existing records available."));
+    let toggle = gtk::CheckButton::with_label(&tr("Keep interruption records"));
+    toggle.set_tooltip_text(Some(&tr("Save the current local item and up to 32 following paths for review after a crash. This adds writes to each job. Turning this off leaves existing records available.")));
     toggle.set_sensitive(false);
-    let warning = label("Could not save the recovery preference.");
+    let warning = label(&tr("Could not save the recovery preference."));
     warning.set_visible(false);
     row.append(&toggle);
     row.append(&warning);
@@ -488,6 +572,106 @@ pub(super) fn preference() -> gtk::Box {
 mod tests {
     use super::*;
     use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+    #[test]
+    #[ignore = "requires a private GTK display and D-Bus"]
+    fn explicit_move_comparison_does_not_resolve_the_review() {
+        use crate::{
+            local_recovery::{Action, Journal},
+            tests::{find, in_private_trash_session, wait_for},
+        };
+        use std::fs::{self, File};
+        in_private_trash_session(
+            "job_ui::recovery::tests::explicit_move_comparison_does_not_resolve_the_review",
+            |home| {
+                gtk::init().unwrap();
+                let source = home.join("file");
+                let folder = home.join("destination");
+                let target = folder.join("file");
+                fs::create_dir(&folder).unwrap();
+                fs::write(&source, b"one").unwrap();
+                fs::write(&target, b"two").unwrap();
+                let mut journal = Journal::new(true, 1);
+                journal.begin(Action::Move, &source, Some(&target));
+                drop(
+                    journal
+                        .ready_to_publish(
+                            &glib::uuid_string_random(),
+                            &File::open(home).unwrap(),
+                            &source.metadata().unwrap(),
+                            &File::open(&folder).unwrap(),
+                            &File::open(&target).unwrap(),
+                        )
+                        .unwrap()
+                        .unwrap(),
+                );
+                let record = Arc::new(local_recovery::load().unwrap().pop().unwrap());
+                let body = gtk::Box::new(gtk::Orientation::Vertical, 4);
+                add_move_review(&body, &record);
+                let window = gtk::Window::builder().child(&body).build();
+                window.present();
+                let action = |label: &str| {
+                    find(body.upcast_ref(), &|b: &gtk::Button| {
+                        b.label().as_deref() == Some(label)
+                    })
+                    .unwrap()
+                };
+                let check = action("Check locations");
+                let compare = action("Compare file contents");
+                let keep = action("Keep Both");
+                assert!(!compare.is_visible());
+                check.emit_clicked();
+                wait_for(|| compare.is_mapped());
+                for expected in ["File contents differ", "identical contents"] {
+                    compare.emit_clicked();
+                    assert!(!check.is_sensitive() && !keep.is_visible());
+                    wait_for(|| check.is_sensitive());
+                    assert!(
+                        find(body.upcast_ref(), &|l: &gtk::Label| l
+                            .text()
+                            .contains(expected))
+                        .is_some()
+                    );
+                    assert!(keep.is_visible() && local_recovery::available());
+                    assert_eq!(fs::read(&source).unwrap(), b"one");
+                    fs::write(&target, b"one").unwrap();
+                }
+                compare.emit_clicked();
+                compare.emit_clicked();
+                wait_for(|| check.is_sensitive());
+                assert!(!keep.is_visible() && local_recovery::available());
+                assert_eq!(fs::read(&source).unwrap(), b"one");
+                assert_eq!(fs::read(target).unwrap(), b"one");
+                window.close();
+            },
+        );
+    }
+
+    #[test]
+    fn translated_reviews_keep_literal_paths_separate_from_counts() {
+        for (language, destination) in [
+            ("de", "Angefordertes Ziel"),
+            ("es", "Destino solicitado"),
+            ("fr", "Destination demandée"),
+            ("ml", "ആവശ്യപ്പെട്ട ലക്ഷ്യസ്ഥാനം"),
+        ] {
+            crate::i18n::tests::with_catalog(language, || {
+                let message = details(
+                    Path::new("/a/{completed}"),
+                    Some(Path::new("/b/{failed}")),
+                    Outcome::Unknown,
+                    12,
+                    3,
+                    20,
+                );
+                assert!(message.contains(&format!(r#"{destination}  "/b/{{failed}}""#)));
+                assert!(message.contains(r#""/a/{completed}""#));
+                let history = message.lines().nth(4).unwrap();
+                assert!(history.contains("12") && history.contains('3') && !history.contains('{'));
+                assert_ne!(tr(NORMAL_TITLE), NORMAL_TITLE);
+            });
+        }
+    }
 
     #[test]
     fn paths_are_quoted_without_losing_bytes_or_injecting_lines() {

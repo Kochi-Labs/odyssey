@@ -1775,3 +1775,170 @@ msgstr "മാറ്റമില്ലാത്ത {count} സാധാരണ �
 
 msgid "Create Symbolic Link"
 msgstr "സിംബോളിക് ലിങ്ക് സൃഷ്ടിക്കുക"
+
+msgid "Could not save view preferences"
+msgstr "കാഴ്ചാ ക്രമീകരണങ്ങൾ സംരക്ഷിക്കാനായില്ല"
+
+msgid "View buttons"
+msgstr "കാഴ്ചാ ബട്ടണുകൾ"
+
+msgid "New Folder"
+msgstr "പുതിയ ഫോൾഡർ"
+
+msgid "Share"
+msgstr "പങ്കിടുക"
+
+msgid "Up"
+msgstr "മുകളിലെ ഫോൾഡർ"
+
+msgid "Refresh"
+msgstr "പുതുക്കുക"
+
+msgid "Quick Look"
+msgstr "ദ്രുത കാഴ്ച"
+
+msgid "Hide Sidebar"
+msgstr "സൈഡ്‌ബാർ മറയ്ക്കുക"
+
+msgid "Narrow"
+msgstr "ഇടുങ്ങിയത്"
+
+msgid "Standard"
+msgstr "സാധാരണ"
+
+msgid "Wide"
+msgstr "വീതിയുള്ളത്"
+
+msgid "Sidebar _width"
+msgstr "സൈഡ്‌ബാറിന്റെ _വീതി"
+
+msgid "Back and Forward"
+msgstr "പിന്നോട്ടും മുന്നോട്ടും"
+
+msgid "Search"
+msgstr "തിരയുക"
+
+msgid "Arrange buttons from left to right with Alt+↑ and Alt+↓."
+msgstr "ബട്ടണുകൾ ഇടത്തുനിന്ന് വലത്തേക്ക് ക്രമീകരിക്കാൻ Alt+↑ ഉം Alt+↓ ഉം ഉപയോഗിക്കുക."
+
+#, rust-format
+msgid "Move {title} left"
+msgstr "«{title}» ഇടത്തേക്ക് നീക്കുക"
+
+#, rust-format
+msgid "Move {title} right"
+msgstr "«{title}» വലത്തേക്ക് നീക്കുക"
+
+msgid "Customize Sidebar"
+msgstr "സൈഡ്‌ബാർ ഇഷ്ടാനുസൃതമാക്കുക"
+
+msgid "Customize Toolbar"
+msgstr "ടൂൾബാർ ഇഷ്ടാനുസൃതമാക്കുക"
+
+msgid "Could not save changes. Please try again."
+msgstr "മാറ്റങ്ങൾ സംരക്ഷിക്കാനായില്ല. വീണ്ടും ശ്രമിക്കുക."
+
+msgid "Icon Layout"
+msgstr "ഐക്കണുകളുടെ ക്രമീകരണം"
+
+msgid "Spacious"
+msgstr "കൂടുതൽ അകലം"
+
+msgid "1 line"
+msgstr "1 വരി"
+
+msgid "2 lines"
+msgstr "2 വരികൾ"
+
+msgid "3 lines"
+msgstr "3 വരികൾ"
+
+msgid "Icon _size"
+msgstr "ഐക്കണിന്റെ _വലുപ്പം"
+
+msgid "_Grid spacing"
+msgstr "_ഗ്രിഡിലെ അകലം"
+
+msgid "Filename _lines"
+msgstr "ഫയലിന്റെ പേരിനുള്ള _വരികൾ"
+
+msgid "Applies to icon view in every window."
+msgstr "എല്ലാ വിൻഡോകളിലെയും ഐക്കൺ കാഴ്ചയിൽ ഇത് ബാധകമാണ്."
+
+msgid "Could not save the icon layout. Check your configuration folder and try again."
+msgstr "ഐക്കണുകളുടെ ക്രമീകരണം സംരക്ഷിക്കാനായില്ല. ക്രമീകരണ ഫോൾഡർ പരിശോധിച്ച് വീണ്ടും ശ്രമിക്കുക."
+
+msgid "Compare file contents"
+msgstr "ഫയലുകളുടെ ഉള്ളടക്കം താരതമ്യം ചെയ്യുക"
+
+msgid "Both locations match. Both files have identical contents."
+msgstr "രണ്ട് സ്ഥാനങ്ങളും രേഖയുമായി പൊരുത്തപ്പെടുന്നു. രണ്ടു ഫയലുകളിലെയും ഉള്ളടക്കം ഒരുപോലെയാണ്."
+
+msgid "Both locations match. File contents differ. Inspect both copies."
+msgstr "രണ്ട് സ്ഥാനങ്ങളും രേഖയുമായി പൊരുത്തപ്പെടുന്നു. ഫയലുകളുടെ ഉള്ളടക്കം വ്യത്യസ്തമാണ്. രണ്ട് പകർപ്പുകളും പരിശോധിക്കുക."
+
+msgid "File Operations (Ctrl+J)"
+msgstr "ഫയൽ പ്രവർത്തനങ്ങൾ (Ctrl+J)"
+
+msgid "File Operations (Ctrl+J) · Review interrupted operations"
+msgstr "ഫയൽ പ്രവർത്തനങ്ങൾ (Ctrl+J) · തടസ്സപ്പെട്ട പ്രവർത്തനങ്ങൾ പരിശോധിക്കുക"
+
+msgid "Interrupted local operations"
+msgstr "തടസ്സപ്പെട്ട പ്രാദേശിക പ്രവർത്തനങ്ങൾ"
+
+msgid "Check the paths before trying again. Dismissing a record leaves your files unchanged."
+msgstr "വീണ്ടും ശ്രമിക്കുന്നതിന് മുമ്പ് പാതകൾ പരിശോധിക്കുക. രേഖ ഒഴിവാക്കിയാലും ഫയലുകൾ മാറില്ല."
+
+msgid "Dismiss record"
+msgstr "രേഖ ഒഴിവാക്കുക"
+
+msgid "No later paths were recorded."
+msgstr "തുടർന്നുള്ള പാതകളൊന്നും രേഖപ്പെടുത്തിയിട്ടില്ല."
+
+msgid "Later paths recorded · {count} of {remaining}"
+msgstr "രേഖപ്പെടുത്തിയ തുടർപാതകൾ · {remaining} എണ്ണത്തിൽ {count}"
+
+msgid "Queue snapshot only. Check each path before trying again."
+msgstr "തടസ്സം നേരിട്ടപ്പോഴുള്ള ക്യൂവിന്റെ വിവരങ്ങൾ മാത്രം. വീണ്ടും ശ്രമിക്കുന്നതിന് മുമ്പ് ഓരോ പാതയും പരിശോധിക്കുക."
+
+msgid "Start a new copy of this item from the beginning. Existing files won't be overwritten. This record stays until you dismiss it."
+msgstr "ഈ ഇനം ആദ്യം മുതൽ വീണ്ടും പകർത്തുക. നിലവിലുള്ള ഫയലുകൾക്ക് മുകളിൽ എഴുതില്ല. നിങ്ങൾ ഒഴിവാക്കുന്നതുവരെ ഈ രേഖ നിലനിൽക്കും."
+
+msgid "Restart copy from beginning"
+msgstr "പകർത്തൽ ആദ്യം മുതൽ തുടങ്ങുക"
+
+msgid "New copy queued."
+msgstr "പുതിയ പകർത്തൽ ക്യൂവിൽ ചേർത്തു."
+
+msgid "Could not restart the copy."
+msgstr "പകർത്തൽ വീണ്ടും തുടങ്ങാനായില്ല."
+
+msgid "Current item result unknown"
+msgstr "നിലവിലെ ഇനത്തിന്റെ ഫലം അറിയില്ല"
+
+msgid "Current item completed"
+msgstr "നിലവിലെ ഇനത്തിന്റെ പ്രവർത്തനം പൂർത്തിയായി"
+
+msgid "Current item failed or was interrupted. Check for partial changes."
+msgstr "നിലവിലെ ഇനത്തിന്റെ പ്രവർത്തനം പരാജയപ്പെട്ടു അല്ലെങ്കിൽ തടസ്സപ്പെട്ടു. ഭാഗികമായ മാറ്റങ്ങൾ ഉണ്ടോയെന്ന് പരിശോധിക്കുക."
+
+msgid "Earlier items · {completed} completed · {failed} failed or skipped"
+msgstr "മുൻ ഇനങ്ങൾ · {completed} പൂർത്തിയായി · {failed} പരാജയപ്പെട്ടു അല്ലെങ്കിൽ ഒഴിവാക്കി"
+
+msgid "Requested destination"
+msgstr "ആവശ്യപ്പെട്ട ലക്ഷ്യസ്ഥാനം"
+
+msgid "Items in job"
+msgstr "ജോലിയിലെ ഇനങ്ങൾ"
+
+msgid "Remaining after this item"
+msgstr "ഈ ഇനത്തിനു ശേഷം ശേഷിക്കുന്നവ"
+
+msgid "Keep interruption records"
+msgstr "തടസ്സങ്ങളുടെ രേഖകൾ സൂക്ഷിക്കുക"
+
+msgid "Save the current local item and up to 32 following paths for review after a crash. This adds writes to each job. Turning this off leaves existing records available."
+msgstr "പ്രോഗ്രാം അപ്രതീക്ഷിതമായി നിലച്ചാൽ പരിശോധിക്കാനായി നിലവിലെ പ്രാദേശിക ഇനവും തുടർന്നുള്ള 32 പാതകൾ വരെയും സൂക്ഷിക്കുക. ഇത് ഓരോ ജോലിയിലും അധികമായി ഡാറ്റ എഴുതും. ഈ ക്രമീകരണം ഓഫാക്കിയാലും നിലവിലെ രേഖകൾ ലഭ്യമാകും."
+
+msgid "Could not save the recovery preference."
+msgstr "വീണ്ടെടുക്കൽ ക്രമീകരണം സൂക്ഷിക്കാനായില്ല."

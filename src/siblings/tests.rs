@@ -260,9 +260,14 @@ fn generated_names_are_reviewed_before_queueing() {
                             .contains("Undo can cover"))
                         .is_none()
                     );
-                    let buffer = find(dialog.upcast_ref(), &|_: &gtk::TextView| true)
-                        .unwrap()
-                        .buffer();
+                    let names = find(dialog.upcast_ref(), &|_: &gtk::TextView| true).unwrap();
+                    assert!(!names.accepts_tab());
+                    let scroll = names
+                        .parent()
+                        .and_downcast::<gtk::ScrolledWindow>()
+                        .unwrap();
+                    assert!(scroll.min_content_width() <= 300);
+                    let buffer = names.buffer();
                     let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false);
                     assert!(text.contains(output));
                     assert!(fs::symlink_metadata(home.join(output)).is_err());

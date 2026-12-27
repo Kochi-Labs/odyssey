@@ -8,29 +8,31 @@ use crate::{
     i18n::{mark, tr},
     job_ui,
     jobs::Jobs,
+    style::dialog as review,
     transfer::siblings::{Kind, Plan},
 };
 
 async fn confirm(window: &gtk::Window, title: &str, plan: &Plan) -> bool {
     let dialog = gtk::Dialog::builder()
         .title(title)
+        .default_width(window.width().clamp(300, 432))
         .modal(true)
         .transient_for(window)
         .destroy_with_parent(true)
         .build();
-    dialog.add_button(&tr("Cancel"), gtk::ResponseType::Cancel);
-    dialog.add_button(title, gtk::ResponseType::Accept);
+    review::button(&dialog, &tr("Cancel"), gtk::ResponseType::Cancel);
+    review::button(&dialog, title, gtk::ResponseType::Accept);
     let body = dialog.content_area();
     body.set_spacing(10);
     for margin in ["margin-top", "margin-bottom", "margin-start", "margin-end"] {
         body.set_property(margin, 16);
     }
+    let description = tr("Review the new names in this folder. Existing items will be skipped.");
     body.append(
         &gtk::Label::builder()
-            .label(tr(
-                "Review the new names in this folder. Existing items will be skipped.",
-            ))
+            .label(description.as_str())
             .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
             .xalign(0.)
             .build(),
     );
@@ -40,6 +42,7 @@ async fn confirm(window: &gtk::Window, title: &str, plan: &Plan) -> bool {
         let warning = gtk::Label::builder()
             .label(message)
             .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
             .xalign(0.)
             .build();
         warning.add_css_class("warning");
@@ -47,15 +50,17 @@ async fn confirm(window: &gtk::Window, title: &str, plan: &Plan) -> bool {
     }
     let names = gtk::TextView::builder()
         .editable(false)
+        .accepts_tab(false)
         .monospace(true)
         .wrap_mode(gtk::WrapMode::WordChar)
         .build();
+    crate::accessibility::set_label(names.upcast_ref(), &description);
     names.buffer().set_text(&plan.text);
     body.append(
         &gtk::ScrolledWindow::builder()
-            .min_content_width(400)
+            .hscrollbar_policy(gtk::PolicyType::Never)
             .min_content_height(96)
-            .max_content_height(320)
+            .max_content_height((window.height() - 220).clamp(96, 320))
             .propagate_natural_height(true)
             .vexpand(true)
             .child(&names)

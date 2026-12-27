@@ -115,10 +115,13 @@ impl Journal {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let mut guard = self.lock.lock().unwrap();
-        if guard.as_ref().is_some_and(|r| !owns(&r.handle, &self.path)) {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        let handle = file.persist(&self.path)?;
+        // A fresh job (including the next item after a discard) owns no
+        // checkpoint. Never displace an unrelated entry at that name.
+        let handle = match guard.as_ref() {
+            None => file.persist_noclobber(&self.path)?,
+            Some(record) if owns(&record.handle, &self.path) => file.persist(&self.path)?,
+            Some(_) => return Err(io::ErrorKind::InvalidData.into()),
+        };
         *guard = Some(Record { handle, partial });
         Ok(())
     }
@@ -283,6 +286,7 @@ fn download_records_require_a_safe_stage_name_and_local_target() {
         valid.replace("file:///tmp/b", "sftp://host/b"),
         valid.replace("download-v1 ", "download-v1 ../"),
         valid.replace(" 5 ", " -5 "),
+        valid.replace(" 5 ", " 9223372036854775808 "),
         format!("{valid}\nextra"),
     ] {
         assert!(parse(&bad).is_none());
@@ -308,6 +312,36 @@ fn upload_records_require_a_uuid_and_local_source_on_a_supported_backend() {
     ] {
         assert!(parse(&bad).is_none());
     }
+}
+
+#[test]
+fn new_checkpoint_never_replaces_an_unclaimed_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut record = Journal::new();
+    let mut other = Journal::new();
+    record.path = dir.path().join("network/checkpoint");
+    other.path.clone_from(&record.path);
+    let item = Item {
+        source: gio::File::for_path(dir.path().join("source")),
+        target: gio::File::for_uri("sftp://host/output"),
+        version: Some("a".repeat(64)),
+        reviewed_parent: None,
+        moving: false,
+        started: true,
+    };
+    let id = glib::uuid_string_random();
+    record.save_upload(&item, &id, 10).unwrap();
+    let first = fs::read(&record.path).unwrap();
+    assert_eq!(
+        other.save_upload(&item, &id, 20).unwrap_err().kind(),
+        io::ErrorKind::AlreadyExists
+    );
+    other.discard();
+    assert_eq!(fs::read(&record.path).unwrap(), first);
+    record.save_upload(&item, &id, 30).unwrap();
+    assert_eq!(record.offset(), 30);
+    record.discard();
+    assert!(!record.path.exists());
 }
 
 #[test]

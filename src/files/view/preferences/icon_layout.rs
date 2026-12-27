@@ -1,8 +1,10 @@
 //! Icon defaults are shared by all panes. Only Apply writes or changes the grid.
 use super::{config, enqueue, read_setting, write_setting};
 use crate::files::grid::{IconLayout, current_layout, set_layout};
+use crate::i18n::tr;
 use gtk::{gio, glib, prelude::*};
 use std::cell::Cell;
+use std::rc::Rc;
 
 const FILE: &str = "icon-layout";
 const MIN_SIZE: i32 = 48;
@@ -56,31 +58,31 @@ pub(crate) fn install(app: &gtk::Application, window: &gtk::ApplicationWindow) {
     window.add_action(&action);
 }
 
+// Apply only fields edited since opening, unless Reset was explicit.
+fn merge(current: IconLayout, opened: Option<IconLayout>, edited: IconLayout) -> IconLayout {
+    let Some(old) = opened else { return edited };
+    IconLayout {
+        size: if old.size != edited.size {
+            edited.size
+        } else {
+            current.size
+        },
+        spacing: if old.spacing != edited.spacing {
+            edited.spacing
+        } else {
+            current.spacing
+        },
+        lines: if old.lines != edited.lines {
+            edited.lines
+        } else {
+            current.lines
+        },
+    }
+}
+
 #[cold]
 fn show(window: &gtk::ApplicationWindow) {
-    let dialog = gtk::Dialog::builder()
-        .title("Icon Layout")
-        .default_width(400)
-        .transient_for(window)
-        .destroy_with_parent(true)
-        .modal(true)
-        .build();
-    dialog.add_button("Reset", gtk::ResponseType::Other(1));
-    dialog.add_button("Cancel", gtk::ResponseType::Cancel);
-    dialog
-        .add_button("Apply", gtk::ResponseType::Accept)
-        .add_css_class("suggested-action");
-    dialog.set_default_response(gtk::ResponseType::Accept);
-
-    let grid = gtk::Grid::builder()
-        .margin_top(18)
-        .margin_bottom(16)
-        .margin_start(18)
-        .margin_end(18)
-        .row_spacing(12)
-        .column_spacing(16)
-        .build();
-    dialog.content_area().append(&grid);
+    let (dialog, content) = super::layout_dialog(window, &tr("Icon Layout"));
     let size = gtk::Scale::with_range(
         gtk::Orientation::Horizontal,
         MIN_SIZE.into(),
@@ -107,27 +109,43 @@ fn show(window: &gtk::ApplicationWindow) {
         pixels.set_label(&format!("{value} px"));
     });
     crate::files::slider_pixels(&size, MIN_SIZE);
-    let spacing = gtk::DropDown::from_strings(&["Compact", "Standard", "Spacious"]);
-    let lines = gtk::DropDown::from_strings(&["1 line", "2 lines", "3 lines"]);
-    for (row, title, control) in [
-        (0, "Icon _size", size.upcast_ref::<gtk::Widget>()),
-        (1, "_Grid spacing", spacing.upcast_ref()),
-        (2, "Filename _lines", lines.upcast_ref()),
+    let spacing = gtk::DropDown::from_strings(&[&tr("Compact"), &tr("Standard"), &tr("Spacious")]);
+    let lines = gtk::DropDown::from_strings(&[&tr("1 line"), &tr("2 lines"), &tr("3 lines")]);
+    for (title, control, row) in [
+        (
+            tr("Icon _size"),
+            size.upcast_ref::<gtk::Widget>(),
+            slider.upcast_ref::<gtk::Widget>(),
+        ),
+        (
+            tr("_Grid spacing"),
+            spacing.upcast_ref(),
+            spacing.upcast_ref(),
+        ),
+        (
+            tr("Filename _lines"),
+            lines.upcast_ref(),
+            lines.upcast_ref(),
+        ),
     ] {
-        let label = gtk::Label::with_mnemonic(title);
+        let label = gtk::Label::with_mnemonic(&title);
         label.set_xalign(0.);
+        label.set_wrap(true);
+        label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
         label.set_mnemonic_widget(Some(control));
-        grid.attach(&label, 0, row, 1, 1);
+        let group = gtk::Box::new(gtk::Orientation::Vertical, 3);
+        group.append(&label);
+        group.append(row);
+        content.append(&group);
     }
-    grid.attach(&slider, 1, 0, 1, 1);
-    grid.attach(&spacing, 1, 1, 1, 1);
-    grid.attach(&lines, 1, 2, 1, 1);
     let message = gtk::Label::builder()
-        .label("Applies to icon view in every window.")
+        .label(tr("Applies to icon view in every window."))
+        .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
         .xalign(0.)
         .css_classes(["dim-label"])
         .build();
-    grid.attach(&message, 0, 3, 2, 1);
+    content.append(&message);
 
     // Wait for startup restoration or an earlier save from another window.
     dialog.set_sensitive(false);
@@ -146,16 +164,24 @@ fn show(window: &gtk::ApplicationWindow) {
     );
     let weak = dialog.downgrade();
     let initial = populate.clone();
+    let opened = Rc::new(Cell::new(None));
+    let starting_layout = opened.clone();
     enqueue(async move {
         if let Some(dialog) = weak.upgrade() {
-            initial(current_layout());
+            let layout = current_layout();
+            starting_layout.set(Some(layout));
+            initial(layout);
             dialog.set_sensitive(true);
         }
     });
     dialog.connect_response(move |dialog, response| match response {
-        gtk::ResponseType::Other(1) => populate(IconLayout::default()),
+        gtk::ResponseType::Other(1) => {
+            opened.set(None);
+            populate(IconLayout::default());
+        },
         gtk::ResponseType::Accept if dialog.is_sensitive() => {
-            let layout = IconLayout {
+            let before = opened.get();
+            let edited = IconLayout {
                 size: size.value() as i32,
                 spacing: spacing.selected(),
                 lines: lines.selected() as i32 + 1,
@@ -166,6 +192,7 @@ fn show(window: &gtk::ApplicationWindow) {
             let message = message.downgrade();
             enqueue(async move {
                 let _hold = hold;
+                let layout = merge(current_layout(), before, edited);
                 let saved = gio::spawn_blocking(move || {
                     write_setting(&config().join(FILE), &encode(layout))
                 }).await;
@@ -178,7 +205,7 @@ fn show(window: &gtk::ApplicationWindow) {
                     message.remove_css_class("dim-label");
                     message.add_css_class("error");
                     message.set_wrap(true);
-                    message.set_label("Could not save the icon layout. Check your configuration folder and try again.");
+                    message.set_label(&tr("Could not save the icon layout. Check your configuration folder and try again."));
                     dialog.set_sensitive(true);
                 }
             });
@@ -186,6 +213,29 @@ fn show(window: &gtk::ApplicationWindow) {
         _ => dialog.destroy(),
     });
     dialog.present();
+}
+
+#[test]
+fn saves_merge_independent_icon_edits_and_honor_explicit_reset() {
+    let initial = IconLayout::default();
+    let concurrent = IconLayout {
+        size: 48,
+        spacing: 2,
+        ..initial
+    };
+    let edited = IconLayout {
+        lines: 3,
+        ..initial
+    };
+    assert_eq!(
+        merge(concurrent, Some(initial), edited),
+        IconLayout {
+            lines: 3,
+            ..concurrent
+        }
+    );
+    assert_eq!(merge(concurrent, Some(initial), initial), concurrent);
+    assert_eq!(merge(concurrent, None, initial), initial);
 }
 
 #[test]
