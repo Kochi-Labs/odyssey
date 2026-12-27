@@ -2,6 +2,8 @@
 
 **Decision at RC.3** · Hold any overall leadership claim. The integration base is `123fe60`, which includes the published RC.3 source and its download sizes. The [stable release plan](stable-1.0.md) still owns packaging, qualification and rollout. This plan adds a stricter comparative decision and identifies the work required for each workflow. Track owners and evidence in the [release register](stable-1.0.csv). Leave a row open until its named reviewer verifies the evidence.
 
+See the [recovery, installation, reliability and performance results](benchmarks/2026-12-27-phase-two.md) for the follow-up implementation. The resource limits and independent usage requirements remain in force.
+
 ## Definition of done
 
 The [existing register](benchmarks/quality-register.json) defines 20 categories with four tasks each. Each task must pass correctness, safe failure, accessibility, efficiency and independent use in **every** declared environment. That yields 400 observations per environment and 20 out of 20 in each category. A single missed requirement blocks the target. Never average away lost files or an inaccessible workflow.
