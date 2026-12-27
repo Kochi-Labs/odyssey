@@ -38,8 +38,8 @@ svg {width:1.2em;height:1.2em;fill:none;stroke:currentColor;stroke-width:1.8;str
 .light:hover {background:white}
 .pill:active {transform:translateY(0)}
 .small {font-size:.89rem;padding:.68rem 1.15rem}
-.skip {position:fixed;left:1rem;top:-100px;z-index:10;background:white;padding:1rem}
-.skip:focus {top:1rem}
+.skip {position:fixed;left:1rem;top:0;transform:translateY(-110%);z-index:10;background:white;padding:1rem}
+.skip:focus {top:1rem;transform:none}
 
 /* The landscape moves separately from the application window. */
 .hero {isolation:isolate;position:relative;overflow:clip;text-align:center;padding-bottom:64px}
@@ -98,16 +98,22 @@ section {scroll-margin:10px}
 .section p:not(.kicker),footer {color:var(--muted)}
 #features {text-align:center}
 #features table {width:100%;border-collapse:collapse;margin-top:2.65rem;text-align:left}
-#features th,#features td {padding:1.3rem .6rem;border-bottom:1px solid var(--border)}
+#features th,#features td {padding:.98rem .6rem;border-bottom:1px solid var(--border)}
 #features th {font-size:1.13rem;letter-spacing:-.025em;font-weight:600}
 #features thead th {color:var(--muted);font-size:.82rem;letter-spacing:.035em;font-weight:550;padding-block:.9rem}
 #features th:last-child,#features td:last-child {text-align:right}
 #features tbody tr:hover {background:#edf4ff}
-.feature-name {display:flex;align-items:center;gap:1rem}
+#features :is(td,th):nth-child(2) {text-align:center}
+#features .tick {margin:auto}
+#features {padding-bottom:0}
+#try {text-align:center}
+#try>p {margin:1rem auto 2rem}
+#try img {max-width:100%}
+#features .interactive {display:none}
+#features:has(~#try .pg-frame) .interactive {display:table-cell}
 .tick {width:1.55rem;height:1.55rem;flex:none;display:grid;place-items:center;background:#dcecff;color:var(--blue);border-radius:50%}
 .tick svg {width:1rem;height:1rem;stroke-width:2.5}
 .feature-name small {display:block;letter-spacing:0;font-size:.91rem;font-weight:400;color:var(--muted);margin-top:.15rem}
-.shortcut {color:var(--muted);font-size:.85rem;white-space:nowrap}
 kbd {display:inline-block;color:#2a425f;font:500 .8rem/1.4 system-ui;background:#fff;border:1px solid var(--border);border-bottom-width:2px;border-radius:6px;padding:.15rem .45rem;margin-right:.2rem}
 .try {justify-content:center;gap:.5rem;font-size:.91rem;font-weight:580;border:1px solid #bad1f4;border-radius:3rem;color:var(--blue);padding:.56rem 1.1rem;margin-left:auto;white-space:nowrap;transition:background .2s}
 .try svg {width:1rem}
@@ -161,7 +167,6 @@ footer div {gap:1.25rem;flex-wrap:wrap}
   .flock {left:84%;top:30%}
   .intro {margin-top:62px}
   .sky {background-size:125% 100%}
-  .shortcut {display:none}
 }
 @media(max-width:700px) {
   .hero {padding-bottom:40px}
@@ -184,11 +189,11 @@ footer div {gap:1.25rem;flex-wrap:wrap}
   .sky {inset:22% 0 0;background-size:auto 100%;mask-image:linear-gradient(transparent,black 16%)}
   .flock {width:14%;top:26%;left:79%}
   #features table {margin-top:1.7rem}
-  #features th,#features td {padding:1.1rem 0;font-size:1rem}
-  .feature-name {gap:.65rem;align-items:flex-start;padding-right:.5rem}
+  #features th,#features td {padding:.85rem .2rem;font-size:.93rem}
+  #features thead th {font-size:.77rem}
   .tick {width:1.25rem;height:1.25rem;margin-top:.2rem}
   .feature-name small {font-size:.84rem}
-  .try {padding:.62rem .85rem;gap:.35rem;font-size:.86rem}
+  .try {padding:.62rem .75rem;gap:.35rem;font-size:.86rem}
   #downloads .between:not(.release .between),.package {flex-direction:column;align-items:flex-start}
   .package .pill {align-self:stretch}
   .release {margin-top:1.6rem}
@@ -197,6 +202,8 @@ footer div {gap:1.25rem;flex-wrap:wrap}
   footer.wrap {flex-direction:column;align-items:flex-start}
 }
 @media(max-width:460px) {
+  #features .try svg {display:none}
+  #features .feature-name small {font-size:.79rem}
   .cta .pill {font-size:.84rem;padding:.75rem .83rem}
   .demo-info {flex-direction:column;gap:0}
   .sky {inset:18% 0 0;background-size:112% 100%}
