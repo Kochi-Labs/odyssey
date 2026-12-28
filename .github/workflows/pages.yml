@@ -50,6 +50,8 @@ jobs:
         id: site
         env:
           GH_TOKEN: ${{ github.token }}
+          # Set to true only after public installation succeeds, then rerun Pages.
+          ODYSSEY_STORE_LIVE: ${{ vars.ODYSSEY_STORE_LIVE }}
         run: |
           directory=$(node scripts/build-website.mjs)
           test -s "$directory/index.html"
