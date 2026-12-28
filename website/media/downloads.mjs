@@ -17,6 +17,11 @@ export function platformFor(ua, os) {
   return "linux";
 }
 
+// A portable executable is always an explicit choice, including before Store launch.
+export function windowsQuickLink(store) {
+  return store?.href || "#downloads";
+}
+
 if (typeof document !== "undefined") (() => {
   "use strict";
   const find = s => document.querySelector(s);
@@ -29,6 +34,7 @@ if (typeof document !== "undefined") (() => {
   const warning = find("#warning");
   const installHelp = find('[data-doc="Installation help"]');
   const windowsInfo = find("#windows-info");
+  const store = find("#store-installer a");
   const reader = find("#reader");
   const body = find("#reader-body");
   const context = card => card.dataset.channel + " " + card.dataset.tag;
@@ -121,20 +127,30 @@ if (typeof document !== "undefined") (() => {
   }
   function choosePlatform(linuxOnly) {
     openReader(linuxOnly ? "Choose your Linux distribution" : "Choose your platform", context(latest) + " · x86-64");
-    add("p", "Choose the package for your system." + (latest.dataset.channel === "Preview" ?
-      " This unsigned preview is for testing with copies of your files." : ""));
+    if (store && !linuxOnly) {
+      const choice = store.cloneNode(true);
+      choice.className = "platform-choice";
+      body.append(choice);
+    }
+    add("p", "Choose a standalone package for your system." + (latest.dataset.channel === "Preview" ?
+      " Use preview builds with copies of your files." : ""));
     for (const row of latest.querySelectorAll(".package")) {
       if (linuxOnly && row.dataset.platform === "windows") continue;
       const choice = row.querySelector("a").cloneNode(false);
       choice.className = "platform-choice";
       add("strong", row.querySelector("strong").textContent, choice);
-      add("span", row.querySelector("a").textContent.replace(/^Download /, "") + " ↓", choice);
+      const kind = row.querySelector("a").textContent.replace(/^Download /, "");
+      add("span", kind + (row.dataset.platform === "windows" ? " · SmartScreen may warn" : "") + " ↓", choice);
       body.append(choice);
     }
   }
   quick.querySelector("span").textContent = recommended || platform === "linux" ?
     "Download for " + labels[platform] : "Download Odyssey";
-  if (recommended) {
+  if (platform === "windows" && (store || recommended)) {
+    quick.href = windowsQuickLink(store);
+    quick.querySelector("span").textContent = store ? store.textContent : "Windows downloads";
+    find(".quick-info span").textContent = store ? "Odyssey Files · Windows x64" : "Portable EXE · SmartScreen may show a warning";
+  } else if (recommended) {
     quick.href = recommended.querySelector("a").href;
     find(".quick-info span").textContent = context(latest) + " · " + recommended.querySelector("strong").textContent;
   } else {

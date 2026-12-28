@@ -40,6 +40,15 @@ export function publishedFiles(release) {
     file.browser_download_url === `${releases}/download/${tag}/${file.name}`);
 }
 
+// The Store has its own publication schedule, independent of GitHub releases.
+export function storeInstaller(live) {
+  if (live !== "true") return "";
+  return `<div class="package" id="store-installer">
+    <div><strong>Odyssey Files for Windows x64</strong><small>Install the current Microsoft Store version with automatic updates.</small></div>
+    <a class="pill small" href="https://apps.microsoft.com/detail/9NQDC3PC78HJ?mode=direct">Install from Microsoft Store</a>
+  </div>`;
+}
+
 export async function releaseCard(release, dir) {
   const {tag_name:tag, prerelease} = release;
   const files = publishedFiles(release);
@@ -49,8 +58,9 @@ export async function releaseCard(release, dir) {
     const number = id === "arch" ? version.replace("-rc.", "rc") : version;
     const file = files.find(f => f.name === "odyssey-" + number + suffix);
     if (!file) continue;
+    const note = id === "windows" ? "<small>Standalone download. Windows SmartScreen may show a warning.</small>" : "";
     items.push(`<div class="package" data-platform="${id}">
-      <div><strong>${label}</strong><small>${file.name} · ${(file.size / 1048576).toFixed(2)} MiB</small></div>
+      <div><strong>${label}</strong><small>${file.name} · ${(file.size / 1048576).toFixed(2)} MiB</small>${note}</div>
       <a class="pill small" href="${file.browser_download_url}" aria-label="Download ${kind} for ${label}">Download ${kind}</a>
     </div>`);
   }
@@ -116,6 +126,7 @@ async function build() {
     await writeFile(`${dir}/help/${name}.txt`, text);
   }
   const html = (await readFile("website/index.html","utf8"))
+    .replace("<!-- store installer -->", () => storeInstaller(process.env.ODYSSEY_STORE_LIVE))
     .replace("<!-- packages -->", () => primary)
     .replace("<!-- history -->", () => archive.join("\n"))
     .replaceAll("{{latest}}", latest)

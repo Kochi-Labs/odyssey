@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import {mkdtemp, rm, readFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
-import {releaseCard, publishedFiles} from "./build-website.mjs";
-import {platformFor} from "../website/media/downloads.mjs";
+import {releaseCard, publishedFiles, storeInstaller} from "./build-website.mjs";
+import {platformFor, windowsQuickLink} from "../website/media/downloads.mjs";
 
 test("quick download uses explicit OS hints and does not guess a generic Linux distro", () => {
   for (const [ua, expected] of [
@@ -46,4 +46,24 @@ test("release templates match versions including Arch and keep release prose out
   assert.match(card, /data-platform="arch"/);
   assert.doesNotMatch(card, /rc\.2|debug|Unformatted/);
   assert.equal(await readFile(join(dir,"help",tag,"notes.txt"),"utf8"), body);
+});
+
+test("only an explicitly published Store listing becomes the Windows recommendation", () => {
+  for (const flag of [undefined, "", "false", "0", "pending", "TRUE"]) {
+    assert.equal(storeInstaller(flag), "");
+    assert.equal(windowsQuickLink(null), "#downloads");
+  }
+  const url = "https://apps.microsoft.com/detail/9NQDC3PC78HJ?mode=direct";
+  assert.ok(storeInstaller("true").includes(`href="${url}"`));
+  assert.equal(windowsQuickLink({href:url}), url);
+});
+
+test("the portable EXE is available independently of Store publication", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "odyssey-site-"));
+  t.after(() => rm(dir, {recursive:true, force:true}));
+  const card = await releaseCard(release, dir);
+  assert.ok(card.includes(`href="${release.assets[0].browser_download_url}"`));
+  assert.match(card, /Download Portable EXE/);
+  assert.match(card, /SmartScreen/);
+  assert.doesNotMatch(card, /apps\.microsoft\.com/);
 });
