@@ -22,6 +22,29 @@ export function windowsQuickLink(store) {
   return store?.href || "#downloads";
 }
 
+// Cards after the default are newest first. Keep each download with its own
+// release metadata, even when the default has only source for Linux.
+export function packageChoices(cards, linuxOnly=false) {
+  const [latest] = cards;
+  const packages = new Map();
+  let source;
+  for (const card of cards) {
+    if (card.dataset.channel !== latest.dataset.channel ||
+        Number(card.dataset.published) > Number(latest.dataset.published)) continue;
+    for (const row of card.querySelectorAll(".package")) {
+      const id = row.dataset.platform;
+      if (id === "source") {
+        if (card === latest) source = {row,card};
+        continue;
+      }
+      if (id === "windows" && (linuxOnly || card !== latest)) continue;
+      if (!packages.has(id)) packages.set(id, {row,card});
+    }
+  }
+  if (source) packages.set("source", source);
+  return [...packages.values()];
+}
+
 if (typeof document !== "undefined") (() => {
   "use strict";
   const find = s => document.querySelector(s);
@@ -42,6 +65,10 @@ if (typeof document !== "undefined") (() => {
   const quick = find("#quick");
   const pick = find("#choose");
   const recommended = platform && latest.querySelector(`[data-platform="${platform}"]`);
+  const linuxChoices = packageChoices(cards,true);
+  const linuxBuild = linuxChoices.find(({row}) => row.dataset.platform !== "source")?.card;
+  const linuxVisitor = platform && platform !== "windows";
+  const linuxLink = find("#linux-packages");
   const labels = {windows:"Windows", arch:"Arch Linux", fedora:"Fedora", mint:"Linux Mint",
     debian:"Debian", ubuntu:"Ubuntu", linux:"Linux"};
 
@@ -53,6 +80,7 @@ if (typeof document !== "undefined") (() => {
     version.hidden = !list.length;
     installHelp.hidden = !list.length;
     windowsInfo.hidden = true;
+    linuxLink.hidden = true;
     heading.hidden = !!list.length;
     status.replaceChildren();
     if (!list.length) {
@@ -71,6 +99,7 @@ if (typeof document !== "undefined") (() => {
       const card = list[version.selectedIndex];
       published.replaceChildren(card);
       windowsInfo.hidden = !card.querySelector('[data-platform="windows"]');
+      linuxLink.hidden = card !== latest || !linuxChoices.some(choice => choice.card !== latest);
       heading.textContent = context(card);
     }
     version.onchange = select;
@@ -126,25 +155,45 @@ if (typeof document !== "undefined") (() => {
     return node;
   }
   function choosePlatform(linuxOnly) {
-    openReader(linuxOnly ? "Choose your Linux distribution" : "Choose your platform", context(latest) + " · x86-64");
+    const choices = linuxOnly ? linuxChoices : packageChoices(cards);
+    const releases = new Set(choices.map(choice => choice.card));
+    const mixed = releases.size > 1;
+    const subtitle = mixed ? latest.dataset.channel : context(choices[0]?.card ?? latest);
+    openReader(linuxOnly ? "Choose your Linux distribution" : "Choose your platform", subtitle + " · x86-64");
     if (store && !linuxOnly) {
       const choice = store.cloneNode(true);
       choice.className = "platform-choice";
       body.append(choice);
     }
-    add("p", "Choose a standalone package for your system." + (latest.dataset.channel === "Preview" ?
-      " Use preview builds with copies of your files." : ""));
-    for (const row of latest.querySelectorAll(".package")) {
-      if (linuxOnly && row.dataset.platform === "windows") continue;
+    if (linuxOnly && !linuxBuild) {
+      add("p", "No prebuilt Linux package is available for this release channel.");
+    } else if (linuxBuild && linuxBuild !== latest) {
+      add("p", latest.dataset.tag + " has no prebuilt Linux packages. Choose an earlier build below or compile the latest source.");
+    } else if (latest.dataset.channel === "Preview") {
+      add("p", "Use preview builds with copies of your files.");
+    }
+    for (const {row,card} of choices) {
       const choice = row.querySelector("a").cloneNode(false);
       choice.className = "platform-choice";
-      add("strong", row.querySelector("strong").textContent, choice);
+      const name = row.querySelector("strong").textContent;
+      const label = name + (mixed ? " · " + card.dataset.tag : "");
+      add("strong", label, choice);
       const kind = row.querySelector("a").textContent.replace(/^Download /, "");
+      choice.setAttribute("aria-label", "Download " + label + " " + kind);
       add("span", kind + (row.dataset.platform === "windows" ? " · SmartScreen may warn" : "") + " ↓", choice);
       body.append(choice);
     }
+    for (const card of releases) {
+      const hashes = card.querySelector('a[href$="/checksums.txt"]');
+      if (!hashes) continue;
+      const link = add("a", "SHA-256 checksums · " + card.dataset.tag, add("p",""));
+      link.className = "text-action";
+      link.href = hashes.getAttribute("href");
+      link.dataset.doc = link.textContent;
+    }
   }
-  quick.querySelector("span").textContent = recommended || platform === "linux" ?
+  linuxLink.onclick = () => choosePlatform(true);
+  quick.querySelector("span").textContent = recommended || linuxVisitor ?
     "Download for " + labels[platform] : "Download Odyssey";
   if (platform === "windows" && (store || recommended)) {
     quick.href = windowsQuickLink(store);
@@ -155,9 +204,10 @@ if (typeof document !== "undefined") (() => {
     find(".quick-info span").textContent = context(latest) + " · " + recommended.querySelector("strong").textContent;
   } else {
     quick.setAttribute("aria-haspopup", "dialog");
-    quick.onclick = event => { event.preventDefault(); choosePlatform(platform === "linux"); };
+    if (linuxVisitor && linuxBuild) find(".quick-info span").textContent = context(linuxBuild) + " · x86-64";
+    quick.onclick = event => { event.preventDefault(); choosePlatform(linuxVisitor); };
   }
-  pick.hidden = !recommended && platform !== "linux";
+  pick.hidden = !recommended && !linuxVisitor;
   pick.onclick = () => choosePlatform(false);
 
   function installation(card) {
