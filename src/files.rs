@@ -1,6 +1,7 @@
 use crate::accessibility::slider_pixels;
 mod fields;
 pub(crate) mod grid;
+mod launcher;
 mod view;
 use fields::{FIELDS, Field, Widths};
 #[cfg(test)]
@@ -354,6 +355,9 @@ impl Columns {
     fn bind_icon(icon: &gtk::Image, info: &gio::FileInfo, name: &gtk::Label) {
         if info.file_type() == gio::FileType::Directory {
             bind_folder_icon(icon, info);
+        } else if let Some(app) = launcher::cached(info) {
+            icon.remove_css_class("odyssey-folder-icon");
+            icon.set_from_gicon(&app);
         } else if let Some(mime) =
             info.attribute_string(gio::FILE_ATTRIBUTE_STANDARD_FAST_CONTENT_TYPE)
         {
@@ -766,6 +770,9 @@ impl RowQuery {
             columns.layout_fields(widths);
             columns.bind_fields(&info);
         }
+        let launcher = (columns.name.text().ends_with(".desktop")
+            && launcher::candidate(&info, &file))
+        .then(|| info.clone());
         let remote = if info.has_attribute(crate::directory::REMOTE_DETAILS) {
             if !info.boolean(crate::directory::REMOTE_DETAILS) {
                 info.set_attribute_boolean(crate::directory::REMOTE_DETAILS, true);
@@ -868,6 +875,11 @@ impl RowQuery {
                     && details.file_type() == gio::FileType::Directory
                 {
                     details.set_attribute_object("standard::file", &file);
+                }
+                if let (Some(launcher), Ok(details)) = (launcher, &result)
+                    && let Some(icon) = launcher::resolve(&launcher, &file).await
+                {
+                    details.set_attribute_object(launcher::ICON, &icon);
                 }
                 finish(result);
             });

@@ -116,11 +116,10 @@ impl Pane {
             Ok(id) => id,
             Err(e) => return self.error(e),
         };
-        if let Some(window) = self.window.upgrade() {
-            if let Some(app) = window.application() {
-                job_ui::track(&app, &self.jobs, &self.holding);
-            }
-            let _ = gtk::prelude::WidgetExt::activate_action(&window, "win.operations", None);
+        if let Some(window) = self.window.upgrade()
+            && let Some(app) = window.application()
+        {
+            job_ui::track(&app, &self.jobs, &self.holding);
         }
         let jobs = self.jobs.clone();
         let weak = Rc::downgrade(self);

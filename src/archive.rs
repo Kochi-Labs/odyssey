@@ -226,7 +226,6 @@ async fn choose(
             if let Some(app) = window.application() {
                 job_ui::track(&app, &jobs, &holding);
             }
-            let _ = gtk::prelude::WidgetExt::activate_action(&window, "win.operations", None);
         }
         Err(error) => {
             let dialog = gtk::MessageDialog::builder()

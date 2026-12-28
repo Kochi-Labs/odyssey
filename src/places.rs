@@ -106,11 +106,18 @@ impl Section {
     }
 }
 
+pub(super) struct Sidebar {
+    pub widget: gtk::Box,
+    pub mounts: MountWatch,
+    #[cfg(feature = "trash-animation")]
+    pub trash_icon: glib::WeakRef<gtk::Widget>,
+}
+
 pub(super) fn sidebar(
     location: &Rc<Location>,
     jobs: &crate::jobs::Jobs,
     actions: &gio::SimpleActionGroup,
-) -> (gtk::Box, MountWatch) {
+) -> Sidebar {
     let directory = &location.directory;
     let sidebar = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
@@ -221,7 +228,8 @@ pub(super) fn sidebar(
             gio::File::for_path("/"),
         ),
     );
-    let trash = place_button(&tr("Trash"), "user-trash-symbolic");
+    let trash_icon = crate::finder_icons::image("user-trash-symbolic", 18);
+    let trash = sidebar_button(&tr("Trash"), &trash_icon);
     trash_indicator::watch(&trash);
     crate::trash_ui::install_drop(&trash, jobs);
     trash.connect_clicked(glib::clone!(
@@ -259,7 +267,12 @@ pub(super) fn sidebar(
         .build();
     sidebar.append(&scroll);
     tree::install(&sidebar, &scroll, location, actions);
-    (sidebar, watch)
+    Sidebar {
+        widget: sidebar,
+        mounts: watch,
+        #[cfg(feature = "trash-animation")]
+        trash_icon: trash_icon.downgrade(),
+    }
 }
 
 // Independent queries keep a slow mount from blocking other folders.

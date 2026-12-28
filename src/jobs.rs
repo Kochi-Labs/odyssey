@@ -55,6 +55,9 @@ pub(crate) enum Operation {
 pub(crate) struct JobSnapshot {
     pub id: JobId,
     pub operation: Operation,
+    // Display only. Single-item Trash and history results otherwise have
+    // identical titles. Never retain a batch of paths for the popover.
+    pub item_name: Option<Arc<Path>>,
     pub phase: Phase,
     pub cancelled: bool,
     pub total: usize,
@@ -104,7 +107,12 @@ enum CopyAttempt {
 
 enum Publication {
     Progress(Option<(u64, u64)>),
-    Finished(Option<(PathBuf, CopyIdentity)>, usize, bool),
+    Finished(
+        Option<(PathBuf, CopyIdentity)>,
+        usize,
+        bool,
+        Option<Arc<Path>>,
+    ),
 }
 
 type CheckedArchive =
@@ -684,6 +692,7 @@ impl Jobs {
                     )
                     .then(ArchiveProgress::default),
                     retry_archive: false,
+                    item_name: None,
                     operation,
                     phase: Phase::Queued,
                     total,
@@ -745,7 +754,7 @@ impl Jobs {
 
     fn drain(self) {
         loop {
-            let (work, cancel, archive, total, supports_review) = {
+            let (work, cancel, archive, total, supports_review, name_item) = {
                 let mut state = self.0.lock().unwrap();
                 let Some(work) = state.pending.pop_front() else {
                     state.worker_live = false;
@@ -764,12 +773,23 @@ impl Jobs {
                         | Operation::Trash
                         | Operation::Rename
                 );
+                let name_item = total == 1
+                    && matches!(
+                        job.view.operation,
+                        Operation::Trash | Operation::Undo | Operation::Redo
+                    );
                 state.notify();
-                (work, cancel, archive, total, supports_review)
+                (work, cancel, archive, total, supports_review, name_item)
             };
             // Read the preference once, off GTK and outside the queue lock.
             let record = self.1 && supports_review && crate::local_recovery::enabled();
-            self.run(work, &cancel, archive, Journal::new(record, total));
+            self.run(
+                work,
+                &cancel,
+                archive,
+                Journal::new(record, total),
+                name_item,
+            );
         }
     }
 
@@ -779,6 +799,7 @@ impl Jobs {
         cancel: &AtomicBool,
         mut archive: Option<ArchiveProgress>,
         mut journal: Journal,
+        name_item: bool,
     ) {
         let mut previous = 0;
         let id = work.id;
@@ -786,6 +807,7 @@ impl Jobs {
         let mut completed = 0;
         let mut errors = Vec::new();
         let mut interrupted = None;
+        let mut item_name = None;
         let mut next_update = Instant::now();
         // Small batches always flush at completion. Long batches share one
         // publication deadline for file counts and individual-file byte reports.
@@ -815,6 +837,9 @@ impl Jobs {
             &mut journal,
         ) {
             journal.outcome(result.is_ok());
+            if name_item && result.is_ok() {
+                item_name = path.file_name().map(|name| Arc::from(Path::new(name)));
+            }
             match result {
                 Ok(()) => completed += 1,
                 Err(e)
@@ -840,7 +865,7 @@ impl Jobs {
             id,
             &mut completed,
             &mut errors,
-            Publication::Finished(interrupted, omitted, journal.finish()),
+            Publication::Finished(interrupted, omitted, journal.finish(), item_name),
             archive,
         );
     }
@@ -862,7 +887,8 @@ impl Jobs {
         job.view.failed = job.errors.len() - job.view.skipped;
         match publication {
             Publication::Progress(bytes) => job.view.current_bytes = bytes,
-            Publication::Finished(interrupted, omitted, recovery_unavailable) => {
+            Publication::Finished(interrupted, omitted, recovery_unavailable, item_name) => {
+                job.view.item_name = item_name;
                 job.view.recovery_unavailable = recovery_unavailable;
                 job.view.retry_archive = job.archive_retry.is_some() && job.view.failed != 0;
                 if !job.view.retry_archive {

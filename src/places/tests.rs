@@ -63,7 +63,11 @@ fn special_places_only_build_buttons_for_directories_in_sidebar_order() {
             fs::create_dir(home.join("Videos")).unwrap();
             let directory = crate::Directory::for_folder(&gio::File::for_path(home.join("Videos")));
             let location = Location::new(&directory, || {});
-            let (places, _watch) = sidebar(
+            let Sidebar {
+                widget: places,
+                mounts: _watch,
+                ..
+            } = sidebar(
                 &location,
                 &crate::jobs::Jobs::default(),
                 &gio::SimpleActionGroup::new(),

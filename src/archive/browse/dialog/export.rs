@@ -234,19 +234,17 @@ pub(super) fn copy(pane: &Rc<Pane>) {
 }
 
 pub(super) fn attach(pane: &Rc<Pane>, view: &impl IsA<gtk::Widget>) {
-    let drag = gtk::DragSource::new();
-    drag.set_actions(gdk::DragAction::COPY);
-    drag.set_propagation_phase(gtk::PropagationPhase::Capture);
     let weak = Rc::downgrade(pane);
-    drag.connect_prepare(move |drag, x, y| {
-        let widget = drag.widget()?;
-        let row = widget.pick(x, y, gtk::PickFlags::DEFAULT)?;
-        if !crate::transfer_ui::on_drag_content(&widget, x, y, &row) {
-            return None;
-        }
-        provider(&weak.upgrade()?).ok()
-    });
-    crate::transfer_ui::install_file_drag(view.as_ref(), drag);
+    crate::transfer_ui::install_file_drag(
+        view.as_ref(),
+        // Member icon and name are inside the box in GTK's selectable row.
+        |hit| {
+            hit.parent()
+                .and_then(|row| row.parent())
+                .is_some_and(|row| row.state_flags().contains(gtk::StateFlags::SELECTED))
+        },
+        move || provider(&weak.upgrade()?).ok(),
+    );
 }
 
 #[cfg(test)]

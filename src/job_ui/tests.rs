@@ -348,6 +348,13 @@ fn verify_chooser(window: &gtk::ApplicationWindow, jobs: &Jobs, directory: &Dire
     for job in attempts {
         jobs.dismiss(job.id);
     }
+    let operations = find(window.upcast_ref(), &|b: &gtk::MenuButton| {
+        b.tooltip_text()
+            .is_some_and(|title| title.starts_with("File Operations (Ctrl+J)"))
+    })
+    .unwrap();
+    operations.popdown();
+    wait_for(|| !operations.popover().unwrap().is_mapped());
     fs::remove_file(source).unwrap();
     fs::remove_file(target.join(raw)).unwrap();
     fs::remove_dir(target).unwrap();
@@ -475,11 +482,8 @@ fn verify_paste(window: &gtk::ApplicationWindow, jobs: &Jobs, directory: &Direct
         directory.open(&gio::File::for_path(to));
         list.activate_action("transfer.paste", None).unwrap();
         let result = to.join(from.file_name().unwrap());
-        wait_for(|| {
-            jobs.is_idle()
-                && row(&result).is_some()
-                && button.popover().is_some_and(|p| p.is_mapped())
-        });
+        wait_for(|| jobs.is_idle() && row(&result).is_some());
+        assert!(!button.popover().is_some_and(|p| p.is_mapped()));
         assert_eq!(from.exists(), action == "transfer.copy");
         assert_eq!(
             fs::read(&result).unwrap(),
@@ -493,8 +497,6 @@ fn verify_paste(window: &gtk::ApplicationWindow, jobs: &Jobs, directory: &Direct
         assert_eq!(snapshots.len(), 1);
         assert_eq!(snapshots[0].completed, 1);
         jobs.dismiss(snapshots[0].id);
-        button.popdown();
-        wait_for(|| !button.popover().unwrap().is_mapped());
         fs::remove_file(result).unwrap();
     }
     fs::remove_file(source).unwrap();
@@ -815,6 +817,7 @@ fn history_lists_operations_and_only_persists_the_limit() {
 #[test]
 fn operation_sections_keep_partial_work_visible() {
     let mut job = JobSnapshot {
+        item_name: None,
         id: 1,
         operation: Operation::Trash,
         phase: Phase::Queued,
@@ -852,4 +855,70 @@ fn operation_sections_keep_partial_work_visible() {
     job.undo_omitted = 0;
     job.recovery_unavailable = true;
     assert_eq!(Group::of(&job), Group::Attention);
+}
+
+#[test]
+#[ignore = "requires a private GTK display and D-Bus"]
+fn history_shortcuts_follow_focus_into_operations() {
+    crate::tests::in_private_trash_session(
+        "job_ui::tests::history_shortcuts_follow_focus_into_operations",
+        |home| {
+            use gtk::gdk;
+            gtk::init().unwrap();
+            let jobs = Jobs::default();
+            let popup = panel(&jobs, &Rc::new(Cell::new(false)));
+            let button = gtk::MenuButton::new();
+            button.set_popover(Some(&popup));
+            let window = gtk::Window::builder().child(&button).build();
+            window.present();
+            let keys = popup
+                .observe_controllers()
+                .iter::<glib::Object>()
+                .flatten()
+                .filter_map(|o| o.downcast::<gtk::EventControllerKey>().ok())
+                .find(|k| k.name().as_deref() == Some("odyssey-history"))
+                .unwrap();
+            let before = home.join("original");
+            let after = home.join("renamed");
+            std::fs::write(&before, b"original data").unwrap();
+            let source = crate::undo::RenameSource::read(before.clone()).unwrap();
+            jobs.enqueue_renames(std::iter::once((source, after.clone())))
+                .unwrap();
+            wait_for(|| jobs.is_idle());
+            for redo in [false, true] {
+                button.popup();
+                wait_for(|| {
+                    // Successful rows start collapsed in the Completed section.
+                    // The shortcut must work with focus inside the panel.
+                    gtk::prelude::RootExt::focus(&window)
+                        .is_some_and(|focus| focus.is_mapped() && focus.is_ancestor(&popup))
+                });
+                let (key, modifiers, title) = if redo {
+                    (
+                        gdk::Key::Z,
+                        gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SHIFT_MASK,
+                        "Redo Rename",
+                    )
+                } else {
+                    (gdk::Key::z, gdk::ModifierType::CONTROL_MASK, "Undo Rename")
+                };
+                assert!(keys.emit_by_name::<bool>("key-pressed", &[&key, &0u32, &modifiers]));
+                wait_for(|| !popup.is_mapped());
+                let review = gtk::Window::list_toplevels()
+                    .into_iter()
+                    .filter_map(|w| w.downcast::<gtk::Dialog>().ok())
+                    .find(|d| d.is_visible() && d.title().as_deref() == Some(title))
+                    .unwrap();
+                // The keyboard shortcut only requests a review.
+                assert_eq!(before.exists(), redo);
+                assert_eq!(after.exists(), !redo);
+                review.response(gtk::ResponseType::Accept);
+                wait_for(|| jobs.is_idle());
+                assert_eq!(before.exists(), !redo);
+                assert_eq!(after.exists(), redo);
+            }
+            assert_eq!(std::fs::read(after).unwrap(), b"original data");
+            window.close();
+        },
+    );
 }

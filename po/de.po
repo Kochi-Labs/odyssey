@@ -1576,3 +1576,21 @@ msgstr "Abgeschlossen"
 
 msgid "History…"
 msgstr "Verlauf…"
+
+msgid "Animate Move to Trash"
+msgstr "Verschieben in den Papierkorb animieren"
+
+msgid "Keep interruption records"
+msgstr "Unterbrechungen protokollieren"
+
+msgid "File Operations (Ctrl+J)"
+msgstr "Dateivorgänge (Ctrl+J)"
+
+msgid "File Operations (Ctrl+J) · Review interrupted operations"
+msgstr "Dateivorgänge (Ctrl+J) · Unterbrochene Vorgänge prüfen"
+
+msgid "File Operations (Ctrl+J) · In progress"
+msgstr "Dateivorgänge (Ctrl+J) · In Bearbeitung"
+
+msgid "File Operations (Ctrl+J) · Needs attention"
+msgstr "Dateivorgänge (Ctrl+J) · Überprüfung erforderlich"

@@ -356,7 +356,6 @@ impl Transfers {
         {
             Ok(id) => {
                 job_ui::track(&app, &self.jobs, &self.holding);
-                let _ = list.activate_action("win.operations", None);
                 if action == Action::Move
                     && let Some(owner) = cut_owner
                 {
@@ -449,14 +448,17 @@ pub(super) fn finish_drop(drop: &gdk::Drop, accepted: bool) {
 // A view item fills its entire cell, including the gaps between icons and
 // the unused end of an ellipsized label. Leave those gaps to GTK's marquee.
 // Drop targets and context menus can still use the full row.
-pub(crate) fn on_drag_content(view: &gtk::Widget, x: f64, y: f64, picked: &gtk::Widget) -> bool {
+fn on_drag_content(view: &gtk::Widget, x: f64, y: f64, picked: &gtk::Widget) -> bool {
     if picked.is::<gtk::Image>() {
         return true;
     }
     let Some(label) = picked.downcast_ref::<gtk::Label>() else {
         return false;
     };
-    if label.has_css_class("odyssey-group-heading") {
+    if !label.has_css_class("odyssey-file-name")
+        && !label.has_css_class("od-grid-name")
+        && !label.has_css_class("odyssey-archive-name")
+    {
         return false;
     }
     let Some(point) = view.compute_point(label, &gtk::graphene::Point::new(x as f32, y as f32))
@@ -477,7 +479,17 @@ pub(crate) fn on_drag_content(view: &gtk::Widget, x: f64, y: f64, picked: &gtk::
 // GTK's marquee can claim the pointer before DragSource reaches its drag
 // threshold. Reject just that marquee sequence over file content. Changing
 // enable-rubberband during dispatch would remove a live event controller.
-pub(crate) fn install_file_drag(view: &gtk::Widget, drag: gtk::DragSource) {
+pub(crate) fn install_file_drag(
+    view: &gtk::Widget,
+    selected: impl Fn(&gtk::Widget) -> bool + 'static,
+    offer: impl Fn() -> Option<gdk::ContentProvider> + 'static,
+) {
+    // Both gestures must agree on the origin. Never select a new item or
+    // export the old group when starting a rectangle on an unselected name.
+    let transfer = Rc::new(move |view: &gtk::Widget, x, y| {
+        view.pick(x, y, gtk::PickFlags::DEFAULT)
+            .is_some_and(|hit| on_drag_content(view, x, y, &hit) && selected(&hit))
+    });
     let controllers = view.observe_controllers();
     let before = controllers
         .iter::<glib::Object>()
@@ -488,17 +500,29 @@ pub(crate) fn install_file_drag(view: &gtk::Widget, drag: gtk::DragSource) {
         if !before.contains(&controller)
             && let Ok(marquee) = controller.downcast::<gtk::GestureDrag>()
         {
-            marquee.connect_begin(|gesture, sequence| {
+            let transfer = transfer.clone();
+            marquee.connect_begin(move |gesture, sequence| {
                 if let Some(view) = gesture.widget()
                     && let Some((x, y)) = gesture.point(sequence)
-                    && let Some(picked) = view.pick(x, y, gtk::PickFlags::DEFAULT)
-                    && on_drag_content(&view, x, y, &picked)
+                    && transfer(&view, x, y)
                 {
                     gesture.set_state(gtk::EventSequenceState::Denied);
                 }
             });
         }
     }
+    // Never ask the source to delete anything. Move and Trash are handled
+    // by our worker after confirmation.
+    let drag = gtk::DragSource::new();
+    drag.set_actions(gdk::DragAction::COPY);
+    drag.set_propagation_phase(gtk::PropagationPhase::Capture);
+    drag.connect_prepare(move |drag, x, y| {
+        if transfer(&drag.widget()?, x, y) {
+            offer()
+        } else {
+            None
+        }
+    });
     view.add_controller(drag);
 }
 
@@ -595,34 +619,28 @@ pub(super) fn install(
     list.insert_action_group("transfer", Some(&group));
 
     let row_at = Rc::new(row_at);
-    let drag = gtk::DragSource::new();
-    // Exchange a copy of the URI list. Never ask the drag source to delete
-    // anything: when Move Here is chosen, our worker owns both sides.
-    drag.set_actions(gdk::DragAction::COPY);
-    drag.set_propagation_phase(gtk::PropagationPhase::Capture);
-    drag.connect_prepare(glib::clone!(
-        #[weak]
+    install_file_drag(
         list,
-        #[weak]
-        directory,
-        #[strong]
-        row_at,
-        #[upgrade_or]
-        None,
-        move |_, x, y| {
-            let picked = list.pick(x, y, gtk::PickFlags::DEFAULT)?;
-            if !on_drag_content(&list, x, y, &picked) {
-                return None;
+        glib::clone!(
+            #[weak]
+            directory,
+            #[strong]
+            row_at,
+            #[upgrade_or]
+            false,
+            move |hit| {
+                directory.capabilities().allows(Capability::Copy)
+                    && row_at(hit).is_some_and(|pos| directory.selection_model().is_selected(pos))
             }
-            let position = row_at(&picked)?;
-            let model = directory.selection_model();
-            if !model.is_selected(position) {
-                model.select_item(position, true);
-            }
-            provider(&directory, Action::Copy)
-        }
-    ));
-    install_file_drag(list, drag);
+        ),
+        glib::clone!(
+            #[weak]
+            directory,
+            #[upgrade_or]
+            None,
+            move || provider(&directory, Action::Copy)
+        ),
+    );
     let target = drop_target();
     target.connect_drop(glib::clone!(
         #[weak]

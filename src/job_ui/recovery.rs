@@ -9,8 +9,8 @@ use std::{
 use gtk::{gio, glib, prelude::*};
 
 use crate::{
-    i18n::tr,
-    jobs::Jobs,
+    i18n::{mark, tr},
+    jobs::{JobSnapshot, Jobs, Phase},
     local_recovery::{self, Outcome, Review},
 };
 
@@ -30,24 +30,77 @@ thread_local! {
     static RECORDS: RefCell<Vec<Arc<Review>>> = const { RefCell::new(Vec::new()) };
     static SCHEDULED: Cell<bool> = const { Cell::new(false) };
     static AVAILABLE: Cell<Option<bool>> = const { Cell::new(None) };
+    static ACTIVITY: Cell<Activity> = const { Cell::new(Activity::Idle) };
     static BUSY: Cell<bool> = const { Cell::new(false) };
 }
 
 const NORMAL_ICON: &str = "document-open-recent-symbolic";
-const NORMAL_TITLE: &str = "File Operations (Ctrl+J)";
+const NORMAL_TITLE: &str = mark("File Operations (Ctrl+J)");
 
-// Keep the compact toolbar width stable when a review becomes available.
-fn indicate_review(button: &gtk::MenuButton, available: bool) {
-    let (icon, title) = if available {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Activity {
+    Idle,
+    Running,
+    Attention,
+}
+
+// The existing queue observer serves every window. Only rebuild the icon on
+// a state transition, never on a file's byte progress updates.
+pub(crate) fn update_activity(snapshots: &[JobSnapshot]) {
+    let activity = if snapshots.iter().any(|job| job.phase != Phase::Finished) {
+        Activity::Running
+    } else if snapshots
+        .iter()
+        .any(|job| super::Group::of(job) == super::Group::Attention)
+    {
+        Activity::Attention
+    } else {
+        Activity::Idle
+    };
+    if ACTIVITY.replace(activity) != activity && AVAILABLE.get() != Some(true) {
+        update_buttons();
+    }
+}
+
+fn update_buttons() {
+    BUTTONS.with_borrow(|buttons| {
+        for button in buttons.iter().filter_map(glib::WeakRef::upgrade) {
+            indicate(&button);
+        }
+    });
+}
+
+fn indicate(button: &gtk::MenuButton) {
+    button.remove_css_class("odyssey-operations-active");
+    button.remove_css_class("odyssey-operations-warning");
+    let (icon, title) = if AVAILABLE.get() == Some(true) {
+        button.add_css_class("odyssey-operations-warning");
         (
             "dialog-warning-symbolic",
-            "File Operations (Ctrl+J) · Review interrupted operations",
+            mark("File Operations (Ctrl+J) · Review interrupted operations"),
         )
     } else {
-        (NORMAL_ICON, NORMAL_TITLE)
+        match ACTIVITY.get() {
+            Activity::Idle => (NORMAL_ICON, NORMAL_TITLE),
+            Activity::Running => {
+                button.add_css_class("odyssey-operations-active");
+                (
+                    "folder-download-symbolic",
+                    mark("File Operations (Ctrl+J) · In progress"),
+                )
+            }
+            Activity::Attention => {
+                button.add_css_class("odyssey-operations-warning");
+                (
+                    "dialog-warning-symbolic",
+                    mark("File Operations (Ctrl+J) · Needs attention"),
+                )
+            }
+        }
     };
-    button.set_tooltip_text(Some(title));
-    crate::accessibility::set_label(button.upcast_ref(), title);
+    let title = tr(title);
+    button.set_tooltip_text(Some(&title));
+    crate::accessibility::set_label(button.upcast_ref(), &title);
     if button.has_property("child") {
         button.set_property("child", crate::finder_icons::image(icon, 19));
     } else {
@@ -56,13 +109,13 @@ fn indicate_review(button: &gtk::MenuButton, available: bool) {
 }
 
 pub(super) fn button() -> gtk::MenuButton {
-    let button = crate::icon_menu(NORMAL_TITLE, NORMAL_ICON, NORMAL_ICON);
+    let button = crate::icon_menu(&tr(NORMAL_TITLE), NORMAL_ICON, NORMAL_ICON);
     BUTTONS.with_borrow_mut(|buttons| {
         buttons.retain(|weak| weak.upgrade().is_some());
         buttons.push(button.downgrade());
     });
-    if AVAILABLE.get() == Some(true) {
-        indicate_review(&button, true);
+    if AVAILABLE.get() == Some(true) || ACTIVITY.get() != Activity::Idle {
+        indicate(&button);
     }
     button.connect_map(|_| {
         if !SCHEDULED.replace(true) {
@@ -78,11 +131,7 @@ pub(super) fn button() -> gtk::MenuButton {
 
 fn announce(available: bool) {
     if AVAILABLE.replace(Some(available)).unwrap_or(false) != available {
-        BUTTONS.with_borrow(|buttons| {
-            for button in buttons.iter().filter_map(glib::WeakRef::upgrade) {
-                indicate_review(&button, available);
-            }
-        });
+        update_buttons();
     }
 }
 
@@ -432,7 +481,7 @@ fn details(
 
 pub(super) fn preference() -> gtk::Box {
     let row = gtk::Box::new(gtk::Orientation::Vertical, 4);
-    let toggle = gtk::CheckButton::with_label("Keep interruption records");
+    let toggle = gtk::CheckButton::with_label(&tr("Keep interruption records"));
     toggle.set_tooltip_text(Some("Save the current local item and up to 32 following paths for review after a crash. This adds writes to each job. Turning this off leaves existing records available."));
     toggle.set_sensitive(false);
     let warning = label("Could not save the recovery preference.");
@@ -488,6 +537,53 @@ pub(super) fn preference() -> gtk::Box {
 mod tests {
     use super::*;
     use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+    #[test]
+    #[ignore = "requires a private GTK display and D-Bus"]
+    fn activity_tracks_jobs_and_preserves_recovery_warnings() {
+        crate::tests::in_private_trash_session(
+            "job_ui::recovery::tests::activity_tracks_jobs_and_preserves_recovery_warnings",
+            |home| {
+                use crate::tests::wait_for;
+                gtk::init().unwrap();
+                let app = gtk::Application::builder()
+                    .application_id("io.github.kochi_labs.Odyssey.Activity")
+                    .flags(gio::ApplicationFlags::NON_UNIQUE)
+                    .build();
+                app.register(gio::Cancellable::NONE).unwrap();
+                let jobs = Jobs::default();
+                crate::notifications::install(&app, &jobs);
+                let first = button();
+                let (release, gate) = std::sync::mpsc::channel();
+                let id = jobs
+                    .enqueue_operation(
+                        crate::jobs::Operation::Trash,
+                        [home.join("test")],
+                        move |_, _, _| {
+                            gate.recv_timeout(Duration::from_secs(10)).unwrap();
+                            Err(std::io::ErrorKind::PermissionDenied.into())
+                        },
+                    )
+                    .unwrap();
+                wait_for(|| first.has_css_class("odyssey-operations-active"));
+                let second = button();
+                assert!(second.has_css_class("odyssey-operations-active"));
+                release.send(()).unwrap();
+                wait_for(|| first.has_css_class("odyssey-operations-warning"));
+                assert!(second.has_css_class("odyssey-operations-warning"));
+                assert!(first.popover().is_none());
+                announce(true);
+                jobs.dismiss(id);
+                wait_for(|| ACTIVITY.get() == Activity::Idle);
+                assert!(first.has_css_class("odyssey-operations-warning"));
+                announce(false);
+                for widget in [first, second] {
+                    assert_eq!(widget.tooltip_text().as_deref(), Some(NORMAL_TITLE));
+                    assert!(!widget.has_css_class("odyssey-operations-warning"));
+                }
+            },
+        );
+    }
 
     #[test]
     fn paths_are_quoted_without_losing_bytes_or_injecting_lines() {

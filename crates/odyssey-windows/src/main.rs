@@ -1,5 +1,9 @@
 #![windows_subsystem = "windows"]
 
+mod desktop;
+mod draw;
+mod model;
+mod operations;
 mod shell;
 mod ui;
 
@@ -40,7 +44,7 @@ thread_local! {
 }
 
 fn report(parent: Option<HWND>, error: &Error) {
-    let text = HSTRING::from(format!("Odyssey couldn’t open this location.\n\n{error}"));
+    let text = HSTRING::from(format!("Odyssey couldn’t complete this action.\n\n{error}"));
     unsafe {
         MessageBoxW(parent, &text, TITLE, MB_OK | MB_ICONWARNING);
     }
@@ -228,7 +232,12 @@ fn run(path: Option<&OsStr>, smoke: bool) -> Result<()> {
 }
 
 fn main() -> ExitCode {
-    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let started = Instant::now();
+    let mut args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let shell_mode = args.first().is_some_and(|a| a == "--shell");
+    if shell_mode {
+        args.remove(0);
+    }
     if args == ["--version"] {
         println!("Odyssey {}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
@@ -240,16 +249,20 @@ fn main() -> ExitCode {
         }
         [path] if path != "--smoke-test" && !path.is_empty() => (Some(path.as_os_str()), false),
         _ => {
-            eprintln!("Usage: odyssey.exe [--version | [--smoke-test] FOLDER]");
+            eprintln!("Usage: odyssey.exe [--shell] [--version | [--smoke-test] FOLDER]");
             return ExitCode::from(2);
         }
     };
-    let result = unsafe {
-        OleInitialize(None).and_then(|_| {
-            let result = run(path, smoke);
-            OleUninitialize();
-            result
-        })
+    let result = if shell_mode {
+        unsafe {
+            OleInitialize(None).and_then(|_| {
+                let r = run(path, smoke);
+                OleUninitialize();
+                r
+            })
+        }
+    } else {
+        desktop::run(path, smoke, started)
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

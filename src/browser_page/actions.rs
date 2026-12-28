@@ -191,14 +191,22 @@ impl PageSetup<'_> {
         );
         self.file_actions(&controls.view_switch);
         crate::customize::toolbar(&controls.view_switch, self.window);
+        self.app
+            .set_accels_for_action("win.operations", &["<Control>j"]);
         job_ui::install(
-            self.app,
             self.window,
             actions,
             &controls.buttons,
             self.jobs,
             list,
             directory,
+            #[cfg(feature = "trash-animation")]
+            crate::trash_ui::motion::Source::new(
+                &controls.view,
+                rows,
+                &controls.toolbar,
+                controls.trash_icon.clone(),
+            ),
         );
         crate::archive::install_browser(
             self.window,

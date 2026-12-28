@@ -131,12 +131,12 @@ fn config() -> PathBuf {
     glib::user_config_dir().join("odyssey/views")
 }
 
-fn read_status_bar(path: &Path) -> bool {
-    // A missing, corrupt or newer setting keeps the default visible.
+fn read_default_on(path: &Path) -> bool {
+    // Only an explicit opt-out in a known format disables the setting.
     read_setting(path).is_none_or(|data| data.trim() != "v1 false")
 }
 
-fn reload_status_bar(action: &gio::SimpleAction, revision: &Rc<Cell<u64>>) {
+fn reload_toggle(action: &gio::SimpleAction, revision: &Rc<Cell<u64>>, key: &'static str) {
     let request = revision.get() + 1;
     revision.set(request);
     let revision = revision.clone();
@@ -146,24 +146,28 @@ fn reload_status_bar(action: &gio::SimpleAction, revision: &Rc<Cell<u64>>) {
         if revision.get() != request {
             return;
         }
-        let visible = gio::spawn_blocking(|| read_status_bar(&config().join("status-bar")))
+        let enabled = gio::spawn_blocking(move || read_default_on(&config().join(key)))
             .await
-            .expect("status bar preference worker panicked");
+            .expect("view preference worker panicked");
         if revision.get() == request
             && let Some(action) = action.upgrade()
         {
             // Directly apply the saved value without asking for another save.
-            action.set_state(&visible.to_variant());
+            action.set_state(&enabled.to_variant());
         }
     });
 }
 
-async fn watch_status_bar(action: glib::WeakRef<gio::SimpleAction>, revision: Rc<Cell<u64>>) {
+async fn watch_toggle(
+    action: glib::WeakRef<gio::SimpleAction>,
+    revision: Rc<Cell<u64>>,
+    key: &'static str,
+) {
     // GIO falls back to periodically checking for a missing parent. Install
     // the watch before the first read, even on a brand new profile.
     if gio::spawn_blocking(|| ensure_directory(&config()))
         .await
-        .expect("status bar preference worker panicked")
+        .expect("view preference worker panicked")
         .is_err()
     {
         return;
@@ -171,14 +175,14 @@ async fn watch_status_bar(action: glib::WeakRef<gio::SimpleAction>, revision: Rc
     let Some(action) = action.upgrade() else {
         return;
     };
-    let setting = gio::File::for_path(config().join("status-bar"));
+    let setting = gio::File::for_path(config().join(key));
     if let Ok(monitor) = setting.monitor_file(gio::FileMonitorFlags::NONE, gio::Cancellable::NONE) {
         monitor.connect_changed(glib::clone!(
             #[weak]
             action,
             move |_, file, _, _| {
                 if file.equal(&setting) {
-                    reload_status_bar(&action, &revision);
+                    reload_toggle(&action, &revision, key);
                 }
             }
         ));
@@ -189,38 +193,46 @@ async fn watch_status_bar(action: glib::WeakRef<gio::SimpleAction>, revision: Rc
 }
 
 pub(crate) fn status_bar_action(app: &gtk::Application) -> gio::SimpleAction {
-    const NAME: &str = "show-status-bar";
-    if let Some(action) = app.lookup_action(NAME) {
-        return action.downcast().expect("status bar is a simple action");
+    toggle_action(app, "show-status-bar", "status-bar", true)
+}
+
+fn toggle_action(
+    app: &gtk::Application,
+    name: &str,
+    key: &'static str,
+    initial: bool,
+) -> gio::SimpleAction {
+    if let Some(action) = app.lookup_action(name) {
+        return action.downcast().expect("view toggle is a simple action");
     }
 
-    let action = gio::SimpleAction::new_stateful(NAME, None, &true.to_variant());
+    let action = gio::SimpleAction::new_stateful(name, None, &initial.to_variant());
     let revision = Rc::new(Cell::new(0));
     // Independent browser and FileManager1 processes share the same setting.
-    enqueue(watch_status_bar(action.downgrade(), revision.clone()));
-    reload_status_bar(&action, &revision);
+    enqueue(watch_toggle(action.downgrade(), revision.clone(), key));
+    reload_toggle(&action, &revision, key);
 
     action.connect_change_state(glib::clone!(
         #[weak]
         app,
         move |action, value| {
-            let Some(visible) = value.and_then(|v| v.get::<bool>()) else {
+            let Some(enabled) = value.and_then(|v| v.get::<bool>()) else {
                 return;
             };
             revision.set(revision.get() + 1);
-            action.set_state(&visible.to_variant());
+            action.set_state(&enabled.to_variant());
             let hold = app.hold();
             enqueue(async move {
                 let result = gio::spawn_blocking(move || {
-                    write_setting(&config().join("status-bar"), &format!("v1 {visible}"))
+                    write_setting(&config().join(key), &format!("v1 {enabled}"))
                 })
                 .await
-                .expect("status bar preference worker panicked");
+                .expect("view preference worker panicked");
                 if let Err(error) = result {
                     if let Some(window) = app.active_window() {
                         report_in_window(&window, error);
                     } else {
-                        eprintln!("Could not save status bar preference: {error}");
+                        eprintln!("Could not save {key} preference: {error}");
                     }
                 }
                 drop(hold);
@@ -238,6 +250,9 @@ pub(super) fn install(
     body: &gtk::Box,
     change: impl Fn(Layout) + Clone + 'static,
 ) {
+    // Stay quiet until the asynchronous read has checked for a saved opt-out.
+    #[cfg(feature = "trash-animation")]
+    toggle_action(app, "animate-trash", "animate-trash", false);
     let Some(directory) = view.directory.upgrade() else {
         return;
     };
@@ -409,13 +424,13 @@ mod tests {
     fn status_bar_defaults_to_visible_unless_explicitly_hidden() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("status-bar");
-        assert!(read_status_bar(&path));
+        assert!(read_default_on(&path));
         for setting in ["v1 true", "v2 false", "v1 invalid", "v1 false extra", ""] {
             write_setting(&path, setting).unwrap();
-            assert!(read_status_bar(&path), "{setting}");
+            assert!(read_default_on(&path), "{setting}");
         }
         write_setting(&path, "v1 false").unwrap();
-        assert!(!read_status_bar(&path));
+        assert!(!read_default_on(&path));
     }
 
     #[test]
@@ -554,6 +569,16 @@ mod tests {
                     .activate_action("app.show-status-bar", None)
                     .unwrap();
                 check_status_bar(true);
+                #[cfg(feature = "trash-animation")]
+                {
+                    assert_eq!(app.action_state("animate-trash"), Some(false.to_variant()));
+                    second
+                        .pane
+                        .activate_action("app.animate-trash", None)
+                        .unwrap();
+                    flush();
+                    assert_eq!(app.action_state("animate-trash"), Some(true.to_variant()));
+                }
                 assert!(first.view.layout.get().thumbnails);
                 check(&second, "compact", MIN);
                 let mut buffer = [std::mem::MaybeUninit::uninit(); 512];
@@ -595,6 +620,11 @@ mod tests {
                 return;
             }
 
+            // A saved opt-out must suppress motion even during startup.
+            #[cfg(feature = "trash-animation")]
+            assert_eq!(app.action_state("animate-trash"), Some(false.to_variant()));
+            #[cfg(not(feature = "trash-animation"))]
+            assert!(!app.has_action("animate-trash"));
             // Toggle before the queued startup read completes. Only the last
             // choice should survive when another process opens the same profile.
             check_status_bar(true);
@@ -605,8 +635,22 @@ mod tests {
                     .unwrap();
                 check_status_bar(visible);
             }
+            #[cfg(feature = "trash-animation")]
+            {
+                wait_for(|| app.action_state("animate-trash") == Some(true.to_variant()));
+                first
+                    .pane
+                    .activate_action("app.animate-trash", None)
+                    .unwrap();
+                assert_eq!(app.action_state("animate-trash"), Some(false.to_variant()));
+            }
             check(&first, "details", 0);
             check_status_bar(false);
+            #[cfg(feature = "trash-animation")]
+            assert_eq!(
+                fs::read_to_string(config().join("animate-trash")).unwrap(),
+                "v1 false\n"
+            );
             check(&second, "details", 0);
             second
                 .actions
@@ -655,6 +699,8 @@ mod tests {
                 .unwrap();
             assert!(status.success());
             wait_for(|| app.action_state("show-status-bar") == Some(true.to_variant()));
+            #[cfg(feature = "trash-animation")]
+            wait_for(|| app.action_state("animate-trash") == Some(true.to_variant()));
             check_status_bar(true);
             for window in app.windows() {
                 window.close();

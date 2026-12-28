@@ -19,7 +19,10 @@ fn keyboard_trash_and_restore_round_trip() {
     );
 }
 
-fn find<T: IsA<gtk::Widget>>(root: &gtk::Widget, predicate: &impl Fn(&T) -> bool) -> Option<T> {
+pub(super) fn find<T: IsA<gtk::Widget>>(
+    root: &gtk::Widget,
+    predicate: &impl Fn(&T) -> bool,
+) -> Option<T> {
     if let Some(widget) = root.downcast_ref::<T>().filter(|w| predicate(w)) {
         return Some(widget.clone());
     }
@@ -34,7 +37,7 @@ fn find<T: IsA<gtk::Widget>>(root: &gtk::Widget, predicate: &impl Fn(&T) -> bool
 }
 
 #[track_caller]
-fn wait_for(mut ready: impl FnMut() -> bool) {
+pub(super) fn wait_for(mut ready: impl FnMut() -> bool) {
     use std::time::{Duration, Instant};
     let until = Instant::now() + Duration::from_secs(8);
     while !ready() {
@@ -129,7 +132,10 @@ fn check_round_trip(home: &Path) {
     wait_for(|| jobs.is_idle() && index(&folder).is_none() && index(&download).is_none());
     assert!(!source.join(&download).exists());
     assert!(!source.join(&folder).exists());
-    close_operations();
+    assert!(
+        ops.popover().is_none(),
+        "Delete should leave Operations closed"
+    );
 
     let trash = find(window.upcast_ref(), &|b: &gtk::Button| {
         find(b.upcast_ref(), &|l: &gtk::Label| l.text() == "Trash").is_some()

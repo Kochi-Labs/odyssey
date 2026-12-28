@@ -1058,6 +1058,7 @@ fn starred_menu_targets_clicked_item_and_preserves_grid_selection() {
             let list = list(&panel);
             let model = list.model().unwrap();
             wait_for(|| model.n_items() == 3 && list.width() > 0);
+            assert!(list.enables_rubberband());
             let click = list
                 .observe_controllers()
                 .iter::<glib::Object>()
@@ -1116,6 +1117,7 @@ fn starred_menu_targets_clicked_item_and_preserves_grid_selection() {
             }
             let grid = find(panel.upcast_ref(), &|g: &gtk::GridView| g.is_mapped()).unwrap();
             wait_for(|| grid.height() > 180);
+            assert!(grid.enables_rubberband());
             let background = grid
                 .observe_controllers()
                 .iter::<glib::Object>()

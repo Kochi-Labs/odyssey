@@ -118,6 +118,7 @@ pub(crate) fn install(app: &gtk::Application, jobs: &Jobs) {
         while updates.next().await.is_some() {
             let Some(app) = weak.upgrade() else { break };
             let (snapshots, runs) = queue.snapshots_with_finished_runs();
+            crate::job_ui::recovery::update_activity(&snapshots);
             if runs != finished_runs {
                 finished_runs = runs;
                 crate::network::refresh_local_space();

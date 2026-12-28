@@ -6,12 +6,14 @@ on:
     paths:
       - 'crates/odyssey-windows/**'
       - 'scripts/package-windows.ps1'
+      - 'scripts/capture-store-preview.ps1'
       - '.github/workflows/windows.yml'
       - 'Cargo.toml'
   pull_request:
     paths:
       - 'crates/odyssey-windows/**'
       - 'scripts/package-windows.ps1'
+      - 'scripts/capture-store-preview.ps1'
       - '.github/workflows/windows.yml'
       - 'Cargo.toml'
 
@@ -26,11 +28,19 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: crates/odyssey-windows
       - name: Check Rust formatting
         run: cargo fmt --manifest-path crates/odyssey-windows/Cargo.toml -- --check
       - name: Build x64 executable and open a real Windows folder
         shell: pwsh
-        run: ./scripts/package-windows.ps1
+        run: |
+          # Let the desktop accommodate the widest smoke-test window.
+          if (Get-Command Set-DisplayResolution -ErrorAction SilentlyContinue) {
+            Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          }
+          ./scripts/package-windows.ps1
       - uses: actions/upload-artifact@v4
         with:
           name: odyssey-windows-x86_64
@@ -38,4 +48,16 @@ jobs:
             target/windows/*.exe
             LICENSE
           if-no-files-found: error
+          retention-days: 7
+      - name: Capture the tested app on a disposable Windows desktop
+        if: startsWith(github.ref, 'refs/heads/release/')
+        env:
+          PREVIEW_HOST: github-hosted
+        run: ./scripts/capture-store-preview.ps1
+      - uses: actions/upload-artifact@v4
+        if: always() && startsWith(github.ref, 'refs/heads/release/')
+        with:
+          name: windows-screenshots
+          path: preview/*.png
+          if-no-files-found: warn
           retention-days: 7

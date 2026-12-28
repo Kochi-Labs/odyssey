@@ -183,11 +183,13 @@ pub(super) fn install(
     controls: Rc<Controls>,
 ) {
     let list = controls.list.upgrade().unwrap();
+    list.set_enable_rubberband(true);
     let open = controls.buttons[0].upgrade().unwrap();
     let list_rows = Rc::new(Rows::default());
     list.set_factory(Some(&list_rows.factory(false)));
     let grid_rows = Rc::new(Rows::default());
     let grid = gtk::GridView::new(Some(view.selection.clone()), Some(grid_rows.factory(true)));
+    grid.set_enable_rubberband(true);
     crate::context_menu::install_background_click(grid.upcast_ref());
     grid.set_min_columns(1);
     grid.set_max_columns(32);

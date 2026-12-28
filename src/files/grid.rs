@@ -9,7 +9,7 @@ use std::{
 
 use gtk::{gio, glib, prelude::*};
 
-use super::view::Mode;
+use super::{launcher, view::Mode};
 use crate::{Directory, context_menu, jobs::Jobs};
 
 const MAX_COLUMNS: u32 = 24;
@@ -427,19 +427,18 @@ impl Tiles {
     }
 }
 
+enum Artwork {
+    Launcher,
+    Media(Option<crate::inspect::ThumbnailKind>),
+}
+
 struct Tile {
     container: gtk::Box,
     item: glib::WeakRef<gtk::ListItem>,
     icon: gtk::Image,
     name: gtk::Label,
     named: Cell<bool>,
-    candidate: RefCell<
-        Option<(
-            gio::FileInfo,
-            gio::File,
-            Option<crate::inspect::ThumbnailKind>,
-        )>,
-    >,
+    candidate: RefCell<Option<(gio::FileInfo, gio::File, Artwork)>>,
     request: RefCell<Option<thumbnails::Handle>>,
 }
 
@@ -554,8 +553,17 @@ impl Tile {
                 self.fallback(&super::filename_mime(&info.display_name()));
             }
         } else if self.request.borrow().is_none() {
-            let Some(request) = thumbnails::request(listing, info, file, &self.icon, *kind) else {
-                return true;
+            let request = match kind {
+                Artwork::Launcher => {
+                    thumbnails::Handle::Launcher(launcher::request(info, file, &self.icon))
+                }
+                Artwork::Media(kind) => {
+                    let Some(handle) = thumbnails::request(listing, info, file, &self.icon, *kind)
+                    else {
+                        return true;
+                    };
+                    handle
+                }
             };
             self.request.replace(Some(request));
         }
@@ -600,6 +608,16 @@ impl Tile {
         }
         let mime = super::filename_mime(&name);
         self.fallback(&mime);
+        if name.ends_with(".desktop")
+            && let Some(file) = info
+                .attribute_object("standard::file")
+                .and_downcast::<gio::File>()
+            && launcher::candidate(&info, &file)
+        {
+            self.candidate
+                .replace(Some((info, file, Artwork::Launcher)));
+            return;
+        }
         let kind = crate::inspect::ThumbnailKind::from_mime(&mime);
         let image = crate::inspect::image_mime(&mime);
         if (thumbnails || remote)
@@ -622,7 +640,8 @@ impl Tile {
             if matches!(kind, Some(Pdf | Word(_))) {
                 self.icon.add_css_class("od-page-preview");
             }
-            self.candidate.replace(Some((info, file, kind)));
+            self.candidate
+                .replace(Some((info, file, Artwork::Media(kind))));
         }
     }
 }
@@ -807,4 +826,64 @@ fn icon_pool_allows_every_column_that_can_fit() {
     }
     assert_eq!(icon_columns(3840, 144), 21);
     assert_eq!(icon_columns(3840, 72), MAX_COLUMNS);
+}
+
+#[test]
+#[ignore = "requires a private GTK display and D-Bus"]
+fn installed_launcher_icons_follow_changes_with_previews_off() {
+    crate::tests::in_private_trash_session(
+        "files::grid::installed_launcher_icons_follow_changes_with_previews_off",
+        |_| {
+            gtk::init().unwrap();
+            let folder = glib::user_data_dir().join("applications");
+            std::fs::create_dir_all(&folder).unwrap();
+            let write = |icon: &str| {
+                std::fs::write(
+                    folder.join("test.desktop"),
+                    format!("[Desktop Entry]\nType=Application\nName=Test\nIcon={icon}\n"),
+                )
+                .unwrap();
+            };
+            write("folder-symbolic");
+            let directory = Directory::for_folder(&gio::File::for_path(&folder));
+            let list = gtk::ListView::new(
+                Some(directory.selection_model()),
+                None::<gtk::SignalListItemFactory>,
+            );
+            let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            content.append(&gtk::ScrolledWindow::builder().child(&list).build());
+            let window = gtk::Window::builder()
+                .default_width(500)
+                .default_height(360)
+                .child(&content)
+                .build();
+            let grid = Grid::new(&directory, &gtk::ToggleButton::new(), &Jobs::default());
+            window.present();
+            grid.apply(&list, Mode::Icons, false, 64, None, true);
+            let active = grid.active.get().unwrap();
+            let shows = |expected: &str| {
+                active
+                    .tiles
+                    .recycled
+                    .borrow()
+                    .iter()
+                    .filter_map(Weak::upgrade)
+                    .any(|tile| {
+                        tile.icon.is_mapped()
+                            && tile.name.text() == "test.desktop"
+                            && tile
+                                .icon
+                                .gicon()
+                                .and_downcast::<gio::ThemedIcon>()
+                                .is_some_and(|icon| {
+                                    icon.names().iter().any(|name| name == expected)
+                                })
+                    })
+            };
+            crate::tests::wait_for(|| shows("folder-symbolic"));
+            write("user-home-symbolic");
+            crate::tests::wait_for(|| shows("user-home-symbolic"));
+            window.close();
+        },
+    );
 }

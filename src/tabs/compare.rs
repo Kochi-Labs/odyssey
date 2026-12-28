@@ -115,7 +115,6 @@ pub(super) fn show(tab: &Rc<Tab>, jobs: &Jobs) {
         };
         let submitted = plan.submit(&jobs, selected);
         crate::job_ui::track(&app, &jobs, &Rc::new(Cell::new(false)));
-        let _ = gtk::prelude::WidgetExt::activate_action(&window, "win.operations", None);
         if let Err(e) = submitted {
             page.directory.set_status_text(&format!(
                 "{}: {e}. {}",

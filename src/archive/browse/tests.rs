@@ -263,6 +263,32 @@ fn zip_index_benchmark() {
 #[ignore = "requires a private GTK display and D-Bus"]
 fn browse_archive_action_filters_the_selected_local_file() {
     use crate::tests::{find, in_private_trash_session, wait_for};
+    fn check_drag(view: &gtk::Widget, model: &gtk::SelectionModel) {
+        let source = view
+            .observe_controllers()
+            .iter::<glib::Object>()
+            .flatten()
+            .find_map(|c| c.downcast::<gtk::DragSource>().ok())
+            .unwrap();
+        let bounds = || {
+            find(view, &|image: &gtk::Image| {
+                image.is_mapped() && image.width() > 0
+            })
+            .and_then(|image| image.compute_bounds(view))
+        };
+        wait_for(|| bounds().is_some());
+        let center = bounds().unwrap().center();
+        let prepare = || {
+            source.emit_by_name::<Option<gtk::gdk::ContentProvider>>(
+                "prepare",
+                &[&f64::from(center.x()), &f64::from(center.y())],
+            )
+        };
+        model.unselect_all();
+        assert!(prepare().is_none());
+        model.select_item(0, true);
+        assert!(prepare().is_some());
+    }
     in_private_trash_session(
         "archive::browse::tests::browse_archive_action_filters_the_selected_local_file",
         |home| {
@@ -310,6 +336,7 @@ fn browse_archive_action_filters_the_selected_local_file() {
             );
             assert!(!page.list.is_mapped());
             assert_eq!(list.n_items(), 1);
+            check_drag(view.upcast_ref(), &list);
             view.emit_by_name::<()>("activate", &[&0u32]);
             wait_for(|| list.n_items() == 2);
             search().unwrap().set_text(".TXT");
@@ -334,6 +361,11 @@ fn browse_archive_action_filters_the_selected_local_file() {
                 .is_some()
             });
             assert!(list.is_selected(0));
+            let grid = find(widget, &|v: &gtk::GridView| {
+                v.widget_name() == "archive-members" && v.is_mapped()
+            })
+            .unwrap();
+            check_drag(grid.upcast_ref(), &list);
             search().unwrap().set_text("no match");
             wait_for(|| list.n_items() == 0);
             search().unwrap().set_text("");

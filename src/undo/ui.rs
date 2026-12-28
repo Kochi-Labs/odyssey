@@ -86,46 +86,52 @@ fn history_button(jobs: &Jobs, redo: bool) -> UndoButton {
     }
 }
 
-// Let text widgets handle their own shortcuts first. Even when their edit
-// history is empty, a keystroke in an editor must never target files.
-pub(crate) fn install(window: &gtk::ApplicationWindow, jobs: &Jobs) {
+// Install only on the file window and its Operations popover. Each owns
+// shortcuts within its own focus scope, never a nested menu or text editor.
+pub(crate) fn install(scope: &impl IsA<gtk::Widget>, jobs: &Jobs) {
     let keys = gtk::EventControllerKey::new();
     keys.set_name(Some("odyssey-history"));
     keys.set_propagation_phase(gtk::PropagationPhase::Bubble);
     let queue = jobs.clone();
-    keys.connect_key_pressed(glib::clone!(
-        #[weak]
-        window,
-        #[upgrade_or]
-        glib::Propagation::Proceed,
-        move |_, key, _, modifiers| {
-            if key.to_lower() != gdk::Key::z {
-                return glib::Propagation::Proceed;
-            }
-            let modifiers = modifiers & gtk::accelerator_get_default_mod_mask();
-            let redo =
-                modifiers == (gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SHIFT_MASK);
-            if !redo && modifiers != gdk::ModifierType::CONTROL_MASK {
-                return glib::Propagation::Proceed;
-            }
-            if let Some(focus) = gtk::prelude::RootExt::focus(&window)
-                && (focus.is::<gtk::Editable>()
-                    || focus.is::<gtk::TextView>()
-                    || focus.ancestor(gtk::Popover::static_type()).is_some())
-            {
-                return glib::Propagation::Proceed;
-            }
-            let Some(batch) = latest(&queue, redo) else {
-                return glib::Propagation::Proceed;
-            };
-            review(window.upcast_ref(), &queue, batch);
-            glib::Propagation::Stop
+    keys.connect_key_pressed(move |keys, key, _, modifiers| {
+        if key.to_lower() != gdk::Key::z {
+            return glib::Propagation::Proceed;
         }
-    ));
-    window.add_controller(keys);
+        let modifiers = modifiers & gtk::accelerator_get_default_mod_mask();
+        let redo = modifiers == (gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SHIFT_MASK);
+        if !redo && modifiers != gdk::ModifierType::CONTROL_MASK {
+            return glib::Propagation::Proceed;
+        }
+        let Some(scope) = keys.widget() else {
+            return glib::Propagation::Proceed;
+        };
+        let Some(window) = scope.root().and_downcast::<gtk::Window>() else {
+            return glib::Propagation::Proceed;
+        };
+        let panel = scope.downcast_ref::<gtk::Popover>();
+        if let Some(focus) = gtk::prelude::RootExt::focus(&window)
+            && (focus.is::<gtk::Editable>()
+                || focus.is::<gtk::TextView>()
+                || focus.ancestor(gtk::Popover::static_type()).as_ref()
+                    != panel.map(|p| p.upcast_ref()))
+        {
+            return glib::Propagation::Proceed;
+        }
+        let Some(batch) = latest(&queue, redo) else {
+            return glib::Propagation::Proceed;
+        };
+        if let Some(panel) = panel {
+            panel.popdown();
+        }
+        review(&window, &queue, batch);
+        glib::Propagation::Stop
+    });
+    scope.add_controller(keys);
 }
 
 fn review(parent: &gtk::Window, jobs: &Jobs, batch: Arc<Batch>) {
+    #[cfg(feature = "trash-animation")]
+    crate::trash_ui::motion::cancel(parent);
     if let Some(open) = gtk::Window::list_toplevels()
         .into_iter()
         .filter_map(|w| w.downcast::<gtk::Dialog>().ok())
@@ -199,7 +205,18 @@ fn review(parent: &gtk::Window, jobs: &Jobs, batch: Arc<Batch>) {
     dialog.connect_response(move |dialog, response| {
         dialog.close();
         let result = match (response, batch.is_redo()) {
-            (gtk::ResponseType::Accept, false) => queue.undo(&batch).map(|_| ()),
+            (gtk::ResponseType::Accept, false) => queue.undo(&batch).map(|_id| {
+                #[cfg(feature = "trash-animation")]
+                crate::trash_ui::motion::restore(
+                    &parent,
+                    &queue,
+                    _id,
+                    batch.items.iter().filter_map(|item| {
+                        matches!(item.change, super::Change::Trash(_))
+                            .then_some(item.original.as_path())
+                    }),
+                );
+            }),
             (gtk::ResponseType::Accept, true) => queue.redo(&batch).map(|_| ()),
             (gtk::ResponseType::Reject, false) => queue.forget_undo(&batch),
             (gtk::ResponseType::Reject, true) => queue.forget_redo(&batch),
@@ -212,7 +229,6 @@ fn review(parent: &gtk::Window, jobs: &Jobs, batch: Arc<Batch>) {
                 {
                     job_ui::track(&app, &queue, &Rc::new(Cell::new(false)));
                 }
-                let _ = WidgetExt::activate_action(&parent, "win.operations", None);
             }
             Err(error) => {
                 let dialog = gtk::MessageDialog::builder()

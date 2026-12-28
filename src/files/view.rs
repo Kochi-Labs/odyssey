@@ -160,6 +160,11 @@ fn navigation_menu() -> gio::Menu {
     navigation.append(Some(&tr("Toggle Places")), Some("win.toggle-places"));
     navigation.append(Some(&tr("Folder Tree")), Some("win.folder-tree"));
     navigation.append(Some(&tr("Show Status Bar")), Some("app.show-status-bar"));
+    #[cfg(feature = "trash-animation")]
+    navigation.append(
+        Some(&tr("Animate Move to Trash")),
+        Some("app.animate-trash"),
+    );
     navigation.append(Some(&tr("Appearance…")), Some("win.appearance"));
     navigation.append(
         Some(&tr("Customize This Folder…")),

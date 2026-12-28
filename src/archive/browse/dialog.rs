@@ -484,6 +484,7 @@ impl Pane {
             icon.set_pixel_size(if grid { 48 } else { 18 });
             row.append(&icon);
             let name = gtk::Label::builder()
+                .css_classes(["odyssey-archive-name"])
                 .xalign(if grid { 0.5 } else { 0. })
                 .ellipsize(gtk::pango::EllipsizeMode::Middle)
                 .hexpand(true)

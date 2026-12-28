@@ -41,6 +41,8 @@ struct Controls {
     search: Rc<SearchBar>,
     address: Rc<places::Location>,
     sidebar: gtk::Box,
+    #[cfg(feature = "trash-animation")]
+    trash_icon: glib::WeakRef<gtk::Widget>,
     mounts: places::MountWatch,
     places: gtk::ToggleButton,
     navigation: Navigation,
@@ -154,7 +156,12 @@ impl PageSetup<'_> {
         );
         let address = places::Location::new(&self.directory, focus_files.clone());
         network::watch(&self.directory);
-        let (sidebar, mounts) = places::sidebar(&address, self.jobs, &self.actions);
+        let places::Sidebar {
+            widget: sidebar,
+            mounts,
+            #[cfg(feature = "trash-animation")]
+            trash_icon,
+        } = places::sidebar(&address, self.jobs, &self.actions);
         crate::customize::sidebar(&sidebar);
         crate::customize::toolbar_menu(&toolbar);
         let places: gtk::ToggleButton = tool_button("Places", "finder-sidebar");
@@ -205,6 +212,8 @@ impl PageSetup<'_> {
             search,
             address,
             sidebar,
+            #[cfg(feature = "trash-animation")]
+            trash_icon,
             mounts,
             places,
             navigation,

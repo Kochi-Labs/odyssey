@@ -1578,3 +1578,21 @@ msgstr "പൂർത്തിയായി"
 
 msgid "History…"
 msgstr "ചരിത്രം…"
+
+msgid "Animate Move to Trash"
+msgstr "ചവറ്റുകുട്ടയിലേക്ക് നീക്കുമ്പോൾ ആനിമേഷൻ കാണിക്കുക"
+
+msgid "Keep interruption records"
+msgstr "തടസ്സപ്പെട്ട പ്രവർത്തനങ്ങളുടെ രേഖകൾ സൂക്ഷിക്കുക"
+
+msgid "File Operations (Ctrl+J)"
+msgstr "ഫയൽ പ്രവർത്തനങ്ങൾ (Ctrl+J)"
+
+msgid "File Operations (Ctrl+J) · Review interrupted operations"
+msgstr "ഫയൽ പ്രവർത്തനങ്ങൾ (Ctrl+J) · തടസ്സപ്പെട്ട പ്രവർത്തനങ്ങൾ പരിശോധിക്കുക"
+
+msgid "File Operations (Ctrl+J) · In progress"
+msgstr "ഫയൽ പ്രവർത്തനങ്ങൾ (Ctrl+J) · നടന്നുകൊണ്ടിരിക്കുന്നു"
+
+msgid "File Operations (Ctrl+J) · Needs attention"
+msgstr "ഫയൽ പ്രവർത്തനങ്ങൾ (Ctrl+J) · ശ്രദ്ധ ആവശ്യമാണ്"

@@ -320,6 +320,8 @@ dropdown popover listview > row:selected {
 popover.menu modelbutton accelerator { color: inherit; opacity: 0.82; }
 popover.menu modelbutton accelerator:dir(ltr) { margin-left: 18px; }
 popover.menu modelbutton accelerator:dir(rtl) { margin-right: 18px; }
+.odyssey-toolbar menubutton.odyssey-operations-active > button { color: @od_accent; }
+.odyssey-toolbar menubutton.odyssey-operations-warning > button { color: mix(@od_ink, #ed8500, 0.80); }
 popover.menu separator { margin: 4px 7px; background: @od_line; min-height: 1px; }
 window.dialog, window.dialog headerbar {
     background: @od_panel;

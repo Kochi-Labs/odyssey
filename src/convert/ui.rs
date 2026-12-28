@@ -51,7 +51,6 @@ pub(crate) fn install(list: &impl IsA<gtk::Widget>, directory: &Directory, jobs:
                 };
                 glib::spawn_future_local(choose(
                     parent,
-                    list,
                     jobs.clone(),
                     holding.clone(),
                     path,
@@ -121,7 +120,6 @@ fn display(path: &Path) -> glib::GString {
 
 async fn choose(
     parent: gtk::Window,
-    list: gtk::Widget,
     jobs: Jobs,
     holding: Rc<Cell<bool>>,
     path: PathBuf,
@@ -271,7 +269,6 @@ async fn choose(
                     job_ui::track(&app, &jobs, &holding);
                 }
                 dialog.close();
-                let _ = list.activate_action("win.operations", None);
                 return;
             }
             Err(error) => show_error(&parent, error),

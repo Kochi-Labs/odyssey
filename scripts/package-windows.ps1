@@ -44,18 +44,21 @@ if ((Get-Item -LiteralPath $exe).VersionInfo.ProductVersion -ne $version) {
     throw 'Missing or outdated Windows version resource.'
 }
 
-# Open a real, non-empty Shell folder. Avoid ambiguous quoting of spaces and Unicode.
+# Open a real, non-empty folder. Avoid ambiguous quoting of spaces and Unicode.
 $fixture = Join-Path ([IO.Path]::GetTempPath()) ("Odyssey " + [char]0x03a9 + ' ' + [guid]::NewGuid())
 [IO.Directory]::CreateDirectory($fixture) | Out-Null
 try {
     [IO.File]::WriteAllText((Join-Path $fixture 'sample.txt'), 'Odyssey')
-    $process = Start-Process -FilePath $exe -ArgumentList @('--smoke-test', ('"' + $fixture + '"')) -PassThru
+    $diagnostics = "$fixture.stderr"
+    $process = Start-Process -FilePath $exe -ArgumentList @('--smoke-test', ('"' + $fixture + '"')) -PassThru -RedirectStandardError $diagnostics
     if (-not $process.WaitForExit(45000)) {
         $process.Kill()
         throw 'Windows folder check timed out.'
     }
+    Get-Content -LiteralPath $diagnostics | Write-Host
     if ($process.ExitCode -ne 0) { throw "Windows folder check failed ($($process.ExitCode))" }
 } finally {
+    Remove-Item -LiteralPath "$fixture.stderr" -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $fixture -Recurse -Force
 }
 [IO.Directory]::CreateDirectory($OutputDirectory) | Out-Null

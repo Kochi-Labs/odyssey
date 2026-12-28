@@ -1,22 +1,25 @@
 # Odyssey desktop builds
 
-These unsigned x86-64 builds are for testing with disposable copies of files. Keep your current file manager and backups. Choose the file for your system in the [download table](../README.md#download) and compare its SHA-256 with the [release checksums](https://github.com/Kochi-Labs/odyssey/releases/download/v1.0.0-rc.3/SHA256SUMS). On Windows use `Get-FileHash -Algorithm SHA256`. On Linux use `sha256sum`.
+These unsigned x86-64 builds are for testing with disposable copies of files. Keep your current file manager and backups. Choose the file for your system in the [download table](../README.md#download) and compare its SHA-256 with the [release checksums](https://github.com/Kochi-Labs/odyssey/releases/download/v1.0.0-rc.4/SHA256SUMS). On Windows use `Get-FileHash -Algorithm SHA256`. On Linux use `sha256sum`.
 
 ## Windows
 
-The [Windows workflow](https://github.com/Kochi-Labs/odyssey/actions/workflows/windows.yml) produces a portable executable. Open `odyssey-1.0.0-rc.3-windows-x86_64.exe` without administrator privileges. It starts in your profile folder. You can also supply a folder path as the first argument.
+The [Windows workflow](https://github.com/Kochi-Labs/odyssey/actions/workflows/windows.yml) produces a portable executable. Open `odyssey-1.0.0-rc.4-windows-x86_64.exe` without administrator privileges. It starts in your profile folder. You can also supply a folder path as the first argument.
 
-This edition embeds Windows Shell views in a native Rust window. System settings and installed Shell extensions provide thumbnails, drag and drop, context menus and file operations. Windows handles transfers and deletion. The Linux app's custom folder styles, tags, archive browser, transfer recovery, index and embedded terminal are unavailable in this edition.
+The [Windows guide](../crates/odyssey-windows/README.md) covers tabs, search, custom folder icons, keyboard commands, transfers and the differences from Linux. The optional `--shell` switch opens the older Windows Shell interface.
+
+![Odyssey Files on Windows with custom folder colors and symbols](../.github/assets/windows/01-Grid.png)
+
+[Details view](../.github/assets/windows/02-Details.png) · [Split view](../.github/assets/windows/03-Split.png) · [Command palette](../.github/assets/windows/04-Commands.png)
 
 | Action | Shortcut |
 | --- | --- |
-| Edit the folder path | Ctrl+L |
-| Open a typed path or restore the current path | Enter or Escape |
-| Back, forward or up one level | Alt+Left, Alt+Right or Alt+Up |
-| Return to your profile | Alt+Home |
-| Refresh the active pane | F5 |
-| Open or close a second view of the current folder | Ctrl+Alt+Enter |
-| Switch panes | F6 |
+| Switch between icons, details, columns and gallery | Ctrl+1 through Ctrl+4 |
+| Edit the path or filter names | Ctrl+L or Ctrl+F |
+| Open a tab | Ctrl+T |
+| Toggle split view or switch panes | F3 or F6 |
+| Show operations | Ctrl+J |
+| Browse commands | Ctrl+Shift+P |
 
 To build, install stable Rust for x64 MSVC, Visual Studio Build Tools with Desktop development with C++, and a Windows SDK. In PowerShell at the repository root, run the following command.
 
@@ -27,6 +30,8 @@ To build, install stable Rust for x64 MSVC, Visual Studio Build Tools with Deskt
 The script checks the package version, runs tests, builds the executable and verifies both panes against a temporary folder with spaces and Unicode in its name. It copies the result to `target/windows` only after the checks succeed. Set `-OutputDirectory` to a new path to keep previous builds. Close the application and delete the portable executable to remove it.
 
 ## Linux packages
+
+The packages below use [RC3 checksums](https://github.com/Kochi-Labs/odyssey/releases/download/v1.0.0-rc.3/SHA256SUMS). For RC4, [build from source](development.md#run-locally).
 
 The [native Linux workflow](https://github.com/Kochi-Labs/odyssey/actions/workflows/native-packages.yml) builds the GTK application in separate Arch Linux, Debian 13, Ubuntu 24.04 and Linux Mint 22 containers. It installs each resulting package, opens three folders in a private graphical session and removes the package. These checks cover X11 startup. Real desktop, Wayland and upgrade testing remain separate.
 
