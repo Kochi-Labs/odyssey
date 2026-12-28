@@ -6,7 +6,7 @@
 A native file manager for Linux, with a Windows preview.</p>
 
 <p align="center">
-  <a href="https://github.com/Kochi-Labs/odyssey/releases/tag/v1.0.0-rc.3"><img src="https://img.shields.io/badge/release-1.0.0--rc.3-ad1847" alt="Release candidate 1.0.0-rc.3"></a>
+  <a href="https://github.com/Kochi-Labs/odyssey/releases/tag/v1.0.0-rc.4"><img src="https://img.shields.io/badge/release-1.0.0--rc.4-ad1847" alt="Release candidate 1.0.0-rc.4"></a>
   <a href="https://github.com/Kochi-Labs/odyssey/stargazers"><img src="https://img.shields.io/github/stars/Kochi-Labs/odyssey?style=flat&amp;label=stars&amp;color=ad1847" alt="GitHub stars"></a>
   <a href="#download"><img src="https://img.shields.io/badge/Linux-x86__64-ad1847" alt="Linux x86-64"></a>
   <a href="docs/platforms.md#windows"><img src="https://img.shields.io/badge/Windows-preview-ad1847" alt="Windows preview"></a>
@@ -32,27 +32,32 @@ A native file manager for Linux, with a Windows preview.</p>
 
 ## Download
 
-**[Odyssey 1.0.0-rc.3](https://github.com/Kochi-Labs/odyssey/releases/tag/v1.0.0-rc.3)** · [Install and remove](docs/platforms.md) · [SHA-256 checksums](https://github.com/Kochi-Labs/odyssey/releases/download/v1.0.0-rc.3/SHA256SUMS) · [All releases](https://github.com/Kochi-Labs/odyssey/releases)
+**[Odyssey 1.0.0-rc.4](https://github.com/Kochi-Labs/odyssey/releases/tag/v1.0.0-rc.4)** · [Installation](docs/platforms.md) · [SHA-256 checksums](https://github.com/Kochi-Labs/odyssey/releases/download/v1.0.0-rc.4/SHA256SUMS) · [All releases](https://github.com/Kochi-Labs/odyssey/releases)
 
-| Platform (x86-64) | Direct download | Size |
+| Platform | RC4 download |
+| :--- | :--- |
+| Windows x64 | [Portable EXE](https://github.com/Kochi-Labs/odyssey/releases/download/v1.0.0-rc.4/odyssey-1.0.0-rc.4-windows-x86_64.exe) |
+| Linux and Windows | [Complete source archive](https://github.com/Kochi-Labs/odyssey/releases/download/v1.0.0-rc.4/odyssey-1.0.0-rc.4.tar.gz) |
+
+</div>
+
+> [!IMPORTANT]
+> RC4 is an unsigned preview. Keep your existing file manager and test with copies. Compare the download with the checksums. They detect changes but cannot authenticate the publisher.
+
+On [Windows](crates/odyssey-windows/README.md), open a new tab with **Ctrl+T**, compare folders with **F3** and switch views with **Ctrl+1** through **Ctrl+4**. The previous Shell interface is available with `--shell`. The feature guide below covers Linux. The two platforms still differ.
+
+On Linux, [build RC4 from source](#run-locally) for the new application icons. The following packages are still **RC3**. Use the [RC3 checksums](https://github.com/Kochi-Labs/odyssey/releases/download/v1.0.0-rc.3/SHA256SUMS) for these files.
+
+| Linux distribution | RC3 download | Size |
 | :--- | :--- | ---: |
-| Windows x64 | [Portable EXE](https://github.com/Kochi-Labs/odyssey/releases/download/v1.0.0-rc.3/odyssey-1.0.0-rc.3-windows-x86_64.exe) | 0.64 MiB |
 | Arch Linux | [pacman package](https://github.com/Kochi-Labs/odyssey/releases/download/v1.0.0-rc.3/odyssey-1.0.0rc3-1-x86_64.pkg.tar.zst) | 4.27 MiB |
 | Linux Mint 22 | [DEB](https://github.com/Kochi-Labs/odyssey/releases/download/v1.0.0-rc.3/odyssey-1.0.0-rc.3-linuxmint22-amd64.deb) | 3.23 MiB |
 | Ubuntu 24.04 | [DEB](https://github.com/Kochi-Labs/odyssey/releases/download/v1.0.0-rc.3/odyssey-1.0.0-rc.3-ubuntu2404-amd64.deb) | 3.48 MiB |
 | Debian 13 | [DEB](https://github.com/Kochi-Labs/odyssey/releases/download/v1.0.0-rc.3/odyssey-1.0.0-rc.3-debian13-amd64.deb) | 3.25 MiB |
 | Fedora 44 | [RPM](https://github.com/Kochi-Labs/odyssey/releases/download/v1.0.0-rc.3/odyssey-1.0.0-rc.3-fedora44-x86_64.rpm) | 3.53 MiB |
 | Linux with GNOME Platform 50 | [Flatpak beta](https://github.com/Kochi-Labs/odyssey/releases/download/v1.0.0-rc.3/odyssey-1.0.0-rc.3-x86_64.flatpak) | 3.26 MiB |
-| Source | [tar.gz](https://github.com/Kochi-Labs/odyssey/releases/download/v1.0.0-rc.3/odyssey-1.0.0-rc.3.tar.gz) | 22.80 MiB |
 
-</div>
-
-> [!IMPORTANT]
-> This release candidate is unsigned. Test with disposable files and keep your current file manager. [Verify your download](https://github.com/Kochi-Labs/odyssey/releases/download/v1.0.0-rc.3/SHA256SUMS) before installing. Checksums detect changes but cannot authenticate the publisher.
-
-Choose the package for your exact distribution. [Windows](docs/platforms.md#windows) uses native Shell views and supports split panes. The screenshots and feature descriptions below cover Linux.
-
-[Build details](https://github.com/Kochi-Labs/odyssey/releases/download/v1.0.0-rc.3/BUILD.txt) · [Dependencies](https://github.com/Kochi-Labs/odyssey/releases/download/v1.0.0-rc.3/DEPENDENCIES.tsv) · [Third-party notices](https://github.com/Kochi-Labs/odyssey/releases/download/v1.0.0-rc.3/THIRD-PARTY-NOTICES.txt) · [Build from source](#run-locally)
+[RC4 build details](https://github.com/Kochi-Labs/odyssey/releases/download/v1.0.0-rc.4/BUILD.txt) · [Windows dependencies](https://github.com/Kochi-Labs/odyssey/releases/download/v1.0.0-rc.4/DEPENDENCIES.tsv) · [Windows notices](https://github.com/Kochi-Labs/odyssey/releases/download/v1.0.0-rc.4/THIRD-PARTY-NOTICES.txt)
 
 ## Features
 

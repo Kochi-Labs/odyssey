@@ -18,6 +18,34 @@ pub(super) struct FileMenu {
 }
 
 impl FileMenu {
+    /// Never materialize model items just to decorate a Trash operation.
+    #[cfg(feature = "trash-animation")]
+    pub(super) fn matching_icons(
+        &self,
+        matches: impl Fn(&gtk::ListItem) -> bool,
+        mut visit: impl FnMut(u32, gtk::Image),
+    ) {
+        // The registry also contains GTK's overscan buffer, in hash order.
+        // Cap widget inspection *after* matching positions, or even the
+        // single focused selection can be missed in a long list.
+        let rows = self.rows.borrow();
+        for item in rows
+            .values()
+            .filter_map(glib::WeakRef::upgrade)
+            .filter(|item| item.position() != gtk::INVALID_LIST_POSITION && matches(item))
+            .take(64)
+        {
+            if let Some(row) = item.child()
+                && !row.has_css_class("odyssey-group-heading")
+                && let Some(icon) = row.first_child().and_downcast::<gtk::Image>()
+                && icon.has_css_class("odyssey-file-icon")
+                && icon.is_mapped()
+            {
+                visit(item.position(), icon);
+            }
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn tracked_rows(&self) -> usize {
         self.rows.borrow().len()

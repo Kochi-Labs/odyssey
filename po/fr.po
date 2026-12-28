@@ -1578,3 +1578,21 @@ msgstr "Terminées"
 
 msgid "History…"
 msgstr "Historique…"
+
+msgid "Animate Move to Trash"
+msgstr "Animer la mise à la corbeille"
+
+msgid "Keep interruption records"
+msgstr "Enregistrer les interruptions"
+
+msgid "File Operations (Ctrl+J)"
+msgstr "Opérations sur les fichiers (Ctrl+J)"
+
+msgid "File Operations (Ctrl+J) · Review interrupted operations"
+msgstr "Opérations sur les fichiers (Ctrl+J) · Vérifier les opérations interrompues"
+
+msgid "File Operations (Ctrl+J) · In progress"
+msgstr "Opérations sur les fichiers (Ctrl+J) · En cours"
+
+msgid "File Operations (Ctrl+J) · Needs attention"
+msgstr "Opérations sur les fichiers (Ctrl+J) · À vérifier"

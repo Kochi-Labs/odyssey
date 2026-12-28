@@ -14,6 +14,7 @@ const QUEUE_LIMIT: usize = 256;
 
 pub(crate) enum Handle {
     Cached,
+    Launcher(gio::Cancellable),
     Requested(Rc<Ticket>),
 }
 
@@ -33,7 +34,9 @@ impl Ticket {
 
 impl Drop for Handle {
     fn drop(&mut self) {
-        if let Self::Requested(ticket) = self {
+        if let Self::Launcher(cancel) = self {
+            cancel.cancel();
+        } else if let Self::Requested(ticket) = self {
             ticket.cancelled.set(true);
             if let Some(work) = ticket.request.upgrade() {
                 let mut tickets = work.tickets.borrow_mut();

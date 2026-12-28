@@ -269,7 +269,6 @@ pub(super) async fn show(
                 if let Some(app) = window.application() {
                     job_ui::track(&app, &jobs, &Rc::new(Cell::new(false)));
                 }
-                let _ = WidgetExt::activate_action(&window, "win.operations", None);
                 let folder = directory.file();
                 let directory = directory.downgrade();
                 glib::spawn_future_local(async move {

@@ -22,6 +22,9 @@ use crate::{
     trash::{self, Conflict, RestoreError},
 };
 
+#[cfg(feature = "trash-animation")]
+pub(crate) mod motion;
+
 type Conflicts = Vec<(PathBuf, Conflict)>;
 
 // Transfer the conflicts once, after the batch drains or is cancelled. The
@@ -58,6 +61,18 @@ struct Actions {
 }
 
 impl Actions {
+    fn submitted_selection(
+        &self,
+        result: io::Result<JobId>,
+        #[cfg(feature = "trash-animation")] flight: Option<motion::Capture>,
+    ) {
+        #[cfg(feature = "trash-animation")]
+        if let (Ok(id), Some(flight)) = (&result, flight) {
+            flight.observe(&self.jobs, *id);
+        }
+        self.submitted(result);
+    }
+
     fn submitted(&self, result: io::Result<JobId>) {
         let Some(window) = self.window.upgrade() else {
             return;
@@ -67,7 +82,6 @@ impl Actions {
                 if let Some(app) = window.application() {
                     job_ui::track(&app, &self.jobs, &self.holding);
                 }
-                let _ = gtk::prelude::WidgetExt::activate_action(&window, "win.operations", None);
             }
             Err(error) => {
                 let dialog = gtk::MessageDialog::builder()
@@ -414,6 +428,7 @@ pub(super) fn install(
     directory: &Directory,
     jobs: &Jobs,
     holding: Rc<Cell<bool>>,
+    #[cfg(feature = "trash-animation")] motion: motion::Source,
 ) {
     let actions = Rc::new(Actions {
         window: window.downgrade(),
@@ -422,6 +437,8 @@ pub(super) fn install(
         prompts: OnceCell::new(),
     });
     disposal::install(group, list, directory, &actions);
+    #[cfg(feature = "trash-animation")]
+    motion.track_active(list, directory);
     let remove = gio::SimpleAction::new("move-to-trash", None);
     remove.connect_activate(glib::clone!(
         #[weak]
@@ -450,6 +467,8 @@ pub(super) fn install(
                 return;
             };
             let actions = actions.clone();
+            #[cfg(feature = "trash-animation")]
+            let motion = motion.clone();
             glib::spawn_future_local(async move {
                 let count = paths.len();
                 let dialog = (count > crate::undo::MAX_ITEMS).then(|| trash_prompt(&window, count));
@@ -462,14 +481,20 @@ pub(super) fn install(
                 let Some((paths, review)) = confirmed else {
                     return;
                 };
-                if !directory.is_ready() || !directory.matches_selection(&model.selection(), &paths)
-                {
+                let current = model.selection();
+                if !directory.is_ready() || !directory.matches_selection(&current, &paths) {
                     actions.submitted(Err(io::Error::other(
                         "The selection changed. Review the items and try again.",
                     )));
                     return;
                 }
-                actions.submitted(actions.jobs.enqueue_reviewed_trash(paths, review));
+                #[cfg(feature = "trash-animation")]
+                let flight = motion.capture(&list, &directory, &current);
+                actions.submitted_selection(
+                    actions.jobs.enqueue_reviewed_trash(paths, review),
+                    #[cfg(feature = "trash-animation")]
+                    flight,
+                );
             });
         }
     ));

@@ -1,5 +1,5 @@
 mod history;
-mod recovery;
+pub(super) mod recovery;
 mod sections;
 
 use crate::i18n::tr;
@@ -35,13 +35,13 @@ pub(super) fn track(app: &gtk::Application, jobs: &Jobs, holding: &Rc<Cell<bool>
 }
 
 pub(super) fn install(
-    app: &gtk::Application,
     window: &gtk::ApplicationWindow,
     actions: &gio::SimpleActionGroup,
     controls: &gtk::Box,
     jobs: &Jobs,
     list: &gtk::ListView,
     directory: &Directory,
+    #[cfg(feature = "trash-animation")] motion: crate::trash_ui::motion::Source,
 ) {
     let button = recovery::button();
     controls.append(&button);
@@ -61,9 +61,17 @@ pub(super) fn install(
         move |_, _| button.popup()
     ));
     actions.add_action(&show);
-    app.set_accels_for_action("win.operations", &["<Control>j"]);
 
-    crate::trash_ui::install(window, actions, list, directory, jobs, holding.clone());
+    crate::trash_ui::install(
+        window,
+        actions,
+        list,
+        directory,
+        jobs,
+        holding.clone(),
+        #[cfg(feature = "trash-animation")]
+        motion,
+    );
     crate::archive::install(window, actions, directory, jobs, holding.clone());
     crate::transfer_ui::chooser::install(window, actions, directory, &button, jobs, holding);
 }
@@ -133,6 +141,7 @@ fn panel(jobs: &Jobs, holding: &Rc<Cell<bool>>) -> gtk::Popover {
         .halign(gtk::Align::End)
         .child(&scroll)
         .build();
+    crate::undo::install(&popover, jobs);
     let task = Rc::new(RefCell::new(None::<glib::JoinHandle<()>>));
     let queue = jobs.clone();
     let running = task.clone();
@@ -394,6 +403,14 @@ impl JobRow {
             "{state} · {} of {} {verb}",
             snapshot.completed, snapshot.total,
         );
+        if let Some(name) = &snapshot.item_name {
+            use std::fmt::Write;
+            let _ = write!(
+                message,
+                " · {:?}",
+                glib::filename_display_name(name.as_ref()).as_str()
+            );
+        }
         if snapshot.failed > 0 {
             use std::fmt::Write;
             let _ = write!(message, " · {} failed", snapshot.failed);

@@ -178,17 +178,12 @@ pub(super) fn verify(app: &gtk::Application) {
         button.tooltip_text().as_deref() == Some("File Operations (Ctrl+J)")
     })
     .unwrap();
-    wait_for(|| {
-        jobs.snapshots().len() == 1
-            && jobs.is_idle()
-            && operations.popover().is_some_and(|p| p.is_mapped())
-    });
+    wait_for(|| jobs.snapshots().len() == 1 && jobs.is_idle());
+    assert!(!operations.popover().is_some_and(|p| p.is_mapped()));
     assert_eq!(jobs.snapshots()[0].failed, 0);
     assert_eq!(jobs.snapshots()[0].skipped, 1);
     assert_eq!(fs::read(target.join("a")).unwrap(), b"original");
     assert_eq!(fs::read(source.join("a")).unwrap(), b"new");
-    operations.popdown();
-    wait_for(|| !operations.popover().unwrap().is_mapped());
 
     // Pause the worker as it reads the item, even on a fast filesystem.
     let (gate, permit) = mpsc::channel();

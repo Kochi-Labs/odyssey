@@ -186,7 +186,14 @@ pub(super) fn install(
         .vscrollbar_policy(gtk::PolicyType::Never)
         .child(&book)
         .build();
+    #[cfg(not(feature = "trash-animation"))]
     window.set_child(Some(&viewport));
+    #[cfg(feature = "trash-animation")]
+    {
+        let overlay = gtk::Overlay::new();
+        overlay.set_child(Some(&viewport));
+        window.set_child(Some(&overlay));
+    }
     let tabs = Rc::new(Tabs {
         book,
         pages: RefCell::default(),

@@ -67,9 +67,17 @@ fn check_heading_hits(list: &gtk::Widget, model: &gtk::SelectionModel) {
         let center = point(left + width / 2);
         let x = f64::from(center.x());
         let y = f64::from(center.y());
-        let provider = drag.emit_by_name::<Option<gtk::gdk::ContentProvider>>("prepare", &[&x, &y]);
-        assert_eq!(provider.is_some(), file, "{text} drag target");
-        assert_eq!(model.is_selected(0), file);
+        let offer = || drag.emit_by_name::<Option<gtk::gdk::ContentProvider>>("prepare", &[&x, &y]);
+        let before = model.selection();
+        assert!(offer().is_none(), "{text} must not drag another selection");
+        assert!(before.equals(&model.selection()));
+        if file {
+            // Starting on a selected filename transfers the whole group.
+            model.select_range(0, 2, true);
+            assert!(offer().is_some());
+            assert_eq!(model.selection().size(), 2);
+            model.select_item(0, true);
+        }
         click.emit_by_name::<()>("pressed", &[&1i32, &x, &y]);
         assert_eq!(model.is_selected(0), file);
         let popup = find(list, &|p: &gtk::PopoverMenu| p.is_visible()).unwrap();

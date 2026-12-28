@@ -120,10 +120,7 @@ pub(super) fn install(
                         return;
                     };
                     match plan.submit(&jobs) {
-                        Ok(_) => {
-                            job_ui::track(&app, &jobs, &holding);
-                            let _ = body.activate_action("win.operations", None);
-                        }
+                        Ok(_) => job_ui::track(&app, &jobs, &holding),
                         Err(error) => directory
                             .set_status_text(&format!("Could not start operation: {error}")),
                     }

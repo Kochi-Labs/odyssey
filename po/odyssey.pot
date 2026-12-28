@@ -160,6 +160,9 @@ msgstr ""
 msgid "Show Status Bar"
 msgstr ""
 
+msgid "Animate Move to Trash"
+msgstr ""
+
 msgid "Appearance…"
 msgstr ""
 
@@ -535,6 +538,18 @@ msgstr ""
 msgid "History…"
 msgstr ""
 
+msgid "File Operations (Ctrl+J)"
+msgstr ""
+
+msgid "File Operations (Ctrl+J) · Review interrupted operations"
+msgstr ""
+
+msgid "File Operations (Ctrl+J) · In progress"
+msgstr ""
+
+msgid "File Operations (Ctrl+J) · Needs attention"
+msgstr ""
+
 msgid "Could not resolve this record. Check both locations and try again."
 msgstr ""
 
@@ -563,6 +578,9 @@ msgid "Both locations match. Contents were not verified. Inspect both copies man
 msgstr ""
 
 msgid "A location changed or is unavailable. Nothing was removed."
+msgstr ""
+
+msgid "Keep interruption records"
 msgstr ""
 
 msgid "No operations in progress"
