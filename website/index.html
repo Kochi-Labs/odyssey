@@ -165,6 +165,7 @@
           </div>
           <p id="warning" {{warning}}>Unsigned preview builds are for testing. Use copies of your files and keep your current file manager.</p>
           <div id="status" role="status"></div>
+          <button id="linux-packages" class="text-action" hidden>View available Linux packages</button>
           <div id="published"><!-- packages --></div>
           <template id="history"><!-- history --></template>
         </div>
@@ -272,6 +273,6 @@
       };
     }
   </script>
-  <script type="module" src="media/downloads.mjs"></script>
+  <script type="module" src="media/downloads.mjs?v=linux-packages"></script>
 </body>
 </html>

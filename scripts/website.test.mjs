@@ -4,7 +4,7 @@ import {mkdtemp, rm, readFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {releaseCard, publishedFiles, storeInstaller} from "./build-website.mjs";
-import {platformFor, windowsQuickLink} from "../website/media/downloads.mjs";
+import {platformFor, windowsQuickLink, packageChoices} from "../website/media/downloads.mjs";
 
 test("quick download uses explicit OS hints and does not guess a generic Linux distro", () => {
   for (const [ua, expected] of [
@@ -66,4 +66,26 @@ test("the portable EXE is available independently of Store publication", async t
   assert.match(card, /Download Portable EXE/);
   assert.match(card, /SmartScreen/);
   assert.doesNotMatch(card, /apps\.microsoft\.com/);
+});
+
+function card(tag, published, ids, channel="Preview") {
+  return {dataset:{tag, channel, published}, querySelectorAll:() => ids.map(platform => ({dataset:{platform}}))};
+}
+
+test("RC4 with Windows and source offers the six RC3 Linux packages and current source", () => {
+  const linux = ["arch","mint","ubuntu","debian","fedora","flatpak"];
+  const cards = [card("rc4",4,["windows","source"]), card("rc3",3,["windows",...linux,"source"]),
+    card("rc2",2,linux)];
+  const choices = packageChoices(cards);
+  assert.deepEqual(choices.map(({row,card}) => [row.dataset.platform,card.dataset.tag]),
+    [["windows","rc4"],...linux.map(id => [id,"rc3"]),["source","rc4"]]);
+  assert.deepEqual(packageChoices(cards,true).map(({row}) => row.dataset.platform), [...linux,"source"]);
+});
+
+test("a partial release prefers current packages and respects the channel and rollbacks", () => {
+  const cards = [card("v3",3,["debian","source"],"Stable"), card("v4",4,["arch"],"Stable"),
+    card("rc",2,["fedora"]), card("v1",1,["debian","flatpak","windows"],"Stable")];
+  assert.deepEqual(packageChoices(cards).map(({row,card}) => [row.dataset.platform,card.dataset.tag]),
+    [["debian","v3"],["flatpak","v1"],["source","v3"]]);
+  assert.deepEqual(packageChoices([card("v1",1,["windows"])],true), []);
 });

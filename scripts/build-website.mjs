@@ -83,7 +83,7 @@ export async function releaseCard(release, dir) {
     await document(name === "BUILD.txt" ? name : "checksums.txt", title, raw);
   }
   const channel = prerelease ? "Preview" : "Stable";
-  return `<div class="version-files" data-tag="${tag}" data-channel="${channel}">
+  return `<div class="version-files" data-tag="${tag}" data-channel="${channel}" data-published="${Date.parse(release.published_at)}">
     ${items.join("\n")}
     <div class="flex meta">${links.join("\n")}</div>
   </div>`;
