@@ -32,11 +32,6 @@ Set-Content "$source\Audio\Track list.csv" 'Name,Duration'
 Set-Content "$source\Audio\Recording notes.txt" 'Microphone placement'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
-# The fresh VM may start at 1024x768. Use a larger display when supported.
-if (Get-Command Set-DisplayResolution -ErrorAction SilentlyContinue) {
-    try { Set-DisplayResolution -Width 1920 -Height 1080 -Force }
-    catch { Write-Warning "Keeping the runner's default display size." }
-}
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
