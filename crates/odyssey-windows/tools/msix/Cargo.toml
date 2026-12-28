@@ -1,0 +1,14 @@
+[package]
+name = "odyssey-msix"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+
+[workspace]
+
+[dependencies]
+base64 = "0.22.1"
+ico = "0.6.0"
+sha2 = "0.10.9"
+zip = { version = "=9.9.0", default-features = false }
