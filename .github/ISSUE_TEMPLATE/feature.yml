@@ -1,0 +1,27 @@
+name: Feature request
+description: Suggest a specific improvement to a file management task.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use example filenames and omit private information. [Report security issues privately](https://github.com/Kochi-Labs/odyssey/security/advisories/new).
+  - type: textarea
+    id: task
+    attributes:
+      label: What are you trying to do?
+      description: Describe the task, your platform and the part that takes extra work.
+      placeholder: I compare two folders every week and need to see which files changed.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What would a good outcome look like?
+      description: Give one concrete example. Mention how existing files should be handled if relevant.
+    validations:
+      required: true
+  - type: textarea
+    id: workaround
+    attributes:
+      label: How do you handle this today?
+      description: Include any workaround and what it misses.
